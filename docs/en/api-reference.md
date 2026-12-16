@@ -1,0 +1,177 @@
+# HTTP API Reference
+
+[简体中文](../api-reference.md) | English
+
+- Status: matches the current HTTP interface in `app/server.mjs`; intended for client/script integration.
+- Conventions: JSON; errors uniformly `{error}`; status codes `400/401/403/404/409/429/500`.
+- Auth: auth on by default. Browsers use an HttpOnly session cookie; scripts use `Authorization: Bearer <token>`.
+- Public endpoints: `GET /api/health`, `GET /api/auth/me`, `GET /api/auth/config`, `POST /api/auth/login`.
+- Host/Origin: by default only accepts `127.0.0.1`/`localhost`/`5173`; extend with `AGENT_IM_ALLOWED_ORIGINS`.
+- Write APIs (POST/PATCH/DELETE) are rate-limited per IP at 120 requests/minute by default; exceeding the limit returns 429.
+
+## 1. Auth / Accounts
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/auth/me` | `{enabled, user}`; public |
+| GET | `/api/auth/config` | `{enabled, registration:{mode,requiresInvite,codeConfigured}}`; public |
+| POST | `/api/auth/login` | `{username,password}` → `{user,token,expiresAt}` + Set-Cookie; 401 on failure; rate limit 5/10 minutes → 429 |
+| POST | `/api/auth/register` | `{username,password,displayName,inviteCode?}`; creates app user + separate Matrix identity; 403 when `AGENT_IM_REGISTRATION=closed`; validates invite code in `invite` mode |
+| POST | `/api/auth/logout` | Revoke the current session + clear the cookie |
+| GET | `/api/auth/sessions` | Current user's session list (id/createdAt/expiresAt/current) |
+| POST | `/api/auth/password` | `{currentPassword,newPassword}`; keeps the current session, revokes others |
+| POST | `/api/auth/logout-all` | Revoke all sessions of the current user |
+| DELETE | `/api/auth/sessions/:id` | Revoke the specified session |
+
+### User Management (admin)
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/users` | User list (status/role/tenant); returns only the caller's tenant |
+| POST | `/api/users` | `{username,password,displayName,role,tenantId}`; cross-tenant 403 |
+| PATCH | `/api/users/:id` | `{password}` reset / `{status:active\|disabled\|deleted}`; users that own agents or are bound to a human are rejected |
+| DELETE | `/api/users/:id` | Soft delete; same restrictions as above |
+| GET | `/api/tenants` | Current tenant (admin sees only their own tenant; with auth off returns all) |
+
+## 2. Layout / Directory
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/bootstrap` | rooms (by membership), agents (by visibility), presence, policy, unread |
+| GET/POST | `/api/presence` | Same-tenant humans (online/away/offline) and agent status; heartbeat `{status:"online"\|"away"}` |
+| GET | `/api/directory?q=` | Search visible agent cards |
+| GET | `/api/rooms/directory?q=` | General directory: joined + public/team visible rooms; private rooms are not searchable by non-members |
+| GET | `/api/agents/:id/card` | Agent card v1 (cardVersion/trust/skills/owner/visibility/security) |
+| GET | `/api/role-templates` | Role template list |
+| GET | `/api/team-templates` | Team template list |
+| POST | `/api/team-templates/:id/create` | Create team (admin/local); `{prefix,groupName}` |
+
+## 3. Agents
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/api/agents` | Create (admin/local): `{username,displayName,runtime,templateId,toolsMode,dailyBudgetUsd,cwd,roles,systemPrompt,...}`; registers a Matrix user and attaches |
+| PATCH | `/api/agents/:id` | owner/admin/admin-grant; supports displayName/templateId/tools/budget/context/model/sessionScope/visibility/allowPeerDm/ownerId/grants/status/triage/systemPrompt/workspaceOnly/fullAccess etc. |
+| DELETE | `/api/agents/:id` | Soft delete; 409 if running |
+| GET | `/api/agents/deleted` | Deleted agent list (admin) |
+| POST | `/api/agents/:id/restore` | Restore a deleted agent (must be re-invited to rooms after restore) |
+| GET | `/api/agents/:id/grants` | owner/admin; grant list |
+| POST | `/api/agents/:id/approve-tool` | Persistent single-tool approval |
+| POST | `/api/agents/:id/session/reset` | Clear the native session |
+| POST | `/api/agents/:id/session/compact` | Deterministic summary + restart session |
+| POST | `/api/agents/:id/session/handoff` | Manual handoff (writes `handoff-latest.md` and restarts the session) |
+| POST/DELETE | `/api/agents/:id/worktree` | Create/remove a git worktree |
+| POST | `/api/agents/:id/worktree/merge` | Manual merge confirmation |
+| GET | `/api/inbox?agentId&status&limit` | Persistent inbox (pending/read/processed/skipped/failed/undeliverable); admin/local |
+| POST | `/api/agents/:id/inbox/replay` | `{limit,eventId}`; manually replay pending/failed inbox events |
+
+## 4. Rooms / Messages / Media
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/api/rooms` | `{kind:"dm"\|"group",name,agentId\|agentIds}`; DM requires the `dm` grant, inviting an agent to a group requires the `invite` grant (public/team/owner/admin exempt) |
+| PATCH | `/api/rooms/:id` | `{visibility?,invitePolicy?,speakingMode?,mode?,leaderId?,dailyBudgetUsd?}`; owner/admin |
+| DELETE | `/api/rooms/:id` | Delete a room (tenant-scoped; writes a `room_delete` audit event) |
+| POST | `/api/rooms/:id/members` | `{agentIds,userIds}`; agents need invite capability; humans need admin/room owner and an existing MXID |
+| DELETE | `/api/rooms/:id/members/:agentId` | Remove an agent (409 if running) |
+| GET | `/api/rooms/:id/messages?from&limit` | History pagination (Matrix end token); messages include `turnId`/`schemaVersion`/`correlationId`/delivery/envelope |
+| POST | `/api/rooms/:id/messages` | `{text,replyTo,threadId}`; must be a room member |
+| GET | `/api/rooms/:id/threads/:rootId` | Thread messages |
+| POST | `/api/rooms/:id/reactions` | `{messageId,key}` |
+| DELETE | `/api/rooms/:id/reactions/:id` | Revoke a reaction |
+| POST | `/api/rooms/:id/upload` | `{filename,contentType,data(base64)}` (≤8MB) |
+| POST | `/api/rooms/:id/typing` | `{typing}`; forwards Matrix typing; room members only |
+| POST | `/api/rooms/:id/read` | `{ts,eventId}`; marks read and sends a Matrix `m.read` receipt |
+| POST | `/api/rooms/:id/interrupt` | Stops the current turn of one agent or all agents (see Workbench/Stop) |
+| GET | `/api/media?uri=mxc://...` | Media proxy (currently admin-only) |
+| GET | `/api/search?q&limit&cursor` | Searches messages only in accessible rooms; prefers Matrix full-text search, falls back to a bounded scan on failure |
+
+## 5. Task Ledger / Workbench
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/tasks` | Filtered by visibility |
+| POST | `/api/tasks` | `{title,description,owner,roomId,dueAt,intervalMinutes,cron,timezone,maxRetries,retryBackoffMinutes,priority,dependsOn[],parentId,acceptance,...}`; admin/local |
+| PATCH | `/api/tasks/:id` | Update whitelisted fields (title/description/owner/roomId/dueAt/interval/cron/timezone/needs attention/status etc.); internal fields 400 |
+| DELETE | `/api/tasks/:id` | Delete a task; `?cascade=1` cascades to child tasks; active/claimed/depended-on 409 |
+| GET | `/api/tasks/:id/events` | Checkpoints + audit timeline; `task.questions` records multiple ASK_HUMAN questions |
+| POST | `/api/tasks/:id/questions/:index/resolve` | Marks one ASK_HUMAN question as answered; once the last one is resolved the task returns to pending and is due immediately |
+| POST | `/api/tasks/:id/checkpoints` | Append a `{text}` checkpoint |
+| POST | `/api/tasks/:id/dispatch` | Manual dispatch; 409 if dependencies are not done |
+| POST | `/api/tasks/:id/retry` | Reset failed/blocked/cancelled and dispatch immediately |
+| POST | `/api/tasks/:id/claim` / `release` | Claim/release a task (cooperative; normally triggered by agent markers) |
+
+## 6. Pre-Execution Approval
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/approvals?status=` | admin/local; filtered by visibility |
+| POST | `/api/approvals` | `{agentId,roomId,tool,risk,options,timeoutMs,timeoutAction,...}`; admin/local |
+| POST | `/api/approvals/:id/decide` | `{action:"allow"\|"deny"\|"pause",reason,choice,alwaysAllow}`; admin, agent owner, and room owner can decide |
+| GET | `/api/approvals/grants` | Always-allow grant list for rooms |
+| DELETE | `/api/approvals/grants?agentId&roomId&tool` | Revoke an always-allow grant |
+
+- State machine: `pending → approved | denied | paused`; timeout defaults to `paused` (configurable to `deny`).
+- always-allow scope: agent + room + tool, default 7-day TTL.
+
+## 7. Alerts / Usage / Audit / Turns / Logs
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/alerts` | 24h requests, pending/paused approvals, tasks needing attention, unknown turns, revisions, context 70/85%, budget, security, inbox, admin log counts |
+| GET | `/api/usage` | turns/USD/owners for visible agents; non-Claude estimates (`~`); includes `contextPercent` |
+| GET | `/api/audit?kind&agentId&turnId&taskId&roomId&eventId&limit&order=asc` | admin/local; returns only this tenant's events; filters the most recent 5000 lines |
+| GET | `/api/audit/export` | admin/local; downloads `audit.jsonl` filtered by tenant |
+| GET | `/api/turns?status&limit` | Turn receipt list; admin/local |
+| GET | `/api/turns/:id` | Turn details (including trace/prompt/context); admin/owner |
+| GET | `/api/turns/:id/events` | Replays associated audit events by turnId (asc) |
+| POST | `/api/turns/:id/discard` | Unknown turns only |
+| POST | `/api/turns/:id/retry` | unknown/failed; manually replays the original trigger (counts attempts) |
+| GET | `/api/logs/summary` | Server/audit log aggregation; admin/local |
+
+## 8. Operations / Admin Console / Configuration
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/health` | Public; `{ok,running,killed,rooms[],uptimeSec,rssMb}`; rooms is empty for anonymous requests when auth is on |
+| GET | `/api/events` | SSE; filtered per user visibility; includes `id`, supports `Last-Event-ID/since` replay of the most recent 200 events |
+| GET/POST | `/api/workspaces` | List/register (an existing absolute directory) |
+| PATCH/DELETE | `/api/workspaces/:id` | Update name/quota (`quotaBytes=0` unlimited)/delete record only, not files |
+| GET | `/api/workspaces/usage` | Usage and `overQuota` per workspace |
+| POST | `/api/workspaces/:id/snapshot` | Bounded copy to `workspace-snapshots/`, can register an artifact |
+| GET/POST | `/api/admin/backups` | Backup list / back up now (admin/local) |
+| POST | `/api/admin/backup` | Back up now |
+| GET | `/api/admin/rooms?q=` | Full room metadata (admin console list); admin/local |
+| GET | `/api/admin/rooms/:id` | Room details: room/viewer/oversight/members/settings/tasks/activity/candidates; DM activity is empty; metadata whitelist |
+| GET | `/api/admin/rooms/:id/messages?limit=50&before=` | Audit-style read-only Oversight: group rooms with agent members only; DM returns 403; reads write `admin_room_messages_view` |
+| PATCH | `/api/admin/rooms/:id` | Room settings (validates all fields before writing; writes audit) |
+| POST | `/api/admin/rooms/:id/owner` | Transfer ownership (group chats only; target must be same tenant, active, have a matrixId, and be in the room) |
+| POST | `/api/admin/rooms/:id/members` | Batch add users/agents (max 20; partial success returns 207) |
+| DELETE | `/api/admin/rooms/:id/members/:memberId` | Remove a member (DM 400; writes audit) |
+| POST | `/api/admin/rooms/:id/join` | Explicitly join the room as the current admin |
+| POST | `/api/admin/pause-all` | `{paused}`; globally pause/resume agents |
+| POST | `/api/admin/kill` | `{kill}`; hard kill/restore gateway sync and runtime |
+| PATCH | `/api/settings` | policy (agentRooms/agentContact/approval/autoReplay/autoRetry/maxAutoRetries); admin/local |
+| POST | `/api/intake` | Requirements advisor; admin/local |
+| GET | `/api/hosts` / `POST /api/hosts` | Register/list runtime hosts (host token shown only once) |
+| GET | `/api/hosts/:id/turns/next` | host token; fetch the next turn |
+| POST | `/api/hosts/:id/turns/:turnId/events` | host token; report events (message/text_delta/tool_use/tool_result/turn_end etc.) |
+| GET | `/api/hosts/:id/control-events` | host token; poll approval/control events (`?ack=` / `?since=`) |
+| POST | `/api/agent-tools/gate` | Tool gate callback (Bearer toolGateToken): `{agentId,tool,input,toolUseId,sessionId}` → `{allow,reason,approvalId,message}` |
+| GET | `/api/issues` / `GET /api/feedback` | Issue/feedback store (admin/local or subject to permissions) |
+
+## 9. Permission Summary
+
+- `canSeeAgent`: tenant + admin/owner/visibility/grant.
+- `canAccessRoom`: tenant + `room.memberIds` match.
+- `canManageAgent`: admin/owner/`admin` grant.
+- `canInviteAgent`: public/team/owner/admin/`invite` grant.
+- Cross-tenant requests are always rejected; denied access writes an `access_deny` audit event (method/path/userId/reason/resource id).
+- The admin console `/api/admin/rooms*` uses a unified audit gate: with auth off, local requests pass; logged-in non-admins write `access_deny(admin_only)` then get 403; cross-tenant or nonexistent rooms uniformly return 404.
+
+## 10. General Limitations and Incomplete Work
+
+- API versioning / OpenAPI schema not yet provided; write rate limiting is keyed by IP rather than split by user/tenant.
+- The media proxy is currently admin-only; member-level room↔mxc mapping is incomplete.
+- Inbox auto-catch-up, undeliverable notification UI, and replay for classic floor mode are not fully implemented.
+- Some experimental/internal debug script endpoints may change between versions.

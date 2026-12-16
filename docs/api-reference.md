@@ -1,5 +1,7 @@
 # HTTP API Reference
 
+简体中文 | [English](en/api-reference.md)
+
 - 状态：对应当前 `app/server.mjs` 的 HTTP 接口；面向客户端/脚本集成。
 - 约定：JSON；错误统一 `{error}`；状态码 `400/401/403/404/409/429/500`。
 - 认证：默认 auth on。浏览器使用 HttpOnly session cookie；脚本使用 `Authorization: Bearer <token>`。

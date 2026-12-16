@@ -1,5 +1,7 @@
 # 部署与运维
 
+简体中文 | [English](en/deployment.md)
+
 本文覆盖：Matrix homeserver（推荐 Tuwunel）、首次初始化、启动、环境变量、认证与 secrets、备份恢复、日志审计、排障与升级。
 
 ## 1. 组件与端口

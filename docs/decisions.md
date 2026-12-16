@@ -1,5 +1,7 @@
 # Architecture Decision Records（精简）
 
+简体中文 | [English](en/decisions.md)
+
 记录已采纳的关键架构决策；新决策追加，不重写历史。
 
 ## ADR-001 鉴权默认开启，单机可关

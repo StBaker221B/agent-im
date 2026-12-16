@@ -1,5 +1,7 @@
 # Sources
 
+简体中文 | [English](en/references.md)
+
 - 调研日期：2026-11-15
 - 星数为当日 GitHub API / 页面近似值，会变化。
 - 部分中文技术媒体 / 社区文章可能由 AI 生成或有版本误差；以官方 README / 文档为准。

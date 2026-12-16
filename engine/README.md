@@ -1,27 +1,29 @@
 # Agent IM Engine
 
-`engine/` 是 Agent IM 的运行时引擎库：纯 Node ESM、无第三方依赖。`app/` 通过 `../engine/src/*.mjs` 引用它。它包含协议引擎、Matrix 传输、gateway、回复标记解析、runtime adapter 与原子写/审计等基础模块。
+English | [简体中文](README.zh-CN.md)
 
-- [协议](../docs/protocol.md) · [架构](../docs/architecture.md) · [Runtimes](../docs/runtimes.md)
+`engine/` is the runtime engine library for Agent IM: pure Node ESM with no third-party dependencies. `app/` references it via `../engine/src/*.mjs`. It contains the protocol engine, Matrix transport, gateway, reply marker parsing, runtime adapters, and foundational modules such as atomic writes/audit.
 
-## 模块
+- [Protocol](../docs/en/protocol.md) · [Architecture](../docs/en/architecture.md) · [Runtimes](../docs/en/runtimes.md)
 
-| 文件 | 职责 |
+## Modules
+
+| File | Responsibility |
 |---|---|
-| `src/scheduler.mjs` | 协议引擎：投递/唤醒、floor、quiescence、consensus、`human_all`、agent 链上限 |
-| `src/gateway.mjs` | Matrix ↔ Engine ↔ runtime 桥；turn 生命周期、任务标记、审批/进度事件 |
-| `src/matrix-transport.mjs` | Matrix client-server API：sync、send、m.mentions、m.thread、txn id |
-| `src/reply.mjs` | 回复标记解析（`PASS`/`ACK`/`DONE`/`TASK`/`ASSIGN`/`ASK_HUMAN`/`DECISION` 等） |
-| `src/claude-adapter.mjs` | Claude Code CLI runtime；stream-json 解析、session 持久化、流式文本/工具事件 |
-| `src/cli-adapter.mjs` + `src/cli-runtimes.mjs` | 通用 CLI runtime（Codex / Hermes / OpenClaw / DSH）profile、命令解析与输出解析 |
-| `src/script-peer.mjs` | 确定性测试 participant（`script` runtime） |
-| `src/atomic-write.mjs` / `src/audit.mjs` | 原子写文件、审计日志 |
-| `src/config.mjs` | 集中配置加载（JSON 配置文件 + 环境变量，见 [部署文档](../docs/deployment.md)） |
+| `src/scheduler.mjs` | Protocol engine: delivery/wake-up, floor, quiescence, consensus, `human_all`, agent chain limits |
+| `src/gateway.mjs` | Matrix ↔ Engine ↔ runtime bridge; turn lifecycle, task markers, approval/progress events |
+| `src/matrix-transport.mjs` | Matrix client-server API: sync, send, m.mentions, m.thread, txn id |
+| `src/reply.mjs` | Reply marker parsing (`PASS`/`ACK`/`DONE`/`TASK`/`ASSIGN`/`ASK_HUMAN`/`DECISION`, etc.) |
+| `src/claude-adapter.mjs` | Claude Code CLI runtime; stream-json parsing, session persistence, streaming text/tool events |
+| `src/cli-adapter.mjs` + `src/cli-runtimes.mjs` | Generic CLI runtime (Codex / Hermes / OpenClaw / DSH) profiles, command parsing, and output parsing |
+| `src/script-peer.mjs` | Deterministic test participant (`script` runtime) |
+| `src/atomic-write.mjs` / `src/audit.mjs` | Atomic file writes, audit log |
+| `src/config.mjs` | Centralized config loading (JSON config file + environment variables, see [Deployment documentation](../docs/en/deployment.md)) |
 
-## 测试
+## Tests
 
 ```bash
-npm test        # 或在仓库根：npm --prefix engine test
+npm test        # or from the repo root: npm --prefix engine test
 ```
 
-测试使用 Node 内置 test runner；`engine/test/helpers/` 提供 `FakeBus`、`MockRuntime` 与测试用 supervisor 装配。
+Tests use Node's built-in test runner; `engine/test/helpers/` provides `FakeBus`, `MockRuntime`, and test supervisor wiring.

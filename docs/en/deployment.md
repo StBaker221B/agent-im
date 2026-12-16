@@ -1,0 +1,189 @@
+# Deployment & Operations
+
+[简体中文](../deployment.md) | English
+
+This document covers: Matrix homeserver (Tuwunel recommended), first-time initialization, startup, environment variables, authentication and secrets, backup and restore, log auditing, troubleshooting, and upgrades.
+
+## 1. Components and Ports
+
+| Component | Default location | Port | Description |
+|---|---|---|---|
+| Matrix homeserver (Tuwunel) | WSL2 / Docker / Linux host | `127.0.0.1:8008` | Source of truth for chat history and identity |
+| Agent IM app | `app/server.mjs` (Node ≥ 22) | `127.0.0.1:8790` | Control plane + gateway + runtime + static Web |
+| Web dev server (optional) | `web/` (Vite) | `127.0.0.1:5173` | Development only, proxies `/api` to 8790 |
+
+- Binds to loopback only by default. For intranet access, put it behind a TLS-terminating reverse proxy; do not expose 8790/8008 directly to the public internet.
+- **Do not run two app instances at the same time**: the same agent token allows only one sync client, otherwise replies will be duplicated.
+
+## 2. Matrix homeserver
+
+Deploy a Matrix client-server API either way (`server_name` is recommended to stay `localhost` for local development). Below is a single-binary Tuwunel example on WSL2 (Docker or a Linux host works equivalently with the same config):
+
+```bash
+# In a WSL2 Ubuntu distro (as root)
+mkdir -p /etc/tuwunel /var/lib/tuwunel
+TOKEN=$(head -c 32 /dev/urandom | base64)
+cat > /etc/tuwunel/tuwunel.toml <<EOF
+[global]
+server_name = "localhost"
+database_path = "/var/lib/tuwunel"
+
+[global.http.listen]
+address = ["127.0.0.1"]
+port = 8008
+
+[global.registration]
+enable = true
+token = "$TOKEN"
+
+[global.federation]
+enable = false
+EOF
+/opt/tuwunel/usr/sbin/tuwunel -c /etc/tuwunel/tuwunel.toml
+```
+
+- Note the registration token (`$TOKEN`); you need it for first-time initialization. After creating users, you can disable registration or keep the token to add people later.
+- `server_name` determines the MXID domain (e.g. `@admin:localhost`); **do not change it after the first start**.
+- Verify: `curl http://127.0.0.1:8008/_matrix/client/versions` should return JSON.
+- Run in the background (WSL): `nohup /opt/tuwunel/usr/sbin/tuwunel -c /etc/tuwunel/tuwunel.toml > /var/log/tuwunel.log 2>&1 &`. Note that ordinary background processes may be reclaimed when the WSL session exits; use `setsid -f` or start via Task Scheduler/a service.
+- The Windows convenience script `scripts/start-agent-im.ps1` lets you configure the WSL distro, Tuwunel executable/config/log paths, and ports via arguments or environment variables (`-Distro`/`AGENT_IM_WSL_DISTRO`, `-TuwunelBin`/`AGENT_IM_TUWUNEL_BIN`, `-TuwunelConfig`/`AGENT_IM_TUWUNEL_CONFIG`, `-MatrixPort`, `-Port`); by default it starts the app with `AGENT_IM_BUS=1`.
+
+## 3. Configuration File (Optional)
+
+All deployment-environment-related configuration can be written into a JSON config file, avoiding hardcoding duplicates in code or shell:
+
+```bash
+cp agent-im.config.example.json agent-im.config.json   # ignored by .gitignore
+# or use AGENT_IM_CONFIG=/path/to/config.json to point to any location
+```
+
+The config file supports: `server` (host/port/dataDir/webDist/allowedOrigins), `matrix` (homeserver/serverName), `auth` (adminUser/adminPassword), `runtimes` (command or executable path for claude/codex/hermes/openclaw/dsh/orca, defaultModel), `paths` (agentHomes/worktrees/teamWorkspaces/snapshots), `scripts` (baseUrl/browserPath).
+
+The loader `engine/src/config.mjs` maps config items to the corresponding `AGENT_IM_*` environment variables; **explicit environment variables take precedence over the config file**; relative paths in the config file are resolved relative to the directory containing the config file. When there is no config file, environment variables and built-in generic defaults are used.
+
+## 4. First-Time Initialization
+
+`scripts/init-instance.mjs` is the first step of a clean deployment: register/log in the admin Matrix account, write secrets, create an empty `state.json` and empty task/turn/approval stores (no example users/rooms/tasks are imported).
+
+```bash
+node scripts/init-instance.mjs \
+  --homeserver http://127.0.0.1:8008 \
+  --server-name localhost \
+  --username <admin-user> \
+  --password '<strong-password>' \
+  --registration-token '<TOKEN>' \
+  --out app/data
+```
+
+`--username` and `--password` are required; no default account is used. Arguments also support environment-variable forms (`AGENT_IM_HOMESERVER`, `AGENT_IM_USERNAME`, `AGENT_IM_PASSWORD`, `AGENT_IM_REGISTRATION_TOKEN`, `AGENT_IM_OUT`, etc.). `--out` must be an empty directory or you must add `--force`.
+
+## 5. Startup
+
+```bash
+cd app
+AGENT_IM_BUS=1 npm start
+# or specify a port: npm start -- --port 8890  /  PORT=8890 npm start
+```
+
+Build Web first (or use the prebuilt `web/dist` artifacts):
+
+```bash
+npm --prefix web install
+npm --prefix web run build
+```
+
+Open `http://127.0.0.1:8790` and log in with the admin account. Health check: `GET /api/health`.
+
+Logs: `app/data/server.log`, `app/data/server.err.log` (when started via script); when run directly in the foreground, output goes to the terminal.
+
+### Graceful Restart
+
+After changing code, prefer pausing agents / waiting for in-flight turns to finish before restarting (`scripts/restart-agent-im.mjs`; set `AGENT_IM_ADMIN_PASSWORD` / `AGENT_IM_ADMIN_USER` to log in to the API). Using `Stop-Process` directly interrupts in-flight turns; after restart, turn state becomes `unknown` and is not automatically replayed.
+
+## 6. Common Environment Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `PORT` | `8790` | Control plane/API port (also `--port`/config `server.port`) |
+| `AGENT_IM_HOST` | `127.0.0.1` | Listen address (config `server.host`) |
+| `AGENT_IM_CONFIG` | — | Optional JSON config file path (defaults to looking for `./agent-im.config.json`) |
+| `AGENT_IM_WEB_DIST` | `web/dist` | Static Web build directory |
+| `AGENT_IM_DATA_DIR` | `app/data` | Data directory (state/secrets/tokens, etc.) |
+| `AGENT_IM_BUS` | `0` (startup script sets `1`) | `1` enables bus mode (mention-only, per-agent parallel) |
+| `AGENT_IM_AUTH` | enabled | `disabled`/`0` disables authentication (local single-user only) |
+| `AGENT_IM_SECRETS` | enabled | `disabled` disables the file secret store |
+| `AGENT_IM_ADMIN_USER` | — (required, or created by init-instance) | Username for creating the admin on first start when auth is enabled and no users exist |
+| `AGENT_IM_ADMIN_PASSWORD` | — (required, or created by init-instance) | Password for creating the admin on first start; no built-in default password |
+| `AGENT_IM_SESSION_TTL_HOURS` | `0` (no expiry) | Login session expiry in hours (max 720) |
+| `AGENT_IM_REGISTRATION` | `open` | `invite`/`closed` controls self-registration |
+| `AGENT_IM_REGISTRATION_CODE` | — | Invitation code for invite mode |
+| `AGENT_IM_ALLOWED_ORIGINS` | — | Extends the allowed Host/Origin list (comma-separated) |
+| `AGENT_IM_SECURE_COOKIES` | `0` | Set to `1` behind an HTTPS reverse proxy |
+| `AGENT_IM_WRITE_RATE_LIMIT` | `120`/minute/IP | Write API rate limit |
+| `AGENT_IM_STUCK_MS` | `360000` (6 minutes) | Stuck watchdog threshold (no progress) |
+| `AGENT_IM_TURN_TIMEOUT_MS` | `0` (unlimited) | Per-turn wall-clock limit (overridable per agent) |
+| `AGENT_IM_BACKUP_KEY` | — | 64 hex chars, enables backup AES-256-GCM encryption |
+| `AGENT_IM_AUDIT_MAX_BYTES` | 50MB | `audit.jsonl` rotation threshold (keeps 3 files) |
+| `AGENT_IM_TLS_CERT` / `AGENT_IM_TLS_KEY` | — | Enable HTTPS directly (optional; TLS is usually terminated by a reverse proxy) |
+| `AGENT_IM_SMTP_*` | — | Email notifications (HOST/PORT/USER/PASS/FROM/TO/SECURE) |
+| `AGENT_IM_CLAUDE_BIN` / `AGENT_IM_CODEX_BIN` / `AGENT_IM_HERMES_BIN` / `AGENT_IM_OPENCLAW_BIN` / `AGENT_IM_DSH_BIN` | each runtime command name | Runtime executable overrides (see [runtimes.md](runtimes.md)) |
+| `AGENT_IM_DSH_EXE` / `AGENT_IM_DSH_CLI` / `AGENT_IM_DSH_PROVIDER` | — / `deepseek-official` | DSH Desktop path / DSH default provider (model patch) |
+| `AGENT_IM_DEFAULT_MODEL` | — (no default if unset) | Default model for non-Claude runtimes when no model is specified |
+| `AGENT_IM_AGENTS_DIR` / `AGENT_IM_WORKTREES_DIR` / `AGENT_IM_TEAMS_DIR` / `AGENT_IM_SNAPSHOTS_DIR` | `<dataDir>/agents` etc. | Agent home, worktree, team workspace, and workspace snapshot directories |
+| `AGENT_IM_ORCA_CLI` | `orca` | Command used by the Orca workspace provider |
+
+Full list can be found by searching the code for `AGENT_IM_`.
+
+## 7. Authentication, Accounts, and Secrets
+
+- Auth is on by default; there is no built-in default admin account/password. Recommended to initialize with `init-instance.mjs`; if `auth.json` is empty and no users exist, the server requires both `AGENT_IM_ADMIN_USER` and `AGENT_IM_ADMIN_PASSWORD`, otherwise it refuses to start and prints a hint.
+- Change the password on the settings page under "Account Security" (keeps the current session, revokes others). Forgot password: stop the app, delete `auth.json` (it will recreate admin/session; Matrix identity is unchanged), set a new password, and restart. See [api-reference.md](api-reference.md) for user management and login sessions.
+- `secrets.json` stores Matrix tokens/passwords etc.; `state.json` only stores references. The first migration automatically backs up to `state.pre-secrets-*.json.bak`; missing references cause startup to be refused. To roll back, restore `state.json` from the old backup and you can start with `AGENT_IM_SECRETS=disabled`.
+- Secret files and backups are protected as credentials (Unix 0600 / Windows ACL); do not commit them to version control.
+- Sessions have no TTL by default; set `AGENT_IM_SESSION_TTL_HOURS` to enable expiry.
+
+## 8. Backup and Restore
+
+- On startup, if the latest backup is older than 24 hours, automatically back up to `app/data/backups/agentim-<timestamp>/`, keeping the latest 7.
+- Manual backup: settings page "Backup → Back Up Now" or `POST /api/admin/backup` (admin).
+- The backup includes state/tasks/turns/approvals/auth/secrets/gateway-state; it excludes audit (export with `GET /api/audit/export`).
+- Optional encryption: set `AGENT_IM_BACKUP_KEY` and backups are `.enc` (AES-256-GCM, key is not in the backup). Decrypt: `AGENT_IM_BACKUP_KEY=... npm run restore:decrypt -- <backup-dir> <out-dir>`.
+- Restore: stop app → back up current `app/data` → copy the target backup files back into `app/data` (keeping the corresponding secrets) → start → run the health check and `npm run smoke`.
+
+## 9. Auditing and Logs
+
+- Audit is appended to `app/data/audit.jsonl`; `GET /api/audit` supports filtering by kind/agentId/turnId/taskId/roomId/eventId, and `/api/audit/export` downloads JSONL (admin, filtered by tenant).
+- On startup, if `audit.jsonl` exceeds the threshold (default 50MB), it is rotated to `audit.jsonl.<ISO>`, keeping 3 files.
+- `/api/alerts` aggregates pending approvals, tasks needing attention, unknown turns, context/budget alerts, etc.; admins can see system log counts.
+- Logs: `app/data/server.log` (application stdout), `server.err.log` (stderr), gateway logs, Tuwunel logs; `scripts/agent-im-watch.ps1` provides a simple supervision/monitoring example for Windows.
+
+## 10. Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| 401 unauthorized | Whether you are logged in / session expired; `/api/auth/me`; log in again or check `auth.json` |
+| 429 | Login 5 times/10 minutes; write API rate limit; check `Retry-After` |
+| gateway not running | `server.log`/`server.err.log`; whether the Matrix token is valid; whether Tuwunel 8008 is reachable |
+| Duplicate replies | Whether multiple apps are syncing at once; keep only one |
+| secrets missing | Restore from `secrets.json` or a backup; do not edit state.json by hand |
+| Media 403 | The media proxy is currently admin-only |
+| workspace 400 | The workspace path must be an existing absolute directory |
+| Tasks not dispatched | Whether the owner is paused, whether dependencies are complete, `dueAt` time, blocked/needsAttention |
+| Approvals don't block tools | Only Claude/Codex have pre-execution hooks wired; other runtimes are cooperative (see [runtimes.md](runtimes.md)) |
+| Agent interrupted after long silence | Check `turn_stalled` in `audit.jsonl` and `server.log`; confirm whether the runtime emits progress events; adjust `AGENT_IM_STUCK_MS` |
+| Backup failure | Disk permissions/space; check startup logs |
+
+## 11. Upgrades
+
+```bash
+git pull
+npm install
+npm --prefix web install && npm --prefix web run build
+npm run verify
+```
+
+1. Stop the app (or graceful restart); 2. Back up `app/data`; 3. Deploy new code and build Web; 4. Start; 5. Verify `/api/health`, gateway running, run `npm run smoke`; 6. Watch state/auth/secrets migration logs.
+
+## 12. Remote Runtime Hosts
+
+The control plane can register external runtime hosts (`POST /api/hosts`, host token is shown only once); hosts pull turns via `GET /api/hosts/:id/turns/next`, report events via `POST /api/hosts/:id/turns/:turnId/events`, and poll approval decisions via `GET /api/hosts/:id/control-events`. Example clients: `scripts/runtime-host.mjs` and `app/remote-runtime.mjs`; hosts never see the Matrix token.

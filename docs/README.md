@@ -1,6 +1,8 @@
 # Agent IM 文档索引
 
-面向使用者与贡献者的公开文档。英文概览见 [README](../README.md)。
+简体中文 | [English](en/README.md)
+
+面向使用者与贡献者的公开文档。英文文档位于 `docs/en/`（索引见 [English index](en/README.md)），英文项目概览见 [README](../README.md)。
 
 | 文档 | 内容 |
 |---|---|

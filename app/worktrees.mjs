@@ -56,8 +56,16 @@ export function mergeWorktree({ repo, branch, message = "merge agent worktree" }
   const current = git(root, ["rev-parse", "--abbrev-ref", "HEAD"]);
   if (!current || current === "HEAD") throw new Error("repository is in detached HEAD");
   if (current === branch) throw new Error("cannot merge a branch into itself");
+  const identity = [];
+  for (const key of ["user.name", "user.email"]) {
+    try {
+      if (!git(root, ["config", "--get", key])) throw new Error("unset");
+    } catch {
+      identity.push("-c", `${key}=${key === "user.name" ? "Agent IM" : "agent-im@localhost"}`);
+    }
+  }
   try {
-    return git(root, ["merge", "--no-ff", branch, "-m", message]);
+    return git(root, [...identity, "merge", "--no-ff", branch, "-m", message]);
   } catch (err) {
     const mergeHead = join(root, ".git", "MERGE_HEAD");
     if (!existsSync(mergeHead)) throw err;

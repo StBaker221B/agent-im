@@ -19,6 +19,15 @@ function wireEvent(event) {
   return wire;
 }
 
+async function withRefTimer(promise, ms = 500) {
+  const timer = setTimeout(() => {}, ms);
+  try {
+    return await promise;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function hostStorePath(t) {
   const dir = mkdtempSync(join(tmpdir(), "agentim-host-approvals-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -73,13 +82,15 @@ test("broker offers a turn once, streams events and closes on turn_end", async (
 test("broker times out and cancels a whole host", async () => {
   const broker = new HostTurnBroker({ timeoutMs: 20 });
   const handle = broker.offer({ hostId: "h1", agentId: "@a:localhost", turnId: "t2" });
-  await assert.rejects(
-    (async () => {
-      for await (const event of handle.events) {
-        if (event) continue;
-      }
-    })(),
-    /timeout/,
+  await withRefTimer(
+    assert.rejects(
+      (async () => {
+        for await (const event of handle.events) {
+          if (event) continue;
+        }
+      })(),
+      /timeout/,
+    ),
   );
 
   const other = new HostTurnBroker({ timeoutMs: 1_000 });
@@ -667,13 +678,15 @@ test("decisions for closed or expired turns are delivered as stale", async () =>
     options: ["allow", "deny"],
   });
   register(expired, { approvalId: "apr_expired", turnId: "t-expired", hostApprovalId: "ap_expired" });
-  await assert.rejects(
-    (async () => {
-      for await (const event of handle.events) {
-        if (event) continue;
-      }
-    })(),
-    /timeout/,
+  await withRefTimer(
+    assert.rejects(
+      (async () => {
+        for await (const event of handle.events) {
+          if (event) continue;
+        }
+      })(),
+      /timeout/,
+    ),
   );
   const expiredDecision = expired.respondApproval({
     hostId: "h1",

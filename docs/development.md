@@ -59,7 +59,7 @@ PowerShell 便捷脚本位于 `scripts/`（启动/重启/备份/恢复/打包/�
 
 ## CI
 
-`.github/workflows/ci.yml` 在每次 push（任意分支）、任意 base 分支的 pull_request 以及手动 `workflow_dispatch` 时运行，环境为 `ubuntu-latest` + Node 22；同一 PR / 分支发起新运行时通过 `concurrency`（`cancel-in-progress: true`）自动取消旧的在途运行：
+`.github/workflows/ci.yml` 在 push 到 `main`、任意 base 分支的 pull_request（包括 PR 的每次更新）以及手动 `workflow_dispatch` 时运行，环境为 `ubuntu-latest` + Node 22；PR 分支的 push 只通过 pull_request 事件触发一次，不会重复跑两遍。同一 PR / 分支发起新运行时通过 `concurrency`（`cancel-in-progress: true`）自动取消旧的在途运行：
 
 1. `npm ci` 与 `npm ci --prefix web`
 2. `npm --prefix engine test`

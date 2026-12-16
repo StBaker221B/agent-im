@@ -59,7 +59,7 @@ PowerShell convenience scripts live in `scripts/` (start/restart/backup/restore/
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push (any branch), pull_request against any base branch, and manual `workflow_dispatch`, on `ubuntu-latest` + Node 22; a new run for the same PR/branch cancels older in-progress runs via `concurrency` (`cancel-in-progress: true`):
+`.github/workflows/ci.yml` runs on push to `main`, pull_request against any base branch (including every update to a PR), and manual `workflow_dispatch`, on `ubuntu-latest` + Node 22; pushes to PR branches trigger only once via pull_request, so runs are not duplicated. A new run for the same PR/branch cancels older in-progress runs via `concurrency` (`cancel-in-progress: true`):
 
 1. `npm ci` and `npm ci --prefix web`
 2. `npm --prefix engine test`

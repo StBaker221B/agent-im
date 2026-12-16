@@ -19,7 +19,7 @@
 | `src/script-peer.mjs` | 确定性测试 participant（`script` runtime） |
 | `src/atomic-write.mjs` / `src/audit.mjs` | 原子写文件、审计日志 |
 | `src/config.mjs` | 集中配置加载（JSON 配置文件 + 环境变量，见 [部署文档](../docs/deployment.md)） |
-| `src/node-discovery.mjs` | 节点发现 spike：UDP 组播 beacon 编解码与 peer TTL 跟踪（尚未接入控制面，见节点网络设计草案） |
+| `src/node-discovery.mjs` | LAN 节点发现：UDP 组播 beacon 编解码与 peer TTL 跟踪，已接入 `app/server.mjs`（`AGENT_IM_NODE_DISCOVERY`） |
 
 ## 测试
 

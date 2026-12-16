@@ -212,6 +212,10 @@ export const api = {
   assignHostAgents: (id, agentIds) =>
     request(`/api/hosts/${encodeURIComponent(id)}/agents`, { method: "POST", body: { agentIds } }),
   revokeHost: (id) => request(`/api/hosts/${encodeURIComponent(id)}/revoke`, { method: "POST", body: {} }),
+  nodeInfo: () => request("/api/node"),
+  createPairingCode: () => request("/api/node/pairing-code", { method: "POST", body: {} }),
+  pairPeer: (endpoint, code) => request("/api/peers/pair", { method: "POST", body: { endpoint, code } }),
+  removePeer: (nodeId) => request(`/api/peers/${encodeURIComponent(nodeId)}`, { method: "DELETE" }),
   createWorkspace: (payload) => request("/api/workspaces", { method: "POST", body: payload }),
   deleteWorkspace: (workspaceId) =>
     request(`/api/workspaces/${encodeURIComponent(workspaceId)}`, { method: "DELETE" }),

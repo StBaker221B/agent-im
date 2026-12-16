@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
+import dgram from "node:dgram";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -20,6 +21,17 @@ async function freePort() {
       probe.close(() => resolvePort(port));
     });
   });
+}
+
+async function freeUdpPort() {
+  const socket = dgram.createSocket("udp4");
+  await new Promise((resolve, reject) => {
+    socket.once("error", reject);
+    socket.bind(0, "0.0.0.0", resolve);
+  });
+  const { port } = socket.address();
+  await new Promise((resolve) => socket.close(resolve));
+  return port;
 }
 
 async function startFakeMatrix() {
@@ -71,12 +83,13 @@ async function startFakeMatrix() {
   return { server, port: server.address().port };
 }
 
-async function apiJson(base, path, { method = "GET", token, body } = {}) {
+async function apiJson(base, path, { method = "GET", token, body, headers = {} } = {}) {
   const res = await fetch(base + path, {
     method,
     headers: {
       "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...headers,
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -90,7 +103,7 @@ async function apiJson(base, path, { method = "GET", token, body } = {}) {
   return { status: res.status, data };
 }
 
-async function startTestApp(t, { workspaceRoot = null } = {}) {
+async function startTestApp(t, { workspaceRoot = null, discoveryPort = null } = {}) {
   const matrix = await startFakeMatrix();
   const dataDir = mkdtempSync(join(tmpdir(), "agentim-member-create-"));
   const port = await freePort();
@@ -167,6 +180,15 @@ async function startTestApp(t, { workspaceRoot = null } = {}) {
       AGENT_IM_SECRETS: "disabled",
       AGENT_IM_BUS: "1",
       AGENT_IM_WRITE_RATE_LIMIT: "1000",
+      AGENT_IM_NODE_DISCOVERY: discoveryPort ? "enabled" : "disabled",
+      AGENT_IM_NODE_ENDPOINT: base,
+      ...(discoveryPort
+        ? {
+            AGENT_IM_DISCOVERY_PORT: String(discoveryPort),
+            AGENT_IM_DISCOVERY_INTERVAL_MS: "100",
+            AGENT_IM_DISCOVERY_TTL_MS: "3000",
+          }
+        : {}),
       ...(workspaceRoot ? { AGENT_IM_WORKSPACE_ROOT: workspaceRoot } : {}),
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -365,4 +387,169 @@ test("node workspace root provisions agent and task subspaces", async (t) => {
   const after = JSON.parse(readFileSync(join(app.dataDir, "state.json"), "utf8"));
   assert.equal(after.agents.find((agent) => agent.id === explicitRes.data.id)?.cwd, explicitDir);
   assert.equal(existsSync(join(workspaceRoot, "agents", "ws-explicit")), false);
+});
+
+test("paired nodes exchange node info, run peer turns, and host peer agents", async (t) => {
+  const discoveryPort = await freeUdpPort();
+  const rootA = mkdtempSync(join(tmpdir(), "agentim-ws-node-a-"));
+  const rootB = mkdtempSync(join(tmpdir(), "agentim-ws-node-b-"));
+  const appA = await startTestApp(t, { discoveryPort, workspaceRoot: rootA });
+  const appB = await startTestApp(t, { discoveryPort, workspaceRoot: rootB });
+  const adminA = await login(appA.base, "admin", "admin-password");
+  const adminB = await login(appB.base, "admin", "admin-password");
+
+  const infoA = await apiJson(appA.base, "/api/node", { token: adminA });
+  const infoB = await apiJson(appB.base, "/api/node", { token: adminB });
+  assert.equal(infoA.status, 200);
+  assert.equal(infoB.status, 200);
+  assert.match(infoA.data.node.nodeId, /^node_/);
+  assert.match(infoB.data.node.nodeId, /^node_/);
+  assert.notEqual(infoA.data.node.nodeId, infoB.data.node.nodeId);
+
+  let discoveredBoth = false;
+  const discoveryDeadline = Date.now() + 5000;
+  while (Date.now() < discoveryDeadline) {
+    const [aNow, bNow] = await Promise.all([
+      apiJson(appA.base, "/api/node", { token: adminA }),
+      apiJson(appB.base, "/api/node", { token: adminB }),
+    ]);
+    if (
+      aNow.data.discovered?.some((item) => item.nodeId === infoB.data.node.nodeId) &&
+      bNow.data.discovered?.some((item) => item.nodeId === infoA.data.node.nodeId)
+    ) {
+      discoveredBoth = true;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(discoveredBoth, true, "nodes should discover each other over UDP multicast");
+
+  const pairing = await apiJson(appB.base, "/api/node/pairing-code", {
+    method: "POST",
+    token: adminB,
+    body: {},
+  });
+  assert.equal(pairing.status, 200);
+  assert.match(pairing.data.code, /^\d{6}$/);
+
+  const badPair = await apiJson(appA.base, "/api/peers/pair", {
+    method: "POST",
+    token: adminA,
+    body: { endpoint: appB.base, code: "000000" },
+  });
+  assert.equal(badPair.status, 403);
+
+  const paired = await apiJson(appA.base, "/api/peers/pair", {
+    method: "POST",
+    token: adminA,
+    body: { endpoint: appB.base, code: pairing.data.code },
+  });
+  assert.equal(paired.status, 200, JSON.stringify(paired.data));
+  assert.equal(paired.data.peer.nodeId, infoB.data.node.nodeId);
+
+  const aNodeAfter = await apiJson(appA.base, "/api/node", { token: adminA });
+  assert.ok(aNodeAfter.data.peers.some((peer) => peer.nodeId === infoB.data.node.nodeId));
+  const bNodeAfter = await apiJson(appB.base, "/api/node", { token: adminB });
+  assert.ok(bNodeAfter.data.peers.some((peer) => peer.nodeId === infoA.data.node.nodeId));
+
+  const peerRecordOnA = JSON.parse(readFileSync(join(appA.dataDir, "peers.json"), "utf8")).peers.find(
+    (peer) => peer.nodeId === infoB.data.node.nodeId,
+  );
+  assert.ok(peerRecordOnA?.outboundToken);
+  const peerHeaders = { "X-AgentIM-Node": infoA.data.node.nodeId };
+  const ping = await apiJson(appB.base, "/api/peer/ping", {
+    method: "POST",
+    token: peerRecordOnA.outboundToken,
+    headers: peerHeaders,
+    body: {},
+  });
+  assert.equal(ping.status, 200);
+  assert.equal(ping.data.node.nodeId, infoB.data.node.nodeId);
+
+  const turn = await apiJson(appB.base, "/api/peer/turn", {
+    method: "POST",
+    token: peerRecordOnA.outboundToken,
+    headers: peerHeaders,
+    body: {
+      turnId: "peer-turn-1",
+      agentId: "@remote-helper:localhost",
+      sessionKey: "peer:session",
+      taskId: "task-peer-1",
+      agentConfig: {
+        id: "@remote-helper:localhost",
+        name: "remote-helper",
+        runtime: "script",
+        script: "reviewer",
+      },
+      envelope: {
+        message: {
+          id: "$m1",
+          roomId: "!r:localhost",
+          threadId: "main",
+          sender: "@alice:localhost",
+          senderKind: "human",
+          text: "hello peer",
+          createdAt: Date.now(),
+        },
+        recentMessages: [],
+        attention: "direct_mention",
+      },
+    },
+  });
+  assert.equal(turn.status, 200, typeof turn.data === "string" ? turn.data : JSON.stringify(turn.data));
+  assert.equal(typeof turn.data, "string");
+  const events = turn.data
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.ok(events.some((event) => event.type === "message" && event.text.includes("@alice")));
+  assert.ok(events.some((event) => event.type === "turn_end"));
+  assert.equal(
+    existsSync(join(rootB, "tasks", "task-peer-1")),
+    true,
+    "peer task workspace should be created under the executing node's root",
+  );
+
+  const peerHostId = `peer:${infoB.data.node.nodeId}`;
+  const created = await apiJson(appA.base, "/api/agents", {
+    method: "POST",
+    token: adminA,
+    body: {
+      username: "peer-helper",
+      displayName: "Peer Helper",
+      runtime: "script",
+      templateId: "generic",
+      visibility: "public",
+      hostId: peerHostId,
+    },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  assert.equal(created.data.hostId, peerHostId);
+  const stateA = JSON.parse(readFileSync(join(appA.dataDir, "state.json"), "utf8"));
+  assert.equal(stateA.agents.find((agent) => agent.id === created.data.id)?.hostId, peerHostId);
+  const bootA = await apiJson(appA.base, "/api/bootstrap", { token: adminA });
+  const bootAgent = bootA.data.agents.find((agent) => agent.id === created.data.id);
+  assert.equal(bootAgent?.hostId, peerHostId);
+  assert.equal(bootAgent?.hostStatus, "online");
+  assert.ok(bootA.data.nodePeers.some((peer) => peer.nodeId === infoB.data.node.nodeId));
+  assert.equal(
+    existsSync(join(rootA, "agents", "peer-helper")),
+    false,
+    "peer-hosted agent should not create a local workspace on the control plane node",
+  );
+
+  const movedBack = await apiJson(appA.base, `/api/agents/${encodeURIComponent(created.data.id)}`, {
+    method: "PATCH",
+    token: adminA,
+    body: { hostId: "local" },
+  });
+  assert.equal(movedBack.status, 200, JSON.stringify(movedBack.data));
+  assert.equal(movedBack.data.hostId, "local");
+
+  const badHost = await apiJson(appA.base, "/api/agents", {
+    method: "POST",
+    token: adminA,
+    body: { username: "bad-peer-host", runtime: "script", hostId: "peer:node_missing" },
+  });
+  assert.equal(badHost.status, 400);
 });

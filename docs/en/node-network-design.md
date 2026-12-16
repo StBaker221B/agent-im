@@ -2,7 +2,7 @@
 
 [简体中文](../node-network-design.md) | English
 
-> Status: design draft + first validation slice (node workspace-root prototype implemented; two-Tuwunel LAN bidirectional federation verified; UDP multicast discovery prototype verified on loopback); pairing, cross-node task protocols, and single-installer packaging are not implemented yet.
+> Status: design draft + early implementation (node workspace root, node identity/pairing/discovery, peer execution and UI implemented; two-Tuwunel LAN bidirectional federation verified); not yet implemented: automatic Matrix federation integration/certificate distribution in the installer, cross-node task/approval event streams and offline catch-up, single-installer packaging.
 
 ## 1. Goals and Non-goals
 
@@ -143,7 +143,7 @@ Node-level config: `AGENT_IM_WORKSPACE_ROOT` (config `paths.workspaceRoot`). Lay
 ## 8. Suggested Phases
 
 1. **Phase 0 spike**: two-Tuwunel LAN federation validation (server_name/DNS/certificates/invites/history) — bidirectional federated messages verified (see §4.1); UDP multicast discovery prototype verified on loopback; pairing prototype pending.
-2. **Phase 1 single installer + workspace root**: combine app/ui/runtime in one package; local workspace root (prototype in this branch); node directory discovery; remote agent selection/binding UI.
+2. **Phase 1 single installer + workspace root**: local workspace root, node identity/pairing/discovery, peer execution and agent run-location selection UI are implemented in this branch; combining app/ui/runtime into one installer package remains.
 3. **Phase 2 room federation + cross-node tasks**: Matrix federation for rooms; task/approval event schema with authority-node validation; logical workspace mapping; cross-node dispatch and offline rules.
 4. **Phase 3 operations**: node backup/migration, reconnect, history visibility; no full CRDT yet.
 

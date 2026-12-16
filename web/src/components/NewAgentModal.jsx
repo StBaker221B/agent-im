@@ -3,7 +3,7 @@ import Icon from "./Icon";
 import { useDialogFocus } from "../useDialogFocus";
 import { RUNTIME_OPTIONS } from "../runtime";
 
-export default function NewAgentModal({ templates, busy, error, onClose, onCreateAgent }) {
+export default function NewAgentModal({ templates, peers = [], busy, error, onClose, onCreateAgent }) {
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [templateId, setTemplateId] = useState("generic");
@@ -11,6 +11,7 @@ export default function NewAgentModal({ templates, busy, error, onClose, onCreat
   const [runtime, setRuntime] = useState("claude");
   const [model, setModel] = useState("");
   const [visibility, setVisibility] = useState("public");
+  const [hostId, setHostId] = useState("local");
   const [toolsMode, setToolsMode] = useState("template");
   const [systemPrompt, setSystemPrompt] = useState("");
   const dialogRef = useDialogFocus(onClose);
@@ -56,6 +57,7 @@ export default function NewAgentModal({ templates, busy, error, onClose, onCreat
                   runtime,
                   model,
                   visibility,
+                  hostId,
                   toolsMode,
                   systemPrompt,
                 });
@@ -168,6 +170,18 @@ export default function NewAgentModal({ templates, busy, error, onClose, onCreat
             </label>
 
             <label className="field">
+              <span>运行位置</span>
+              <select name="hostId" value={hostId} onChange={(e) => setHostId(e.target.value)}>
+                <option value="local">本机</option>
+                {peers.map((peer) => (
+                  <option key={peer.nodeId} value={`peer:${peer.nodeId}`}>
+                    节点：{peer.name} ({peer.nodeId})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="field">
               <span>标签（逗号分隔，仅展示）</span>
               <input
                 name="roles"
@@ -192,7 +206,8 @@ export default function NewAgentModal({ templates, busy, error, onClose, onCreat
 
             <p className="form-note">
               角色卡、角色知识包和私有 knowledge 会在运行时拼接；创建后自动开私聊。公开 agent
-              同租户成员都能看到、私聊并邀请进房间；私有仅创建者可见。
+              同租户成员都能看到、私聊并邀请进房间；私有仅创建者可见。选择已配对节点时，运行时和 workspace
+              在该节点上执行/创建。
             </p>
             <button type="submit" className="primary wide" disabled={!canSubmit}>
               {busy ? "创建中…" : "创建并私聊"}

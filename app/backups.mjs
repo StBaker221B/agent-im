@@ -29,6 +29,8 @@ const DEFAULT_FILES = [
   "secrets.json",
   "gateway-state.json",
   "hosts.json",
+  "node.json",
+  "peers.json",
   "issues.json",
   "artifacts.json",
   "media-index.json",

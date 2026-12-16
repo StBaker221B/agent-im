@@ -5,6 +5,7 @@ import Icon from "./Icon";
 export default function AgentSettingsView({
   agent,
   templates = [],
+  peers = [],
   onSave,
   onCreateWorktree,
   onMergeWorktree,
@@ -47,7 +48,7 @@ export default function AgentSettingsView({
       </header>
 
       <div className="settings-section">
-        <AgentSettings agent={agent} templates={templates} onSave={onSave} />
+        <AgentSettings agent={agent} templates={templates} peers={peers} onSave={onSave} />
       </div>
 
       <div className="settings-section">

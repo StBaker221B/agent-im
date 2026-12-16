@@ -17,6 +17,7 @@ Agent IM is an IM layer for agent collaboration: persistent identities, rooms/DM
 - **Workbench first** — work graph, work items, workspaces and leases, "needs me" queue, agents/lease view, folder / git worktree / Orca worktree workspaces, manual verification. IM remains a full second surface (`#/chat`).
 - **Long-running by design** — persistent task ledger, due dispatch, checkpoints, retries/backoff, crash recovery, budget, rule triage, pause/stop controls, stuck-turn watchdog.
 - **Multi-human and tenants** — auth and file-backed secret store enabled by default, human/agent ownership and grants, per-tenant isolation.
+- **LAN node network** — every install is a node with a persistent identity, UDP multicast discovery, one-time-code pairing, and peer-hosted agent execution (choose local or a paired node as the agent's run location; workspaces are created under that node's root).
 - **Comparable** — a benchmark runner runs the same task with a single agent and with a pair so you can compare turns, cost, and tool calls.
 
 ## Architecture

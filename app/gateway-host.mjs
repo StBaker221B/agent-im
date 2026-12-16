@@ -18,6 +18,7 @@ import { buildAgentAwareness } from "./agent-awareness.mjs";
 import { getTemplate } from "./role-templates.mjs";
 import { mergeToolArgs, toolArgsFor } from "./tool-policy.mjs";
 import { RemoteHostRuntime } from "./remote-runtime.mjs";
+import { PeerRuntime } from "./peer-runtime.mjs";
 import { budgetStatus } from "./budget.mjs";
 
 /**
@@ -205,7 +206,32 @@ export function buildRoomContext({
   });
 }
 
-function createRuntime(agent, { dataDir, log, remoteTurnBroker = null, hostStore = null, toolGate = null }) {
+function createRuntime(
+  agent,
+  {
+    dataDir,
+    log,
+    remoteTurnBroker = null,
+    hostStore = null,
+    toolGate = null,
+    peers = null,
+    localNodeId = null,
+  },
+) {
+  if (agent.hostId && String(agent.hostId).startsWith("peer:")) {
+    const peerNodeId = String(agent.hostId).slice("peer:".length);
+    const peer = peers?.get?.(peerNodeId) ?? null;
+    if (!peer || peer.status !== "active") {
+      throw new Error(`peer node not found: ${peerNodeId}`);
+    }
+    return new PeerRuntime({
+      agentId: agent.id,
+      localNodeId,
+      peer,
+      agentConfig: { ...remoteAgentConfig(agent), cwd: null },
+      log,
+    });
+  }
   if (agent.hostId && agent.hostId !== "local") {
     if (!remoteTurnBroker) throw new Error(`runtime host broker missing for ${agent.id}`);
     return new RemoteHostRuntime({
@@ -354,6 +380,8 @@ export async function createHost({
   memberRefreshMs = null,
   remoteTurnBroker = null,
   hostStore = null,
+  peers = null,
+  localNodeId = null,
   toolGate = null,
   audit = null,
   busMode = process.env.AGENT_IM_BUS === "1",
@@ -415,7 +443,10 @@ export async function createHost({
         log: (msg) => log(`[matrix:${agent.name}] ${msg}`),
       }),
     );
-    runtimes.set(agent.id, createRuntime(agent, { dataDir, log, remoteTurnBroker, hostStore, toolGate }));
+    runtimes.set(
+      agent.id,
+      createRuntime(agent, { dataDir, log, remoteTurnBroker, hostStore, toolGate, peers, localNodeId }),
+    );
   }
 
   const spendToday = new Map();
@@ -601,7 +632,10 @@ export async function createHost({
     async resume() {
       for (const agent of store.agents) {
         if (agent.status === "deleted" || runtimes.has(agent.id)) continue;
-        runtimes.set(agent.id, createRuntime(agent, { dataDir, log, remoteTurnBroker, hostStore, toolGate }));
+        runtimes.set(
+          agent.id,
+          createRuntime(agent, { dataDir, log, remoteTurnBroker, hostStore, toolGate, peers, localNodeId }),
+        );
       }
       await gateway.start();
       log("[gateway] resumed");
@@ -616,7 +650,15 @@ export async function createHost({
         kinds,
         log: (msg) => log(`[matrix:${agent.name}] ${msg}`),
       });
-      const runtime = createRuntime(agent, { dataDir, log, remoteTurnBroker, hostStore, toolGate });
+      const runtime = createRuntime(agent, {
+        dataDir,
+        log,
+        remoteTurnBroker,
+        hostStore,
+        toolGate,
+        peers,
+        localNodeId,
+      });
       await gateway.addAgent({
         agentId: agent.id,
         client,
@@ -627,7 +669,15 @@ export async function createHost({
 
     async updateAgent(agent) {
       const old = runtimes.get(agent.id);
-      const runtime = createRuntime(agent, { dataDir, log, remoteTurnBroker, hostStore, toolGate });
+      const runtime = createRuntime(agent, {
+        dataDir,
+        log,
+        remoteTurnBroker,
+        hostStore,
+        toolGate,
+        peers,
+        localNodeId,
+      });
       runtimes.set(agent.id, runtime);
       try {
         await old?.close?.();

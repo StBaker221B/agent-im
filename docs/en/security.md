@@ -45,6 +45,7 @@ Trust boundaries:
 - **Agent creation/ownership**: any logged-in user (including `member`) may create agents; `ownerId` is the creator and `tenantId` inherits the creator's tenant. `public` agents are visible to all same-tenant members and allow DM/invite/use; `private` agents are limited to the owner/grants; only the owner, an admin, or an `admin` grant can modify/delete them; cross-tenant access is denied.
 - **Room visibility**: `public` / `team` / `private` directory rules; private chat content is excluded from general directory search; admin Oversight is limited to group rooms with agent members, and opening it writes an audit event.
 - **Media**: the media proxy is currently admin-only (member-level room↔mxc mapping is incomplete).
+- **Node network**: UDP discovery beacons do not establish trust; pairing requires an admin-generated one-time code + Ed25519 proof, and directional tokens are stored in `peers.json` after pairing. `/api/peer/*` only accepts paired nodes, forces `cwd` to resolve locally on the executing node, and rejects peer `toolGate`; protect `node.json` (private key) and `peers.json` (tokens) together with `app/data`.
 
 ## 4. Tool and Execution Security
 

@@ -175,6 +175,10 @@ import {
   taskWorkspacePath,
   workspaceRootFromEnv,
 } from "./node-workspaces.mjs";
+import { NodeDiscovery } from "../engine/src/node-discovery.mjs";
+import { defaultNodeEndpoint, loadOrCreateNodeIdentity, publicNodeInfo } from "./node-identity.mjs";
+import { PairingCodeStore, PeerStore, acceptPairingRequest, pairWithPeer } from "./peers.mjs";
+import { createLocalRuntime } from "../scripts/host-adapters.mjs";
 
 // Only runtimes with a real pre-tool hook may opt into toolGate. Codex is
 // auto-wired by CliAdapter; other CLI runtimes remain prompt-only.
@@ -223,6 +227,88 @@ const hosts = new HostStore({ path: join(dataDir, "hosts.json") });
 const mediaIndex = new MediaIndex({ path: join(dataDir, "media-index.json") });
 const issues = new IssueStore({ path: join(dataDir, "issues.json") });
 const artifacts = new ArtifactStore({ path: join(dataDir, "artifacts.json") });
+const nodeIdentity = loadOrCreateNodeIdentity({ dataDir, name: process.env.AGENT_IM_NODE_NAME });
+const peerStore = new PeerStore({ path: join(dataDir, "peers.json") });
+const pairingCodes = new PairingCodeStore();
+const nodeEndpoint = defaultNodeEndpoint({ port });
+const peerRuntimes = new Map();
+let nodeDiscovery = null;
+const discoveryDisabled = /^(0|false|off|disabled)$/i.test(
+  String(process.env.AGENT_IM_NODE_DISCOVERY ?? "").trim(),
+);
+
+function discoveryAgents() {
+  return store.agents
+    .filter((agent) => agent.status !== "deleted" && agent.visibility === "public")
+    .map((agent) => agent.id);
+}
+
+function refreshNodeDiscovery() {
+  if (!nodeDiscovery) return;
+  nodeDiscovery.agents = discoveryAgents();
+  nodeDiscovery.announce();
+}
+
+function hostStatusFor(agent) {
+  const hostId = agent?.hostId ?? "local";
+  if (hostId === "local") return "local";
+  if (String(hostId).startsWith("peer:")) {
+    const peer = peerStore.get(String(hostId).slice("peer:".length));
+    return peer && peer.status === "active" ? "online" : "unknown";
+  }
+  return hosts.get(hostId)?.status ?? "unknown";
+}
+
+function normalizeAgentHostId(raw) {
+  const value = raw === undefined || raw === null || String(raw).trim() === "" ? "local" : String(raw).trim();
+  if (value === "local") return "local";
+  if (value.startsWith("peer:")) {
+    const nodeId = value.slice("peer:".length).trim();
+    const peer = peerStore.get(nodeId);
+    if (!peer || peer.status !== "active") {
+      throw Object.assign(new Error(`peer node not found: ${nodeId}`), { status: 400 });
+    }
+    return `peer:${nodeId}`;
+  }
+  if (value.startsWith("host_")) {
+    const host = hosts.get(value);
+    if (!host || host.status === "revoked") {
+      throw Object.assign(new Error(`host not found: ${value}`), { status: 400 });
+    }
+    return value;
+  }
+  throw Object.assign(new Error("bad hostId"), { status: 400 });
+}
+
+function authenticatePeerRequest(req) {
+  const nodeId = String(req.headers["x-agentim-node"] ?? "").trim();
+  const token = String(req.headers.authorization ?? "")
+    .replace(/^Bearer\s+/i, "")
+    .trim();
+  if (!nodeId || !token) return null;
+  if (!peerStore.verifyInbound(nodeId, token)) return null;
+  return peerStore.get(nodeId);
+}
+
+async function peerRuntimeFor(peer, agentConfig, taskId = null) {
+  const key = `${peer.nodeId}:${agentConfig.id ?? agentConfig.name ?? "agent"}:${taskId ?? ""}`;
+  const existing = peerRuntimes.get(key);
+  if (existing && existing.type === agentConfig.runtime) return existing.runtime;
+  try {
+    await existing?.runtime?.close?.();
+  } catch {
+    // best effort
+  }
+  const hostData = join(dataDir, "peer-hosts", peer.nodeId);
+  const runtime = await createLocalRuntime(agentConfig, {
+    hostData,
+    workspaceRoot: workspaceRootFromEnv(),
+    taskId,
+    log: (...args) => log(`[peer:${peer.nodeId}]`, ...args),
+  });
+  peerRuntimes.set(key, { type: agentConfig.runtime, runtime });
+  return runtime;
+}
 if (authEnabled) {
   if (auth.userCount === 0) {
     const password = String(process.env.AGENT_IM_ADMIN_PASSWORD ?? "");
@@ -1012,6 +1098,8 @@ const host =
         onLeaseRelease: releaseTaskLease,
         remoteTurnBroker: hostTurns,
         hostStore: hosts,
+        peers: peerStore,
+        localNodeId: nodeIdentity.nodeId,
         toolGate: { url: `http://127.0.0.1:${port}/api/agent-tools/gate`, token: toolGateToken },
         audit: gatewayAudit,
         log,
@@ -1790,8 +1878,7 @@ async function bootstrap(user = null) {
       // form needs the stored active/paused flag.
       status: host.agentStatus(agent.id),
       paused: agent.status === "paused",
-      hostStatus:
-        (agent.hostId ?? "local") === "local" ? "local" : (hosts.get(agent.hostId)?.status ?? "unknown"),
+      hostStatus: hostStatusFor(agent),
       security: runtimeSecurity(agent.runtime, agent),
     }));
   const viewer = user ?? store.human;
@@ -1828,6 +1915,12 @@ async function bootstrap(user = null) {
     presence: presenceFor(viewer),
     rooms,
     policy: store.policy,
+    node: publicNodeInfo(nodeIdentity, { endpoint: nodeEndpoint }),
+    nodePeers: peerStore.list().map((peer) => ({
+      nodeId: peer.nodeId,
+      name: peer.name,
+      status: peer.status,
+    })),
     totalUnread: rooms.reduce((n, r) => n + r.unread, 0),
     totalMentions: rooms.reduce((n, r) => n + r.mentionUnread, 0),
     killed,
@@ -2070,8 +2163,12 @@ async function createAgent(body, actor = null) {
     if (!existsSync(cwd)) throw Object.assign(new Error("cwd not found"), { status: 400 });
   }
   validateUsername(username);
+  const hostId = body.hostId !== undefined ? normalizeAgentHostId(body.hostId) : "local";
+  if (hostId !== "local" && body.toolGate) {
+    throw Object.assign(new Error("remote runtime host does not support toolGate yet"), { status: 400 });
+  }
   const nodeWorkspaceRoot = workspaceRootFromEnv();
-  if (!cwd && nodeWorkspaceRoot) {
+  if (!cwd && nodeWorkspaceRoot && hostId === "local") {
     cwd = ensureNodeWorkspaceDir(agentWorkspacePath(nodeWorkspaceRoot, username));
   }
 
@@ -2093,6 +2190,7 @@ async function createAgent(body, actor = null) {
     tenantId,
     ownerId,
     visibility: ["private", "team", "public"].includes(body.visibility) ? body.visibility : "public",
+    ...(hostId !== "local" ? { hostId } : {}),
     role: template.role,
     templateId,
     script: runtime === "script" ? "reviewer" : undefined,
@@ -2138,6 +2236,7 @@ async function createAgent(body, actor = null) {
     tenantId,
   });
   log(`[app] agent created ${agent.id} template=${templateId} runtime=${runtime} by=${actor?.id ?? "local"}`);
+  refreshNodeDiscovery();
   return {
     id: agent.id,
     name: agent.name,
@@ -2147,6 +2246,7 @@ async function createAgent(body, actor = null) {
     ownerId: agent.ownerId,
     tenantId: agent.tenantId,
     visibility: agent.visibility,
+    hostId: agent.hostId ?? "local",
     role: agent.role,
     templateId: agent.templateId,
     templateName: template.name,
@@ -2182,6 +2282,25 @@ async function updateAgent(agentId, body) {
   if (!agent || agent.status === "deleted")
     throw Object.assign(new Error("agent not found"), { status: 404 });
   const patch = {};
+  let hostId = agent.hostId ?? "local";
+  let hostChanged = false;
+  if (body.hostId !== undefined) {
+    const nextHostId = normalizeAgentHostId(body.hostId);
+    if (nextHostId !== "local") {
+      const effectiveToolGate =
+        body.toolGate !== undefined ? Boolean(body.toolGate) : Boolean(agent.toolGate);
+      const effectiveFullAccess =
+        body.fullAccess !== undefined ? Boolean(body.fullAccess) : Boolean(agent.fullAccess);
+      if (effectiveToolGate && !effectiveFullAccess) {
+        throw Object.assign(new Error("remote runtime host does not support toolGate yet"), { status: 400 });
+      }
+    }
+    if ((agent.hostId ?? "local") !== nextHostId) {
+      patch.hostId = nextHostId;
+      hostId = nextHostId;
+      hostChanged = true;
+    }
+  }
   if (typeof body.displayName === "string" && body.displayName.trim())
     patch.displayName = body.displayName.trim();
 
@@ -2266,7 +2385,7 @@ async function updateAgent(agentId, body) {
         status: 400,
       });
     }
-    if (next && agent.hostId && agent.hostId !== "local") {
+    if (next && hostId !== "local") {
       throw Object.assign(new Error("remote runtime host does not support toolGate yet"), { status: 400 });
     }
     toolGateChanged = next !== Boolean(agent.toolGate);
@@ -2406,16 +2525,19 @@ async function updateAgent(agentId, body) {
     modelChanged ||
     sessionScopeChanged ||
     toolGateChanged ||
-    fullAccessChanged
+    fullAccessChanged ||
+    hostChanged
   )
     await host.updateAgent(agent);
   log(`[app] agent updated ${agent.id}`);
+  refreshNodeDiscovery();
   return {
     id: agent.id,
     name: agent.name,
     displayName: agent.displayName,
     runtime: agent.runtime,
     model: agent.model ?? null,
+    hostId: agent.hostId ?? "local",
     role: agent.role,
     templateId: agent.templateId,
     templateName: template.name,
@@ -3834,6 +3956,10 @@ function validateDependsOn(value, selfId = null) {
 function provisionNodeTaskWorkspace(task, { ownerId = null, tenantId = null } = {}) {
   const root = workspaceRootFromEnv();
   if (!root || task.workspaceId || Number(task.intervalMinutes) > 0 || task.cron) return null;
+  if (task.owner) {
+    const owner = store.agent(task.owner);
+    if (owner?.hostId && owner.hostId !== "local") return null;
+  }
   const path = ensureNodeWorkspaceDir(taskWorkspacePath(root, task.id));
   const result = createFolderWorkspace({
     store,
@@ -4319,11 +4445,20 @@ async function dispatchTask(task, by = "human") {
   const room = taskRoom(task.roomId);
   const owner = taskAgent(task.owner);
   if (owner?.hostId && owner.hostId !== "local") {
-    const ownerHost = hosts.get(owner.hostId);
-    if (!ownerHost || ownerHost.status !== "online") {
-      blockTaskForOwner(task, "owner host offline");
-      applyAncestorRollup(task.id);
-      throw Object.assign(new Error("owner host offline"), { status: 409 });
+    if (String(owner.hostId).startsWith("peer:")) {
+      const peer = peerStore.get(String(owner.hostId).slice("peer:".length));
+      if (!peer || peer.status !== "active") {
+        blockTaskForOwner(task, "owner peer offline");
+        applyAncestorRollup(task.id);
+        throw Object.assign(new Error("owner peer offline"), { status: 409 });
+      }
+    } else {
+      const ownerHost = hosts.get(owner.hostId);
+      if (!ownerHost || ownerHost.status !== "online") {
+        blockTaskForOwner(task, "owner host offline");
+        applyAncestorRollup(task.id);
+        throw Object.assign(new Error("owner host offline"), { status: 409 });
+      }
     }
   }
   if (owner?.status === "paused") {
@@ -6725,6 +6860,141 @@ async function handleApi(req, res, url) {
     return json(res, 200, { ok: true });
   }
 
+  if (req.method === "GET" && url.pathname === "/api/node") {
+    requireAdminOrLocal(authUser);
+    return json(res, 200, {
+      node: publicNodeInfo(nodeIdentity, { endpoint: nodeEndpoint }),
+      peers: peerStore.list(),
+      discovered: nodeDiscovery?.peers() ?? [],
+      discoveryEnabled: Boolean(nodeDiscovery),
+    });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/node/pairing-code") {
+    requireAdminOrLocal(authUser);
+    const code = pairingCodes.create();
+    writeAudit({
+      kind: "peer_pairing_code",
+      expiresAt: code.expiresAt,
+      by: authUser?.id ?? "local",
+    });
+    return json(res, 200, code);
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/node/pair") {
+    const body = await readBody(req);
+    const result = acceptPairingRequest({
+      pairingCodes,
+      peerStore,
+      identity: nodeIdentity,
+      localEndpoint: nodeEndpoint,
+      body,
+    });
+    writeAudit({
+      kind: "peer_paired",
+      peerNodeId: result.peerNodeId,
+      peerName: result.peerName,
+      by: "peer",
+    });
+    log(`[app] peer paired ${result.peerNodeId} (${result.peerName})`);
+    return json(res, 200, result.response);
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/peers") {
+    requireAdminOrLocal(authUser);
+    return json(res, 200, { peers: peerStore.list() });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/peers/pair") {
+    requireAdminOrLocal(authUser);
+    const body = await readBody(req);
+    let paired;
+    try {
+      paired = await pairWithPeer({
+        identity: nodeIdentity,
+        localEndpoint: nodeEndpoint,
+        endpoint: body?.endpoint,
+        code: body?.code,
+      });
+    } catch (err) {
+      auditDeny(req, "peer_pair_failed", { endpoint: String(body?.endpoint ?? "").slice(0, 200) });
+      throw Object.assign(err, { status: err.status ?? 502 });
+    }
+    const timestamp = new Date().toISOString();
+    const peer = peerStore.upsert({
+      nodeId: paired.peer.nodeId,
+      name: paired.peer.name,
+      endpoint: paired.endpoint,
+      publicKey: paired.peer.publicKey,
+      fingerprint: paired.peer.fingerprint,
+      outboundToken: paired.outboundToken,
+      inboundTokenHash: paired.inboundTokenHash,
+      status: "active",
+      pairedAt: timestamp,
+      lastSeen: timestamp,
+    });
+    writeAudit({
+      kind: "peer_paired",
+      peerNodeId: peer.nodeId,
+      peerName: peer.name,
+      by: authUser?.id ?? "local",
+    });
+    log(`[app] paired with ${peer.nodeId} (${peer.name}) at ${peer.endpoint}`);
+    return json(res, 200, { peer });
+  }
+
+  if (req.method === "DELETE" && parts[1] === "peers" && parts.length === 3) {
+    requireAdminOrLocal(authUser);
+    const nodeId = decodeURIComponent(parts[2]);
+    if (!peerStore.remove(nodeId)) return json(res, 404, { error: "peer not found" });
+    writeAudit({ kind: "peer_removed", peerNodeId: nodeId, by: authUser?.id ?? "local" });
+    log(`[app] peer removed ${nodeId}`);
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/peer/ping") {
+    if (!authenticatePeerRequest(req)) return json(res, 401, { error: "invalid peer token" });
+    return json(res, 200, { ok: true, node: publicNodeInfo(nodeIdentity, { endpoint: nodeEndpoint }) });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/peer/turn") {
+    const peer = authenticatePeerRequest(req);
+    if (!peer) return json(res, 401, { error: "invalid peer token" });
+    const body = await readBody(req);
+    const config = body?.agentConfig;
+    if (!config || typeof config !== "object" || typeof config.runtime !== "string") {
+      return json(res, 400, { error: "agentConfig required" });
+    }
+    if (config.toolGate) {
+      return json(res, 400, { error: "peer host does not support toolGate yet" });
+    }
+    const safeConfig = { ...config, cwd: null };
+    const taskId = String(body?.taskId ?? body?.envelope?.message?.taskId ?? "").trim() || null;
+    let runtime;
+    try {
+      runtime = await peerRuntimeFor(peer, safeConfig, taskId);
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+    res.writeHead(200, {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-cache",
+    });
+    try {
+      const session = await runtime.ensureSession({
+        roomId: body?.envelope?.message?.roomId ?? "!unknown",
+        threadId: body?.envelope?.message?.threadId ?? "main",
+      });
+      for await (const event of runtime.send(session, body?.envelope ?? {})) {
+        res.write(`${JSON.stringify(event)}\n`);
+      }
+    } catch (err) {
+      res.write(`${JSON.stringify({ type: "error", error: err.message ?? String(err) })}\n`);
+    }
+    res.end();
+    return;
+  }
+
   if (req.method === "GET" && url.pathname === "/api/hosts") {
     requireAdminOrLocal(authUser);
     return json(res, 200, { hosts: hosts.list() });
@@ -9088,15 +9358,55 @@ try {
 
 server.listen(port, hostName, () => {
   log(`agent-im app  ${scheme}://${hostName}:${port}`);
+  log(`node         ${nodeIdentity.nodeId} (${nodeIdentity.name}) endpoint=${nodeEndpoint}`);
   log(`homeserver   ${store.homeserver}`);
   log(`human        ${store.human.id}`);
   log(`agents       ${store.agents.map((a) => a.name).join(", ")}`);
   log(`rooms        ${store.rooms.length}`);
+  if (!discoveryDisabled) {
+    try {
+      nodeDiscovery = new NodeDiscovery({
+        nodeId: nodeIdentity.nodeId,
+        name: nodeIdentity.name,
+        endpoint: nodeEndpoint,
+        fingerprint: nodeIdentity.fingerprint,
+        port: Number(process.env.AGENT_IM_DISCOVERY_PORT) || undefined,
+        address: String(process.env.AGENT_IM_DISCOVERY_ADDRESS ?? "").trim() || undefined,
+        intervalMs: Number(process.env.AGENT_IM_DISCOVERY_INTERVAL_MS) || undefined,
+        ttlMs: Number(process.env.AGENT_IM_DISCOVERY_TTL_MS) || undefined,
+        agents: discoveryAgents(),
+      });
+      nodeDiscovery.on("warning", (err) => log(`[node-discovery] ${err.message}`));
+      nodeDiscovery.start().then(
+        () => log(`[node-discovery] multicast ${nodeDiscovery.address}:${nodeDiscovery.port}`),
+        (err) => {
+          nodeDiscovery = null;
+          log(`[node-discovery] disabled: ${err.message}`);
+        },
+      );
+    } catch (err) {
+      nodeDiscovery = null;
+      log(`[node-discovery] disabled: ${err.message}`);
+    }
+  }
 });
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, async () => {
     log(`\n[app] ${signal}; stopping`);
+    try {
+      nodeDiscovery?.stop();
+    } catch {
+      // best effort
+    }
+    for (const item of peerRuntimes.values()) {
+      try {
+        await item.runtime?.close?.();
+      } catch {
+        // best effort
+      }
+    }
+    peerRuntimes.clear();
     server.close();
     await host.stop().catch(() => {});
     if (typeof host.close === "function") await host.close().catch(() => {});

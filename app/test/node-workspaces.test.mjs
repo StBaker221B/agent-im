@@ -60,4 +60,17 @@ test("remote host workspace resolves from the node root, then cwd, then hostData
     resolveHostAgentCwd({ agentName: "helper", hostData }),
     join(hostData, "agents", "helper", "workspace"),
   );
+  assert.equal(
+    resolveHostAgentCwd({
+      agentName: "helper",
+      workspaceRoot: resolve("agent-im-node-work-test"),
+      hostData,
+      taskId: "task-123",
+    }),
+    join(resolve("agent-im-node-work-test"), "tasks", "task-123"),
+  );
+  assert.equal(
+    resolveHostAgentCwd({ agentName: "helper", hostData, taskId: "task-123" }),
+    join(hostData, "tasks", "task-123"),
+  );
 });

@@ -2,7 +2,7 @@
 
 简体中文 | [English](en/node-network-design.md)
 
-> 状态：设计草案 + 首个验证切片（节点 workspace root 原型已实现；双 Tuwunel 局域网双向联邦已验证；UDP 组播发现原型已验证 loopback 互通）；节点配对、跨节点任务协议和单安装包打包尚未实现。
+> 状态：设计草案 + 早期实现（节点 workspace root、节点身份/配对/发现、peer 执行与 UI 已实现；双 Tuwunel 局域网双向联邦已验证）；尚未实现：Matrix 联邦与节点安装的自动集成/证书分发、跨节点任务/审批事件流与离线补同步、单安装包打包。
 
 ## 1. 目标与非目标
 
@@ -143,7 +143,7 @@
 ## 8. 分阶段落地建议
 
 1. **Phase 0 spike**：双 Tuwunel 局域网联邦验证（server_name/DNS/证书/邀请/历史）——双向联邦消息已验证（见 §4.1）；UDP 组播发现原型已验证 loopback 互通；节点配对原型待做。
-2. **Phase 1 单安装包与 workspace root**：合并 app/ui/runtime 到同一安装包；本地 workspace root（本分支原型）；节点目录发现；远端 agent 选择/绑定 UI。
+2. **Phase 1 单安装包与 workspace root**：本地 workspace root、节点身份/配对/发现、peer 执行与 Agent 运行位置选择 UI 已实现（本分支）；合并 app/ui/runtime 到同一安装包仍待做。
 3. **Phase 2 房间联邦与跨节点任务**：Matrix 联邦接入房间；任务/审批事件 schema 与 authority node 校验；逻辑 workspace 映射；跨节点派发与离线规则。
 4. **Phase 3 运维与恢复**：节点备份/迁移、断线重连、历史可见性策略；暂不做全量 CRDT。
 

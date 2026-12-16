@@ -133,6 +133,13 @@ After changing code, prefer pausing agents / waiting for in-flight turns to fini
 | `AGENT_IM_DEFAULT_MODEL` | — (no default if unset) | Default model for non-Claude runtimes when no model is specified |
 | `AGENT_IM_AGENTS_DIR` / `AGENT_IM_WORKTREES_DIR` / `AGENT_IM_TEAMS_DIR` / `AGENT_IM_SNAPSHOTS_DIR` | `<dataDir>/agents` etc. | Agent home, worktree, team workspace, and workspace snapshot directories |
 | `AGENT_IM_ORCA_CLI` | `orca` | Command used by the Orca workspace provider |
+| `AGENT_IM_NODE_NAME` | hostname | Node display name (stored in `<dataDir>/node.json` when first generated) |
+| `AGENT_IM_NODE_ENDPOINT` | first non-virtual IPv4 + `PORT` | Address other nodes use to reach this node, e.g. `http://192.168.1.12:8790` (set explicitly on multi-NIC/tunneled hosts) |
+| `AGENT_IM_NODE_DISCOVERY` | enabled | `disabled`/`0` disables UDP multicast node discovery |
+| `AGENT_IM_DISCOVERY_ADDRESS` | `239.255.42.99` | Node discovery multicast address |
+| `AGENT_IM_DISCOVERY_PORT` | `47890` | Node discovery UDP port (must be allowed by the firewall) |
+| `AGENT_IM_DISCOVERY_INTERVAL_MS` | `5000` | Beacon interval |
+| `AGENT_IM_DISCOVERY_TTL_MS` | `15000` | Time without heartbeat before a peer is considered offline |
 
 Full list can be found by searching the code for `AGENT_IM_`.
 
@@ -148,7 +155,7 @@ Full list can be found by searching the code for `AGENT_IM_`.
 
 - On startup, if the latest backup is older than 24 hours, automatically back up to `app/data/backups/agentim-<timestamp>/`, keeping the latest 7.
 - Manual backup: settings page "Backup → Back Up Now" or `POST /api/admin/backup` (admin).
-- The backup includes state/tasks/turns/approvals/auth/secrets/gateway-state; it excludes audit (export with `GET /api/audit/export`).
+- The backup includes state/tasks/turns/approvals/auth/secrets/gateway-state/node/peers; it excludes audit (export with `GET /api/audit/export`).
 - Optional encryption: set `AGENT_IM_BACKUP_KEY` and backups are `.enc` (AES-256-GCM, key is not in the backup). Decrypt: `AGENT_IM_BACKUP_KEY=... npm run restore:decrypt -- <backup-dir> <out-dir>`.
 - Restore: stop app → back up current `app/data` → copy the target backup files back into `app/data` (keeping the corresponding secrets) → start → run the health check and `npm run smoke`.
 
@@ -189,3 +196,13 @@ npm run verify
 ## 12. Remote Runtime Hosts
 
 The control plane can register external runtime hosts (`POST /api/hosts`, host token is shown only once); hosts pull turns via `GET /api/hosts/:id/turns/next`, report events via `POST /api/hosts/:id/turns/:turnId/events`, and poll approval decisions via `GET /api/hosts/:id/control-events`. Example clients: `scripts/runtime-host.mjs` and `app/remote-runtime.mjs`; hosts never see the Matrix token.
+
+## 13. LAN Node Network (one installer as a node)
+
+Every installer can serve as a local control plane/UI and as an execution node callable by other nodes (no separate runtime-host install needed):
+
+1. On first start, `<dataDir>/node.json` stores a persistent `nodeId` (`node_...`) and Ed25519 keypair; set `AGENT_IM_NODE_NAME` for the display name and `AGENT_IM_NODE_ENDPOINT` for the reachable `http://ip:port` on multi-NIC hosts.
+2. Nodes advertise on UDP multicast `239.255.42.99:47890` by default and discover peers in the same subnet (`AGENT_IM_NODE_DISCOVERY=disabled` disables; discovery does not imply trust). Allow that UDP port in firewalls; use manual pairing across subnets or when multicast is blocked.
+3. An admin generates a one-time 6-digit pairing code (valid 2 minutes) in Settings → Node Network, then enters the peer address + code on the other node to complete bidirectional pairing (Ed25519 proof + directional tokens stored in `peers.json`).
+4. When creating/editing an agent, choose the **run location** (local / paired node): with `hostId=peer:<nodeId>`, the control plane keeps Matrix identity, rooms, tasks, and audit; each turn executes on the peer via `POST /api/peer/turn`. The peer creates `<root>/agents/<agent>/` using its own `AGENT_IM_WORKSPACE_ROOT` (fallback `<dataDir>/peer-hosts/<initiator>/`) and never accepts the initiator's local absolute path.
+5. Limits: an offline peer's agents/turns are unavailable (tasks stay pending/blocked); peer agents do not support `toolGate` yet; explicit workspace-lease tasks remain local runtime host only; native sessions live on the executing node and do not migrate when switching run location.

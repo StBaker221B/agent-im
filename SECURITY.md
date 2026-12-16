@@ -1,6 +1,8 @@
 # Security Policy
 
-Agent IM is a local-first project intended for trusted networks. See [docs/security.md](docs/security.md) for the threat model, implemented protections, and known limitations.
+English | [简体中文](SECURITY.zh-CN.md)
+
+Agent IM is a local-first project intended for trusted networks. See [docs/en/security.md](docs/en/security.md) for the threat model, implemented protections, and known limitations.
 
 ## Supported versions
 
@@ -20,5 +22,5 @@ We will acknowledge reports as soon as possible and coordinate a fix and disclos
 
 - This project is not hardened for exposure to the public internet.
 - There is no end-to-end encryption between Matrix clients.
-- Tool approval hooks are an application-layer gate, not an OS sandbox. See [docs/security.md](docs/security.md).
+- Tool approval hooks are an application-layer gate, not an OS sandbox. See [docs/en/security.md](docs/en/security.md).
 - There is no built-in default admin password. Initialize the instance with `scripts/init-instance.mjs` using a strong password, or provide `AGENT_IM_ADMIN_USER` / `AGENT_IM_ADMIN_PASSWORD` on first start.

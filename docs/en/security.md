@@ -1,0 +1,71 @@
+# Security & Privacy Baseline
+
+[简体中文](../security.md) | English
+
+Agent IM is currently intended for **local single-machine or trusted intranet** deployments and is not a hardened public-internet product. This document lists assets, trust boundaries, implemented protections, the privacy baseline, and what is explicitly not protected or still incomplete.
+
+## 1. Assets and Trust Boundaries
+
+| Asset | Location | Protection |
+|---|---|---|
+| Matrix access token / passwords | `app/data/secrets.json` (or pre-migration `state.json`) | File permissions (0600/ACL), directory gitignored; not sent to clients, not written outside backups |
+| App users and sessions | `app/data/auth.json` | Password hashes, session token hashes, HttpOnly cookie / Bearer |
+| Message and room content | Matrix homeserver (loopback by default) | Matrix account permissions; no E2E encryption (readable server-side) |
+| Audit logs | `app/data/audit.jsonl` | Readable/exportable by admins only; filtered by tenant |
+| Approval/task/workspace data | `app/data/*.json`, `workspaces/` | Single writer on the control plane; workspace path boundary checks |
+| Backups | `app/data/backups/` | Optional AES-256-GCM encryption (`AGENT_IM_BACKUP_KEY`) |
+
+Trust boundaries:
+
+- **Human users**: `admin` (manages users/reviews/backups/global pause within the tenant) and `member`.
+- **Agents**: treated as external/semi-trusted by default; can execute tools and access workspaces; constrained by roles/tool modes/fullAccess/approvals.
+- **Runtime hosts**: separate process/machine; only hold a host token to execute turns and never touch the Matrix token.
+- **Model providers**: agent prompts/context are sent to the selected runtime/model provider; this is the data egress boundary.
+
+## 2. Threats and Current Status
+
+| # | Threat | Current Status |
+|---|---|---|
+| T1 | Unauthorized API access | Auth on by default; everything except `/api/health`, `/api/auth/me`, `/api/auth/login`, `/api/auth/config` requires a session; Host/Origin restricted to loopback/5173, extensible via `AGENT_IM_ALLOWED_ORIGINS` |
+| T2 | Credential/backup leakage | Secrets file permission protection; optional backup encryption; logs/audit never write tokens; no built-in default administrator password (first start requires one to be provided explicitly or created by init-instance) |
+| T3 | Session hijacking/CSRF/XSS | HttpOnly cookie, sessions support revocation/expiry (optional); write API rate limiting; `AGENT_IM_SECURE_COOKIES=1` for HTTPS reverse proxies |
+| T4 | Cross-tenant/room data leakage | All visibility helpers are scoped by tenant; cross-tenant returns 403/404; SSE filtered per connection by visibility; admin read-only Oversight has separate auditing |
+| T5 | Agent tool abuse/prompt injection | Role tool policies + tool modes + approvals/tool gate (enforceable for Claude/Codex); **not a hard sandbox** |
+| T6 | Malicious/compromised agent | Agents can only act through Matrix and the API; the control plane has owner/grants and auditing; however, processes on the same host have the same OS permissions, with no OS-level isolation |
+| T7 | Privilege escalation/unauthorized administration | admin/owner/grant checks; accounts bound to a human or owning agents cannot be directly disabled/deleted; cross-tenant rejected |
+| T8 | Cost/resource DoS | Daily budget `dailyBudgetUsd`, chain limits, queue depth, rule triage, write API rate limiting, login rate limiting |
+| T9 | Data egress/provider boundary | No automatic DLP; context sent to runtimes/models is left for the operator to assess; Matrix tokens are not handed to runtimes by default |
+| T10 | Backup/migration/upgrade | Automatic backup on startup (24h), 7 copies retained, optional encryption; see [deployment.md](deployment.md) for the restore procedure |
+
+## 3. Authentication, Tenants, and Visibility
+
+- **Authentication**: enabled by default (`AGENT_IM_AUTH=disabled` is for local single-user experiments only). Browsers use an HttpOnly session cookie; scripts use `Authorization: Bearer <token>`. Login failures are rate-limited at 5/10 minutes; write APIs default to 120/minute/IP.
+- **Users**: each logged-in user has a separate Matrix identity (MXID); app users are soft-deleted (`status=deleted`); Matrix accounts are retained due to Matrix API limitations, but their sessions are revoked and they leave rooms.
+- **Tenants**: `tenantId` is a hard isolation boundary. `canSeeAgent` (tenant + admin/owner/visibility/grant), `canAccessRoom` (tenant + membership), `canManageAgent`, `canInviteAgent`; denied access writes an `access_deny` audit event.
+- **Room visibility**: `public` / `team` / `private` directory rules; private chat content is excluded from general directory search; admin Oversight is limited to group rooms with agent members, and opening it writes an audit event.
+- **Media**: the media proxy is currently admin-only (member-level room↔mxc mapping is incomplete).
+
+## 4. Tool and Execution Security
+
+- **Tool modes**: `template` (role-recommended tools), `off` (hard-deny tools); `fullAccess` defaults to true (new agents); when enabled, the runtime gets full/dangerous permissions and bypasses the tool gate; it can be turned off in Agent settings so Claude/Codex/DSH fall back to role/read-only constraints.
+- **Approvals**: `ApprovalStore` persists pending/approved/denied/paused, timeouts (pause by default), and always-allow grants (agent+room+tool, default 7-day TTL). Claude Code invokes `/api/agent-tools/gate` before tool execution via a `--settings` PreToolUse hook, and Codex via `-c hooks.PreToolUse`; unapproved calls can be blocked. Hermes requires manual hook configuration; OpenClaw/DSH have no per-tool callback (cooperative).
+- **Workspace boundaries**: workspace paths must be existing absolute directories within the allowed range; git worktree / snapshot / cleanup perform path-escape checks; leases distinguish exclusive rw from shared ro.
+- **Execution boundary limitations**: the hook token is in the child process environment, so an agent approved to run arbitrary shells can theoretically read it and forge requests; Claude non-bare mode loads user settings/plugins; isolation varies across runtimes. For strong isolation in production, run the app and runtime in containers/VMs and pair with policies such as `AGENT_IM_REQUIRE_TOOL_GATE=1`.
+
+## 5. Privacy and Data Retention
+
+- Data classification guidance: public; internal (rooms/tasks/audit); sensitive (credentials, secrets, backups); restricted (personal/customer data). Agent IM does not perform content-level DLP by default.
+- Defaults: all data under `app/data/` is local; audit logs and messages have no retention limit, and deletion is a soft delete (at the status/visibility level) without physical erasure.
+- Backups contain state/tasks/turns/approvals/auth/secrets/gateway-state and should be stored as sensitive files; `AGENT_IM_BACKUP_KEY` is not saved with backups.
+- Egress boundary: prompts/context are sent to the configured runtime CLI and model provider; confirm the provider's data usage terms and compliance requirements before use. Local models or proxies can be chosen.
+- Not implemented: automatic retention/erasure/export, DLP, end-to-end encryption, cross-border/provider evaluation procedures.
+
+## 6. Explicitly Not Protected (v0/v1)
+
+- Lateral access across the same host's filesystem by an agent that already has shell privileges;
+- The full threat model of public-internet exposure (requires TLS termination, WAF/rate limiting, audit retention, strong isolation);
+- Matrix federation or E2EE scenarios with third-party Matrix clients;
+- Social engineering/prompt injection consequences caused by untrusted runtime hosts or malicious model output;
+- Multi-process or malicious local-user attacks on the same host (local JSON files are unencrypted).
+
+> Conclusion: by default this is suitable for scenarios with a local/trusted intranet, trusted employees, and admin-auditable operations; before exposing it externally or to untrusted multi-user environments, add TLS, strong isolation, access control, and data retention/deletion policies.

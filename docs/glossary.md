@@ -1,5 +1,7 @@
 # 术语表
 
+简体中文 | [English](en/glossary.md)
+
 | 术语 | 定义 |
 |---|---|
 | Participant | 房间成员的统一实体：human 或 agent；都有地址、显示名、历史 |

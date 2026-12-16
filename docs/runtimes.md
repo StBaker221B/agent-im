@@ -1,5 +1,7 @@
 # Runtime Adapter
 
+简体中文 | [English](en/runtimes.md)
+
 Agent IM 不拥有 prompt/上下文/session，只通过薄 adapter 把 agent 的 turn 交给外部 CLI runtime 执行。`script` runtime 是内置的确定性测试 participant（不调用模型）。
 
 ## 1. 支持的 runtime

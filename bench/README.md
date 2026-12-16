@@ -1,115 +1,117 @@
 # Team benchmark
 
-这个目录回答一个问题：**多 agent 团队在同等条件下，是否比单 agent 更好？**
+English | [简体中文](README.zh-CN.md)
 
-一个 benchmark 不是“随便跑一次看看”，而是：
+This directory answers one question: **Are multi-agent teams better than a single agent under equal conditions?**
 
-1. **固定任务**：同一份仓库、同一份失败测试、同一份 spec；
-2. **固定条件**：同样的模型、工具、时间上限、人类消息数（只发一次任务，不中途提示）；
-3. **自动评分**：测试是否通过、测试文件有没有被改、花了多少 turn/USD、有多少 agent 消息/工具调用、耗时；
-4. **可重复**：每组用**新建的 agent + 新 session + 独立 workspace**，跑多次看均值和波动；
-5. **可对比**：single / pair / squad 在完全相同的任务上跑，结果写 JSON。
+A benchmark is not "just run it once and see", but:
 
-## 先决条件
+1. **Fixed task**: the same repository, the same failing tests, the same spec;
+2. **Fixed conditions**: the same model, tools, time limit, and number of human messages (send the task once, no mid-run hints);
+3. **Automated scoring**: whether tests pass, whether test files were modified, how many turns/USD were spent, how many agent messages/tool calls, elapsed time;
+4. **Repeatable**: each group uses a **fresh agent + new session + independent workspace**, run multiple times to see the mean and variance;
+5. **Comparable**: single / pair / squad run on exactly the same task, results written to JSON.
 
-- Tuwunel 在 `127.0.0.1:8008`；
-- app 在 `http://127.0.0.1:8790`（`cd app && npm start`）；
-- 会真实调用 Claude CLI → **会产生真实成本**。
+## Prerequisites
 
-## 跑
+- Tuwunel at `127.0.0.1:8008`;
+- app at `http://127.0.0.1:8790` (`cd app && npm start`);
+- Makes real Claude CLI calls → **incurs real cost**.
+
+## Running
 
 ```bash
 cd agent-im
 node bench/run.mjs --task money-rounding --arms single,pair --runs 2
 node bench/run.mjs --task csv-total --arms single --runs 1
-node bench/run.mjs --task date-window --arms single,pair --dry-run   # 只校验配置/prompt，不调模型
+node bench/run.mjs --task date-window --arms single,pair --dry-run   # only validates config/prompt, does not call the model
 node bench/run.mjs --task csv-total --arms single --dry-run
 ```
 
-可选：
+Optional:
 
 ```bash
-# 6 人软件小队（6 个真实 Claude agent/轮，成本最高）
+# 6-person software squad (6 real Claude agents per run, highest cost)
 node bench/run.mjs --task money-rounding --arms single,pair,squad --runs 1
 
-# 保留 agent/房间，便于人工检查（默认跑完软删除）
+# keep agents/rooms for manual inspection (soft-deleted after the run by default)
 node bench/run.mjs --arms single --runs 1 --keep
 
-# 更长等待/更短宽限
+# longer wait / shorter grace
 node bench/run.mjs --arms pair --runs 3 --timeout 300 --grace 15
 ```
 
-结果写到 `app/data/bench/<runId>/results.json`（gitignored），同时打印 summary 表。
+Results are written to `app/data/bench/<runId>/results.json` (gitignored), and a summary table is printed as well.
 
 ## Arms
 
-| arm | 参与者 | 房间 |
+| arm | Participants | Room |
 |---|---|---|
-| `single` | coder | 和人类 DM |
-| `pair` | coder + reviewer | 群 |
-| `squad` | PM + BA + architect + coder + reviewer + QA | 群 |
-| `baseline` | 单 Claude Code（可用 subagent，但不强制） | 外部 CLI |
-| `baseline-subagent` | 单 Claude Code，强制调用一次 Agent/subagent | 外部 CLI |
+| `single` | coder | DM with human |
+| `pair` | coder + reviewer | group |
+| `squad` | PM + BA + architect + coder + reviewer + QA | group |
+| `baseline` | Single Claude Code (subagents allowed, not required) | external CLI |
+| `baseline-subagent` | Single Claude Code, forced to invoke Agent/subagent once | external CLI |
 
-每个 agent 都是新建的 Matrix 用户、全新 Claude session，cwd 指向该 arm 的独立 workspace。团队所有成员共享同一个 workspace；single 单独一份，互不污染。
+Every agent is a newly created Matrix user with a brand-new Claude session, with cwd pointing to that arm's independent workspace. All team members share the same workspace; single gets its own separate one, so they do not contaminate each other.
 
-## 任务 fixture
+## Task fixtures
 
-当前任务：`tasks/money-rounding/`、`tasks/csv-total/`、`tasks/date-window/`（总览见 `tasks/README.md`）
+Current tasks: `tasks/money-rounding/`, `tasks/csv-total/`, `tasks/date-window/` (overview in `tasks/README.md`)
 
-- `src/money.mjs`：`roundCents` 被换成 `Math.round(value*100)/100`，制造半进位 bug；
-- `test/money.test.mjs`：契约测试，包含 `average([1.005, 1.005]) === 1.01`；
-- `docs/spec.md`：验收说明。
+- `src/money.mjs`: `roundCents` is replaced with `Math.round(value*100)/100` to create a round-half-up bug;
+- `test/money.test.mjs`: contract tests, including `average([1.005, 1.005]) === 1.01`;
+- `docs/spec.md`: acceptance description.
 
-初始 `npm test` 4/5；修复后应 5/5。runner 会对比测试文件 hash，**改测试不算通过**。
+Initial `npm test` is 4/5; after the fix it should be 5/5. The runner compares test file hashes; **modifying tests does not count as passing**.
 
-`tasks/date-window/`：`filterByWindow(rows, start, end)` 本应是闭区间，源码用 `>` / `<` 丢掉起止两天；初始 `npm test` 2/4，修复后 4/4。
+`tasks/date-window/`: `filterByWindow(rows, start, end)` is supposed to be a closed interval, but the source uses `>` / `<`, dropping both boundary days; initial `npm test` is 2/4, 4/4 after the fix.
 
-新增任务：复制一个 fixture 到 `bench/tasks/<id>/`，给它 `package.json` 的 `npm test` 和 `task.json`（`testFile/goal/constraints/armHints`）。runner 会读配置，不再硬编码测试路径/prompt。
+Adding a task: copy a fixture to `bench/tasks/<id>/`, give it a `package.json` with `npm test` and a `task.json` (`testFile/goal/constraints/armHints`). The runner reads the config and no longer hardcodes test paths/prompts.
 
-## 指标
+## Metrics
 
-- `passed`：最后一次 `npm test` 是否 0；
-- `testUnchanged`：测试文件是否没被改；
-- `turns` / `costUsd`：该 arm 从开始到结束的 usage 事件；
-- `agentMessages` / `toolUses`；
-- `seconds`；
-- `timedOut`；
-- summary 的 `timeouts`；
-- summary：每组通过率、平均 turns/USD/耗时、每次通过的成本。
+- `passed`: whether the last `npm test` exit code is 0;
+- `testUnchanged`: whether test files are unmodified;
+- `turns` / `costUsd`: usage events for that arm from start to finish;
+- `agentMessages` / `toolUses`;
+- `seconds`;
+- `timedOut`;
+- `timeouts` in the summary;
+- summary: per-group pass rate, average turns/USD/duration, cost per pass.
 
-## 这还不是完美的 benchmark
+## This is not yet a perfect benchmark
 
-- 一个任务、一个小 bug；需要更多任务（需求、架构、跨文件、评审、安全）。
-- 单次或两次重复，模型随机性会让数字波动；至少 3 次。
-- 没有实现“单 Claude + subagent”外部基线；它需要单独的命令/评分适配。
-- human intervention 固定为 1 条任务消息；没有模拟人类中途拒绝/补充。
-- 评分只看测试；测试通过不等于实现优雅，仍需要人工看 diff。
-- 软删除会保留 Matrix 账号，重复跑会积累隐藏账号。
+- One task, one small bug; more tasks are needed (requirements, architecture, cross-file, review, security).
+- One or two repetitions: model randomness makes the numbers fluctuate; at least 3.
+- The "single Claude + subagent" external baseline is not implemented; it needs a separate command/scoring adapter.
+- Human intervention is fixed at 1 task message; no simulated mid-run human rejection/addition.
+- Scoring only looks at tests; passing tests does not mean an elegant implementation, and a human still needs to review the diff.
+- Soft deletion keeps Matrix accounts, so repeated runs accumulate hidden accounts.
 
-## 外部 baseline 的坑
+## Pitfalls of the external baseline
 
-- `baseline` 用完整 Claude Code（不是 `--bare`），会加载用户 plugins/skills，和产品 agent 的隔离环境不完全一致；只能当参考。
-- `baseline-subagent` 强制 subagent，在一分钟级小任务上可能超时；超时就没有 `result`，成本记为 0，看 `timedOut`/turns/toolUses 判断。
-- 真正 kill criterion 需要隔离配置、更多任务；money-rounding baseline 已有 N=3（3/3，27s，$0.342），但仍只有一个任务。
+- `baseline` uses full Claude Code (not `--bare`), which loads user plugins/skills and is not fully consistent with the isolated environment of product agents; use it only as a reference.
+- `baseline-subagent` forces a subagent, which may time out on a one-minute-scale small task; on timeout there is no `result` and cost is recorded as 0 — check `timedOut`/turns/toolUses to judge.
+- A true kill criterion needs isolated configuration and more tasks; the money-rounding baseline already has N=3 (3/3, 27s, $0.342), but still only one task.
 
-## 下一步
+## Next steps
 
-1. 加更多任务和 arm（单 Claude + subagent）。
-2. 把测试文件路径/任务 prompt 从 money 专有泛化成任务配置。
-3. 加 `diff` 大小、测试覆盖率、reviewer 发现的问题数等质量指标。
-4. 用 3 次重复跑出第一张正式的 single/pair/squad 对照表，再决定要不要继续加角色。
+1. Add more tasks and arms (single Claude + subagent).
+2. Generalize test file paths/task prompts from money-specific to task configuration.
+3. Add quality metrics such as `diff` size, test coverage, and number of issues found by the reviewer.
+4. Run 3 repetitions to produce the first formal single/pair/squad comparison table, then decide whether to keep adding roles.
 
-## Soak / 长期运行
+## Soak / Long-running
 
 ```bash
 node bench/soak.mjs --minutes 5 --interval 1 --kill-every 2
 node bench/soak.mjs --minutes 4320 --interval 5 --kill-every 60   # 72h
 ```
 
-- 创建/复用 `Soak` 群 + script-peer，建一个 interval recurring task；
-- 每 10s 检查任务存在、`task_dispatch` audit 次数、agent 消息；
-- `--kill-every` 分钟做一次硬 kill/resume；
-- 结果写 `app/data/soak/<runId>.json`；
-- 只验 gateway/runtime kill，不重启 app 进程；72h 全量还需要外部 supervisor/autostart。
-- 短测：2 分钟 + 2 次 kill，dispatches=2、duplicate=0、errors=[]、passed。
+- Creates/reuses a `Soak` group + script-peer and creates an interval recurring task;
+- Every 10s, checks task existence, `task_dispatch` audit count, and agent messages;
+- Hard kill/resume once every `--kill-every` minutes;
+- Results written to `app/data/soak/<runId>.json`;
+- Only verifies gateway/runtime kill, does not restart the app process; 72h full runs also need an external supervisor/autostart.
+- Short test: 2 minutes + 2 kills, dispatches=2, duplicate=0, errors=[], passed.

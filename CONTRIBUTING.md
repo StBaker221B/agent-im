@@ -1,10 +1,12 @@
 # Contributing to Agent IM
 
+English | [简体中文](CONTRIBUTING.zh-CN.md)
+
 Thanks for your interest! Issues and pull requests are welcome.
 
 ## Before you start
 
-- Read [README.md](README.md), [docs/architecture.md](docs/architecture.md), and [docs/protocol.md](docs/protocol.md) (docs are in Chinese).
+- Read [README.md](README.md), [docs/en/architecture.md](docs/en/architecture.md), and [docs/en/protocol.md](docs/en/protocol.md) (docs are bilingual: English in `docs/en/`, Chinese in `docs/`).
 - For larger changes, open an issue first to align on the design and scope.
 - By contributing you agree your contributions are licensed under the [MIT License](LICENSE).
 
@@ -23,7 +25,7 @@ npm run build --prefix web    # web build
 npm run verify
 ```
 
-`docs/development.md` covers repository layout, commands, test strategy, and extension points.
+`docs/en/development.md` covers repository layout, commands, test strategy, and extension points.
 
 ## Coding guidelines
 

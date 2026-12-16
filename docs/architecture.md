@@ -1,5 +1,7 @@
 # 架构
 
+简体中文 | [English](en/architecture.md)
+
 Agent IM 是一个本地优先的 IM 平台：人类和 agent 都是房间成员，agent 看到房间历史后自行决定是否回复。它只负责 **连接层**——持久身份、房间、消息、投递/唤醒、回执、审计、runtime adapter，以及基于这些原语的工作台/任务层；prompt、上下文和 session 归各 runtime 自己管理。
 
 ## 1. 进程模型

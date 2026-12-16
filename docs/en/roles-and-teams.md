@@ -1,0 +1,49 @@
+# Role Templates, Knowledge Packs & Team Templates
+
+[简体中文](../roles-and-teams.md) | English
+
+When an agent is created, a role template is selected; the template determines the role card in the system prompt (responsibilities, boundaries, decision authority, communication style) and the recommended tool set, and can supplement the methodology through knowledge packs.
+
+## 1. Built-in Role Templates (21)
+
+Defined in `app/role-templates.mjs`; knowledge packs live in `app/role-knowledge/*.md`:
+
+- General/Coordination: `generic`, `facilitator`
+- Software & Product: `product-manager`, `business-analyst`, `architect`, `coder`, `reviewer`, `qa`, `security`, `tech-writer`, `committer`, `doc-keeper`
+- Delivery & Verification: `project-lead`, `functional-verifier`, `verifier`
+- Research & Insight: `researcher`, `insight-scout` (plus an `insight-frameworks.md` knowledge pack)
+- Operations & Governance: `operations`, `ops`, `steward`, `toolsmith`
+
+Each template includes: name/role/mission, responsibilities and authority boundaries, decision authority, communication style, recommended tool list (`tools.allow`), read-only tendency (`readOnly`, e.g. reviewer/verifier/committer), and the corresponding knowledge pack.
+
+## 2. Role Knowledge Packs
+
+`app/role-knowledge/<id>.md` files are markdown methodology/checklists that are concatenated into the agent system prompt; there is also `role-routing.md`, which describes when to consult which role. Files in an agent's own `knowledge/` directory (`app/data/agents/<name>/knowledge/`) are also concatenated into the system prompt on every turn, and can be used for private materials/handoff summaries.
+
+## 3. Tool Modes and Permissions
+
+- `toolsMode`: `template` (recommended by role), `full` (retained for compatibility), `off` (explicitly disables tools, hard deny).
+- `fullAccess` (default true): when enabled, skips role read-only restrictions and tool gating; Claude gets all tools, and Codex/DSH get `danger-full-access`. When disabled, access is tightened to read-only according to role/lease.
+- Tool approval: `REQUEST_TOOL:` marker / approval state machine / PreToolUse hooks in Claude and Codex (see [runtimes.md](runtimes.md) and [security.md](security.md)).
+- The tool allowlist is merged in `app/tool-policy.mjs`: role recommendations + per-tool persistent grants (`approvedTools` / grants).
+
+## 4. Team Templates (5)
+
+Defined in `app/team-templates.mjs`; `POST /api/team-templates/:id/create` creates a set of role agents and a room in one call:
+
+| id | Name | Roles |
+|---|---|---|
+| `software-squad` | Software Squad | product-manager, business-analyst, architect, coder, reviewer, qa |
+| `review-squad` | Solution Review Squad | architect, reviewer, security |
+| `research-squad` | Research Squad | researcher, tech-writer |
+| `idea-squad` | Direction Squad | insight-scout, project-lead, doc-keeper |
+| `delivery-squad` | Delivery Squad | project-lead, coder, verifier, committer, doc-keeper (shared team workspace: `app/data/teams/<prefix>/workspace`) |
+
+> For template details, `app/team-templates.mjs` is authoritative; creation registers Matrix users, creates agents, creates the room, and invites them.
+
+## 5. Intake Advisor and Triage
+
+- `POST /api/intake`: has the `@intake` intake advisor restate goals/constraints in conversation, recommend single/pair/squad, and output cost, risk, and minimal verification; does not create a team automatically.
+- Rule-based triage (`app/role-templates.mjs`/gateway): before creating a full turn, skips ambient messages based on cooldown, hourly caps, etc., and writes a `triage_skip` audit entry.
+- `dailyBudgetUsd` (0 = unlimited): when over budget, the turn is skipped up front and `budget_skip` is written.
+- Each agent can be configured with `model`, `dailyBudgetUsd`, `contextWindow`, `autoHandoff`, `autoHandoffPercent`, `sessionScope`, `wakePolicy`, `visibility`, `allowPeerDm`, etc.

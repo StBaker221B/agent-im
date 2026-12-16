@@ -80,7 +80,7 @@
 
 - 决策：每个安装包都是一个节点，持久化 `nodeId`/Ed25519 密钥（`node.json`）；通过 UDP 组播默认发现节点（可配置），用一次性 6 位配对码 + Ed25519 proof 完成双向配对并交换每方向 token；已配对节点可作为 agent 的 `hostId=peer:<nodeId>`，控制面保留 Matrix 身份/房间/任务/审计，turn 通过 `POST /api/peer/turn` 在配对节点执行，执行节点强制使用自己的 `AGENT_IM_WORKSPACE_ROOT`（`agents/<name>` 或 `tasks/<taskId>`），不接收发起方本地绝对路径；后台 ping 维护 peer 在线状态。
 - 理由：满足“只装一个、不区分 C/S”的局域网协作需求，同时复用现有 Matrix/房间/任务台账与 runtime adapter，避免把任务一致性问题一次性推给全量 P2P/CRDT；原始 Matrix 联邦可行性已经在双 Tuwunel spike 中验证。
-- 代价：peer `toolGate` 仅支持 `claude`/`codex`，且依赖控制面节点 `AGENT_IM_NODE_ENDPOINT` 对执行节点可达（审批仍在控制面）；显式 workspace 租约任务仍仅本机 runtime host；每个节点内嵌 Tuwunel 的跨 homeserver 联邦、跨节点任务/审批事件流与离线补同步留待后续阶段；`node.json`/`peers.json` 必须与数据目录一起备份保护。
+- 代价：peer `toolGate` 仅支持 `claude`/`codex`，且依赖控制面节点 `AGENT_IM_NODE_ENDPOINT` 对执行节点可达（审批仍在控制面）；显式 workspace 租约任务仍仅本机 runtime host；跨节点任务/审批事件流与离线补同步、单安装包节点打包与联邦配置辅助已在 ADR-014 落地；`node.json`/`peers.json` 必须与数据目录一起备份保护。
 
 ## ADR-014 多节点协作 V1：共享控制面 Matrix + peer 执行与事件镜像
 

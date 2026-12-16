@@ -144,7 +144,7 @@ Node-level config: `AGENT_IM_WORKSPACE_ROOT` (config `paths.workspaceRoot`). Lay
 ## 8. Suggested Phases
 
 1. **Phase 0 spike**: two-Tuwunel LAN federation validation (server_name/DNS/certificates/invites/history) — bidirectional federated messages verified (see §4.1); UDP multicast discovery prototype verified on loopback; pairing prototype pending.
-2. **Phase 1 single installer + workspace root**: local workspace root, node identity/pairing/discovery, peer execution and agent run-location selection UI are implemented in this branch; combining app/ui/runtime into one installer package remains.
+2. **Phase 1 single installer + workspace root**: local workspace root, node identity/pairing/discovery, peer execution and agent run-location selection UI, and single-installer node packaging (`scripts/package-server.mjs` + installer, in-process gateway by default) are implemented.
 3. **Phase 2 room federation + cross-node tasks**: cross-node task/approval event mirroring (durable outbox/inbox, idempotent retry), peer toolGate, and peer task workspaces are implemented; a federation helper provides independent-homeserver configuration, with automatic cross-homeserver room replication remaining a later extension.
 4. **Phase 3 operations**: node backup/migration, reconnect, history visibility; no full CRDT yet.
 

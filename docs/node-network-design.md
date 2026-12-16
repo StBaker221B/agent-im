@@ -144,7 +144,7 @@
 ## 8. 分阶段落地建议
 
 1. **Phase 0 spike**：双 Tuwunel 局域网联邦验证（server_name/DNS/证书/邀请/历史）——双向联邦消息已验证（见 §4.1）；UDP 组播发现原型已验证 loopback 互通；节点配对原型待做。
-2. **Phase 1 单安装包与 workspace root**：本地 workspace root、节点身份/配对/发现、peer 执行与 Agent 运行位置选择 UI 已实现（本分支）；合并 app/ui/runtime 到同一安装包仍待做。
+2. **Phase 1 单安装包与 workspace root**：本地 workspace root、节点身份/配对/发现、peer 执行与 Agent 运行位置选择 UI、单安装包节点打包（`scripts/package-server.mjs` + installer，默认 in-process gateway）均已实现。
 3. **Phase 2 房间联邦与跨节点任务**：跨节点任务/审批事件镜像（持久 outbox/inbox、幂等重试）、peer toolGate、peer 任务 workspace 已实现；独立 homeserver 联邦配置由 helper 提供，跨服房间自动复制作为后续扩展。
 4. **Phase 3 运维与恢复**：节点备份/迁移、断线重连、历史可见性策略；暂不做全量 CRDT。
 

@@ -19,6 +19,7 @@ English | [简体中文](README.zh-CN.md)
 | `src/script-peer.mjs` | Deterministic test participant (`script` runtime) |
 | `src/atomic-write.mjs` / `src/audit.mjs` | Atomic file writes, audit log |
 | `src/config.mjs` | Centralized config loading (JSON config file + environment variables, see [Deployment documentation](../docs/en/deployment.md)) |
+| `src/node-discovery.mjs` | LAN node discovery spike: UDP multicast beacon encode/decode + peer TTL tracking (not wired into the control plane yet; see node network design draft) |
 
 ## Tests
 

@@ -2,7 +2,7 @@
 
 [简体中文](../node-network-design.md) | English
 
-> Status: design draft + first validation slice (the node workspace-root prototype is implemented); node discovery, Matrix federation, and cross-node task protocols are not implemented yet.
+> Status: design draft + first validation slice (node workspace-root prototype implemented; two-Tuwunel LAN bidirectional federation verified; UDP multicast discovery prototype verified on loopback); pairing, cross-node task protocols, and single-installer packaging are not implemented yet.
 
 ## 1. Goals and Non-goals
 
@@ -38,6 +38,9 @@ Each node is the same process/installer:
 - **Node identity**: a persistent keypair and stable Node ID generated on first start (IP is not identity; handles DHCP and multiple NICs); nodes display fingerprints.
 - **Trust**: discovery does not mean trust. Joining needs a pairing code/admin confirmation (TOFU + fingerprint check); peer requests are signed with node TLS. Each agent has a sharing policy (private / team / network); other nodes can see/call it only after explicit authorization.
 - **Security boundary**: a remote agent can run local commands on its own node; unpaired nodes cannot call it. Shared agent capabilities, tool mode, and `fullAccess` are controlled by the home node.
+- **Discovery packet draft** (to implement): UDP broadcast/multicast port default `47890` (configurable), periodic JSON `{v:1, nodeId, name, endpoint, version, fingerprint, ts, sig}`; broadcast every 5–10s, offline after 30s without heartbeat; after pairing, exchange known peer lists (gossip). Signed packets prevent spoofing; discovery only advertises public metadata, never agent configs/keys.
+- **Pairing draft**: admin on node A enters node B's address/NodeId or scans a QR code → one-time 6-digit pairing code (valid 2 minutes) → node B admin confirms → both save each other's NodeId public-key fingerprint and TLS certificate fingerprint → later peer RPCs use signed requests/short-lived peer tokens; unpaired nodes are denied by default.
+- **Discovery prototype**: `engine/src/node-discovery.mjs` implements UDP multicast beacons (default `239.255.42.99:47890`, JSON encode/decode validation, TTL expiry, self nodeId ignored); `engine/test/node-discovery.test.mjs` verifies two instances discover each other on loopback. Real LANs need multicast allowed and the UDP port open in firewalls (broadcast/manual seeds are fallbacks).
 
 ## 4. Rooms and Messages: Matrix Federation
 
@@ -49,6 +52,19 @@ Each node is the same process/installer:
   - Tuwunel uses its own DNS resolver and does not read `/etc/hosts`; LAN needs controllable DNS (local DNS/mDNS/SRV/well-known) resolving each node's `server_name`;
   - Federation uses HTTPS/8448 TLS paths; certificate trust (private CA) or a TLS reverse proxy is needed. The spike verified that the current Tuwunel 2.0.0 supports direct `[global.tls]` cert/key configuration and starts a second isolated instance (own `server_name`/database/port with a self-signed cert); actual cross-instance federation handshakes, invites, and history sync still need DNS, `ip_range_denylist`, and certificate trust validation;
   - Therefore continue the two-Tuwunel LAN federation spike to validate certificates/discovery/invites/history sync before choosing Matrix federation vs a lighter custom room-event peer protocol.
+
+### 4.1 Verified LAN federation setup (Spike results)
+
+Verified with two local Tuwunel 2.0.0 instances (`node-a.agentim.test` / `node-b.agentim.test`):
+
+1. Ran a local UDP DNS server (A records: `node-a.agentim.test → instance A address`, `node-b.agentim.test → instance B address`); Tuwunel configured with `[global.network.dns] servers = ["<dns>:5353"]`.
+2. A private CA signed leaf certs with `subjectAltName=DNS:node-*.agentim.test`; the CA was installed in the system trust store (`/usr/local/share/ca-certificates` + `update-ca-certificates`); both instances used `[global.tls] certs/key` direct TLS and listened on `8448` (different IPs in the test; separate machines in a real LAN).
+3. `[global.network.http] ip_range_denylist = []` (in production remove only the actual LAN CIDR and keep loopback/other entries).
+4. Registration with a token is two-step UIAA: first `POST /register?kind=user&token=...` returns 401 + `flows:[m.login.registration_token]` + `session`; second request includes `auth:{type:"m.login.registration_token", token, session}` and succeeds.
+5. A registered `@alice:node-a.agentim.test` and created a room inviting `@bob:node-b.agentim.test`; B's bob called `POST /join/{roomId}` and joined over federation; after A sent a message B `/sync` received it, and after B replied A `/sync` received it (both directions succeeded).
+6. Logs showed `matrix.org` notary timeout warnings (offline environment), which did not block local federation join or message delivery; ignore or configure notary later.
+
+**Conclusion**: Tuwunel 2.0.0 can act as the embedded node homeserver for LAN Matrix federation without changing the binary; node install/startup must manage DNS names, TLS trust, and firewall port 8448. Not covered by this spike: history visibility policy (pre/post-join history), offline node reconnect catch-up, multi-room/multi-user scale, and automatic certificate generation/rotation UX.
 
 ## 5. Ownership and Consistency Model
 
@@ -68,6 +84,30 @@ Ownership is not a central server; every object type has a clear home/authority 
 - When a task is dispatched to an agent on another node, task authority follows the owner agent's home node; reassignment emits an authority-transfer event and the old node stops writing.
 - Matrix federation is an eventually consistent DAG, not a global linear lock; task state mutations and claim/lease validation are serialized by the authority node and fenced with `claimEpoch`; other nodes only project.
 - Offline node: its agents are unavailable; tasks/approvals it owns stay pending without fake completion; on reconnect it catches up from Matrix events.
+
+Room task event content draft (event types use the `agentim.*` namespace; fields are versioned):
+
+```json
+{
+  "type": "agentim.task",
+  "content": {
+    "schemaVersion": 1,
+    "taskId": "task-abc",
+    "authorityNode": "node-b",
+    "ownerAgent": "@claude-general-hp:node-b.agentim.test",
+    "title": "Check pipeline",
+    "status": "pending",
+    "dependsOn": [],
+    "workspace": { "hostId": "node-b", "workspaceId": "ws_123", "provider": "folder" },
+    "seq": 1,
+    "prevEventId": "$...",
+    "ts": 0
+  }
+}
+```
+
+- `authorityNode` validates the state machine/lease/`claimEpoch` and increments `seq`; non-authority nodes must not directly emit `agentim.task_state` mutations, only submit requests or wait for forwarding.
+- Task events are subject to Matrix room membership permissions just like chat messages; nodes not in the room cannot see them.
 
 ## 6. Relation Between Rooms and the Work Graph
 
@@ -92,20 +132,33 @@ Node-level config: `AGENT_IM_WORKSPACE_ROOT` (config `paths.workspaceRoot`). Lay
 - Explicit `agent.cwd` / explicit task `workspaceId` or `workspace` still take precedence over auto directories;
 - Recurring tasks (`intervalMinutes`/`cron`) do not bind a workspace per existing constraints;
 - With `fullAccess=true` an agent may access paths outside the root; use `workspaceOnly`/tool gates/read-only roles when stricter boundaries are needed;
-- **Paths never cross nodes**: a workspace is node-local. Tasks/rooms store logical workspace references (node + workspaceId/provider); the executing node resolves them to local paths. Cross-node collaboration should use the `git` provider (repo URL + branch/worktree) or a shared mount available on both nodes; an absolute path on host A is not assumed to exist on host B;
+- **Paths never cross nodes**: a workspace is node-local. Tasks/rooms store logical workspace references (node + workspaceId/provider); the executing node resolves them to local paths. Cross-node collaboration should use the `git` provider (repo URL + branch/worktree) or a shared mount available on both nodes; an absolute path on host A is not assumed to exist on host B. Suggested reference shape:
+  ```json
+  { "hostId": "node-b", "workspaceId": "ws_123", "provider": "folder|git", "repoUrl": "https://...", "branch": "feat/x" }
+  ```
+  `path` is resolved only on that host and is not stored in cross-node task definitions; a shared directory must be explicitly declared and validated on each host;
 - On a remote runtime host, setting `AGENT_IM_WORKSPACE_ROOT` makes remote agent cwd use `<root>/agents/<name>/` on that node. V1 still rejects task workspace leases on remote hosts (`remote_host_unsupported`); remote `tasks/<task-id>/` and claim/lease support will follow;
 - Implemented in this prototype: local node agent default cwd, auto `tasks/<task-id>/` workspace on HTTP/TASK/ASSIGN task creation, and remote host node-level agent workspace.
 
 ## 8. Suggested Phases
 
-1. **Phase 0 spike**: two-Tuwunel LAN federation validation (server_name/DNS/certificates/invites/history); discovery + pairing prototype.
+1. **Phase 0 spike**: two-Tuwunel LAN federation validation (server_name/DNS/certificates/invites/history) — bidirectional federated messages verified (see §4.1); UDP multicast discovery prototype verified on loopback; pairing prototype pending.
 2. **Phase 1 single installer + workspace root**: combine app/ui/runtime in one package; local workspace root (prototype in this branch); node directory discovery; remote agent selection/binding UI.
 3. **Phase 2 room federation + cross-node tasks**: Matrix federation for rooms; task/approval event schema with authority-node validation; logical workspace mapping; cross-node dispatch and offline rules.
 4. **Phase 3 operations**: node backup/migration, reconnect, history visibility; no full CRDT yet.
 
-## 9. Open Questions
+## 9. Migration and Compatibility
 
-- Is LAN Matrix federation setup (certs/discovery) simple enough, or is a custom room-event peer protocol a better fit?
+- Existing instances use `server_name=localhost` and `@admin:localhost` / `@agent:localhost` in `state.json`; Tuwunel binds `server_name` to its database and cannot change it in place. Existing single-node instances therefore cannot become federated nodes directly; choose:
+  1. Keep the old node as a legacy single-node instance (non-federated) and export/import history or bridge rooms;
+  2. Create a new node with a unique `server_name` (e.g. `node-<id>.agentim.local`) and register users/agents anew; keep old room history as read-only archive or on the old node.
+- Persist node config: NodeId private key, TLS cert/CA, homeserver `server_name`, data directory, workspace root; backups must include node identity and TLS/CA (otherwise pairing and federation break).
+- Need a migration command/import tool for existing agents (preserve history, map old MXID → new MXID); out of scope for this spike.
+
+## 10. Open Questions
+
+- Is LAN Matrix federation setup (certs/discovery) simple enough, or is a custom room-event peer protocol a better fit? Federation works (verified), but per-node cert/domain/port management still needs productization (auto-generated/distributed private CA, node rename/reinstall).
 - Do cross-node users need SSO, or are local node accounts + Matrix identities sufficient?
 - Strong blocking for cross-node approvals: remote host `toolGate` is not supported yet; is it required in Phase 2?
 - Default sharing policy/quota for agents across nodes, and whether `member`-created agents are network-visible by default.
+- Safe default for `ip_range_denylist` in LAN mode: only allow the actual LAN CIDR and apply explicit firewall rules for peer discovery/federation ports.

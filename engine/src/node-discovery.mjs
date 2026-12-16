@@ -1,0 +1,190 @@
+// LAN node discovery spike: UDP multicast beacons for Agent IM nodes.
+//
+// This is a protocol building block for the node network design, not wired
+// into the control plane yet. It intentionally carries only public metadata;
+// pairing/trust and signatures are layered on top later.
+
+import { EventEmitter } from "node:events";
+import dgram from "node:dgram";
+
+export const DEFAULT_DISCOVERY_ADDRESS = "239.255.42.99";
+export const DEFAULT_DISCOVERY_PORT = 47890;
+const MAX_BEACON_BYTES = 2048;
+
+export function encodeBeacon({
+  nodeId,
+  name = "",
+  endpoint = "",
+  version = "1",
+  fingerprint = "",
+  agents = [],
+  ts = Date.now(),
+} = {}) {
+  if (!nodeId || !endpoint) throw new Error("nodeId and endpoint are required");
+  return Buffer.from(
+    JSON.stringify({
+      v: 1,
+      nodeId: String(nodeId),
+      name: String(name),
+      endpoint: String(endpoint),
+      version: String(version),
+      fingerprint: String(fingerprint),
+      agents: Array.isArray(agents) ? agents.map(String).slice(0, 50) : [],
+      ts: Number.isFinite(ts) ? ts : Date.now(),
+    }),
+  );
+}
+
+export function decodeBeacon(buffer, { now = Date.now } = {}) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_BEACON_BYTES) return null;
+  let data;
+  try {
+    data = JSON.parse(buffer.toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (
+    !data ||
+    data.v !== 1 ||
+    typeof data.nodeId !== "string" ||
+    !data.nodeId ||
+    typeof data.endpoint !== "string" ||
+    !data.endpoint
+  ) {
+    return null;
+  }
+  return {
+    nodeId: data.nodeId.slice(0, 128),
+    name: typeof data.name === "string" ? data.name.slice(0, 120) : "",
+    endpoint: data.endpoint.slice(0, 300),
+    version: typeof data.version === "string" ? data.version.slice(0, 40) : "",
+    fingerprint: typeof data.fingerprint === "string" ? data.fingerprint.slice(0, 200) : "",
+    agents: Array.isArray(data.agents) ? data.agents.map(String).slice(0, 50) : [],
+    ts: Number.isFinite(data.ts) ? data.ts : now(),
+  };
+}
+
+export class NodeDiscovery extends EventEmitter {
+  constructor({
+    nodeId,
+    name = "",
+    endpoint,
+    port = DEFAULT_DISCOVERY_PORT,
+    address = DEFAULT_DISCOVERY_ADDRESS,
+    intervalMs = 5000,
+    ttlMs = 15000,
+    agents = [],
+    version = "1",
+    fingerprint = "",
+    multicastLoopback = true,
+    now = Date.now,
+  } = {}) {
+    super();
+    if (!nodeId || !endpoint) throw new Error("NodeDiscovery requires nodeId and endpoint");
+    this.nodeId = String(nodeId);
+    this.name = String(name);
+    this.endpoint = String(endpoint);
+    this.port = Number(port);
+    this.address = String(address);
+    this.intervalMs = Math.max(100, Number(intervalMs) || 5000);
+    this.ttlMs = Math.max(500, Number(ttlMs) || 15000);
+    this.agents = Array.isArray(agents) ? agents.map(String).slice(0, 50) : [];
+    this.version = String(version);
+    this.fingerprint = String(fingerprint);
+    this.multicastLoopback = Boolean(multicastLoopback);
+    this.now = now;
+    this.socket = null;
+    this.timer = null;
+    this.peersById = new Map();
+  }
+
+  start() {
+    if (this.socket) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const socket = dgram.createSocket({ type: "udp4", reuseAddr: true });
+      this.socket = socket;
+      let settled = false;
+      socket.on("error", (err) => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+          return;
+        }
+        this.emit("warning", err);
+      });
+      socket.on("message", (message, rinfo) => this.#handleMessage(message, rinfo));
+      socket.bind(this.port, "0.0.0.0", () => {
+        try {
+          socket.setMulticastLoopback(this.multicastLoopback);
+          socket.setMulticastTTL(1);
+          socket.addMembership(this.address);
+        } catch (err) {
+          socket.close();
+          this.socket = null;
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+          return;
+        }
+        settled = true;
+        resolve();
+        this.announce();
+        this.timer = setInterval(() => this.announce(), this.intervalMs);
+        this.timer.unref?.();
+      });
+    });
+  }
+
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    const socket = this.socket;
+    this.socket = null;
+    if (socket) {
+      try {
+        socket.dropMembership(this.address);
+      } catch {
+        // socket may already be closed
+      }
+      socket.close();
+    }
+  }
+
+  announce() {
+    const socket = this.socket;
+    if (!socket) return;
+    const beacon = encodeBeacon({
+      nodeId: this.nodeId,
+      name: this.name,
+      endpoint: this.endpoint,
+      version: this.version,
+      fingerprint: this.fingerprint,
+      agents: this.agents,
+      ts: this.now(),
+    });
+    socket.send(beacon, 0, beacon.length, this.port, this.address, (err) => {
+      if (err) this.emit("warning", err);
+    });
+  }
+
+  peers() {
+    const cutoff = this.now() - this.ttlMs;
+    return [...this.peersById.values()]
+      .filter((peer) => peer.nodeId !== this.nodeId && peer.lastSeen >= cutoff)
+      .sort((a, b) => a.nodeId.localeCompare(b.nodeId));
+  }
+
+  #handleMessage(message, rinfo) {
+    const beacon = decodeBeacon(message, { now: this.now });
+    if (!beacon || beacon.nodeId === this.nodeId) return;
+    const peer = {
+      ...beacon,
+      address: rinfo?.address ?? null,
+      port: rinfo?.port ?? null,
+      lastSeen: this.now(),
+    };
+    this.peersById.set(peer.nodeId, peer);
+    this.emit("peer", peer);
+  }
+}

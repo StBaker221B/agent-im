@@ -1,0 +1,111 @@
+# Agent IM Node Network Design (Draft / Spike)
+
+[简体中文](../node-network-design.md) | English
+
+> Status: design draft + first validation slice (the node workspace-root prototype is implemented); node discovery, Matrix federation, and cross-node task protocols are not implemented yet.
+
+## 1. Goals and Non-goals
+
+**Goals**
+
+- **One installer = one node**: bundles the Web UI, local control plane, local runtime adapters (Claude/Codex/Hermes/OpenClaw/DSH/script), local workspaces, and an optional embedded Matrix homeserver. There is no server/client split; the browser is the client.
+- **Each node owns its resources**: an agent belongs to its home node from creation; its session, cwd, tool processes, and workspace always run there. When a node is offline its agents are unavailable, and each node backs up its own data independently.
+- **LAN discovery**: nodes discover peers in the same broadcast domain and extend via peer-list gossip / manual seeds to routable subnets; no blind subnet scanning.
+- **Replicate by membership**: room events are only replicated to nodes whose users/agents participate in the room; a node with no member in a room keeps nothing for that room.
+- **Node-managed workspaces**: a node configures one workspace root; default agent workspaces and task workspaces for agents handled by that node are created as subspaces under it. `fullAccess` can still reach outside the root.
+
+**Non-goals (V1)**
+
+- Full replication / multi-writer CRDT / offline edit merging.
+- Cross-node single sign-on (users log into accounts local to each node first).
+- Global search across offline nodes' data.
+
+## 2. Node Composition
+
+Each node is the same process/installer:
+
+1. Web UI (static assets hosted by the local node);
+2. Local control plane/API (Matrix client, room/task/approval/audit projections);
+3. Local runtime adapters and agent execution environment;
+4. Local homeserver (Tuwunel, embeddable; MXIDs of this node's users/agents use its `server_name`);
+5. Node-level workspace root.
+
+"Server is also client": nodes form a peer federation; the local browser only talks to its local node's UI, and nodes interact via Matrix federation / peer protocols.
+
+## 3. Discovery, Identity, and Trust
+
+- **Discovery**: mDNS (e.g. `_agentim._tcp.local`) or per-interface UDP broadcast finds nodes in the same broadcast domain; nodes exchange known peer lists (gossip); manual `host:port` / QR seeds are supported. Cross-VLAN/subnet discovery depends on seeds/routing; no default subnet scanning.
+- **Node identity**: a persistent keypair and stable Node ID generated on first start (IP is not identity; handles DHCP and multiple NICs); nodes display fingerprints.
+- **Trust**: discovery does not mean trust. Joining needs a pairing code/admin confirmation (TOFU + fingerprint check); peer requests are signed with node TLS. Each agent has a sharing policy (private / team / network); other nodes can see/call it only after explicit authorization.
+- **Security boundary**: a remote agent can run local commands on its own node; unpaired nodes cannot call it. Shared agent capabilities, tool mode, and `fullAccess` are controlled by the home node.
+
+## 4. Rooms and Messages: Matrix Federation
+
+- Each node runs a homeserver with a unique `server_name`; rooms, membership, and history replicate between participating homeservers via Matrix federation.
+- Matrix only sends room events to homeservers whose users are room members; if node B has no user/agent in room A, B receives nothing for room A, matching "unrelated means no data".
+- Inviting a remote agent/user to a room establishes federation sync; `history_visibility` controls how much pre-join history a new member sees.
+- **LAN federation engineering notes (spike findings)**:
+  - Current Tuwunel enables federation by default; `[global.network.http].ip_range_denylist` rejects private/loopback/link-local addresses by default, so LAN federation must allow the relevant ranges;
+  - Tuwunel uses its own DNS resolver and does not read `/etc/hosts`; LAN needs controllable DNS (local DNS/mDNS/SRV/well-known) resolving each node's `server_name`;
+  - Federation uses HTTPS/8448 TLS paths; certificate trust (private CA) or a TLS reverse proxy is needed. The spike verified that the current Tuwunel 2.0.0 supports direct `[global.tls]` cert/key configuration and starts a second isolated instance (own `server_name`/database/port with a self-signed cert); actual cross-instance federation handshakes, invites, and history sync still need DNS, `ip_range_denylist`, and certificate trust validation;
+  - Therefore continue the two-Tuwunel LAN federation spike to validate certificates/discovery/invites/history sync before choosing Matrix federation vs a lighter custom room-event peer protocol.
+
+## 5. Ownership and Consistency Model
+
+Ownership is not a central server; every object type has a clear home/authority node:
+
+| Object | Home/authority node | Replication |
+|---|---|---|
+| User account | Node where the user registered | Only Matrix identity/membership crosses nodes |
+| Agent identity, runtime, session | Agent's home node | Other nodes only see agent card/status |
+| Workspace, cwd, lease | Executing agent's home node | Only logical workspace info is exposed |
+| Room messages, membership, history | Homeservers of room participants | Matrix federation per room membership |
+| Task ledger and state | Unassigned: creator node; assigned: owner agent's home node | Room event stream + node projections |
+| Claim / Lease | Executing node (task authority) | Authoritative events written to room/peer |
+| Approvals | Requesting/executing node | Routed via room events/peer RPC |
+| Audit | Each acting node locally + room-visible key events | No full aggregation |
+
+- When a task is dispatched to an agent on another node, task authority follows the owner agent's home node; reassignment emits an authority-transfer event and the old node stops writing.
+- Matrix federation is an eventually consistent DAG, not a global linear lock; task state mutations and claim/lease validation are serialized by the authority node and fenced with `claimEpoch`; other nodes only project.
+- Offline node: its agents are unavailable; tasks/approvals it owns stay pending without fake completion; on reconnect it catches up from Matrix events.
+
+## 6. Relation Between Rooms and the Work Graph
+
+- **Room = message bus + shared structured event stream**: besides chat messages, custom Matrix events (`agentim.task`, `agentim.task_state`, `agentim.approval_request`, `agentim.approval_decision`, etc.) can be written to the room and projected by participating nodes.
+- **Task ledger/work graph = projection layer**: each node projects its own task graph from local authoritative tasks plus received room task events; no full replication required.
+- **Cross-node tasks**:
+  - Room-bound tasks require the owner agent to be a room member; dispatch invites its Matrix user (federation syncs room events); invite failure/offline node leaves the task pending/blocked with a reason.
+  - Roomless tasks are delivered directly to the target agent's home node via peer RPC without room history; results return to the initiator.
+  - Never execute a room task for an agent that has not joined the room.
+- **Dependencies**: task dependencies may cross nodes; dependency status comes from room events or a query to the authority node, and dispatch waits until dependencies are done.
+
+## 7. Workspaces and cwd
+
+Node-level config: `AGENT_IM_WORKSPACE_ROOT` (config `paths.workspaceRoot`). Layout managed by that node:
+
+```
+<root>/
+  agents/<agent-name>/    # default cwd for agents on this node when agent.cwd is not explicit
+  tasks/<task-id>/        # auto-created workspace for non-recurring tasks (folder provider)
+```
+
+- Explicit `agent.cwd` / explicit task `workspaceId` or `workspace` still take precedence over auto directories;
+- Recurring tasks (`intervalMinutes`/`cron`) do not bind a workspace per existing constraints;
+- With `fullAccess=true` an agent may access paths outside the root; use `workspaceOnly`/tool gates/read-only roles when stricter boundaries are needed;
+- **Paths never cross nodes**: a workspace is node-local. Tasks/rooms store logical workspace references (node + workspaceId/provider); the executing node resolves them to local paths. Cross-node collaboration should use the `git` provider (repo URL + branch/worktree) or a shared mount available on both nodes; an absolute path on host A is not assumed to exist on host B;
+- On a remote runtime host, setting `AGENT_IM_WORKSPACE_ROOT` makes remote agent cwd use `<root>/agents/<name>/` on that node. V1 still rejects task workspace leases on remote hosts (`remote_host_unsupported`); remote `tasks/<task-id>/` and claim/lease support will follow;
+- Implemented in this prototype: local node agent default cwd, auto `tasks/<task-id>/` workspace on HTTP/TASK/ASSIGN task creation, and remote host node-level agent workspace.
+
+## 8. Suggested Phases
+
+1. **Phase 0 spike**: two-Tuwunel LAN federation validation (server_name/DNS/certificates/invites/history); discovery + pairing prototype.
+2. **Phase 1 single installer + workspace root**: combine app/ui/runtime in one package; local workspace root (prototype in this branch); node directory discovery; remote agent selection/binding UI.
+3. **Phase 2 room federation + cross-node tasks**: Matrix federation for rooms; task/approval event schema with authority-node validation; logical workspace mapping; cross-node dispatch and offline rules.
+4. **Phase 3 operations**: node backup/migration, reconnect, history visibility; no full CRDT yet.
+
+## 9. Open Questions
+
+- Is LAN Matrix federation setup (certs/discovery) simple enough, or is a custom room-event peer protocol a better fit?
+- Do cross-node users need SSO, or are local node accounts + Matrix identities sufficient?
+- Strong blocking for cross-node approvals: remote host `toolGate` is not supported yet; is it required in Phase 2?
+- Default sharing policy/quota for agents across nodes, and whether `member`-created agents are network-visible by default.

@@ -169,6 +169,12 @@ import { gatewayModeFromEnv } from "./gateway-config.mjs";
 import { MatrixClient } from "../engine/src/matrix-transport.mjs";
 import { CLI_RUNTIME_NAMES } from "../engine/src/cli-runtimes.mjs";
 import { buildOriginPolicy, extraAllowedOrigins } from "./origin-policy.mjs";
+import {
+  agentWorkspacePath,
+  ensureNodeWorkspaceDir,
+  taskWorkspacePath,
+  workspaceRootFromEnv,
+} from "./node-workspaces.mjs";
 
 // Only runtimes with a real pre-tool hook may opt into toolGate. Codex is
 // auto-wired by CliAdapter; other CLI runtimes remain prompt-only.
@@ -2064,6 +2070,10 @@ async function createAgent(body, actor = null) {
     if (!existsSync(cwd)) throw Object.assign(new Error("cwd not found"), { status: 400 });
   }
   validateUsername(username);
+  const nodeWorkspaceRoot = workspaceRootFromEnv();
+  if (!cwd && nodeWorkspaceRoot) {
+    cwd = ensureNodeWorkspaceDir(agentWorkspacePath(nodeWorkspaceRoot, username));
+  }
 
   const password = randomBytes(18).toString("base64url");
   const account = await admin.registerOrLogin({ username, password, displayName });
@@ -3493,8 +3503,13 @@ async function taskCreatedByAgent({
     `created via TASK by ${agentId}${parent ? ` parent=${parent.id} depth=${depth}` : ""}`,
     agentId,
   );
+  const nodeWorkspace = provisionNodeTaskWorkspace(task, {
+    ownerId: agent.ownerId ?? agentId,
+    tenantId: agent.tenantId ?? store.human.tenantId ?? "default",
+  });
+  if (nodeWorkspace) log(`[app] task workspace ${task.id}: ${nodeWorkspace.path}`);
   log(`[app] task created by agent ${agentId}: ${task.id} ${clean}`);
-  return taskView(task);
+  return taskView(tasks.get(task.id));
 }
 
 async function taskAssignedByAgent({
@@ -3563,13 +3578,19 @@ async function taskAssignedByAgent({
       dependsOn: dependencies,
     });
     tasks.addCheckpoint(task.id, `assigned via ASSIGN by ${agentId}`, agentId);
-    created.push(taskView(task));
+    const nodeWorkspace = provisionNodeTaskWorkspace(task, {
+      ownerId: target.ownerId ?? target.id,
+      tenantId: target.tenantId ?? store.human.tenantId ?? "default",
+    });
+    if (nodeWorkspace) log(`[app] task workspace ${task.id}: ${nodeWorkspace.path}`);
+    const assignedTask = tasks.get(task.id);
+    created.push(taskView(assignedTask));
     // Same eligibility source as claim/scheduler; not-yet-eligible tasks stay
     // pending for a later tick instead of being dispatched half-ready.
-    const assignBlockers = claimBlockers(task, buildTaskGraph(tasks.list()));
+    const assignBlockers = claimBlockers(assignedTask, buildTaskGraph(tasks.list()));
     if (assignBlockers.length === 0) {
       try {
-        await dispatchTask(task, `assign:${assigner.name}`);
+        await dispatchTask(assignedTask, `assign:${assigner.name}`);
       } catch (err) {
         tasks.update(task.id, {
           status: "blocked",
@@ -3810,6 +3831,26 @@ function validateDependsOn(value, selfId = null) {
   return ids;
 }
 
+function provisionNodeTaskWorkspace(task, { ownerId = null, tenantId = null } = {}) {
+  const root = workspaceRootFromEnv();
+  if (!root || task.workspaceId || Number(task.intervalMinutes) > 0 || task.cron) return null;
+  const path = ensureNodeWorkspaceDir(taskWorkspacePath(root, task.id));
+  const result = createFolderWorkspace({
+    store,
+    path,
+    name: task.id,
+    taskId: task.id,
+    ownerId: ownerId ?? task.createdBy ?? store.human.id,
+    tenantId: tenantId ?? store.human.tenantId ?? "default",
+  });
+  if (result.error) {
+    tasks.update(task.id, { status: "cancelled", lastError: `workspace: ${result.error}` });
+    throw Object.assign(new Error(`workspace: ${result.error}`), { status: 400 });
+  }
+  tasks.update(task.id, { workspaceId: result.workspace.id, workspaceMode: task.workspaceMode ?? "rw" });
+  return result.workspace;
+}
+
 async function createTask(body, user = null) {
   try {
     const parentId = String(body.parentId ?? "").trim();
@@ -3967,6 +4008,12 @@ async function createTask(body, user = null) {
         throw Object.assign(new Error(`workspace: ${workspaceResult.error}`), { status: 400 });
       }
       workspace = workspaceResult.workspace;
+    }
+    if (!workspace && !workspaceInput && !requestedWorkspaceId) {
+      workspace = provisionNodeTaskWorkspace(task, {
+        ownerId: user?.id ?? store.human.id,
+        tenantId: user?.tenantId ?? store.human.tenantId,
+      });
     }
     if (workspace) {
       tasks.update(task.id, { workspaceId: workspace.id, workspaceMode: workspaceModeInput });

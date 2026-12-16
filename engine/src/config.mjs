@@ -40,6 +40,7 @@ const MAPPINGS = [
   ["runtimes.defaultModel", "AGENT_IM_DEFAULT_MODEL"],
   ["runtimes.orca.command", "AGENT_IM_ORCA_CLI"],
   ["paths.agentHomes", "AGENT_IM_AGENTS_DIR", "path"],
+  ["paths.workspaceRoot", "AGENT_IM_WORKSPACE_ROOT", "path"],
   ["paths.worktrees", "AGENT_IM_WORKTREES_DIR", "path"],
   ["paths.teamWorkspaces", "AGENT_IM_TEAMS_DIR", "path"],
   ["paths.snapshots", "AGENT_IM_SNAPSHOTS_DIR", "path"],

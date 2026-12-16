@@ -110,6 +110,7 @@ npm --prefix web run build
 | `AGENT_IM_CONFIG` | — | 可选 JSON 配置文件路径（默认查找 `./agent-im.config.json`） |
 | `AGENT_IM_WEB_DIST` | `web/dist` | 静态 Web 构建目录 |
 | `AGENT_IM_DATA_DIR` | `app/data` | 数据目录（state/secrets/tokens 等） |
+| `AGENT_IM_WORKSPACE_ROOT` | —（不设则沿用原有 agentHome/workspace 行为） | 节点级 workspace 根目录（配置 `paths.workspaceRoot`）：agent 默认目录 `<root>/agents/<name>/`，非重复任务自动创建 `<root>/tasks/<taskId>/`；远端 runtime host 同样生效 |
 | `AGENT_IM_BUS` | `0`（启动脚本设为 `1`） | `1` 启用 bus 模式（mention-only、per-agent 并行） |
 | `AGENT_IM_AUTH` | 启用 | `disabled`/`0` 关闭认证（仅本地单用户） |
 | `AGENT_IM_SECRETS` | 启用 | `disabled` 关闭文件 secret store |

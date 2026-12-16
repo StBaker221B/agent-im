@@ -18,3 +18,4 @@ Public documentation for users and contributors. Chinese versions are in [docs/]
 | [glossary.md](glossary.md) | Glossary |
 | [decisions.md](decisions.md) | Architecture Decision Records (ADRs) |
 | [references.md](references.md) | External research and reference links |
+| [node-network-design.md](node-network-design.md) | Draft node network design: single-installer nodes, LAN discovery, Matrix federation, task ownership, node workspace root |

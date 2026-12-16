@@ -110,6 +110,7 @@ After changing code, prefer pausing agents / waiting for in-flight turns to fini
 | `AGENT_IM_CONFIG` | — | Optional JSON config file path (defaults to looking for `./agent-im.config.json`) |
 | `AGENT_IM_WEB_DIST` | `web/dist` | Static Web build directory |
 | `AGENT_IM_DATA_DIR` | `app/data` | Data directory (state/secrets/tokens, etc.) |
+| `AGENT_IM_WORKSPACE_ROOT` | — (unset keeps the existing agentHome/workspace behavior) | Node-level workspace root (config `paths.workspaceRoot`): agent default `<root>/agents/<name>/`, non-recurring tasks auto-create `<root>/tasks/<taskId>/`; also applies to remote runtime hosts |
 | `AGENT_IM_BUS` | `0` (startup script sets `1`) | `1` enables bus mode (mention-only, per-agent parallel) |
 | `AGENT_IM_AUTH` | enabled | `disabled`/`0` disables authentication (local single-user only) |
 | `AGENT_IM_SECRETS` | enabled | `disabled` disables the file secret store |

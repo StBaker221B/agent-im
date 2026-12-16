@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -90,7 +90,7 @@ async function apiJson(base, path, { method = "GET", token, body } = {}) {
   return { status: res.status, data };
 }
 
-async function startTestApp(t) {
+async function startTestApp(t, { workspaceRoot = null } = {}) {
   const matrix = await startFakeMatrix();
   const dataDir = mkdtempSync(join(tmpdir(), "agentim-member-create-"));
   const port = await freePort();
@@ -107,6 +107,7 @@ async function startTestApp(t) {
     matrix.server.closeAllConnections?.();
     await new Promise((resolveClose) => matrix.server.close(resolveClose));
     rmSync(dataDir, { recursive: true, force: true });
+    if (workspaceRoot) rmSync(workspaceRoot, { recursive: true, force: true });
   });
 
   writeFileSync(
@@ -166,6 +167,7 @@ async function startTestApp(t) {
       AGENT_IM_SECRETS: "disabled",
       AGENT_IM_BUS: "1",
       AGENT_IM_WRITE_RATE_LIMIT: "1000",
+      ...(workspaceRoot ? { AGENT_IM_WORKSPACE_ROOT: workspaceRoot } : {}),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -307,4 +309,60 @@ test("admin agent creation keeps admin ownership and private visibility", async 
   assert.equal(created.data.ownerId, app.admin.id);
   assert.equal(created.data.tenantId, "default");
   assert.equal(created.data.visibility, "private");
+});
+
+test("node workspace root provisions agent and task subspaces", async (t) => {
+  const workspaceRoot = mkdtempSync(join(tmpdir(), "agentim-ws-root-"));
+  const app = await startTestApp(t, { workspaceRoot });
+  const adminToken = await login(app.base, "admin", "admin-password");
+
+  const agentRes = await apiJson(app.base, "/api/agents", {
+    method: "POST",
+    token: adminToken,
+    body: { username: "ws-helper", displayName: "WS Helper", runtime: "script", templateId: "generic" },
+  });
+  assert.equal(agentRes.status, 200, JSON.stringify(agentRes.data));
+  const agentDir = join(workspaceRoot, "agents", "ws-helper");
+  assert.equal(existsSync(agentDir), true, "agent default workspace should be created under the node root");
+  const state = JSON.parse(readFileSync(join(app.dataDir, "state.json"), "utf8"));
+  assert.equal(state.agents.find((agent) => agent.id === agentRes.data.id)?.cwd, agentDir);
+
+  const taskRes = await apiJson(app.base, "/api/tasks", {
+    method: "POST",
+    token: adminToken,
+    body: { title: "workspace root task" },
+  });
+  assert.equal(taskRes.status, 200, JSON.stringify(taskRes.data));
+  assert.ok(taskRes.data.workspace, "task should get an auto-provisioned workspace");
+  const taskDir = join(workspaceRoot, "tasks", taskRes.data.id);
+  assert.equal(taskRes.data.workspace.path, taskDir);
+  assert.equal(taskRes.data.workspace.provider, "folder");
+  assert.equal(taskRes.data.workspace.taskId, taskRes.data.id);
+  assert.equal(existsSync(taskDir), true, "task workspace should be created under the node root");
+
+  const recurringRes = await apiJson(app.base, "/api/tasks", {
+    method: "POST",
+    token: adminToken,
+    body: { title: "recurring task", intervalMinutes: 60 },
+  });
+  assert.equal(recurringRes.status, 200, JSON.stringify(recurringRes.data));
+  assert.equal(recurringRes.data.workspace, null, "recurring tasks do not bind a workspace");
+  assert.equal(existsSync(join(workspaceRoot, "tasks", recurringRes.data.id)), false);
+
+  const explicitDir = join(workspaceRoot, "explicit-agent");
+  mkdirSync(explicitDir, { recursive: true });
+  const explicitRes = await apiJson(app.base, "/api/agents", {
+    method: "POST",
+    token: adminToken,
+    body: {
+      username: "ws-explicit",
+      runtime: "script",
+      templateId: "generic",
+      cwd: explicitDir,
+    },
+  });
+  assert.equal(explicitRes.status, 200, JSON.stringify(explicitRes.data));
+  const after = JSON.parse(readFileSync(join(app.dataDir, "state.json"), "utf8"));
+  assert.equal(after.agents.find((agent) => agent.id === explicitRes.data.id)?.cwd, explicitDir);
+  assert.equal(existsSync(join(workspaceRoot, "agents", "ws-explicit")), false);
 });

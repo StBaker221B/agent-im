@@ -7,6 +7,7 @@ import { ClaudeAdapter } from "../engine/src/claude-adapter.mjs";
 import { CliAdapter } from "../engine/src/cli-adapter.mjs";
 import { cliRuntimeProfile } from "../engine/src/cli-runtimes.mjs";
 import { ScriptPeer, scripts } from "../engine/src/script-peer.mjs";
+import { agentWorkspacePath } from "../app/node-workspaces.mjs";
 
 function safeName(name) {
   return (
@@ -16,12 +17,24 @@ function safeName(name) {
   );
 }
 
-export async function createLocalRuntime(config, { hostData, log = console.log } = {}) {
+export function resolveHostAgentCwd({ agentName, workspaceRoot = null, hostData, cwd = null } = {}) {
+  if (workspaceRoot) return agentWorkspacePath(workspaceRoot, agentName ?? "agent");
+  if (cwd) return resolve(cwd);
+  return join(hostData, "agents", safeName(agentName ?? "agent"), "workspace");
+}
+
+export async function createLocalRuntime(config, { hostData, workspaceRoot = null, log = console.log } = {}) {
   if (!config?.runtime) throw new Error("agentConfig.runtime required");
   const name = safeName(config.name);
   const fallback = join(hostData, "agents", name, "workspace");
   mkdirSync(fallback, { recursive: true });
-  const cwd = config.cwd ? resolve(config.cwd) : fallback;
+  const cwd = resolveHostAgentCwd({
+    agentName: name,
+    workspaceRoot,
+    hostData,
+    cwd: config.cwd ?? null,
+  });
+  if (workspaceRoot) mkdirSync(cwd, { recursive: true });
   mkdirSync(join(hostData, "sessions"), { recursive: true });
   const sessionStorePath = join(hostData, "sessions", `${name}.json`);
   const runtimeLog = (message) => log(`[${config.runtime}:${name}] ${message}`);

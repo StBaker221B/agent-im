@@ -165,3 +165,14 @@
 - 跨节点审批：peer 的 `claude`/`codex` toolGate 已支持回调控制面 gate；remote host（`host_*`）仍不支持 toolGate，是否需要统一？
 - 节点间共享 agent 的默认策略与配额、以及 `member` 创建的 agent 是否默认对网络可见。
 - `ip_range_denylist` 在 LAN 场景下的安全默认：建议只放开实际 LAN CIDR，并对 peer 发现/联邦端口做显式防火墙策略。
+
+## 11. V1 已知限制与后续加固
+
+- **传输安全**：peer RPC 为局域网明文 HTTP + 按方向 Bearer token，后续调用无 TLS/mTLS、证书 pinning 和防重放；配对 proof 仅覆盖握手。生产化需加 TLS/签名或复用受信任私网通道。
+- **发现**：UDP beacon 未签名，可能被局域网主机伪造展示；默认只在默认网卡接口加入组播，多网卡/跨子网需要手动填地址配对，并需放行 UDP 47890。
+- **密钥存储**：`node.json` 私钥、`peers.json` token 仅靠文件权限（0600/chmod），Windows 需额外 ACL/凭据目录保护。
+- **执行生命周期**：peer 远端 turn 不支持取消/中断传播，客户端超时不会保证执行节点终止 CLI；执行节点 runtime 缓存上限 200、会话/任务目录需后续清理策略。
+- **事件同步**：outbox 上限 5000 条，无死信/告警 UI；`peer ping` 默认 15s，关闭后只在启动/来话时补发。
+- **运行模式**：`AGENT_IM_GATEWAY=process` 不支持 peer-hosted agents（API 会拒绝指定 `peer:` hostId）；单安装包默认 `inprocess`。
+- **范围边界**：显式 workspace 租约任务仅支持本机 runtime host；每节点独立 homeserver 的跨服房间/任务复制与自动迁移工具留作后续扩展（ADR-014）。
+- **单安装包**：包含控制面/UI/node 网络/peer 执行/workspace，但仍需外部 Tuwunel/Matrix 与 Claude/Codex 等 CLI；独立 homeserver 联邦配置由 `scripts/setup-node-federation.mjs` 辅助。

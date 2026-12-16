@@ -77,6 +77,7 @@ export class NodeDiscovery extends EventEmitter {
     version = "1",
     fingerprint = "",
     multicastLoopback = true,
+    maxPeers = 256,
     now = Date.now,
   } = {}) {
     super();
@@ -88,6 +89,7 @@ export class NodeDiscovery extends EventEmitter {
     this.address = String(address);
     this.intervalMs = Math.max(100, Number(intervalMs) || 5000);
     this.ttlMs = Math.max(500, Number(ttlMs) || 15000);
+    this.maxPeers = Math.max(16, Number(maxPeers) || 256);
     this.agents = Array.isArray(agents) ? agents.map(String).slice(0, 50) : [];
     this.version = String(version);
     this.fingerprint = String(fingerprint);
@@ -151,9 +153,22 @@ export class NodeDiscovery extends EventEmitter {
     }
   }
 
+  #prunePeers() {
+    const cutoff = this.now() - this.ttlMs;
+    for (const [nodeId, peer] of this.peersById) {
+      if (peer.lastSeen < cutoff) this.peersById.delete(nodeId);
+    }
+    if (this.peersById.size <= this.maxPeers) return;
+    const oldest = [...this.peersById.entries()]
+      .sort((a, b) => a[1].lastSeen - b[1].lastSeen)
+      .slice(0, this.peersById.size - this.maxPeers);
+    for (const [nodeId] of oldest) this.peersById.delete(nodeId);
+  }
+
   announce() {
     const socket = this.socket;
     if (!socket) return;
+    this.#prunePeers();
     const beacon = encodeBeacon({
       nodeId: this.nodeId,
       name: this.name,
@@ -169,15 +184,20 @@ export class NodeDiscovery extends EventEmitter {
   }
 
   peers() {
-    const cutoff = this.now() - this.ttlMs;
+    this.#prunePeers();
     return [...this.peersById.values()]
-      .filter((peer) => peer.nodeId !== this.nodeId && peer.lastSeen >= cutoff)
+      .filter((peer) => peer.nodeId !== this.nodeId)
       .sort((a, b) => a.nodeId.localeCompare(b.nodeId));
   }
 
   #handleMessage(message, rinfo) {
     const beacon = decodeBeacon(message, { now: this.now });
     if (!beacon || beacon.nodeId === this.nodeId) return;
+    this.#prunePeers();
+    if (this.peersById.size >= this.maxPeers && !this.peersById.has(beacon.nodeId)) {
+      const oldest = [...this.peersById.entries()].sort((a, b) => a[1].lastSeen - b[1].lastSeen)[0];
+      if (oldest) this.peersById.delete(oldest[0]);
+    }
     const peer = {
       ...beacon,
       address: rinfo?.address ?? null,

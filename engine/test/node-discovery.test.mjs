@@ -77,3 +77,50 @@ test("two nodes discover each other over local UDP multicast", async (t) => {
   }
   assert.fail("nodes did not discover each other over UDP multicast");
 });
+
+test("discovery caps the peer table and drops the oldest entries", async (t) => {
+  const port = await freeUdpPort();
+  let clock = 100_000;
+  const discovery = new NodeDiscovery({
+    nodeId: "node-self",
+    endpoint: "http://127.0.0.1:8790",
+    address: DEFAULT_DISCOVERY_ADDRESS,
+    port,
+    intervalMs: 60_000,
+    ttlMs: 5_000,
+    maxPeers: 20,
+    now: () => clock,
+  });
+  t.after(() => discovery.stop());
+  await discovery.start();
+
+  const sender = dgram.createSocket("udp4");
+  t.after(() => sender.close());
+  for (let i = 0; i < 25; i += 1) {
+    clock += 10;
+    const beacon = encodeBeacon({
+      nodeId: `node-${String(i).padStart(2, "0")}`,
+      endpoint: `http://127.0.0.1:${9000 + i}`,
+      ts: clock,
+    });
+    await new Promise((resolve, reject) => {
+      sender.send(beacon, 0, beacon.length, port, "127.0.0.1", (err) => (err ? reject(err) : resolve()));
+    });
+    await delay(5);
+  }
+
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
+    const peers = discovery.peers();
+    if (peers.length === 20 && peers.some((peer) => peer.nodeId === "node-24")) {
+      assert.equal(
+        peers.some((peer) => peer.nodeId === "node-00"),
+        false,
+      );
+      return;
+    }
+    await delay(20);
+  }
+  assert.equal(discovery.peers().length, 20);
+  assert.ok(discovery.peers().some((peer) => peer.nodeId === "node-24"));
+});

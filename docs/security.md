@@ -46,6 +46,7 @@ Agent IM 当前面向**本地单机或受信任内网**，不是公网加固产�
 - **房间可见性**：`public` / `team` / `private` 目录规则；私聊内容不进入普通目录搜索；管理台 Oversight 仅限 group 且含 agent 成员，且打开即写审计。
 - **媒体**：媒体代理当前仅 admin 可用（成员级 room↔mxc 映射未完成）。
 - **节点网络**：UDP 发现广播不自动建立信任；配对需要管理员生成的一次性码 + Ed25519 proof，配对后每方向 token 存在 `peers.json`；`/api/peer/*` 仅接受已配对节点，`cwd` 强制由执行节点本地解析；peer `toolGate`（claude/codex）由执行节点回调控制面 `api/agent-tools/gate`，控制面地址需对已配对节点可达；`node.json`（私钥）和 `peers.json`（token）需与 `app/data` 一起保护。
+- **节点网络 V1 加固待办**：peer RPC 目前是局域网明文 HTTP + 按方向 Bearer token（配对 proof 为 Ed25519，但后续调用无 TLS/mTLS/证书 pinning/防重放）；UDP 发现 beacon 未签名，且默认只在默认网卡接口组播（多网卡/跨子网需要手动配对）；`node.json`/`peers.json` 仅设置文件权限（Windows 需额外 ACL）；peer 远端 turn 暂不支持取消/中断传播；outbox 上限 5000 条且无死信告警 UI；`AGENT_IM_GATEWAY=process` 不支持 peer-hosted agent。以上场景当前仅适用于受信任局域网，生产化前需要 TLS/签名/密钥保护与取消/清理策略。
 
 ## 4. 工具与执行安全
 

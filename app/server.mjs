@@ -312,6 +312,11 @@ function normalizeAgentHostId(raw) {
   const value = raw === undefined || raw === null || String(raw).trim() === "" ? "local" : String(raw).trim();
   if (value === "local") return "local";
   if (value.startsWith("peer:")) {
+    if (gatewayMode === "process") {
+      throw Object.assign(new Error("peer-hosted agents require AGENT_IM_GATEWAY=inprocess"), {
+        status: 400,
+      });
+    }
     const nodeId = value.slice("peer:".length).trim();
     const peer = peerStore.get(nodeId);
     if (!peer || peer.status === "disabled") {
@@ -363,6 +368,17 @@ async function peerRuntimeFor(peer, agentConfig, taskId = null, toolGate = null)
     toolGate,
     log: (...args) => log(`[peer:${peer.nodeId}]`, ...args),
   });
+  if (peerRuntimes.size >= 200) {
+    const [oldestKey, oldest] = peerRuntimes.entries().next().value ?? [];
+    if (oldestKey) {
+      peerRuntimes.delete(oldestKey);
+      try {
+        await oldest?.runtime?.close?.();
+      } catch {
+        // best effort
+      }
+    }
+  }
   peerRuntimes.set(key, { type: agentConfig.runtime, runtime });
   return runtime;
 }
@@ -716,6 +732,11 @@ const rotatedAudit = rotateAuditLog({
 if (rotatedAudit) log(`[app] audit rotated: ${rotatedAudit}`);
 
 const gatewayMode = gatewayModeFromEnv();
+if (gatewayMode === "process") {
+  log(
+    "[app] warning: AGENT_IM_GATEWAY=process does not support peer-hosted agents; use AGENT_IM_GATEWAY=inprocess for multi-node execution",
+  );
+}
 if (gatewayMode === "inprocess") {
   const gatewayLease = new GatewayLease({
     path: join(dataDir, "gateway.lock"),

@@ -454,6 +454,12 @@ export default function AgentSettings({ agent, templates, peers = [], onSave }) 
           <span>运行位置</span>
           <select name="hostId" value={hostId} onChange={(e) => setHostId(e.target.value)}>
             <option value="local">本机</option>
+            {hostId &&
+            hostId !== "local" &&
+            !hostId.startsWith("host_") &&
+            !peers.some((peer) => `peer:${peer.nodeId}` === hostId) ? (
+              <option value={hostId}>{hostId}</option>
+            ) : null}
             {agent.hostId?.startsWith("host_") ? <option value={agent.hostId}>{agent.hostId}</option> : null}
             {peers.map((peer) => (
               <option key={peer.nodeId} value={`peer:${peer.nodeId}`}>

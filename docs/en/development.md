@@ -59,7 +59,7 @@ PowerShell convenience scripts live in `scripts/` (start/restart/backup/restore/
 
 ## CI
 
-`.github/workflows/ci.yml` runs on push / pull_request to `main` and on manual `workflow_dispatch`, on `ubuntu-latest` + Node 22:
+`.github/workflows/ci.yml` runs on every push (any branch), pull_request against any base branch, and manual `workflow_dispatch`, on `ubuntu-latest` + Node 22; a new run for the same PR/branch cancels older in-progress runs via `concurrency` (`cancel-in-progress: true`):
 
 1. `npm ci` and `npm ci --prefix web`
 2. `npm --prefix engine test`
@@ -67,7 +67,7 @@ PowerShell convenience scripts live in `scripts/` (start/restart/backup/restore/
 4. `npm run check` (ESLint + Prettier)
 5. `npm run build --prefix web`
 
-After submitting a PR, the Checks section on the PR page shows the CI results; you can see them before merging.
+After submitting a PR (including stacked PRs), the Checks section on the PR page shows the CI results; you can see them before merging.
 
 ## 4. Code Conventions
 

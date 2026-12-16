@@ -165,3 +165,14 @@ Node-level config: `AGENT_IM_WORKSPACE_ROOT` (config `paths.workspaceRoot`). Lay
 - Cross-node approvals: peer `toolGate` for `claude`/`codex` is supported via the control-plane gate callback; remote hosts (`host_*`) still do not support `toolGate` — should they be unified?
 - Default sharing policy/quota for agents across nodes, and whether `member`-created agents are network-visible by default.
 - Safe default for `ip_range_denylist` in LAN mode: only allow the actual LAN CIDR and apply explicit firewall rules for peer discovery/federation ports.
+
+## 11. V1 Known Limitations and Hardening Backlog
+
+- **Transport security**: peer RPC uses plaintext LAN HTTP + directional bearer tokens; later calls have no TLS/mTLS, certificate pinning, or replay protection (pairing proofs cover only the handshake). Production needs TLS/signing or a trusted private channel.
+- **Discovery**: UDP beacons are unsigned and may be spoofed for display; multicast joins the default interface only, so multi-NIC/cross-subnet setups need manual endpoint pairing and firewall allowance for UDP 47890.
+- **Secret storage**: `node.json` private key and `peers.json` tokens rely on file permissions (0600/chmod); Windows needs extra ACL/credential-directory protection.
+- **Execution lifecycle**: remote peer turns do not propagate cancel/interrupt, and client timeout does not guarantee the executing node terminates the CLI; executor runtime cache is capped at 200 and session/task directories need a cleanup policy.
+- **Event sync**: outbox caps at 5000 events with no dead-letter/alert UI; `peer ping` defaults to 15s and when disabled events flush only on startup/inbound calls.
+- **Gateway mode**: `AGENT_IM_GATEWAY=process` does not support peer-hosted agents (the API rejects `peer:` hostId); the single-installer default is `inprocess`.
+- **Scope boundaries**: explicit workspace-lease tasks remain local runtime host only; cross-homeserver room/task replication for independent homeservers and automatic migration tooling remain a later extension (ADR-014).
+- **Single installer**: includes control plane/UI/node network/peer execution/workspaces, but still requires external Tuwunel/Matrix and Claude/Codex CLIs; `scripts/setup-node-federation.mjs` assists independent-homeserver federation configuration.

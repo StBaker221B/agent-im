@@ -50,7 +50,7 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/agents` | 创建（admin/local）：`{username,displayName,runtime,templateId,toolsMode,dailyBudgetUsd,cwd,roles,systemPrompt,...}`；注册 Matrix 用户并 attach |
+| POST | `/api/agents` | 创建（已登录用户/local）：`{username,displayName,runtime,templateId,toolsMode,dailyBudgetUsd,cwd,roles,systemPrompt,visibility,...}`；注册 Matrix 用户并 attach；`ownerId` 为创建者、`tenantId` 继承创建者；`visibility=public` 对同租户所有成员可访问；返回 `ownerId`/`tenantId`/`visibility` |
 | PATCH | `/api/agents/:id` | owner/admin/admin-grant；支持 displayName/templateId/tools/budget/context/model/sessionScope/visibility/allowPeerDm/ownerId/grants/status/triage/systemPrompt/workspaceOnly/fullAccess 等 |
 | DELETE | `/api/agents/:id` | 软删除；运行中 409 |
 | GET | `/api/agents/deleted` | 已删除 agent 列表（admin） |
@@ -162,6 +162,7 @@
 
 ## 9. 权限摘要
 
+- Agent 创建：已登录用户（含 `member`；auth 关闭时本地）均可创建；创建者成为 `ownerId`，`tenantId` 继承创建者。`visibility=public` 对同租户所有成员可见并可私聊/邀请/使用，`private` 仅 owner/grant 可见。
 - `canSeeAgent`：tenant + admin/owner/visibility/grant。
 - `canAccessRoom`：tenant + `room.memberIds` 命中。
 - `canManageAgent`：admin/owner/`admin` grant。

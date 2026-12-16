@@ -116,6 +116,7 @@ See [protocol.md](protocol.md) and [runtimes.md](runtimes.md) for details.
 - Application users (`auth.json`) have roles `admin`/`member` and a `tenantId`; after login they receive an HttpOnly session; scripts can use `Authorization: Bearer <token>`.
 - Each human user has an independent Matrix identity for messaging/read receipts/auditing.
 - `tenantId` is a hard isolation boundary: visibility (`canSeeAgent`/`canAccessRoom`), the admin console, auditing, and user management are all scoped to the tenant; cross-tenant requests return 403/404. The default public tenant is `default`.
+- Regular members (`member`) can also create agents: agents are owned by their creator (`ownerId`/`tenantId`); `visibility=public` agents are visible to all same-tenant members for DM/invite/use, while admins can still manage all agents in the tenant.
 - See [security.md](security.md) for more boundaries.
 
 ## 8. Workbench and tasks

@@ -50,7 +50,7 @@
 
 | Method | Path | Description |
 |---|---|---|
-| POST | `/api/agents` | Create (admin/local): `{username,displayName,runtime,templateId,toolsMode,dailyBudgetUsd,cwd,roles,systemPrompt,...}`; registers a Matrix user and attaches |
+| POST | `/api/agents` | Create (authenticated user/local): `{username,displayName,runtime,templateId,toolsMode,dailyBudgetUsd,cwd,roles,systemPrompt,visibility,...}`; registers a Matrix user and attaches; `ownerId` is the creator and `tenantId` inherits the creator's tenant; `visibility=public` is accessible to all same-tenant members; returns `ownerId`/`tenantId`/`visibility` |
 | PATCH | `/api/agents/:id` | owner/admin/admin-grant; supports displayName/templateId/tools/budget/context/model/sessionScope/visibility/allowPeerDm/ownerId/grants/status/triage/systemPrompt/workspaceOnly/fullAccess etc. |
 | DELETE | `/api/agents/:id` | Soft delete; 409 if running |
 | GET | `/api/agents/deleted` | Deleted agent list (admin) |
@@ -162,6 +162,7 @@
 
 ## 9. Permission Summary
 
+- Agent creation: any logged-in user (including `member`; local mode when auth is disabled) may create agents; the creator becomes `ownerId` and `tenantId` inherits the creator's tenant. `visibility=public` is visible to all same-tenant members and allows DM/invite/use; `private` is limited to the owner/grants.
 - `canSeeAgent`: tenant + admin/owner/visibility/grant.
 - `canAccessRoom`: tenant + `room.memberIds` match.
 - `canManageAgent`: admin/owner/`admin` grant.

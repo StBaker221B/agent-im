@@ -12,7 +12,8 @@
 | Agent IM app | `app/server.mjs`（Node ≥ 22） | `127.0.0.1:8790` | 控制面 + gateway + runtime + 静态 Web |
 | Web dev server（可选） | `web/`（Vite） | `127.0.0.1:5173` | 仅开发，代理 `/api` 到 8790 |
 
-- 默认只绑定 loopback。内网访问建议放在带 TLS 的反向代理后面；不要把 8790/8008 直接暴露到公网。
+- 默认只绑定 loopback（安全默认）。局域网其他主机访问：设置 `AGENT_IM_HOST=0.0.0.0`（或指定网卡 IP），并把浏览器访问地址加入 `AGENT_IM_ALLOWED_ORIGINS`（如 `http://192.168.1.12:8790`，逗号分隔）；Host 校验会同步接受这些来源。浏览器只访问 app 的 8790，Tuwunel 8008 仅需 app 本机访问，无需对外暴露。
+- 内网访问建议放在带 TLS 的反向代理后面；不要把 8790/8008 直接暴露到公网。
 - **不要同时运行两个 app**：同一 agent token 只允许一个 sync 客户端，否则会重复回复。
 
 ## 2. Matrix homeserver
@@ -117,7 +118,7 @@ npm --prefix web run build
 | `AGENT_IM_SESSION_TTL_HOURS` | `0`（不过期） | 登录 session 过期小时数（上限 720） |
 | `AGENT_IM_REGISTRATION` | `open` | `invite`/`closed` 控制自助注册 |
 | `AGENT_IM_REGISTRATION_CODE` | — | invite 模式邀请码 |
-| `AGENT_IM_ALLOWED_ORIGINS` | — | 扩展允许的 Host/Origin 列表（逗号分隔） |
+| `AGENT_IM_ALLOWED_ORIGINS` | — | 扩展允许的 Origin 及对应 Host（逗号分隔，如 `http://192.168.1.12:8790`） |
 | `AGENT_IM_SECURE_COOKIES` | `0` | 反代 HTTPS 后设为 `1` |
 | `AGENT_IM_WRITE_RATE_LIMIT` | `120`/分钟/IP | 写 API 限流 |
 | `AGENT_IM_STUCK_MS` | `360000`（6 分钟） | 卡死看门狗阈值（无进度） |

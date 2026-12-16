@@ -168,6 +168,7 @@ import { createGatewayClient } from "./gateway-client.mjs";
 import { gatewayModeFromEnv } from "./gateway-config.mjs";
 import { MatrixClient } from "../engine/src/matrix-transport.mjs";
 import { CLI_RUNTIME_NAMES } from "../engine/src/cli-runtimes.mjs";
+import { buildOriginPolicy, extraAllowedOrigins } from "./origin-policy.mjs";
 
 // Only runtimes with a real pre-tool hook may opt into toolGate. Codex is
 // auto-wired by CliAdapter; other CLI runtimes remain prompt-only.
@@ -8963,23 +8964,11 @@ async function serveStatic(res, pathname) {
   res.end(data);
 }
 
-const allowedHosts = new Set([
-  `${hostName}:${port}`,
-  `127.0.0.1:${port}`,
-  `localhost:${port}`,
-  `[::1]:${port}`,
-]);
-const allowedOrigins = new Set([
-  `http://${hostName}:${port}`,
-  `http://127.0.0.1:${port}`,
-  `http://localhost:${port}`,
-  "http://127.0.0.1:5173",
-  "http://localhost:5173",
-  ...String(process.env.AGENT_IM_ALLOWED_ORIGINS ?? "")
-    .split(",")
-    .map((value) => value.trim())
-    .filter(Boolean),
-]);
+const { allowedHosts, allowedOrigins } = buildOriginPolicy({
+  hostName,
+  port,
+  extraOrigins: extraAllowedOrigins(process.env.AGENT_IM_ALLOWED_ORIGINS),
+});
 
 function allowLocalRequest(req, res) {
   const host = req.headers.host;

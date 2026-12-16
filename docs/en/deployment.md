@@ -12,7 +12,8 @@ This document covers: Matrix homeserver (Tuwunel recommended), first-time initia
 | Agent IM app | `app/server.mjs` (Node ≥ 22) | `127.0.0.1:8790` | Control plane + gateway + runtime + static Web |
 | Web dev server (optional) | `web/` (Vite) | `127.0.0.1:5173` | Development only, proxies `/api` to 8790 |
 
-- Binds to loopback only by default. For intranet access, put it behind a TLS-terminating reverse proxy; do not expose 8790/8008 directly to the public internet.
+- Binds to loopback only by default (a safe default). For LAN access from other hosts: set `AGENT_IM_HOST=0.0.0.0` (or a specific interface IP) and add the browser URL to `AGENT_IM_ALLOWED_ORIGINS` (e.g. `http://192.168.1.12:8790`, comma-separated); matching Host headers are allowed too. Browsers only contact the app on 8790; Tuwunel on 8008 only needs to be reachable by the app on this host and does not need to be exposed.
+- For intranet access, put it behind a TLS-terminating reverse proxy; do not expose 8790/8008 directly to the public internet.
 - **Do not run two app instances at the same time**: the same agent token allows only one sync client, otherwise replies will be duplicated.
 
 ## 2. Matrix homeserver
@@ -117,7 +118,7 @@ After changing code, prefer pausing agents / waiting for in-flight turns to fini
 | `AGENT_IM_SESSION_TTL_HOURS` | `0` (no expiry) | Login session expiry in hours (max 720) |
 | `AGENT_IM_REGISTRATION` | `open` | `invite`/`closed` controls self-registration |
 | `AGENT_IM_REGISTRATION_CODE` | — | Invitation code for invite mode |
-| `AGENT_IM_ALLOWED_ORIGINS` | — | Extends the allowed Host/Origin list (comma-separated) |
+| `AGENT_IM_ALLOWED_ORIGINS` | — | Extends allowed Origins and matching Host headers (comma-separated, e.g. `http://192.168.1.12:8790`) |
 | `AGENT_IM_SECURE_COOKIES` | `0` | Set to `1` behind an HTTPS reverse proxy |
 | `AGENT_IM_WRITE_RATE_LIMIT` | `120`/minute/IP | Write API rate limit |
 | `AGENT_IM_STUCK_MS` | `360000` (6 minutes) | Stuck watchdog threshold (no progress) |

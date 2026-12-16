@@ -140,6 +140,7 @@ npm --prefix web run build
 | `AGENT_IM_DISCOVERY_PORT` | `47890` | 节点发现 UDP 端口（防火墙需放行） |
 | `AGENT_IM_DISCOVERY_INTERVAL_MS` | `5000` | 广播间隔 |
 | `AGENT_IM_DISCOVERY_TTL_MS` | `15000` | 无心跳视为离线的时间 |
+| `AGENT_IM_PEER_PING_MS` | `15000` | 已配对节点健康检查间隔（`0`/`disabled` 关闭）；失败会标记 peer `offline`，有来话或 ping 成功恢复 `active` |
 
 完整列表可在代码中搜索 `AGENT_IM_`。
 

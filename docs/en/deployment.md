@@ -140,6 +140,7 @@ After changing code, prefer pausing agents / waiting for in-flight turns to fini
 | `AGENT_IM_DISCOVERY_PORT` | `47890` | Node discovery UDP port (must be allowed by the firewall) |
 | `AGENT_IM_DISCOVERY_INTERVAL_MS` | `5000` | Beacon interval |
 | `AGENT_IM_DISCOVERY_TTL_MS` | `15000` | Time without heartbeat before a peer is considered offline |
+| `AGENT_IM_PEER_PING_MS` | `15000` | Paired-peer health check interval (`0`/`disabled` turns off); failures mark the peer `offline`, inbound calls or a successful ping restore `active` |
 
 Full list can be found by searching the code for `AGENT_IM_`.
 

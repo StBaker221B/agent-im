@@ -122,6 +122,10 @@ export class PeerStore {
     return this.data.peers.find((peer) => peer.nodeId === nodeId) ?? null;
   }
 
+  all() {
+    return this.data.peers.map((peer) => ({ ...peer }));
+  }
+
   upsert(peer) {
     if (!peer?.nodeId) throw new Error("peer nodeId is required");
     const record = {
@@ -132,7 +136,7 @@ export class PeerStore {
       fingerprint: String(peer.fingerprint ?? ""),
       outboundToken: String(peer.outboundToken ?? ""),
       inboundTokenHash: String(peer.inboundTokenHash ?? ""),
-      status: peer.status === "disabled" ? "disabled" : "active",
+      status: ["disabled", "offline"].includes(peer.status) ? peer.status : "active",
       pairedAt: peer.pairedAt ?? new Date(this.now()).toISOString(),
       lastSeen: peer.lastSeen ?? new Date(this.now()).toISOString(),
     };
@@ -153,17 +157,30 @@ export class PeerStore {
 
   verifyInbound(nodeId, token) {
     const peer = this.get(nodeId);
-    if (!peer || peer.status !== "active" || !peer.inboundTokenHash) return false;
+    if (!peer || peer.status === "disabled" || !peer.inboundTokenHash) return false;
     if (!sameToken(token, peer.inboundTokenHash)) return false;
-    this.markSeen(nodeId);
+    peer.status = "active";
+    peer.lastSeen = new Date(this.now()).toISOString();
+    this.#save();
     return true;
   }
 
   markSeen(nodeId) {
     const peer = this.get(nodeId);
-    if (!peer) return null;
+    if (!peer || peer.status === "disabled") return null;
+    peer.status = "active";
     peer.lastSeen = new Date(this.now()).toISOString();
     this.#save();
+    return publicPeer(peer);
+  }
+
+  markOffline(nodeId) {
+    const peer = this.get(nodeId);
+    if (!peer || peer.status === "disabled") return null;
+    if (peer.status !== "offline") {
+      peer.status = "offline";
+      this.#save();
+    }
     return publicPeer(peer);
   }
 }

@@ -60,6 +60,9 @@ test("peer store verifies inbound tokens and hides secrets from list", (t) => {
   assert.equal(store.verifyInbound("node_b", inbound), true);
   assert.equal(store.verifyInbound("node_b", "wrong"), false);
   assert.equal(store.verifyInbound("node_other", inbound), false);
+  assert.equal(store.markOffline("node_b").status, "offline");
+  assert.equal(store.verifyInbound("node_b", inbound), true, "valid inbound call revives an offline peer");
+  assert.equal(store.get("node_b").status, "active");
   const listed = store.list();
   assert.equal(listed.length, 1);
   assert.equal(listed[0].nodeId, "node_b");

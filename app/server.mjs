@@ -236,6 +236,49 @@ let nodeDiscovery = null;
 const discoveryDisabled = /^(0|false|off|disabled)$/i.test(
   String(process.env.AGENT_IM_NODE_DISCOVERY ?? "").trim(),
 );
+const peerPingRaw = process.env.AGENT_IM_PEER_PING_MS;
+const peerPingMs =
+  peerPingRaw !== undefined && /^(0|false|off|disabled)$/i.test(String(peerPingRaw).trim())
+    ? 0
+    : Math.max(1000, Number(peerPingRaw) || 15000);
+let peerPingTimer = null;
+
+async function pingPeer(peer) {
+  if (!peer?.endpoint || !peer?.outboundToken) return;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const res = await fetch(`${peer.endpoint}/api/peer/ping`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-AgentIM-Node": nodeIdentity.nodeId,
+        Authorization: `Bearer ${peer.outboundToken}`,
+      },
+      body: "{}",
+      signal: controller.signal,
+    });
+    if (res.ok) peerStore.markSeen(peer.nodeId);
+    else peerStore.markOffline(peer.nodeId);
+  } catch {
+    peerStore.markOffline(peer.nodeId);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function startPeerPings() {
+  if (!peerPingMs || peerPingTimer) return;
+  const tick = () => {
+    for (const peer of peerStore.all()) {
+      if (peer.status === "disabled" || !peer.endpoint || !peer.outboundToken) continue;
+      pingPeer(peer).catch(() => {});
+    }
+  };
+  tick();
+  peerPingTimer = setInterval(tick, peerPingMs);
+  peerPingTimer.unref?.();
+}
 
 function discoveryAgents() {
   return store.agents
@@ -254,7 +297,8 @@ function hostStatusFor(agent) {
   if (hostId === "local") return "local";
   if (String(hostId).startsWith("peer:")) {
     const peer = peerStore.get(String(hostId).slice("peer:".length));
-    return peer && peer.status === "active" ? "online" : "unknown";
+    if (!peer) return "unknown";
+    return peer.status === "active" ? "online" : "offline";
   }
   return hosts.get(hostId)?.status ?? "unknown";
 }
@@ -265,7 +309,7 @@ function normalizeAgentHostId(raw) {
   if (value.startsWith("peer:")) {
     const nodeId = value.slice("peer:".length).trim();
     const peer = peerStore.get(nodeId);
-    if (!peer || peer.status !== "active") {
+    if (!peer || peer.status === "disabled") {
       throw Object.assign(new Error(`peer node not found: ${nodeId}`), { status: 400 });
     }
     return `peer:${nodeId}`;
@@ -9363,6 +9407,7 @@ server.listen(port, hostName, () => {
   log(`human        ${store.human.id}`);
   log(`agents       ${store.agents.map((a) => a.name).join(", ")}`);
   log(`rooms        ${store.rooms.length}`);
+  startPeerPings();
   if (!discoveryDisabled) {
     try {
       nodeDiscovery = new NodeDiscovery({
@@ -9395,6 +9440,8 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, async () => {
     log(`\n[app] ${signal}; stopping`);
     try {
+      if (peerPingTimer) clearInterval(peerPingTimer);
+      peerPingTimer = null;
       nodeDiscovery?.stop();
     } catch {
       // best effort

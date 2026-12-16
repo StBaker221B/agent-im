@@ -182,6 +182,7 @@ async function startTestApp(t, { workspaceRoot = null, discoveryPort = null } = 
       AGENT_IM_WRITE_RATE_LIMIT: "1000",
       AGENT_IM_NODE_DISCOVERY: discoveryPort ? "enabled" : "disabled",
       AGENT_IM_NODE_ENDPOINT: base,
+      AGENT_IM_PEER_PING_MS: "0",
       ...(discoveryPort
         ? {
             AGENT_IM_DISCOVERY_PORT: String(discoveryPort),

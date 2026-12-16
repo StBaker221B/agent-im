@@ -1,18 +1,51 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createLocalRuntime } from "../../scripts/host-adapters.mjs";
 import { loadOrCreateNodeIdentity, signPayload, verifyPayload } from "../node-identity.mjs";
 import { PairingCodeStore, PeerStore, acceptPairingRequest, hashToken, pairWithPeer } from "../peers.mjs";
 import { PeerRuntime } from "../peer-runtime.mjs";
+import { PeerInbox, PeerOutbox } from "../peer-events.mjs";
 
 function tempDir(t, prefix = "agentim-node-net-") {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test("peer outbox persists pending events and acknowledges; inbox dedupes and persists", (t) => {
+  const dir = tempDir(t);
+  const outboxPath = join(dir, "outbox.json");
+  const inboxPath = join(dir, "inbox.json");
+  const outbox = new PeerOutbox({ path: outboxPath, now: () => 1000 });
+  const event = outbox.enqueue({
+    peerNodeId: "node_b",
+    kind: "task_dispatch",
+    payload: { taskId: "t1", status: "active" },
+  });
+  assert.equal(outbox.pending("node_b").length, 1);
+  const reloadedOutbox = new PeerOutbox({ path: outboxPath });
+  assert.equal(reloadedOutbox.pending("node_b")[0].id, event.id);
+  assert.equal(reloadedOutbox.ack("node_b", [event.id]), 1);
+  assert.equal(new PeerOutbox({ path: outboxPath }).pending("node_b").length, 0);
+
+  const inbox = new PeerInbox({ path: inboxPath, now: () => 2000 });
+  const first = inbox.ingest("node_a", [event, event]);
+  assert.deepEqual(first.acceptedIds, [event.id]);
+  assert.equal(first.duplicates, 1);
+  const second = inbox.ingest("node_a", [event]);
+  assert.deepEqual(second.acceptedIds, []);
+  assert.equal(second.duplicates, 1);
+  const reloadedInbox = new PeerInbox({ path: inboxPath });
+  const stored = reloadedInbox.list();
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].id, event.id);
+  assert.equal(stored[0].fromNode, "node_a");
+  assert.equal(stored[0].payload.taskId, "t1");
+});
 
 test("node identity persists, signs, and verifies payloads", (t) => {
   const dir = tempDir(t);
@@ -164,11 +197,13 @@ test("peer runtime streams ndjson events with peer auth and strips local cwd", a
       endpoint: `http://127.0.0.1:${port}`,
       outboundToken: "peer-token",
     },
+    toolGate: { url: "http://127.0.0.1:9999/api/agent-tools/gate", token: "gate-token" },
     agentConfig: {
       id: "@helper:localhost",
       name: "helper",
       runtime: "script",
       script: "reviewer",
+      toolGate: true,
       cwd: "C:/local/control-plane/path",
     },
   });
@@ -187,4 +222,34 @@ test("peer runtime streams ndjson events with peer auth and strips local cwd", a
   assert.equal(received.headers.authorization, "Bearer peer-token");
   assert.equal(received.body.agentConfig.cwd, null);
   assert.equal(received.body.agentConfig.script, "reviewer");
+  assert.equal(received.body.agentConfig.toolGate, true);
+  assert.equal(received.body.toolGate.url, "http://127.0.0.1:9999/api/agent-tools/gate");
+  assert.equal(received.body.toolGate.token, "gate-token");
+});
+
+test("host runtime wires peer tool gate settings for claude", async (t) => {
+  const dir = tempDir(t);
+  const runtime = await createLocalRuntime(
+    {
+      id: "@gate:localhost",
+      name: "gate-helper",
+      runtime: "claude",
+      toolGate: true,
+      systemPrompt: "sys",
+      extraArgs: [],
+    },
+    {
+      hostData: join(dir, "host"),
+      workspaceRoot: join(dir, "workspace"),
+      toolGate: { url: "http://10.0.0.2:8790/api/agent-tools/gate", token: "gate-token" },
+    },
+  );
+  assert.equal(runtime.bare, false);
+  assert.ok(runtime.extraArgs.includes("--settings"));
+  assert.equal(runtime.env.AGENT_IM_TOOL_GATE_URL, "http://10.0.0.2:8790/api/agent-tools/gate");
+  assert.equal(runtime.env.AGENT_IM_TOOL_GATE_TOKEN, "gate-token");
+  assert.equal(runtime.env.AGENT_IM_TOOL_GATE_AGENT, "@gate:localhost");
+  const settingsPath = runtime.extraArgs[runtime.extraArgs.indexOf("--settings") + 1];
+  const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+  assert.match(settings.hooks.PreToolUse[0].hooks[0].command, /claude-tool-gate\.mjs/);
 });

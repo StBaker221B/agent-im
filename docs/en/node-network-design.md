@@ -2,7 +2,7 @@
 
 [简体中文](../node-network-design.md) | English
 
-> Status: design draft + early implementation (node workspace root, node identity/pairing/discovery, peer execution and UI implemented; verified with two real app instances + Tuwunel: pair → peer-hosted agent → group reply and workspace creation on the peer node; two-Tuwunel LAN bidirectional federation verified); not yet implemented: automatic Matrix federation integration/certificate distribution in the installer, cross-node task/approval event streams and offline catch-up, single-installer packaging.
+> Status: Multi-node collaboration V1 implemented (node identity, LAN discovery/pairing, peer execution and liveness, peer toolGate, cross-node task/approval event mirroring with offline outbox/inbox, node workspace root, single-installer node packaging, federation config/certificate helper script; verified with two real app instances + Tuwunel: pair → peer-hosted agent → group reply and workspace creation on the peer node; two-Tuwunel LAN bidirectional federation verified). V1 uses "shared control-plane Matrix rooms/tasks + paired-node runtime execution"; cross-homeserver room/task replication with one homeserver per node is out of V1 scope (see ADR-014).
 
 ## 1. Goals and Non-goals
 
@@ -19,6 +19,7 @@
 - Full replication / multi-writer CRDT / offline edit merging.
 - Cross-node single sign-on (users log into accounts local to each node first).
 - Global search across offline nodes' data.
+- Automatic cross-homeserver room/task replication between independent Matrix homeservers per control plane (V1 uses shared control-plane Matrix + peer execution; `scripts/setup-node-federation.mjs` assists federation config/certificate setup, cross-homeserver replication remains a later extension).
 
 ## 2. Node Composition
 
@@ -144,7 +145,7 @@ Node-level config: `AGENT_IM_WORKSPACE_ROOT` (config `paths.workspaceRoot`). Lay
 
 1. **Phase 0 spike**: two-Tuwunel LAN federation validation (server_name/DNS/certificates/invites/history) — bidirectional federated messages verified (see §4.1); UDP multicast discovery prototype verified on loopback; pairing prototype pending.
 2. **Phase 1 single installer + workspace root**: local workspace root, node identity/pairing/discovery, peer execution and agent run-location selection UI are implemented in this branch; combining app/ui/runtime into one installer package remains.
-3. **Phase 2 room federation + cross-node tasks**: Matrix federation for rooms; task/approval event schema with authority-node validation; logical workspace mapping; cross-node dispatch and offline rules.
+3. **Phase 2 room federation + cross-node tasks**: cross-node task/approval event mirroring (durable outbox/inbox, idempotent retry), peer toolGate, and peer task workspaces are implemented; a federation helper provides independent-homeserver configuration, with automatic cross-homeserver room replication remaining a later extension.
 4. **Phase 3 operations**: node backup/migration, reconnect, history visibility; no full CRDT yet.
 
 ## 9. Migration and Compatibility
@@ -159,6 +160,6 @@ Node-level config: `AGENT_IM_WORKSPACE_ROOT` (config `paths.workspaceRoot`). Lay
 
 - Is LAN Matrix federation setup (certs/discovery) simple enough, or is a custom room-event peer protocol a better fit? Federation works (verified), but per-node cert/domain/port management still needs productization (auto-generated/distributed private CA, node rename/reinstall).
 - Do cross-node users need SSO, or are local node accounts + Matrix identities sufficient?
-- Strong blocking for cross-node approvals: remote host `toolGate` is not supported yet; is it required in Phase 2?
+- Cross-node approvals: peer `toolGate` for `claude`/`codex` is supported via the control-plane gate callback; remote hosts (`host_*`) still do not support `toolGate` — should they be unified?
 - Default sharing policy/quota for agents across nodes, and whether `member`-created agents are network-visible by default.
 - Safe default for `ip_range_denylist` in LAN mode: only allow the actual LAN CIDR and apply explicit firewall rules for peer discovery/federation ports.

@@ -467,6 +467,30 @@ test("paired nodes exchange node info, run peer turns, and host peer agents", as
   assert.equal(ping.status, 200);
   assert.equal(ping.data.node.nodeId, infoB.data.node.nodeId);
 
+  const badGateRuntime = await apiJson(appB.base, "/api/peer/turn", {
+    method: "POST",
+    token: peerRecordOnA.outboundToken,
+    headers: peerHeaders,
+    body: {
+      agentId: "@gate-helper:localhost",
+      agentConfig: { id: "@gate-helper:localhost", name: "gate-helper", runtime: "script", toolGate: true },
+      toolGate: { url: "http://127.0.0.1:9999/api/agent-tools/gate", token: "gate-token" },
+      envelope: {},
+    },
+  });
+  assert.equal(badGateRuntime.status, 400);
+  const missingGate = await apiJson(appB.base, "/api/peer/turn", {
+    method: "POST",
+    token: peerRecordOnA.outboundToken,
+    headers: peerHeaders,
+    body: {
+      agentId: "@gate-helper:localhost",
+      agentConfig: { id: "@gate-helper:localhost", name: "gate-helper", runtime: "claude", toolGate: true },
+      envelope: {},
+    },
+  });
+  assert.equal(missingGate.status, 400);
+
   const turn = await apiJson(appB.base, "/api/peer/turn", {
     method: "POST",
     token: peerRecordOnA.outboundToken,
@@ -538,6 +562,49 @@ test("paired nodes exchange node info, run peer turns, and host peer agents", as
     false,
     "peer-hosted agent should not create a local workspace on the control plane node",
   );
+
+  const approval = await apiJson(appA.base, "/api/approvals", {
+    method: "POST",
+    token: adminA,
+    body: {
+      agentId: created.data.id,
+      tool: "peer-tool",
+      risk: "high",
+      options: ["allow", "deny"],
+    },
+  });
+  assert.equal(approval.status, 200, JSON.stringify(approval.data));
+  let mirroredRequest = null;
+  for (let i = 0; i < 30 && !mirroredRequest; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const inbox = await apiJson(appB.base, "/api/peer/events", { token: adminB });
+    mirroredRequest = inbox.data.events?.find(
+      (event) => event.kind === "approval_request" && event.payload?.agentId === created.data.id,
+    );
+  }
+  assert.ok(mirroredRequest, "approval_request should be mirrored to the peer inbox");
+  assert.equal(mirroredRequest.fromNode, infoA.data.node.nodeId);
+
+  const decided = await apiJson(
+    appA.base,
+    `/api/approvals/${encodeURIComponent(approval.data.approval.id)}/decide`,
+    {
+      method: "POST",
+      token: adminA,
+      body: { action: "allow", choice: "allow", reason: "peer check" },
+    },
+  );
+  assert.equal(decided.status, 200, JSON.stringify(decided.data));
+  let mirroredDecision = null;
+  for (let i = 0; i < 30 && !mirroredDecision; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const inbox = await apiJson(appB.base, "/api/peer/events", { token: adminB });
+    mirroredDecision = inbox.data.events?.find(
+      (event) =>
+        event.kind === "approval_decision" && event.payload?.approvalId === approval.data.approval.id,
+    );
+  }
+  assert.ok(mirroredDecision, "approval_decision should be mirrored to the peer inbox");
 
   const movedBack = await apiJson(appA.base, `/api/agents/${encodeURIComponent(created.data.id)}`, {
     method: "PATCH",

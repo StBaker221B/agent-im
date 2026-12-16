@@ -2,7 +2,7 @@
 
 简体中文 | [English](en/node-network-design.md)
 
-> 状态：设计草案 + 早期实现（节点 workspace root、节点身份/配对/发现、peer 执行与 UI 已实现；已用两个真实 app 实例 + Tuwunel 验证配对 → peer-hosted agent → 群消息回复与对方节点 workspace 创建；双 Tuwunel 局域网双向联邦已验证）；尚未实现：Matrix 联邦与节点安装的自动集成/证书分发、跨节点任务/审批事件流与离线补同步、单安装包打包。
+> 状态：多节点协作 V1 已实现（节点身份、LAN 发现/配对、peer 执行与在线状态、peer toolGate、跨节点任务/审批事件镜像与离线 outbox/inbox、节点 workspace root、单安装包节点打包、联邦配置/证书辅助脚本；已用两个真实 app 实例 + Tuwunel 验证配对 → peer-hosted agent → 群消息回复与对方节点 workspace 创建；双 Tuwunel 局域网双向联邦已验证）。V1 采用“控制面共享 Matrix 房间/任务 + 配对节点执行 runtime”模式；每节点独立 homeserver 的跨服房间/任务复制不在 V1 范围（见 ADR-014）。
 
 ## 1. 目标与非目标
 
@@ -19,6 +19,7 @@
 - 全量复制 / CRDT 多写者、离线编辑合并。
 - 跨节点统一登录（用户先在各节点本地账号登录）。
 - 全局搜索离线节点的数据。
+- 多控制面各自独立 Matrix homeserver 的跨服房间/任务自动复制（V1 用共享控制面 Matrix + peer 执行；联邦配置/证书生成由 `scripts/setup-node-federation.mjs` 辅助，跨服复制留作后续扩展）。
 
 ## 2. 节点组成
 
@@ -144,7 +145,7 @@
 
 1. **Phase 0 spike**：双 Tuwunel 局域网联邦验证（server_name/DNS/证书/邀请/历史）——双向联邦消息已验证（见 §4.1）；UDP 组播发现原型已验证 loopback 互通；节点配对原型待做。
 2. **Phase 1 单安装包与 workspace root**：本地 workspace root、节点身份/配对/发现、peer 执行与 Agent 运行位置选择 UI 已实现（本分支）；合并 app/ui/runtime 到同一安装包仍待做。
-3. **Phase 2 房间联邦与跨节点任务**：Matrix 联邦接入房间；任务/审批事件 schema 与 authority node 校验；逻辑 workspace 映射；跨节点派发与离线规则。
+3. **Phase 2 房间联邦与跨节点任务**：跨节点任务/审批事件镜像（持久 outbox/inbox、幂等重试）、peer toolGate、peer 任务 workspace 已实现；独立 homeserver 联邦配置由 helper 提供，跨服房间自动复制作为后续扩展。
 4. **Phase 3 运维与恢复**：节点备份/迁移、断线重连、历史可见性策略；暂不做全量 CRDT。
 
 ## 9. 迁移与兼容
@@ -159,6 +160,6 @@
 
 - Matrix 局域网联邦的证书/发现方案是否足够简单，还是自研房间事件 peer 协议更合适？已验证联邦可跑通，但每节点证书/域名/端口的管理成本仍需产品化（自动生成/分发私有 CA、节点重命名/重装）。
 - 跨节点用户身份是否需要单点登录，还是各节点本地账号 + Matrix 身份即可？
-- 跨节点审批的强阻断能力：当前 remote host 的 toolGate 尚不支持，是否 Phase 2 必须补齐？
+- 跨节点审批：peer 的 `claude`/`codex` toolGate 已支持回调控制面 gate；remote host（`host_*`）仍不支持 toolGate，是否需要统一？
 - 节点间共享 agent 的默认策略与配额、以及 `member` 创建的 agent 是否默认对网络可见。
 - `ip_range_denylist` 在 LAN 场景下的安全默认：建议只放开实际 LAN CIDR，并对 peer 发现/联邦端口做显式防火墙策略。

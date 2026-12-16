@@ -11,6 +11,7 @@ export class PeerRuntime {
     localNodeId,
     peer,
     agentConfig,
+    toolGate = null,
     timeoutMs = 300_000,
     log = () => {},
     fetchImpl = fetch,
@@ -24,6 +25,7 @@ export class PeerRuntime {
     this.localNodeId = localNodeId;
     this.peer = peer;
     this.agentConfig = agentConfig ?? {};
+    this.toolGate = toolGate;
     this.timeoutMs = timeoutMs;
     this.log = log;
     this.fetch = fetchImpl;
@@ -66,7 +68,8 @@ export class PeerRuntime {
           agentId: this.agentId,
           sessionKey: session?.key ?? null,
           taskId,
-          agentConfig: { ...this.agentConfig, cwd: null, toolGate: false },
+          agentConfig: { ...this.agentConfig, cwd: null },
+          toolGate: this.agentConfig.toolGate ? this.toolGate : null,
           envelope,
         }),
         signal: controller.signal,

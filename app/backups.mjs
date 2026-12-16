@@ -31,6 +31,8 @@ const DEFAULT_FILES = [
   "hosts.json",
   "node.json",
   "peers.json",
+  "peer-outbox.json",
+  "peer-inbox.json",
   "issues.json",
   "artifacts.json",
   "media-index.json",

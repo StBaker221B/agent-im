@@ -1,5 +1,7 @@
-// Build a server distribution directory without app/engine source files.
-// The server is bundled+minified with rolldown (dev dependency in web/).
+// Build a single-installer node package without app/engine source files.
+// The server is bundled+minified with rolldown (dev dependency in web/);
+// node identity, pairing, LAN discovery, peer execution and node-managed
+// workspaces are part of the same bundle.
 //
 //   node scripts/package-server.mjs --out dist/server-20261125 --no-node
 //   node scripts/package-server.mjs --out dist/server-20261125          # includes node runtime
@@ -54,7 +56,9 @@ const build = spawnSync(`"${rolldown}" "${join(root, "app", "server.mjs")}" -f e
 });
 if (build.status !== 0) process.exit(build.status ?? 1);
 // Process-mode gateway child is a separate entrypoint; bundle it too so the
-// packaged server can use AGENT_IM_GATEWAY=process without app/ source files.
+// packaged server can still use AGENT_IM_GATEWAY=process when needed. The
+// default single-node start uses the in-process gateway (peer execution,
+// discovery and peer toolGate require in-process mode).
 const gatewayChild = join(out, "app", "gateway-process.mjs");
 const buildGateway = spawnSync(
   `"${rolldown}" "${join(root, "app", "gateway-process.mjs")}" -f esm -p node -o "${gatewayChild}"`,
@@ -81,7 +85,7 @@ writeFileSync(
     "@echo off",
     "set PORT=8790",
     "set AGENT_IM_AUTH=enabled",
-    "set AGENT_IM_GATEWAY=process",
+    "set AGENT_IM_GATEWAY=inprocess",
     `cd /d "%~dp0"`,
     `${nodeCommand} "%~dp0app\\server.mjs"`,
     "",
@@ -90,7 +94,7 @@ writeFileSync(
 writeFileSync(
   join(out, "README.txt"),
   [
-    `Agent IM server package ${version}`,
+    `Agent IM node package ${version}`,
     "",
     "1. Copy your existing app/data (state.json/auth.json/secrets.json/...) to app\\data.",
     "   Migrating existing data is the supported path; this package cannot initialize a",
@@ -98,20 +102,25 @@ writeFileSync(
     "2. Ensure Tuwunel/Matrix is reachable at 127.0.0.1:8008 (state.homeserver controls this).",
     "3. Fresh data only: set AGENT_IM_ADMIN_USER and AGENT_IM_ADMIN_PASSWORD before first start. If auth.json is",
     "   copied, its existing password is used and the env var is ignored.",
-    "4. Start with start.cmd (PORT=8790, auth enabled, gateway=process).",
+    "4. Start with start.cmd (PORT=8790, auth enabled, in-process gateway; required for LAN node/peer features).",
     "   With --no-node builds, keep Node on PATH; with bundled Node, runtime\\node.exe is used.",
     "5. Open http://127.0.0.1:8790; health: /api/health.",
     "6. Integrity: run `node scripts/verify-package.mjs --dir .` from this package",
     "   (or compare checksums.sha256). This detects corruption, not a signed build.",
     "",
-    "Included: bundled control plane, gateway process child, web/dist, role knowledge, tool-gate script, optional Node runtime.",
+    "Included: bundled control plane + node network (identity, LAN discovery, pairing, peer execution), web/dist, role knowledge, tool-gate script, optional gateway child bundle, optional Node runtime.",
     "Not included: app/engine source, Matrix server, Claude/Codex/Hermes/OpenClaw/DSH CLIs, git.",
     "Data/logs/backups stay under app/data (gitignored in source; protect this directory).",
+    "",
+    "Node network: pair with another node via Settings -> Node Network; set AGENT_IM_HOST=0.0.0.0",
+    "and AGENT_IM_ALLOWED_ORIGINS=http://<lan-ip>:8790 for LAN access, AGENT_IM_NODE_ENDPOINT=http://<lan-ip>:8790",
+    "for peer callbacks, AGENT_IM_WORKSPACE_ROOT for node-managed workspaces, and allow UDP 47890 for discovery.",
     "",
     "Env: AGENT_IM_AUTH, AGENT_IM_ADMIN_PASSWORD, AGENT_IM_ADMIN_USER, AGENT_IM_SECRETS,",
     "     AGENT_IM_SESSION_TTL_HOURS, AGENT_IM_SECURE_COOKIES, AGENT_IM_BACKUP_KEY,",
     "     AGENT_IM_AUDIT_MAX_BYTES, AGENT_IM_GATEWAY_LEASE_MS, AGENT_IM_REGISTRATION,",
-    "     AGENT_IM_REGISTRATION_CODE, AGENT_IM_WRITE_RATE_LIMIT, AGENT_IM_ALLOWED_ORIGINS.",
+    "     AGENT_IM_REGISTRATION_CODE, AGENT_IM_WRITE_RATE_LIMIT, AGENT_IM_ALLOWED_ORIGINS,",
+    "     AGENT_IM_NODE_NAME, AGENT_IM_NODE_ENDPOINT, AGENT_IM_NODE_DISCOVERY, AGENT_IM_WORKSPACE_ROOT.",
   ].join("\r\n"),
 );
 const manifest = {

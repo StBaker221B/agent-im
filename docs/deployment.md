@@ -156,7 +156,7 @@ npm --prefix web run build
 
 - 启动时若最近备份超过 24 小时，自动备份到 `app/data/backups/agentim-<timestamp>/`，保留最近 7 份。
 - 手动备份：设置页“备份 → 立即备份”或 `POST /api/admin/backup`（admin）。
-- 备份包含 state/tasks/turns/approvals/auth/secrets/gateway-state/node/peers；不含 audit（用 `GET /api/audit/export` 导出）。
+- 备份包含 state/tasks/turns/approvals/auth/secrets/gateway-state/node/peers/peer-events；不含 audit（用 `GET /api/audit/export` 导出）。
 - 可选加密：设置 `AGENT_IM_BACKUP_KEY` 后备份为 `.enc`（AES-256-GCM，key 不在备份内）。解密：`AGENT_IM_BACKUP_KEY=... npm run restore:decrypt -- <backup-dir> <out-dir>`。
 - 恢复：停 app → 备份当前 `app/data` → 把目标备份文件复制回 `app/data`（保留对应的 secrets）→ 启动 → 跑健康检查与 `npm run smoke`。
 
@@ -206,4 +206,17 @@ npm run verify
 2. 节点默认通过 UDP 组播 `239.255.42.99:47890` 广播自身并发现同网段节点（`AGENT_IM_NODE_DISCOVERY=disabled` 可关闭；发现不等于信任）。防火墙需允许该 UDP 端口；跨网段或组播被阻断时使用手动配对。
 3. 管理员在 `设置 → 节点网络` 生成一次性 6 位配对码（2 分钟有效），在另一节点输入对方地址 + 配对码完成双向配对（Ed25519 proof + 每方向 token，保存在 `peers.json`）。
 4. 新建/编辑 Agent 时选择 **运行位置**（本机 / 已配对节点）：`hostId=peer:<nodeId>` 时，控制面保留 Matrix 身份、房间、任务和审计；每个 turn 通过 `POST /api/peer/turn` 在对方节点执行。对方节点按自身的 `AGENT_IM_WORKSPACE_ROOT`（未设置为 `<dataDir>/peer-hosts/<发起节点>/`）创建 `<root>/agents/<agent>/` 工作区，不接收发起方的本地绝对路径。
-5. 限制：对方节点离线时其 agent/turn 不可用（任务保持 pending/blocked）；peer agent 暂不支持 `toolGate`；显式 workspace 租约任务仍只支持本机 runtime host；native session 保存在执行节点，切换运行位置不会迁移。
+5. 限制：对方节点离线时其 agent/turn 不可用（任务保持 pending/blocked）；peer agent 支持 `claude`/`codex` 的 `toolGate`（执行节点通过控制面的 `peerUrl/api/agent-tools/gate` 回调审批，控制面地址需对执行节点可达且审批仍走控制面 UI/ApprovalStore）；显式 workspace 租约任务仍只支持本机 runtime host；native session 保存在执行节点，切换运行位置不会迁移。
+6. 跨节点任务/审批事件：与 peer-hosted agent 相关的 `task_*`/`approval_*`/`tool_gate` 审计事件会写入 `peer-outbox.json`，通过 `POST /api/peer/events` 投递到对方 `peer-inbox.json`（按 event id 幂等去重）；对方离线或重启时事件保留，peer ping 恢复/节点启动/收到对方来话时自动补发。`GET /api/peer/events` 可由管理员查看本节点收到的事件。
+
+## 14. 节点联邦配置辅助（可选）
+
+对于希望每个节点运行独立 Tuwunel homeserver 的部署，提供 `scripts/setup-node-federation.mjs` 自动生成配置包：
+
+```bash
+node scripts/setup-node-federation.mjs \\
+  --server-name node-a.agentim.local --host 192.168.1.12 \\
+  --dns-server 192.168.1.53:53 --out dist/federation-node-a
+```
+
+脚本会生成/复用私有 CA、签发带 SAN 的节点证书、写入可直接使用的 `tuwunel.toml`（`[global] server_name`/`database_path`、`[global.http.listen]` 8008+8448、`[global.tls]`、`[global.registration]`、`[global.network.dns]`、去掉 RFC1918 的 `ip_range_denylist`），并输出 `federation-plan.json`、`ca.crt`（分发给其他节点信任）与 DNS 记录；Linux 上可加 `--install-ca` 安装到系统信任库。该流程已在双 Tuwunel 局域网联邦 spike 中验证（见 [node-network-design.md](node-network-design.md) §4.1）。

@@ -188,7 +188,9 @@
 | POST | `/api/peers/pair` | admin/local；`{endpoint,code}` 向对方节点发起配对，成功后保存双向凭证 |
 | DELETE | `/api/peers/:nodeId` | admin/local；移除配对节点 |
 | POST | `/api/peer/ping` | peer 认证（`X-AgentIM-Node` + Bearer token）；返回节点 info |
-| POST | `/api/peer/turn` | peer 认证；在**本节点**执行远端 agent turn，返回 NDJSON 事件流（`agentConfig.cwd` 强制按本节点 workspace 解析，不支持 toolGate） |
+| POST | `/api/peer/events` | peer 认证；接收跨节点 task/approval 事件流（按 event id 幂等写入 `peer-inbox.json`），返回 `{accepted,acceptedIds,duplicates}` |
+| GET | `/api/peer/events` | admin/local；查看本节点收到的 peer 事件（最近 `limit` 条） |
+| POST | `/api/peer/turn` | peer 认证；在**本节点**执行远端 agent turn，返回 NDJSON 事件流（`agentConfig.cwd` 强制按本节点 workspace 解析；支持 claude/codex 的 `toolGate`，body 需带 `toolGate:{url,token}` 指向控制面 `/api/agent-tools/gate`） |
 
 - 已配对节点可作为 agent 的 `hostId`：`peer:<nodeId>`（`POST /api/agents` / `PATCH /api/agents/:id` 支持）；
 - `GET /api/bootstrap` 返回 `node`（本节点 public info）和 `nodePeers`（配对的节点摘要），供 UI 选择运行位置。

@@ -188,7 +188,9 @@
 | POST | `/api/peers/pair` | admin/local; `{endpoint,code}` pairs with the target node and stores bidirectional credentials |
 | DELETE | `/api/peers/:nodeId` | admin/local; remove a paired node |
 | POST | `/api/peer/ping` | peer auth (`X-AgentIM-Node` + Bearer token); returns node info |
-| POST | `/api/peer/turn` | peer auth; executes a remote agent turn **on this node** and returns an NDJSON event stream (`agentConfig.cwd` is always resolved against this node's workspace; toolGate unsupported) |
+| POST | `/api/peer/events` | peer auth; receives the cross-node task/approval event stream (idempotent by event id into `peer-inbox.json`), returns `{accepted,acceptedIds,duplicates}` |
+| GET | `/api/peer/events` | admin/local; list peer events received by this node (latest `limit`) |
+| POST | `/api/peer/turn` | peer auth; executes a remote agent turn **on this node** and returns an NDJSON event stream (`agentConfig.cwd` is always resolved against this node's workspace; supports `toolGate` for claude/codex with `toolGate:{url,token}` in the body pointing to the control-plane `/api/agent-tools/gate`) |
 
 - A paired node can be used as an agent's `hostId`: `peer:<nodeId>` (supported by `POST /api/agents` / `PATCH /api/agents/:id`);
 - `GET /api/bootstrap` returns `node` (local public info) and `nodePeers` (paired node summaries) for host selection in the UI.

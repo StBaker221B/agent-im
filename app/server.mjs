@@ -178,6 +178,7 @@ import {
 import { NodeDiscovery } from "../engine/src/node-discovery.mjs";
 import { defaultNodeEndpoint, loadOrCreateNodeIdentity, publicNodeInfo } from "./node-identity.mjs";
 import { PairingCodeStore, PeerStore, acceptPairingRequest, pairWithPeer } from "./peers.mjs";
+import { PeerInbox, PeerOutbox } from "./peer-events.mjs";
 import { createLocalRuntime } from "../scripts/host-adapters.mjs";
 
 // Only runtimes with a real pre-tool hook may opt into toolGate. Codex is
@@ -229,6 +230,8 @@ const issues = new IssueStore({ path: join(dataDir, "issues.json") });
 const artifacts = new ArtifactStore({ path: join(dataDir, "artifacts.json") });
 const nodeIdentity = loadOrCreateNodeIdentity({ dataDir, name: process.env.AGENT_IM_NODE_NAME });
 const peerStore = new PeerStore({ path: join(dataDir, "peers.json") });
+const peerOutbox = new PeerOutbox({ path: join(dataDir, "peer-outbox.json") });
+const peerInbox = new PeerInbox({ path: join(dataDir, "peer-inbox.json") });
 const pairingCodes = new PairingCodeStore();
 const nodeEndpoint = defaultNodeEndpoint({ port });
 const peerRuntimes = new Map();
@@ -258,8 +261,10 @@ async function pingPeer(peer) {
       body: "{}",
       signal: controller.signal,
     });
-    if (res.ok) peerStore.markSeen(peer.nodeId);
-    else peerStore.markOffline(peer.nodeId);
+    if (res.ok) {
+      peerStore.markSeen(peer.nodeId);
+      flushPeerOutbox(peer.nodeId).catch(() => {});
+    } else peerStore.markOffline(peer.nodeId);
   } catch {
     peerStore.markOffline(peer.nodeId);
   } finally {
@@ -331,11 +336,12 @@ function authenticatePeerRequest(req) {
     .trim();
   if (!nodeId || !token) return null;
   if (!peerStore.verifyInbound(nodeId, token)) return null;
+  schedulePeerOutboxFlush(nodeId);
   return peerStore.get(nodeId);
 }
 
-async function peerRuntimeFor(peer, agentConfig, taskId = null) {
-  const key = `${peer.nodeId}:${agentConfig.id ?? agentConfig.name ?? "agent"}:${taskId ?? ""}`;
+async function peerRuntimeFor(peer, agentConfig, taskId = null, toolGate = null) {
+  const key = `${peer.nodeId}:${agentConfig.id ?? agentConfig.name ?? "agent"}:${taskId ?? ""}:${toolGate ? `${toolGate.url}:${toolGate.token}` : ""}`;
   const existing = peerRuntimes.get(key);
   if (existing && existing.type === agentConfig.runtime) return existing.runtime;
   try {
@@ -348,6 +354,7 @@ async function peerRuntimeFor(peer, agentConfig, taskId = null) {
     hostData,
     workspaceRoot: workspaceRootFromEnv(),
     taskId,
+    toolGate,
     log: (...args) => log(`[peer:${peer.nodeId}]`, ...args),
   });
   peerRuntimes.set(key, { type: agentConfig.runtime, runtime });
@@ -1128,7 +1135,11 @@ const host =
     ? createGatewayClient({
         dataDir,
         kinds,
-        toolGate: { url: `http://127.0.0.1:${port}/api/agent-tools/gate`, token: toolGateToken },
+        toolGate: {
+          url: `http://127.0.0.1:${port}/api/agent-tools/gate`,
+          peerUrl: `${nodeEndpoint}/api/agent-tools/gate`,
+          token: toolGateToken,
+        },
         handlers: hostHandlers,
         log,
       })
@@ -1144,7 +1155,11 @@ const host =
         hostStore: hosts,
         peers: peerStore,
         localNodeId: nodeIdentity.nodeId,
-        toolGate: { url: `http://127.0.0.1:${port}/api/agent-tools/gate`, token: toolGateToken },
+        toolGate: {
+          url: `http://127.0.0.1:${port}/api/agent-tools/gate`,
+          peerUrl: `${nodeEndpoint}/api/agent-tools/gate`,
+          token: toolGateToken,
+        },
         audit: gatewayAudit,
         log,
       });
@@ -2208,7 +2223,7 @@ async function createAgent(body, actor = null) {
   }
   validateUsername(username);
   const hostId = body.hostId !== undefined ? normalizeAgentHostId(body.hostId) : "local";
-  if (hostId !== "local" && body.toolGate) {
+  if (hostId !== "local" && !hostId.startsWith("peer:") && body.toolGate) {
     throw Object.assign(new Error("remote runtime host does not support toolGate yet"), { status: 400 });
   }
   const nodeWorkspaceRoot = workspaceRootFromEnv();
@@ -2330,7 +2345,7 @@ async function updateAgent(agentId, body) {
   let hostChanged = false;
   if (body.hostId !== undefined) {
     const nextHostId = normalizeAgentHostId(body.hostId);
-    if (nextHostId !== "local") {
+    if (nextHostId !== "local" && !nextHostId.startsWith("peer:")) {
       const effectiveToolGate =
         body.toolGate !== undefined ? Boolean(body.toolGate) : Boolean(agent.toolGate);
       const effectiveFullAccess =
@@ -2429,7 +2444,7 @@ async function updateAgent(agentId, body) {
         status: 400,
       });
     }
-    if (next && hostId !== "local") {
+    if (next && hostId !== "local" && !hostId.startsWith("peer:")) {
       throw Object.assign(new Error("remote runtime host does not support toolGate yet"), { status: 400 });
     }
     toolGateChanged = next !== Boolean(agent.toolGate);
@@ -6275,7 +6290,92 @@ function auditTenantFor(entry = {}) {
 }
 
 function writeAudit(entry = {}) {
-  host.gateway.audit.write({ ...entry, tenantId: auditTenantFor(entry) });
+  const enriched = { ...entry, tenantId: auditTenantFor(entry) };
+  host.gateway.audit.write(enriched);
+  try {
+    mirrorAuditToPeer(enriched);
+  } catch (err) {
+    log(`[app] peer event mirror failed: ${err.message}`);
+  }
+}
+
+function peerAgentForEvent(entry) {
+  const peerOfAgent = (agentId) => {
+    if (!agentId) return null;
+    const agent = store.agent(String(agentId));
+    const hostId = agent?.hostId ?? "";
+    return String(hostId).startsWith("peer:") ? String(hostId).slice("peer:".length) : null;
+  };
+  const direct = peerOfAgent(entry?.agentId);
+  if (direct) return direct;
+  if (entry?.taskId) {
+    const task = tasks.get(String(entry.taskId));
+    const fromTask = peerOfAgent(task?.owner);
+    if (fromTask) return fromTask;
+  }
+  if (entry?.approvalId) {
+    const approval = approvals.get(String(entry.approvalId));
+    const fromApproval = peerOfAgent(approval?.agentId);
+    if (fromApproval) return fromApproval;
+  }
+  return peerOfAgent(entry?.ownerId);
+}
+
+function mirrorAuditToPeer(entry) {
+  if (!entry || typeof entry.kind !== "string") return;
+  const kind = entry.kind;
+  if (!(kind === "tool_gate" || kind.startsWith("task_") || kind.startsWith("approval_"))) return;
+  const peerNodeId = peerAgentForEvent(entry);
+  if (!peerNodeId || !peerStore.get(peerNodeId)) return;
+  peerOutbox.enqueue({ peerNodeId, kind, payload: entry });
+  schedulePeerOutboxFlush(peerNodeId);
+}
+
+const peerFlushRuns = new Set();
+
+async function flushPeerOutbox(peerNodeId) {
+  if (peerFlushRuns.has(peerNodeId)) return;
+  const initial = peerStore.get(peerNodeId);
+  if (!initial || initial.status !== "active" || !initial.outboundToken) return;
+  peerFlushRuns.add(peerNodeId);
+  try {
+    while (true) {
+      const peer = peerStore.get(peerNodeId);
+      if (!peer || peer.status !== "active" || !peer.outboundToken) return;
+      const events = peerOutbox.pending(peerNodeId, 100);
+      if (!events.length) return;
+      const res = await fetch(`${peer.endpoint}/api/peer/events`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-AgentIM-Node": nodeIdentity.nodeId,
+          Authorization: `Bearer ${peer.outboundToken}`,
+        },
+        body: JSON.stringify({ events }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!res.ok) {
+        if (res.status === 401) peerStore.markOffline(peerNodeId);
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      const acceptedIds = Array.isArray(data?.acceptedIds)
+        ? data.acceptedIds
+        : events.map((event) => event.id);
+      const acked = peerOutbox.ack(peerNodeId, acceptedIds);
+      if (acked === 0) return;
+    }
+  } catch {
+    // Keep events queued; the peer ping loop / next inbound call retries.
+  } finally {
+    peerFlushRuns.delete(peerNodeId);
+  }
+}
+
+function schedulePeerOutboxFlush(peerNodeId) {
+  queueMicrotask(() => {
+    flushPeerOutbox(peerNodeId).catch(() => {});
+  });
 }
 
 /**
@@ -7001,6 +7101,21 @@ async function handleApi(req, res, url) {
     return json(res, 200, { ok: true, node: publicNodeInfo(nodeIdentity, { endpoint: nodeEndpoint }) });
   }
 
+  if (req.method === "POST" && url.pathname === "/api/peer/events") {
+    const peer = authenticatePeerRequest(req);
+    if (!peer) return json(res, 401, { error: "invalid peer token" });
+    const body = await readBody(req);
+    const events = Array.isArray(body?.events) ? body.events : [];
+    const result = peerInbox.ingest(peer.nodeId, events);
+    return json(res, 200, { ok: true, ...result });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/peer/events") {
+    requireAdminOrLocal(authUser);
+    const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit")) || 100));
+    return json(res, 200, { events: peerInbox.list({ limit }) });
+  }
+
   if (req.method === "POST" && url.pathname === "/api/peer/turn") {
     const peer = authenticatePeerRequest(req);
     if (!peer) return json(res, 401, { error: "invalid peer token" });
@@ -7009,14 +7124,23 @@ async function handleApi(req, res, url) {
     if (!config || typeof config !== "object" || typeof config.runtime !== "string") {
       return json(res, 400, { error: "agentConfig required" });
     }
+    if (config.toolGate && !["claude", "codex"].includes(config.runtime)) {
+      return json(res, 400, { error: "peer toolGate supports claude and codex runtimes only" });
+    }
+    let peerToolGate = null;
     if (config.toolGate) {
-      return json(res, 400, { error: "peer host does not support toolGate yet" });
+      const url = String(body?.toolGate?.url ?? "").trim();
+      const token = String(body?.toolGate?.token ?? "").trim();
+      if (!url || !token || !/^https?:\/\//i.test(url)) {
+        return json(res, 400, { error: "peer toolGate requires url and token" });
+      }
+      peerToolGate = { url, token };
     }
     const safeConfig = { ...config, cwd: null };
     const taskId = String(body?.taskId ?? body?.envelope?.message?.taskId ?? "").trim() || null;
     let runtime;
     try {
-      runtime = await peerRuntimeFor(peer, safeConfig, taskId);
+      runtime = await peerRuntimeFor(peer, safeConfig, taskId, peerToolGate);
     } catch (err) {
       return json(res, 400, { error: err.message });
     }
@@ -7483,6 +7607,8 @@ async function handleApi(req, res, url) {
       writeAudit({
         kind: "approval_decision",
         approvalId: decided.id,
+        agentId: decided.agentId,
+        roomId: decided.roomId ?? null,
         action: body?.action,
         by: authUser?.id ?? "local",
         alwaysAllow: Boolean(body?.alwaysAllow),
@@ -9408,6 +9534,7 @@ server.listen(port, hostName, () => {
   log(`agents       ${store.agents.map((a) => a.name).join(", ")}`);
   log(`rooms        ${store.rooms.length}`);
   startPeerPings();
+  for (const nodeId of peerOutbox.peersWithPending()) schedulePeerOutboxFlush(nodeId);
   if (!discoveryDisabled) {
     try {
       nodeDiscovery = new NodeDiscovery({

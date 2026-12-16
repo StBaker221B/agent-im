@@ -156,7 +156,7 @@ Full list can be found by searching the code for `AGENT_IM_`.
 
 - On startup, if the latest backup is older than 24 hours, automatically back up to `app/data/backups/agentim-<timestamp>/`, keeping the latest 7.
 - Manual backup: settings page "Backup → Back Up Now" or `POST /api/admin/backup` (admin).
-- The backup includes state/tasks/turns/approvals/auth/secrets/gateway-state/node/peers; it excludes audit (export with `GET /api/audit/export`).
+- The backup includes state/tasks/turns/approvals/auth/secrets/gateway-state/node/peers/peer-events; it excludes audit (export with `GET /api/audit/export`).
 - Optional encryption: set `AGENT_IM_BACKUP_KEY` and backups are `.enc` (AES-256-GCM, key is not in the backup). Decrypt: `AGENT_IM_BACKUP_KEY=... npm run restore:decrypt -- <backup-dir> <out-dir>`.
 - Restore: stop app → back up current `app/data` → copy the target backup files back into `app/data` (keeping the corresponding secrets) → start → run the health check and `npm run smoke`.
 
@@ -206,4 +206,17 @@ Every installer can serve as a local control plane/UI and as an execution node c
 2. Nodes advertise on UDP multicast `239.255.42.99:47890` by default and discover peers in the same subnet (`AGENT_IM_NODE_DISCOVERY=disabled` disables; discovery does not imply trust). Allow that UDP port in firewalls; use manual pairing across subnets or when multicast is blocked.
 3. An admin generates a one-time 6-digit pairing code (valid 2 minutes) in Settings → Node Network, then enters the peer address + code on the other node to complete bidirectional pairing (Ed25519 proof + directional tokens stored in `peers.json`).
 4. When creating/editing an agent, choose the **run location** (local / paired node): with `hostId=peer:<nodeId>`, the control plane keeps Matrix identity, rooms, tasks, and audit; each turn executes on the peer via `POST /api/peer/turn`. The peer creates `<root>/agents/<agent>/` using its own `AGENT_IM_WORKSPACE_ROOT` (fallback `<dataDir>/peer-hosts/<initiator>/`) and never accepts the initiator's local absolute path.
-5. Limits: an offline peer's agents/turns are unavailable (tasks stay pending/blocked); peer agents do not support `toolGate` yet; explicit workspace-lease tasks remain local runtime host only; native sessions live on the executing node and do not migrate when switching run location.
+5. Limits: an offline peer's agents/turns are unavailable (tasks stay pending/blocked); peer agents support `toolGate` for `claude`/`codex` (the executing node calls back the control plane's `peerUrl/api/agent-tools/gate`, so the control plane must be reachable from the peer and approvals remain in the control-plane UI/ApprovalStore); explicit workspace-lease tasks remain local runtime host only; native sessions live on the executing node and do not migrate when switching run location.
+6. Cross-node task/approval events: `task_*`/`approval_*`/`tool_gate` audit events related to peer-hosted agents are queued in `peer-outbox.json` and delivered via `POST /api/peer/events` into the peer's `peer-inbox.json` (idempotent by event id). Events stay queued while the peer is offline/restarting and flush on peer ping recovery, server startup, or inbound peer calls. Admins can inspect received events via `GET /api/peer/events`.
+
+## 14. Node Federation Provisioning Helper (optional)
+
+For deployments where each node runs its own Tuwunel homeserver, `scripts/setup-node-federation.mjs` generates a ready-to-use federation bundle:
+
+```bash
+node scripts/setup-node-federation.mjs \\
+  --server-name node-a.agentim.local --host 192.168.1.12 \\
+  --dns-server 192.168.1.53:53 --out dist/federation-node-a
+```
+
+The script creates/reuses a private CA, issues a SAN node certificate, writes a `tuwunel.toml` with `[global] server_name`/`database_path`, `[global.http.listen]` 8008+8448, `[global.tls]`, `[global.registration]`, `[global.network.dns]`, and an `ip_range_denylist` that allows RFC1918 ranges, then emits `federation-plan.json`, `ca.crt` (to distribute to peers), and the DNS record; `--install-ca` installs the CA into a Linux trust store. The flow was validated in the two-Tuwunel LAN federation spike (see [node-network-design.md](node-network-design.md) §4.1).

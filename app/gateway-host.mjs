@@ -229,6 +229,7 @@ function createRuntime(
       localNodeId,
       peer,
       agentConfig: { ...remoteAgentConfig(agent), cwd: null },
+      toolGate: toolGate ? { url: toolGate.peerUrl ?? toolGate.url, token: toolGate.token } : null,
       log,
     });
   }

@@ -1,0 +1,94 @@
+# 开发指南
+
+## 1. 仓库布局
+
+```
+agent-im/
+  engine/  # 协议引擎 + Matrix 传输 + gateway + runtime adapter + 协议测试 + 配置加载（无第三方依赖）
+  app/     # 控制面 + gateway 宿主 + Web API + 各类 store / 工作台 / 管理面
+  web/     # React 19 + Vite 8 产品 UI
+  bench/   # 团队 benchmark runner + 内置任务 fixture
+  scripts/ # 初始化、运维、打包、冒烟/E2E 脚本
+  docs/    # 文档
+  packaging/ # Windows 安装器（Inno Setup）定义
+```
+
+- `app/` 和 `engine/` 运行时不依赖第三方 npm 包（只用 Node 内置模块，Node ≥ 22）。
+- `web/` 有自己的 `package.json`（React/Vite）；根 `package.json` 的 devDependencies 是 ESLint/Prettier。
+- `app/data/`、`dist/`、`web/dist/`、`node_modules/`、`agent-im.config.json` 等已 gitignored，不要提交。
+
+## 2. 命令
+
+```bash
+# 安装 dev 依赖（根：lint/format；web：构建）
+npm install
+npm --prefix web install
+
+# 测试
+npm test                         # app 测试（node --test app/test/*.test.mjs）
+npm --prefix engine test         # 协议引擎/传输/adapter 测试
+npm run check                    # ESLint + Prettier check（app/web/src/scripts/bench）
+npm run verify                   # app 测试 + check + web build + engine 测试
+
+# 开发服务
+cd app && npm start              # 控制面 + gateway + API，默认 127.0.0.1:8790
+npm --prefix web run dev         # Vite dev server，代理 /api 到 8790
+
+# 运维 / 工具
+npm run smoke                    # 28 项 HTTP 冒烟（需 app 在跑且 auth on）
+npm run smoke:task-graph         # 任务图/工作台 HTTP 冒烟
+npm run smoke:post               # 重启后冒烟
+npm run soak                     # 会话 soak 脚本
+npm run init-instance -- --help  # 见 scripts/init-instance.mjs
+npm run backup:drill             # 备份演练
+node bench/run.mjs --task date-window --arms single,pair --dry-run
+```
+
+PowerShell 便捷脚本位于 `scripts/`（启动/重启/备份/恢复/打包/安装器/守护）。Windows 控制台的 `curl` 发中文可能按 GBK 丢字节；脚本里请用 Node `fetch` 或浏览器。
+
+## 3. 测试策略
+
+- **app 测试**：以临时数据目录与内存 store 为主，不依赖 Matrix 或真实 LLM；覆盖 auth/secrets/visibility/审批/任务/工作区/管理面等。
+- **engine 测试**：协议引擎（调度/floor/quiescence/consensus）、Matrix transport、runtime profile 解析、审批桥接等。
+- **E2E 脚本**：`scripts/multi-human-e2e.mjs`、`scripts/browser-*.mjs` 等需要运行中的 app 和 Tuwunel；浏览器脚本通过本机 Chrome/Edge 的 CDP（`--remote-debugging-port`）驱动，无需 Playwright/Puppeteer。
+- 改动协议行为（`engine/src/scheduler.mjs` / `gateway.mjs` / `reply.mjs` / `cli-runtimes.mjs`）先在 `engine/test/` 写测试。
+- 改动 UI 后跑 `npm --prefix web run build`。
+- 提交前跑 `npm run verify`。
+
+## CI
+
+`.github/workflows/ci.yml` 在 push / pull_request 到 `main` 以及手动 `workflow_dispatch` 时运行，环境为 `ubuntu-latest` + Node 22：
+
+1. `npm ci` 与 `npm ci --prefix web`
+2. `npm --prefix engine test`
+3. `npm test`
+4. `npm run check`（ESLint + Prettier）
+5. `npm run build --prefix web`
+
+提交 PR 后，PR 页面的 Checks 会显示本次 CI 结果；不合并也可以先看到。
+
+## 4. 代码约定
+
+- ESM、Node 内置模块优先；零第三方运行时依赖是 `app/`/`engine/` 的硬约束。
+- `app/`、`engine/`、`web/`、`scripts/`、`bench/` 统一使用 ESLint + Prettier（`npm run format` 格式化）。
+- 写文件使用 `writeFileAtomic`（`engine/src/atomic-write.mjs`）避免半写状态。
+- 不把用户名、凭据、机器路径或 runtime 可执行文件路径写死在代码中：使用 `agent-im.config.json` / `AGENT_IM_*` 环境变量（示例见 `agent-im.config.example.json`，配置加载在 `engine/src/config.mjs`）。
+- 持久数据用 JSON 单写者模型（控制面唯一写 `state.json` 等）；新增字段需兼容旧数据（`store.mjs`/各 store 做归一化）。
+- 审计事件带 `schemaVersion: 1`、`ts`，尽量附加 `agentId`/`roomId`/`turnId`/`taskId`；敏感信息（token/密码）不写审计。
+- 权限检查集中在 `server.mjs` 的 `canSeeAgent` / `canAccessRoom` / `canManageAgent` 等 helper，跨租户一律拒绝。
+- 新增 runtime：在 `engine/src/cli-runtimes.mjs` 添加 profile（`buildArgs`、`parseLine`/`parseOutput`，能把工具调用/结果/推理翻译为 `tool_use`/`tool_result`/`progress` 以刷新看门狗），在 `CLI_RUNTIME_NAMES` 自动暴露并补测试。
+
+## 5. 本地数据与调试
+
+- 数据目录默认 `app/data/`，可用 `AGENT_IM_DATA_DIR` 指向隔离目录（复制 `state.json`/`secrets.json` 后可在另一个端口如 `PORT=8791` 并行调试，但不要同时让两个实例 sync 同一批 agent token）。
+- 审计日志 `app/data/audit.jsonl` 用 `GET /api/audit` 或直接读 JSONL；server 日志在 `server.log`/`server.err.log`（通过脚本启动时）。
+- turn trace 保存在 `turns.json`，可通过 `GET /api/turns/:id` 查看工具调用与文本。
+- 浏览器端通过 SSE `/api/events` 接收实时 turn/文本/工具事件。
+
+## 6. 扩展点
+
+- **角色模板/知识包**：`app/role-templates.mjs` + `app/role-knowledge/*.md`；团队模板在 `app/team-templates.mjs`。
+- **任务标记**：`engine/src/reply.mjs` 解析 + `app/task-wiring.mjs` 执行副作用。
+- **工作区 provider**：`app/workspaces.mjs` / `worktrees.mjs` / `orca-workspaces.mjs`，权限与租约在 `app/task-wiring.mjs` / `gateway.mjs`。
+- **审批与工具门禁**：`app/approvals.mjs`、`app/tool-gate.mjs`、`app/approval-policy.mjs`。
+- **Host/Turn 协议**：`app/host-turns.mjs`、`app/remote-runtime.mjs`、`scripts/runtime-host.mjs`。

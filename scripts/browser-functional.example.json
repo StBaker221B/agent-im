@@ -1,0 +1,23 @@
+[
+  {
+    "type": "login",
+    "name": "login and bootstrap"
+  },
+  {
+    "type": "open-room",
+    "name": "open first room"
+  },
+  {
+    "type": "room-settings",
+    "name": "room settings modal"
+  },
+  {
+    "type": "search",
+    "name": "search results",
+    "query": "smoke"
+  },
+  {
+    "type": "logout",
+    "name": "logout"
+  }
+]

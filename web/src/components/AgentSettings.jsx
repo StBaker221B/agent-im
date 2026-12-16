@@ -1,0 +1,672 @@
+import { useEffect, useState } from "react";
+import Avatar from "./Avatar";
+import { api } from "../api";
+import { runtimeLabel } from "../runtime";
+
+const WAKE_OPTIONS = [
+  { value: "human_all", label: "人类消息全部判断（默认）" },
+  { value: "mention_only", label: "只在被 @ 时回复" },
+  { value: "mention_or_reply", label: "被 @ 或回复时判断" },
+  { value: "ambient", label: "只响应 @/回复/任务（ambient）" },
+  { value: "routed", label: "人类消息只由一个 routed agent 接（routed）" },
+  { value: "all", label: "所有消息都判断" },
+  { value: "digest", label: "只收摘要" },
+];
+
+const HELP = {
+  displayName: "房间列表、消息和 Agent 目录里显示的名字。",
+  tags: "自由文本标签。会作为 @ 别名、Agent Card 的技能/搜索关键词；不是权限。可手输，也可从建议里选。",
+  template: "决定这个 agent 的角色卡、默认工具和知识包。一个 agent 只有一个主模板，额外角色用标签补充。",
+  wake: "单选：决定哪些消息会唤醒它。human_all 最主动；mention_only / ambient 最安静。",
+  status: "暂停后仍能收到消息，但不会启动新的 turn。",
+  cooldown: "ambient 自动唤醒的冷却时间；直接 @ 和回复不受影响。",
+  maxTurns: "ambient 自动唤醒的每小时上限；直接 @ 和回复不受影响。0 = 不限。",
+  toolsMode:
+    "工具由角色决定：coder/lead 可写，reviewer/verifier/committer 只读；Claude 使用角色的工具列表，Codex/DSH 映射为 sandbox/permission mode。开启「完全权限」会忽略角色工具/沙箱限制。",
+  toolGate: "Claude CLI 的执行前门禁；高危工具需要人类批准。开启完全权限时门禁不生效。",
+  fullAccess:
+    "完全权限（danger）：不设 Codex/DSH 沙箱，可读写任意文件、联网、运行任意命令；reviewer 的只读角色和 ro 租约不再强制。只给可信 agent 开。",
+  workspaceOnly:
+    "开启后，门禁还会拒绝 Read/Glob/Grep 访问 agent cwd 之外的路径，并拒绝 shell 工具；写入始终受 cwd 限制。",
+  dailyBudget: "每日成本上限；只有能上报 USD 的 runtime 生效。0 = 不限。",
+  contextWindow: "0 = 不告警/不限（默认）；设正数才启用上下文占用提醒和自动 handoff。",
+  autoHandoff: "上下文接近上限时自动写交接快照并重启 session，避免把上下文撑爆。",
+  handoffPercent: "达到这个上下文百分比时触发自动 handoff。",
+  model: "留空使用 runtime 默认模型；不同 runtime 的模型名不同。",
+  dshProfile: "DSH 创造模式使用的 profile 名；只对该 runtime 生效。",
+  sessionScope:
+    "room（默认）：每个房间独立 session，避免不同用户的私聊上下文混在一起；agent：跨房间共享同一份记忆。",
+  visibility:
+    "public（默认）：同 tenant 可见；team：同团队可见；private：只有 owner、授权用户和同房间成员可见。",
+  teamIds: "visibility=team 时使用；逗号分隔的 team id。",
+  allowPeerDm: "允许其他 agent 主动创建或加入与它的私聊。",
+  owner: "agent 的负责人；可转移给同 tenant 的其他用户。",
+  grants: "给其他用户授予 view / dm / invite / use / admin 能力；不会改变可见性本身。",
+  resetSession: "清空该 agent 的 native 上下文，下一轮从新会话开始；任务和文件不受影响。",
+  systemPrompt:
+    "这个 agent 的基础自定义指令。模板角色卡、角色知识包、工具清单会自动拼在后面；保存后下一轮生效。",
+};
+
+function Hint({ children }) {
+  return <small className="field-hint">{children}</small>;
+}
+
+export default function AgentSettings({ agent, templates, onSave }) {
+  const [displayName, setDisplayName] = useState(agent.displayName ?? "");
+  const [templateId, setTemplateId] = useState(agent.templateId ?? "generic");
+  const [roles, setRoles] = useState((agent.roles ?? []).filter((r) => r !== agent.templateId).join(", "));
+  const [wakePolicy, setWakePolicy] = useState(agent.wakePolicy ?? "human_all");
+  const [toolsMode, setToolsMode] = useState(agent.toolsMode === "off" ? "off" : "template");
+  const [toolGate, setToolGate] = useState(Boolean(agent.toolGate));
+  const [fullAccess, setFullAccess] = useState(Boolean(agent.fullAccess));
+  const [workspaceOnly, setWorkspaceOnly] = useState(Boolean(agent.workspaceOnly));
+  const [dailyBudgetUsd, setDailyBudgetUsd] = useState(Number(agent.dailyBudgetUsd ?? 0));
+  const [contextWindow, setContextWindow] = useState(Number(agent.contextWindow ?? 0));
+  const [autoHandoff, setAutoHandoff] = useState(agent.autoHandoff !== false);
+  const [autoHandoffPercent, setAutoHandoffPercent] = useState(
+    Math.round(Number(agent.autoHandoffPercent ?? 0.9) * 100),
+  );
+  const [model, setModel] = useState(agent.model ?? "");
+  const [dshProfile, setDshProfile] = useState(agent.dshProfile ?? "");
+  const [sessionScope, setSessionScope] = useState(agent.sessionScope ?? "room");
+  const [visibility, setVisibility] = useState(agent.visibility ?? "public");
+  const [teamIds, setTeamIds] = useState((agent.teamIds ?? []).join(", "));
+  const [allowPeerDm, setAllowPeerDm] = useState(agent.allowPeerDm !== false);
+  const [ownerId, setOwnerId] = useState(agent.ownerId ?? "");
+  const [users, setUsers] = useState([]);
+  const [grants, setGrants] = useState([]);
+  const [grantUser, setGrantUser] = useState("");
+  const [grantCapability, setGrantCapability] = useState("view");
+  const [resetting, setResetting] = useState(false);
+  const [status, setStatus] = useState(agent.paused ? "paused" : "active");
+  const [cooldownSec, setCooldownSec] = useState(Math.round((agent.triage?.cooldownMs ?? 15000) / 1000));
+  const [maxTurns, setMaxTurns] = useState(agent.triage?.maxTurnsPerHour ?? 30);
+  const [skipAcks, setSkipAcks] = useState(agent.triage?.skipAcks ?? true);
+  const [systemPrompt, setSystemPrompt] = useState(agent.systemPrompt ?? "");
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const template = templates.find((t) => t.id === templateId) ?? null;
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .users()
+      .then((res) => {
+        if (alive) setUsers((res.users ?? []).filter((user) => user.status === "active"));
+      })
+      .catch(() => {});
+    api
+      .agentGrants(agent.id)
+      .then((res) => {
+        if (alive) setGrants(res.grants ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [agent.id]);
+
+  useEffect(() => {
+    setDisplayName(agent.displayName ?? "");
+    setTemplateId(agent.templateId ?? "generic");
+    setRoles((agent.roles ?? []).filter((r) => r !== agent.templateId).join(", "));
+    setWakePolicy(agent.wakePolicy ?? "human_all");
+    setToolsMode(agent.toolsMode === "off" ? "off" : "template");
+    setToolGate(Boolean(agent.toolGate));
+    setFullAccess(Boolean(agent.fullAccess));
+    setWorkspaceOnly(Boolean(agent.workspaceOnly));
+    setDailyBudgetUsd(Number(agent.dailyBudgetUsd ?? 0));
+    setContextWindow(Number(agent.contextWindow ?? 0));
+    setAutoHandoff(agent.autoHandoff !== false);
+    setAutoHandoffPercent(Math.round(Number(agent.autoHandoffPercent ?? 0.9) * 100));
+    setModel(agent.model ?? "");
+    setDshProfile(agent.dshProfile ?? "");
+    setSessionScope(agent.sessionScope ?? "room");
+    setVisibility(agent.visibility ?? "public");
+    setTeamIds((agent.teamIds ?? []).join(", "));
+    setAllowPeerDm(agent.allowPeerDm !== false);
+    setOwnerId(agent.ownerId ?? "");
+    setGrantUser("");
+    setGrants(agent.grants ?? []);
+    setStatus(agent.paused ? "paused" : "active");
+    setCooldownSec(Math.round((agent.triage?.cooldownMs ?? 15000) / 1000));
+    setMaxTurns(agent.triage?.maxTurnsPerHour ?? 30);
+    setSkipAcks(agent.triage?.skipAcks ?? true);
+    setSystemPrompt(agent.systemPrompt ?? "");
+    setDirty(false);
+    setSaved(false);
+    // Only reset when switching agents. bootstrap polls every 2.5s and gives a
+    // fresh object each time; depending on the object would erase unsaved edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agent.id]);
+
+  async function submit(e) {
+    e.preventDefault();
+    setSaving(true);
+    setSaved(false);
+    try {
+      const ok = await onSave(agent.id, {
+        displayName,
+        templateId,
+        roles,
+        wakePolicy,
+        toolsMode,
+        toolGate,
+        fullAccess,
+        workspaceOnly,
+        dailyBudgetUsd,
+        contextWindow,
+        autoHandoff,
+        autoHandoffPercent: Math.min(1, Math.max(0.5, Number(autoHandoffPercent) / 100)),
+        model,
+        dshProfile: dshProfile || null,
+        sessionScope,
+        visibility,
+        teamIds: teamIds
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean),
+        allowPeerDm,
+        ownerId: ownerId || undefined,
+        grants,
+        status,
+        triage: {
+          cooldownMs: Math.max(0, Number(cooldownSec) || 0) * 1000,
+          maxTurnsPerHour: Math.max(0, Number(maxTurns) || 0),
+          skipAcks,
+        },
+        systemPrompt,
+      });
+      if (ok) {
+        setDirty(false);
+        setSaved(true);
+        setTimeout(() => setSaved(false), 2500);
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form
+      className="settings-agent"
+      onSubmit={submit}
+      onChange={() => {
+        setDirty(true);
+        setSaved(false);
+      }}
+    >
+      <div className="settings-agent-head">
+        <Avatar name={agent.name} size={40} />
+        <div>
+          <div className="settings-agent-name">{agent.displayName}</div>
+          <div className="settings-agent-handle">
+            @{agent.name} · {runtimeLabel(agent.runtime)}
+          </div>
+        </div>
+        <span className="settings-saved" aria-live="polite">
+          {saved ? "已保存" : ""}
+        </span>
+      </div>
+
+      <div className="field-row">
+        <label className="field">
+          <span title={HELP.displayName}>显示名</span>
+          <input
+            name="displayName"
+            autoComplete="off"
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+          />
+        </label>
+        <label className="field">
+          <span title={HELP.tags}>标签 / 角色别名（逗号分隔）</span>
+          <input
+            name="roles"
+            autoComplete="off"
+            list="agent-tag-options"
+            value={roles}
+            onChange={(e) => setRoles(e.target.value)}
+          />
+          <datalist id="agent-tag-options">
+            {templates.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </datalist>
+          <Hint>用于 @ 别名、Agent Card 技能展示和搜索；不是权限。可手输，也可从建议里选。</Hint>
+        </label>
+      </div>
+
+      <div className="field-row">
+        <label className="field">
+          <span title={HELP.template}>角色模板</span>
+          <select name="templateId" value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
+            {templates.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}（{t.category}）
+              </option>
+            ))}
+          </select>
+          <Hint>一个 agent 只有一个主模板；额外角色用标签补充。</Hint>
+        </label>
+        <label className="field">
+          <span title={HELP.wake}>唤醒策略</span>
+          <select name="wakePolicy" value={wakePolicy} onChange={(e) => setWakePolicy(e.target.value)}>
+            {WAKE_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          <Hint>单选；决定哪些消息会唤醒它。human_all 最主动，mention_only / ambient 最安静。</Hint>
+        </label>
+      </div>
+
+      {template && (
+        <div className="template-preview compact">
+          <div className="template-preview-head">
+            <strong>
+              {template.name}
+              <span className="template-readonly">只读模板</span>
+            </strong>
+            <span>{template.mission}</span>
+          </div>
+          <p className="template-boundary">边界：{template.boundaries.slice(0, 3).join("；")}</p>
+          <p className="template-meta">
+            工具：{(template.tools?.allow ?? []).join(" / ") || "无"} · 知识包：
+            {(template.knowledgePacks ?? []).join("、") || "无"}
+          </p>
+          <p className="template-meta">
+            角色卡来自模板，只读；要改这个 agent 的行为，编辑下方系统提示或它的私有知识文件。
+          </p>
+        </div>
+      )}
+
+      <div className="field-row">
+        <label className="field">
+          <span title={HELP.status}>状态</span>
+          <select name="status" value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="active">启用</option>
+            <option value="paused">暂停（收到消息也不跑）</option>
+          </select>
+          <Hint>暂停后仍会收消息，但不会启动新的 turn。</Hint>
+        </label>
+        <label className="field">
+          <span title={HELP.cooldown}>triage 冷却（秒）</span>
+          <input
+            type="number"
+            name="cooldownSec"
+            min="0"
+            step="1"
+            value={cooldownSec}
+            onChange={(e) => setCooldownSec(e.target.value)}
+          />
+          <Hint>ambient 自动唤醒的冷却；直接 @ 和回复不受影响。</Hint>
+        </label>
+      </div>
+
+      <div className="field-row">
+        <label className="field">
+          <span title={HELP.maxTurns}>每小时上限（0 = 不限）</span>
+          <input
+            type="number"
+            name="maxTurns"
+            min="0"
+            step="1"
+            value={maxTurns}
+            onChange={(e) => setMaxTurns(e.target.value)}
+          />
+          <Hint>只限制 ambient 自动唤醒；直接 @ 和回复不受影响。</Hint>
+        </label>
+        <label className="check-inline" title="纯 ack、表情等没有新增信息的消息不触发自动唤醒">
+          <input type="checkbox" checked={skipAcks} onChange={(e) => setSkipAcks(e.target.checked)} />
+          <span>跳过纯 ack / emoji</span>
+        </label>
+      </div>
+
+      <div className="field-row">
+        <label className="field">
+          <span title={HELP.toolsMode}>工具（由角色决定）</span>
+          <select
+            name="toolsMode"
+            value={toolsMode}
+            disabled={agent.runtime !== "claude" || fullAccess}
+            onChange={(e) => setToolsMode(e.target.value)}
+          >
+            <option value="template">按角色（推荐）</option>
+            <option value="off">关闭工具（例外）</option>
+          </select>
+          <Hint>
+            工具集来自角色模板：coder/lead 可写，reviewer/verifier/committer 只读。开启「完全权限」后 Claude
+            拿到全部工具，Codex/DSH 使用 danger-full-access，角色只读不再强制。
+          </Hint>
+        </label>
+        <label className="check-inline" title={HELP.fullAccess}>
+          <input type="checkbox" checked={fullAccess} onChange={(e) => setFullAccess(e.target.checked)} />
+          <span>完全权限（danger：任意文件 + 联网 + 命令；reviewer 同样）</span>
+        </label>
+        <label className="check-inline" title={HELP.toolGate}>
+          <input
+            type="checkbox"
+            checked={toolGate}
+            disabled={agent.runtime !== "claude" || fullAccess}
+            onChange={(e) => setToolGate(e.target.checked)}
+          />
+          <span>PreToolUse 预执行门禁（Claude；高危工具需人类批准；完全权限开启时不生效）</span>
+        </label>
+        <label className="check-inline" title={HELP.workspaceOnly}>
+          <input
+            type="checkbox"
+            checked={workspaceOnly}
+            onChange={(e) => setWorkspaceOnly(e.target.checked)}
+          />
+          <span>读工具也限制在 agent cwd 内（需开启门禁；写入始终受 cwd 限制）</span>
+        </label>
+        <label className="field">
+          <span title={HELP.dailyBudget}>每日预算 USD（0 = 不限）</span>
+          <input
+            type="number"
+            name="dailyBudgetUsd"
+            min="0"
+            step="0.5"
+            value={dailyBudgetUsd}
+            onChange={(e) => setDailyBudgetUsd(e.target.value)}
+          />
+          <Hint>只有能上报 USD 的 runtime 生效；0 = 不限。</Hint>
+        </label>
+      </div>
+
+      <div className="field-row">
+        <label className="field">
+          <span title={HELP.contextWindow}>上下文窗口 tokens（0 = 未知）</span>
+          <input
+            type="number"
+            name="contextWindow"
+            min="0"
+            step="1000"
+            value={contextWindow}
+            onChange={(e) => setContextWindow(e.target.value)}
+          />
+          <Hint>用于上下文占用提醒；0 = 未知。</Hint>
+        </label>
+        <label className="check-inline" title={HELP.autoHandoff}>
+          <input type="checkbox" checked={autoHandoff} onChange={(e) => setAutoHandoff(e.target.checked)} />
+          <span>上下文超限自动 handoff + 重启 session</span>
+        </label>
+        <label className="field">
+          <span title={HELP.handoffPercent}>自动 handoff 阈值（%）</span>
+          <input
+            type="number"
+            min="50"
+            max="100"
+            step="5"
+            value={autoHandoffPercent}
+            onChange={(e) => setAutoHandoffPercent(e.target.value)}
+            disabled={!autoHandoff}
+          />
+        </label>
+        <label className="field">
+          <span title={HELP.model}>模型（留空用默认）</span>
+          <input
+            type="text"
+            name="model"
+            autoComplete="off"
+            spellCheck={false}
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder="deepseek-flash / gpt-5 / claude-sonnet-5-5"
+          />
+          <Hint>留空使用 runtime 默认模型；不同 runtime 的模型名不同。</Hint>
+        </label>
+        {agent.runtime === "dsh" ? (
+          <label className="field">
+            <span title={HELP.dshProfile}>DSH profile（创造模式用）</span>
+            <input
+              value={dshProfile}
+              onChange={(e) => setDshProfile(e.target.value)}
+              placeholder="headless / 创造模式 profile 名"
+            />
+          </label>
+        ) : null}
+        <label className="field">
+          <span title={HELP.sessionScope}>Session 作用域</span>
+          <select value={sessionScope} onChange={(e) => setSessionScope(e.target.value)}>
+            <option value="agent">整个 agent（跨房间共享记忆）</option>
+            <option value="room">每房间独立 session</option>
+          </select>
+          <Hint>agent = 跨房间共享同一份上下文；room = 每个房间独立。</Hint>
+        </label>
+        <label className="field">
+          <span title={HELP.visibility}>可见性</span>
+          <select name="visibility" value={visibility} onChange={(e) => setVisibility(e.target.value)}>
+            <option value="private">私有（仅 owner）</option>
+            <option value="team">团队</option>
+            <option value="public">公开（本域）</option>
+          </select>
+        </label>
+        <label className="field">
+          <span title={HELP.teamIds}>Team IDs（visibility=team 时使用）</span>
+          <input
+            value={teamIds}
+            onChange={(e) => setTeamIds(e.target.value)}
+            placeholder="team_xxx, team_yyy"
+          />
+        </label>
+        <label className="check-inline" title={HELP.allowPeerDm}>
+          <input type="checkbox" checked={allowPeerDm} onChange={(e) => setAllowPeerDm(e.target.checked)} />
+          <span>允许其他 agent 私聊我</span>
+        </label>
+        <label className="field">
+          <span title={HELP.owner}>Owner（可转移同 tenant 用户）</span>
+          {users.length > 0 ? (
+            <select value={ownerId} onChange={(e) => setOwnerId(e.target.value)}>
+              {users.map((user) => (
+                <option key={user.id} value={user.id}>
+                  {user.displayName || user.username} (@{user.username})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              value={ownerId}
+              onChange={(e) => setOwnerId(e.target.value)}
+              placeholder="@user:localhost / usr_..."
+            />
+          )}
+        </label>
+        <div className="field">
+          <span title={HELP.grants}>Private 授权（同 tenant 用户）</span>
+          <div className="row-actions">
+            {grants.map((grant) => (
+              <button
+                key={`${grant.subjectId}:${grant.capability}`}
+                type="button"
+                className="tool-chip"
+                title="撤销这个授权"
+                onClick={() =>
+                  setGrants(
+                    grants.filter(
+                      (item) => !(item.subjectId === grant.subjectId && item.capability === grant.capability),
+                    ),
+                  )
+                }
+              >
+                {grant.displayName || grant.username || grant.subjectId} · {grant.capability} ×
+              </button>
+            ))}
+            {!grants.length ? <span className="muted">没有额外授权</span> : null}
+          </div>
+          <div className="row-actions">
+            {users.length > 0 ? (
+              <select value={grantUser} onChange={(e) => setGrantUser(e.target.value)}>
+                <option value="">选择用户</option>
+                {users.map((user) => (
+                  <option key={user.id} value={user.id}>
+                    {user.displayName || user.username} (@{user.username})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                value={grantUser}
+                onChange={(e) => setGrantUser(e.target.value)}
+                placeholder="用户 id（如 usr_...）"
+              />
+            )}
+            <select value={grantCapability} onChange={(e) => setGrantCapability(e.target.value)}>
+              <option value="view">view</option>
+              <option value="dm">dm</option>
+              <option value="invite">invite</option>
+              <option value="use">use</option>
+              <option value="admin">admin</option>
+            </select>
+            <button
+              type="button"
+              disabled={!grantUser.trim()}
+              onClick={() => {
+                const subjectId = grantUser.trim();
+                if (!subjectId) return;
+                setGrants((prev) => {
+                  const next = prev.filter(
+                    (item) => !(item.subjectId === subjectId && item.capability === grantCapability),
+                  );
+                  return [...next, { subjectId, capability: grantCapability }];
+                });
+                setGrantUser("");
+              }}
+            >
+              添加授权
+            </button>
+          </div>
+        </div>
+        <div className="field">
+          <span title={HELP.resetSession}>会话上下文</span>
+          <button
+            type="button"
+            className="approve-tool deny"
+            disabled={resetting}
+            onClick={async () => {
+              if (
+                !window.confirm(
+                  "重置会话会清空该 agent 的 native 上下文，下一次从新会话开始；任务/文档不受影响。确认？",
+                )
+              )
+                return;
+              setResetting(true);
+              try {
+                await api.resetSession(agent.id);
+              } finally {
+                setResetting(false);
+              }
+            }}
+          >
+            {resetting ? "重置中…" : "重置会话（清空上下文）"}
+          </button>
+          <button
+            type="button"
+            className="approve-tool"
+            disabled={resetting}
+            onClick={async () => {
+              if (
+                !window.confirm(
+                  "生成结构化交接快照（最近消息 + 未完成任务）到 agent knowledge，然后重置会话；确认？",
+                )
+              )
+                return;
+              setResetting(true);
+              try {
+                await api.handoffAgent(agent.id);
+                setSaved(true);
+                setTimeout(() => setSaved(false), 2500);
+              } finally {
+                setResetting(false);
+              }
+            }}
+          >
+            交接快照并重置
+          </button>
+          <button
+            type="button"
+            className="approve-tool"
+            disabled={resetting}
+            onClick={async () => {
+              if (
+                !window.confirm(
+                  "确定性压缩：摘要最近消息 + 未完成任务，写入 handoff-latest.md 后重启会话。不是 provider 的 /compact；确认？",
+                )
+              )
+                return;
+              setResetting(true);
+              try {
+                await api.compactAgent(agent.id);
+                setSaved(true);
+                setTimeout(() => setSaved(false), 2500);
+              } finally {
+                setResetting(false);
+              }
+            }}
+          >
+            压缩上下文（摘要 + 重启）
+          </button>
+        </div>
+      </div>
+
+      {agent.approvedTools?.length > 0 && (
+        <div className="approved-tools">
+          <span>已批准工具：</span>
+          {agent.approvedTools.map((tool) => (
+            <button
+              key={tool}
+              type="button"
+              className="tool-chip"
+              title="撤销这个工具"
+              onClick={async () => {
+                setSaving(true);
+                try {
+                  await onSave(agent.id, {
+                    approvedTools: agent.approvedTools.filter((item) => item !== tool),
+                  });
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            >
+              {tool} ×
+            </button>
+          ))}
+        </div>
+      )}
+
+      <p className="form-note">
+        私有知识：<code>app/data/agents/{agent.name}/knowledge/*.md</code>；角色知识包在
+        <code>app/role-knowledge/{templateId}.md</code>。改模板/工具/提示会重建 runtime。
+      </p>
+
+      {agent.runtime !== "script" && (
+        <label className="field">
+          <span title={HELP.systemPrompt}>系统提示（保存后下一轮生效）</span>
+          <textarea
+            name="systemPrompt"
+            autoComplete="off"
+            value={systemPrompt}
+            onChange={(e) => setSystemPrompt(e.target.value)}
+            rows={5}
+          />
+          <Hint>这是该 agent 的基础自定义指令；模板角色卡、知识包、工具清单会自动拼在后面，下一轮生效。</Hint>
+        </label>
+      )}
+
+      <div className="settings-savebar">
+        <span className="settings-savebar-note" aria-live="polite">
+          {saving ? "保存中…" : dirty ? "有未保存的修改" : saved ? "已保存" : "修改后点保存生效"}
+        </span>
+        <button type="submit" className="primary" disabled={saving || !dirty}>
+          {saving ? "保存中…" : "保存"}
+        </button>
+      </div>
+    </form>
+  );
+}

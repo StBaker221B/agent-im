@@ -1,0 +1,9056 @@
+// Agent IM MVP: control plane + gateway host + web API.
+//
+// One loopback process owns the human session, the agent workers and the
+// web client. The browser talks to /api only; Matrix tokens never leave this
+// process.
+//
+//   npm run start            # http://127.0.0.1:8790
+//   npm run start -- --port 8890
+//
+// The web build lives in ../web/dist. For UI development run Vite there and
+// proxy /api to this server.
+
+import "../engine/src/config.mjs";
+import { createServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync, mkdirSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import { dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  Store,
+  agentsDir,
+  dataDir,
+  defaultSystemPrompt,
+  localpart,
+  snapshotsDir,
+  teamWorkspacesDir,
+  worktreesDir,
+} from "./store.mjs";
+import { FileSecretStore } from "./secrets.mjs";
+import {
+  canAccessRoom,
+  canDiscoverRoom,
+  canDmAgent,
+  canInviteAgent,
+  canManageAgent,
+  canSeeAgent,
+  canSeeArtifact,
+  canSeeTask,
+  sameTenant,
+  scopeToTenant,
+} from "./visibility.mjs";
+import { defaultModelForRuntime, estimateCost } from "./model-pricing.mjs";
+import {
+  AuthStore,
+  LoginLimiter,
+  clearSessionCookie,
+  hashToken,
+  isPublicApi,
+  sessionCookie,
+  tokenFromHeaders,
+} from "./auth.mjs";
+import { TaskStore, roomStateForTask } from "./tasks.mjs";
+import { auditEntryTenant, auditTenantMismatch, filterAuditTextByTenant } from "./audit-tenant.mjs";
+import { adminRoomSettings, buildAdminRoomDetail, humanRoster } from "./admin-room-detail.mjs";
+import {
+  clearedAtFor,
+  oversightAuditEvent,
+  oversightBefore,
+  oversightLimit,
+  oversightNextCursor,
+  oversightPageMeta,
+  oversightScope,
+} from "./admin-oversight.mjs";
+import {
+  adminRoomAuditEvent,
+  canAdminAccessRoom,
+  inviteActorCandidates,
+  matrixIdentityOf,
+  planAdminJoin,
+  planAdminMemberAdd,
+  planAdminRoomGate,
+  planOwnerTransfer,
+  planRoomDelete,
+  planRoomSettingsUpdate,
+} from "./admin-room-actions.mjs";
+import {
+  ancestorsOf,
+  buildTaskGraph,
+  buildVisibleTaskGraph,
+  claimBlockers,
+  claimTask,
+  isClaimActive,
+  planTaskRelease,
+  taskDepth,
+} from "./task-graph.mjs";
+import { inheritWorkspaceMode, planArchiveRoom, planDecompose, planTaskRoom } from "./task-projection.mjs";
+import {
+  planAgentClaim,
+  planAgentLeaseRelease,
+  planAgentRelease,
+  planAncestorRollup,
+  planChildOwner,
+  planManualDone,
+  planParentAuthorization,
+  planParentLink,
+  planRoomArchiveSafety,
+  planClaimSubmit,
+  planTaskDispatch,
+  planTaskDone,
+  planTerminalClaimRelease,
+  planLeaseExpiry,
+  planLeaseRelease,
+  planLeaseRenew,
+  planTaskOwnerChange,
+  planTaskPatch,
+  planTaskRetryReset,
+  planTaskTenantAccess,
+  planTaskVerify,
+  sanitizeTaskAuditEntry,
+  stableDecomposeKey,
+  assignedTaskDueAt,
+} from "./task-wiring.mjs";
+import { resolveRoomInitiator, roomAfterHumanLeave, roomRequestMembers } from "./room-lifecycle.mjs";
+import { isMembershipLeftError } from "./matrix-errors.mjs";
+import { ApprovalStore } from "./approvals.mjs";
+import { BackupManager } from "./backups.mjs";
+import { rotateAuditLog } from "./audit-log.mjs";
+import { HostStore } from "./hosts.mjs";
+import { GatewayLease } from "./gateway-lease.mjs";
+import { MediaIndex } from "./media-index.mjs";
+import { IssueStore } from "./issues.mjs";
+import { ArtifactStore } from "./artifacts.mjs";
+import { OperatorNotifier } from "./notify.mjs";
+import { LogPatrol } from "./log-patrol.mjs";
+import { SmtpClient, smtpConfigFromEnv } from "./smtp.mjs";
+import { buildHandoffMarkdown } from "./handoff.mjs";
+import { autoHandoffDecision, sessionRotationDecision } from "./context-guard.mjs";
+import { presenceSummary } from "./presence.mjs";
+import { toEnvelope } from "./message-envelope.mjs";
+import { applyAutoRecoveryPolicy } from "./auto-recovery.mjs";
+import { LiveEventBuffer } from "./live-events.mjs";
+import { summarizeDelivery } from "./delivery.mjs";
+import { tlsOptions } from "./tls.mjs";
+import { runtimeSecurity } from "./runtime-security.mjs";
+import { applyAgentEnvPolicy } from "./runtime-env.mjs";
+import { inviteCodeMatches, registrationConfig } from "./registration.mjs";
+import { HostTurnBroker } from "./host-turns.mjs";
+import { diffHostStatus } from "./host-watch.mjs";
+import { scanWorkspace } from "./workspace-usage.mjs";
+import { snapshotWorkspace } from "./workspace-snapshot.mjs";
+import { groupUsageByOwner } from "./usage-report.mjs";
+import { decideToolGate } from "./tool-gate.mjs";
+import { canDecideApproval } from "./approval-policy.mjs";
+import { canManageTask } from "./task-policy.mjs";
+import { countUnreadByThread } from "./threads.mjs";
+import { writeFileAtomic } from "../engine/src/atomic-write.mjs";
+import { FixedWindowLimiter } from "./rate-limit.mjs";
+import { TEMPLATE_IDS, TEMPLATE_LIST, getTemplate, publicTemplate } from "./role-templates.mjs";
+import { canInviteInRoom } from "./room-invite-policy.mjs";
+
+import { TEAM_LIST, getTeamTemplate, publicTeam, shortRoleName } from "./team-templates.mjs";
+import { normalizeApprovedTools, toolArgsFor } from "./tool-policy.mjs";
+import { createWorktree, mergeWorktree, removeWorktree } from "./worktrees.mjs";
+import {
+  createFolderWorkspace,
+  createGitWorkspace,
+  workspaceBindBlocker,
+  workspaceState,
+} from "./workspaces.mjs";
+import { createOrcaWorkspace } from "./orca-workspaces.mjs";
+import { resolveExecution } from "./execution-context.mjs";
+import { createMatrixAdmin } from "./matrix-admin.mjs";
+import { createHost, tenantAuditWriter } from "./gateway-host.mjs";
+import { AuditLog } from "../engine/src/audit.mjs";
+import { createGatewayClient } from "./gateway-client.mjs";
+import { gatewayModeFromEnv } from "./gateway-config.mjs";
+import { MatrixClient } from "../engine/src/matrix-transport.mjs";
+import { CLI_RUNTIME_NAMES } from "../engine/src/cli-runtimes.mjs";
+
+// Only runtimes with a real pre-tool hook may opt into toolGate. Codex is
+// auto-wired by CliAdapter; other CLI runtimes remain prompt-only.
+const TOOL_GATE_RUNTIMES = new Set(["claude", "codex"]);
+
+const here = dirname(fileURLToPath(import.meta.url));
+const webDist = process.env.AGENT_IM_WEB_DIST
+  ? resolve(process.env.AGENT_IM_WEB_DIST)
+  : resolve(here, "..", "web", "dist");
+const portArg = process.argv.indexOf("--port");
+const port = Number(portArg >= 0 ? process.argv[portArg + 1] : (process.env.PORT ?? 8790));
+const hostName = String(process.env.AGENT_IM_HOST ?? "").trim() || "127.0.0.1";
+const log = (...args) => console.log(...args);
+// The control plane owns child-runtime env policy; adapters do not.
+const sanitizedEnvKeys = applyAgentEnvPolicy(process.env);
+if (sanitizedEnvKeys.length) {
+  log(`[app] sanitized parent agent env: ${sanitizedEnvKeys.join(", ")}`);
+}
+
+// File-backed secrets are the default for the intranet v1. Once state.json has
+// references, disabling this requires restoring the pre-migration backup.
+const secretsDisabled = /^(0|false|off|disabled)$/i.test(String(process.env.AGENT_IM_SECRETS ?? "").trim());
+const secretStore = secretsDisabled ? null : new FileSecretStore({ path: join(dataDir, "secrets.json") });
+const store = new Store({ dataDir, secretStore });
+if (secretStore) log("[app] secrets enabled; state.json stores references only");
+
+// Auth is on by default. Set AGENT_IM_AUTH=disabled for local single-user
+// loopback mode. When auth is enabled and no user exists yet, the first admin
+// credentials must be supplied by the deployer (AGENT_IM_ADMIN_USER +
+// AGENT_IM_ADMIN_PASSWORD) or pre-created by scripts/init-instance.mjs.
+const authEnabled = !/^(0|false|off|disabled)$/i.test(String(process.env.AGENT_IM_AUTH ?? "").trim());
+const ttlHours =
+  process.env.AGENT_IM_SESSION_TTL_HOURS === undefined ? 0 : Number(process.env.AGENT_IM_SESSION_TTL_HOURS);
+const sessionTtlMs =
+  !Number.isFinite(ttlHours) || ttlHours <= 0 ? 0 : Math.min(720, ttlHours) * 60 * 60 * 1000;
+const secureCookies = process.env.AGENT_IM_SECURE_COOKIES === "1";
+const auth = new AuthStore({ dataDir, sessionTtlMs });
+const loginLimiter = new LoginLimiter();
+const writeLimiter = new FixedWindowLimiter({
+  limit: Math.max(10, Number(process.env.AGENT_IM_WRITE_RATE_LIMIT) || 120),
+  windowMs: 60_000,
+});
+const approvals = new ApprovalStore({ path: join(dataDir, "approvals.json") });
+const backups = new BackupManager({ dataDir, key: process.env.AGENT_IM_BACKUP_KEY ?? null });
+const hosts = new HostStore({ path: join(dataDir, "hosts.json") });
+const mediaIndex = new MediaIndex({ path: join(dataDir, "media-index.json") });
+const issues = new IssueStore({ path: join(dataDir, "issues.json") });
+const artifacts = new ArtifactStore({ path: join(dataDir, "artifacts.json") });
+if (authEnabled) {
+  if (auth.userCount === 0) {
+    const password = String(process.env.AGENT_IM_ADMIN_PASSWORD ?? "");
+    const username = String(process.env.AGENT_IM_ADMIN_USER ?? store.human.name ?? "").trim();
+    if (!username || !password) {
+      throw new Error(
+        "auth is enabled but no users exist; set AGENT_IM_ADMIN_USER and AGENT_IM_ADMIN_PASSWORD, or initialize the instance with scripts/init-instance.mjs",
+      );
+    }
+    auth.ensureAdmin({
+      id: store.human.id,
+      username,
+      password,
+      displayName: store.human.displayName || username,
+      tenantId: store.human.tenantId,
+    });
+    log(`[app] auth enabled; created admin "${username}"`);
+  } else {
+    log(`[app] auth enabled; ${auth.userCount} user(s)`);
+  }
+} else {
+  log("[app] auth disabled (AGENT_IM_AUTH=disabled)");
+}
+
+const tasks = new TaskStore(join(dataDir, "tasks.json"), {
+  maxTerminalTasks: Number(process.env.AGENT_IM_MAX_TASKS) || 5000,
+});
+{
+  const stale = tasks.markStale();
+  if (stale) log(`[app] ${stale} active task(s) marked needsAttention after startup`);
+}
+const admin = createMatrixAdmin({
+  homeserver: store.homeserver,
+  registrationToken: store.registrationToken,
+});
+
+const kinds = new Map([[store.human.id, "human"]]);
+for (const agent of store.agents) kinds.set(agent.id, "agent");
+for (const user of auth.listUsers()) {
+  if (!user.matrixId && String(user.id).startsWith("@")) auth.setMatrixId(user.id, user.id);
+  if (user.matrixId) kinds.set(user.matrixId, "human");
+}
+const userClients = new Map();
+
+function matrixLocalpartFor(username) {
+  return (
+    String(username ?? "")
+      .toLowerCase()
+      .replace(/[^a-z0-9._=-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32) || "user"
+  );
+}
+
+async function provisionMatrixUser({ userId, username, displayName }) {
+  if (!secretStore)
+    throw Object.assign(new Error("secrets store is required for Matrix identities"), { status: 400 });
+  if (!store.registrationToken) {
+    throw Object.assign(new Error("Matrix registration token is not configured"), { status: 400 });
+  }
+  const matrixUsername = matrixLocalpartFor(username);
+  const matrixPassword = randomBytes(24).toString("base64url");
+  const reg = await admin.register({ username: matrixUsername, password: matrixPassword });
+  if (!reg?.user_id) {
+    throw Object.assign(new Error(`Matrix username already exists: ${matrixUsername}`), { status: 409 });
+  }
+  let token = reg.access_token;
+  if (!token) {
+    const session = await admin.login({ username: matrixUsername, password: matrixPassword });
+    token = session?.access_token;
+  }
+  if (!token) throw Object.assign(new Error("Matrix login failed after registration"), { status: 502 });
+  await admin.setDisplayName(token, reg.user_id, displayName || username).catch(() => {});
+  secretStore.set(`user.${userId}.matrixPassword`, matrixPassword);
+  secretStore.set(`user.${userId}.accessToken`, token);
+  auth.setMatrixId(userId, reg.user_id);
+  kinds.set(reg.user_id, "human");
+  await host.setKind(reg.user_id, "human");
+  nameOf.set(reg.user_id, username);
+  userClients.delete(userId);
+  return { matrixId: reg.user_id };
+}
+
+async function matrixTokenFor(user) {
+  if (!user) return null;
+  if (user.id === store.human.id || user.matrixId === store.human.id) return store.human.accessToken;
+  if (!user.matrixId || !secretStore) return null;
+  const ref = `user.${user.id}.accessToken`;
+  let token = secretStore.get(ref);
+  if (token) return token;
+  const password = secretStore.get(`user.${user.id}.matrixPassword`);
+  if (!password) return null;
+  const session = await admin.login({ username: localpart(user.matrixId), password });
+  if (!session?.access_token) return null;
+  secretStore.set(ref, session.access_token);
+  return session.access_token;
+}
+
+async function clientForUser(user) {
+  if (!user || user.id === store.human.id || user.matrixId === store.human.id) return human;
+  if (!user.matrixId) throw Object.assign(new Error("user has no Matrix identity"), { status: 403 });
+  if (userClients.has(user.id)) return userClients.get(user.id);
+  const token = await matrixTokenFor(user);
+  if (!token) throw Object.assign(new Error("Matrix identity unavailable"), { status: 502 });
+  const client = new MatrixClient({
+    homeserver: store.homeserver,
+    userId: user.matrixId,
+    accessToken: token,
+    kinds,
+  });
+  userClients.set(user.id, client);
+  return client;
+}
+
+async function readClientFor(user) {
+  if (!user) return human;
+  try {
+    return await clientForUser(user);
+  } catch {
+    return human;
+  }
+}
+
+function agentReadClient(agent) {
+  if (!agent?.accessToken) return human;
+  return new MatrixClient({
+    homeserver: store.homeserver,
+    userId: agent.id,
+    accessToken: agent.accessToken,
+    kinds,
+  });
+}
+
+async function controlClientForRoom(roomId, preferredUser = null) {
+  const room = store.room(roomId);
+  if (!room) return human;
+  const members = new Set(room.memberIds ?? []);
+  if (members.has(store.human.id)) return human;
+  if (preferredUser?.matrixId && members.has(preferredUser.matrixId)) {
+    try {
+      return await clientForUser(preferredUser);
+    } catch (err) {
+      log(`[app] control sender ${preferredUser.username} failed: ${err.message}`);
+    }
+  }
+  const users = auth.listUsers().filter((user) => user.matrixId && members.has(user.matrixId));
+  const owner = auth.listUsers().find((user) => user.id === room.ownerId || user.matrixId === room.ownerId);
+  const pick = [owner, ...users].find((user) => user?.matrixId && members.has(user.matrixId));
+  if (pick) {
+    try {
+      return await clientForUser(pick);
+    } catch (err) {
+      log(`[app] control sender ${pick.username} failed: ${err.message}`);
+    }
+  }
+  const agent = store.agents.find((item) => members.has(item.id) && item.accessToken);
+  return agent ? agentReadClient(agent) : human;
+}
+
+async function sendAsRoom(roomId, payload, preferredUser = null) {
+  const client = await controlClientForRoom(roomId, preferredUser);
+  return client.send(roomId, payload);
+}
+
+function displayNameOfUser(user) {
+  return user?.displayName || user?.username || localpart(user?.matrixId ?? "") || "user";
+}
+
+function recordPresence(event) {
+  if (event?.type !== "presence" || !event.userId) return;
+  const status =
+    event.presence === "offline" ? "offline" : event.presence === "unavailable" ? "away" : "online";
+  presenceSeen.set(event.userId, { at: Date.now(), status });
+}
+
+function presenceFor(viewer) {
+  const tenantId = viewer?.tenantId ?? store.human.tenantId ?? "default";
+  const humans = Object.fromEntries(
+    auth
+      .listUsers()
+      .filter((user) => user.matrixId && (user.tenantId ?? "default") === tenantId)
+      .map((user) => [user.matrixId, presenceSeen.get(user.matrixId) ?? null]),
+  );
+  const agents = Object.fromEntries(
+    store.agents
+      .filter((agent) => agent.status !== "deleted" && (agent.tenantId ?? "default") === tenantId)
+      .map((agent) => [agent.id, host.agentStatus(agent.id)]),
+  );
+  return {
+    humans: presenceSummary(humans),
+    agents,
+  };
+}
+
+async function senderContext(user) {
+  const client = await clientForUser(user);
+  return {
+    client,
+    id: user?.matrixId ?? store.human.id,
+    name: user?.username ?? store.human.name,
+    displayName: user ? displayNameOfUser(user) : store.human.displayName,
+  };
+}
+
+async function ensureHumanSession() {
+  const client = new MatrixClient({
+    homeserver: store.homeserver,
+    userId: store.human.id,
+    accessToken: store.human.accessToken,
+    kinds,
+  });
+  try {
+    await client.whoami();
+    return client;
+  } catch (err) {
+    log(`[app] human token rejected (${err.message}); logging in again`);
+    const session = await admin.login({ username: store.human.name, password: store.human.password });
+    if (!session?.access_token)
+      throw new Error(
+        "human login failed; check state.json credentials or re-run scripts/init-instance.mjs",
+        { cause: err },
+      );
+    store.human.accessToken = session.access_token;
+    store.save();
+    return new MatrixClient({
+      homeserver: store.homeserver,
+      userId: store.human.id,
+      accessToken: session.access_token,
+      kinds,
+    });
+  }
+}
+
+const human = await ensureHumanSession();
+
+async function reconcileRooms() {
+  for (const room of store.rooms) {
+    try {
+      const members = await admin.members(human.accessToken, room.id);
+      if (!members.length) continue;
+      const others = members.filter((m) => m !== store.human.id);
+      // Keep the stored kind: a group with one agent still has two members.
+      const patch = { memberIds: members };
+      if (room.kind === "dm" && others.length === 1) patch.peerId = others[0];
+      store.updateRoom(room.id, patch);
+    } catch (err) {
+      log(`[app] room ${room.id} reconcile failed: ${err.message}`);
+    }
+  }
+}
+
+await reconcileRooms();
+
+const liveClients = new Set();
+// Per-agent delivery state for bus mode. In-memory only: it mirrors the
+// gateway's view of delivered/read/processed and is not a durable receipt log.
+const deliveryByEvent = new Map();
+const deliveryOrder = [];
+const presenceSeen = new Map();
+function recordDelivery(event) {
+  if (event?.type !== "delivery" || !event.eventId) return;
+  const current = deliveryByEvent.get(event.eventId) ?? { roomId: event.roomId ?? null, statuses: {} };
+  if (event.roomId) current.roomId = event.roomId;
+  Object.assign(current.statuses, event.statuses ?? {});
+  if (!deliveryByEvent.has(event.eventId)) {
+    deliveryOrder.push(event.eventId);
+    while (deliveryOrder.length > 2000) deliveryByEvent.delete(deliveryOrder.shift());
+  }
+  deliveryByEvent.set(event.eventId, current);
+}
+function deliveryFor(eventId, mentions = []) {
+  const local = deliveryByEvent.get(eventId);
+  const persisted = host.gateway?.deliveryFor?.(eventId) ?? null;
+  if (!local && !persisted) return null;
+  return summarizeDelivery({ ...(persisted ?? {}), ...(local?.statuses ?? {}) }, mentions);
+}
+
+// Runtime-agnostic liveness: the platform tracks every in-flight turn from
+// gateway events. No adapter-specific heartbeat is required.
+const liveTurns = new Map();
+function observeAgentEvent(event) {
+  if (!event?.agentId) return;
+  const now = Date.now();
+  if (event.type === "turn_start") {
+    liveTurns.set(event.agentId, {
+      roomId: event.roomId,
+      threadId: event.threadId ?? "main",
+      startedAt: now,
+      lastActivityAt: now,
+    });
+    return;
+  }
+  if (["turn_end", "turn_failed", "skip", "ack"].includes(event.type)) {
+    liveTurns.delete(event.agentId);
+    return;
+  }
+  if (["progress", "text_delta", "tool_use", "tool_result"].includes(event.type)) {
+    const current = liveTurns.get(event.agentId);
+    if (current) current.lastActivityAt = now;
+  }
+}
+
+const liveEventBuffer = new LiveEventBuffer({ limit: 200 });
+
+function canSendLive(client, event) {
+  if (!authEnabled) return true;
+  if (client.token && !auth.verify(client.token)) return false;
+  if (client.user) {
+    if (event.roomId) {
+      const room = store.room(event.roomId);
+      if (!room || !canAccessRoom(client.user, room)) return false;
+    }
+    if (event.agentId) {
+      const agent = store.agent(event.agentId);
+      if (!agent || !canSeeAgent(client.user, agent)) return false;
+    }
+    if (!event.roomId && !event.agentId && client.user.role !== "admin") return false;
+  }
+  return true;
+}
+
+function broadcastLive(event) {
+  const id = liveEventBuffer.push(event);
+  const data = JSON.stringify(event);
+  for (const client of liveClients) {
+    if (authEnabled && client.token && !auth.verify(client.token)) {
+      try {
+        client.res.end();
+      } catch {
+        // already closed
+      }
+      liveClients.delete(client);
+      continue;
+    }
+    if (!canSendLive(client, event)) continue;
+    try {
+      client.res.write(`id: ${id}\ndata: ${data}\n\n`);
+    } catch {
+      liveClients.delete(client);
+    }
+  }
+}
+
+const rotatedAudit = rotateAuditLog({
+  path: join(dataDir, "audit.jsonl"),
+  maxBytes: Math.max(1_000_000, Number(process.env.AGENT_IM_AUDIT_MAX_BYTES) || 50 * 1024 * 1024),
+});
+if (rotatedAudit) log(`[app] audit rotated: ${rotatedAudit}`);
+
+const gatewayMode = gatewayModeFromEnv();
+if (gatewayMode === "inprocess") {
+  const gatewayLease = new GatewayLease({
+    path: join(dataDir, "gateway.lock"),
+    leaseMs: Math.max(5_000, Number(process.env.AGENT_IM_GATEWAY_LEASE_MS) || 15_000),
+  });
+  const leaseResult = gatewayLease.acquire();
+  if (!leaseResult.ok) {
+    throw new Error(
+      `another gateway is already syncing (pid=${leaseResult.holder?.pid}, host=${leaseResult.holder?.hostname})`,
+    );
+  }
+  log(`[app] gateway lease acquired (${gatewayLease.path})`);
+  const leaseHeartbeat = setInterval(() => gatewayLease.heartbeat(), 5_000);
+  leaseHeartbeat.unref?.();
+} else {
+  log("[app] gateway process mode: the child process owns the gateway lease");
+}
+
+async function performAgentHandoff(agent, { reason = "manual", percent = null } = {}) {
+  const rooms = [];
+  for (const room of store.rooms.filter((item) => item.memberIds?.includes(agent.id))) {
+    try {
+      const messages = (await roomMessages(room.id, 10, null, agentReadClient(agent))).map(messageView);
+      rooms.push({ id: room.id, name: room.name, messages });
+    } catch {
+      // skip unreadable room
+    }
+  }
+  const openTasks = tasks
+    .list()
+    .filter((task) => task.owner === agent.id && !["done", "cancelled"].includes(task.status))
+    .map(taskView);
+  const markdown = buildHandoffMarkdown({ agent, rooms, tasks: openTasks });
+  const home = agent.agentHome ?? join(agentsDir, agent.name);
+  mkdirSync(join(home, "knowledge"), { recursive: true });
+  const path = join(home, "knowledge", "handoff-latest.md");
+  writeFileAtomic(path, markdown);
+  const reset = await host.resetAgentSession(agent.id);
+  if (reset) sessionLifecycle.delete(agent.id);
+  writeAudit({ kind: "session_handoff", agentId: agent.id, path, reset, reason, percent });
+  return { path, reset: Boolean(reset), rooms: rooms.map((room) => room.id), tasks: openTasks.length };
+}
+
+async function maybeAutoHandoff({ agentId, usage } = {}) {
+  const agent = store.agent(agentId);
+  if (!agent || agent.status !== "active") return;
+  const decision = autoHandoffDecision({
+    agent,
+    usage,
+    lastAt: autoHandoffAt.get(agentId) ?? 0,
+  });
+  if (!decision.due) return;
+  // Set the cooldown before any await so a burst cannot start two handoffs.
+  autoHandoffAt.set(agentId, Date.now());
+  try {
+    const result = await performAgentHandoff(agent, { reason: "auto", percent: decision.percent });
+    log(
+      `[app] auto handoff ${agent.id} context=${(decision.percent * 100).toFixed(0)}% reset=${result.reset}`,
+    );
+  } catch (err) {
+    writeAudit({ kind: "context_handoff_error", agentId, error: String(err) });
+    log(`[app] auto handoff failed ${agent.id}: ${err.message}`);
+  }
+}
+
+const autoHandoffAt = new Map();
+const turnErrorAt = new Map();
+// Runtime-agnostic session lifecycle: turn count and age since the last
+// reset/handoff. Works even when a runtime reports no comparable token usage.
+const sessionLifecycle = new Map();
+
+function recordSessionTurn(agentId) {
+  if (!agentId) return;
+  const now = Date.now();
+  const current = sessionLifecycle.get(agentId);
+  if (!current) {
+    sessionLifecycle.set(agentId, { turns: 1, since: now });
+    return;
+  }
+  current.turns += 1;
+}
+
+/**
+ * Rotate a session by turn count or age for every non-script runtime. The
+ * handoff snapshot is written to knowledge/handoff-latest.md and is injected
+ * into the next session's system prompt, so this is not a blind reset.
+ */
+async function maybeSessionRotation(agentId) {
+  const agent = store.agent(agentId);
+  if (!agent || agent.status !== "active" || agent.runtime === "script") return;
+  if (agent.autoHandoff === false) return;
+  const state = sessionLifecycle.get(agentId);
+  if (!state) return;
+  const decision = sessionRotationDecision({
+    agent,
+    turns: state.turns,
+    ageMs: Date.now() - state.since,
+  });
+  if (!decision.due) return;
+  const last = autoHandoffAt.get(agentId) ?? 0;
+  if (Date.now() - last < 60_000) return;
+  autoHandoffAt.set(agentId, Date.now());
+  try {
+    await performAgentHandoff(agent, {
+      reason: decision.reason,
+      percent: null,
+    });
+    log(`[app] session rotation ${agent.id} reason=${decision.reason} turns=${state.turns}`);
+  } catch (err) {
+    writeAudit({
+      kind: "session_rotation_error",
+      agentId: agent.id,
+      reason: decision.reason,
+      error: String(err),
+    });
+    log(`[app] session rotation failed ${agent.id}: ${err.message}`);
+  }
+}
+
+/**
+ * A failed runtime turn must not leave the agent silent. On fatal runtime
+ * errors reset the native session once and let the gateway retry the same
+ * turn with a fresh session; surface anything that still fails as an issue.
+ */
+async function turnErrorByAgent({ agentId, roomId, threadId, error, retried = false }) {
+  const agent = store.agent(agentId);
+  if (!agent || agent.status === "deleted") return { retry: false };
+  const message = String(error ?? "");
+  const fatal =
+    /unrecognized_model|context|token (limit|window)|exceeded|exited code=1|stream disconnected|timed? ?out|overloaded/i.test(
+      message,
+    );
+  writeAudit({
+    kind: "agent_turn_error",
+    agentId,
+    roomId,
+    threadId,
+    error: message,
+    fatal,
+    retried,
+  });
+  if (!fatal) return { retry: false };
+  const last = turnErrorAt.get(agentId) ?? 0;
+  if (Date.now() - last < 60_000) return { retry: false };
+  turnErrorAt.set(agentId, Date.now());
+  let reset = false;
+  try {
+    reset = await host.resetAgentSession(agentId);
+    if (reset) sessionLifecycle.delete(agentId);
+  } catch (err) {
+    log(`[app] turn-error session reset failed ${agentId}: ${err.message}`);
+  }
+  writeAudit({
+    kind: "session_reset",
+    agentId,
+    reason: "turn_error",
+    error: message,
+    reset,
+  });
+  issues.create({
+    source: "gateway",
+    severity: "high",
+    message: `agent turn failed: ${agentId}: ${message}`,
+    details: { agentId, roomId, threadId, retried },
+  });
+  log(`[app] runtime error ${agentId}, reset=${reset}, retried=${retried}`);
+  return { retry: Boolean(reset) && !retried };
+}
+
+/** Periodically reset idle agents whose last context is over the handoff line. */
+async function contextWatchdog() {
+  if (killed) return;
+  let usage;
+  try {
+    usage = await usageSummary();
+  } catch (err) {
+    log(`[app] context watchdog usage failed: ${err.message}`);
+    return;
+  }
+  const active = new Set(
+    host.turnStore
+      .list({ limit: 2000 })
+      .filter((turn) => ["running", "awaiting_approval"].includes(turn.status))
+      .map((turn) => turn.agentId),
+  );
+  for (const row of usage.agents) {
+    if (row.contextPercent === null || row.contextPercent < (row.autoHandoffPercent ?? 0.9)) continue;
+    const agent = store.agent(row.id);
+    if (!agent || agent.status !== "active" || agent.autoHandoff === false) continue;
+    if (active.has(row.id)) continue;
+    const last = autoHandoffAt.get(row.id) ?? 0;
+    if (Date.now() - last < 30 * 60_000) continue;
+    autoHandoffAt.set(row.id, Date.now());
+    try {
+      await performAgentHandoff(agent, {
+        reason: "auto_watchdog",
+        percent: row.contextPercent,
+      });
+      log(`[app] context watchdog handoff ${agent.id} ${(row.contextPercent * 100).toFixed(0)}%`);
+    } catch (err) {
+      writeAudit({
+        kind: "context_watchdog_error",
+        agentId: agent.id,
+        error: String(err),
+      });
+      log(`[app] context watchdog failed ${agent.id}: ${err.message}`);
+    }
+  }
+}
+
+const STUCK_TURN_MS = Number(process.env.AGENT_IM_STUCK_MS) || 6 * 60_000;
+
+/** Platform-level stuck-turn watchdog; works for every runtime/adapter. */
+async function stuckTurnWatchdog() {
+  if (killed) return;
+  const now = Date.now();
+  for (const [agentId, info] of liveTurns) {
+    if (now - info.lastActivityAt < STUCK_TURN_MS) continue;
+    liveTurns.delete(agentId);
+    const active = host.turnStore
+      ?.list({ limit: 2000 })
+      .find(
+        (turn) =>
+          turn.agentId === agentId &&
+          turn.roomId === info.roomId &&
+          turn.threadId === info.threadId &&
+          ["received", "granted", "running", "awaiting_approval"].includes(turn.status),
+      );
+    if (host.turnStore && !active) continue;
+    writeAudit({
+      kind: "turn_stalled",
+      agentId,
+      roomId: info.roomId,
+      threadId: info.threadId,
+      startedAt: info.startedAt,
+      lastActivityAt: info.lastActivityAt,
+    });
+    issues.create({
+      source: "gateway",
+      severity: "high",
+      message: `agent turn stalled: ${agentId}`,
+      details: { agentId, roomId: info.roomId, threadId: info.threadId },
+    });
+    try {
+      await host.interruptTurn({
+        roomId: info.roomId,
+        threadId: info.threadId,
+        agentId,
+        by: store.human.id,
+        reason: "watchdog: no progress",
+      });
+    } catch (err) {
+      log(`[app] stuck-turn interrupt failed ${agentId}: ${err.message}`);
+    }
+    try {
+      const reset = await host.resetAgentSession(agentId);
+      if (reset) sessionLifecycle.delete(agentId);
+    } catch (err) {
+      log(`[app] stuck-turn reset failed ${agentId}: ${err.message}`);
+    }
+    log(`[app] stuck turn ${agentId} after ${Math.round((now - info.lastActivityAt) / 1000)}s`);
+  }
+}
+
+const toolGateToken = randomBytes(32).toString("base64url");
+// Host approval bindings and the control-event outbox are durable
+// (app/data/host-approvals.json). In-flight turn handles remain in-memory, but
+// a decision can still be delivered after a host reconnect or a control-plane
+// restart; a decision for a vanished turn is queued with stale:true instead of
+// being dropped. Missing bindings produce an explicit unknown_binding result.
+const hostApprovalTimers = new Map();
+const HOST_APPROVAL_ACTIONS = { approved: "allow", denied: "deny", paused: "pause" };
+const hostTurns = new HostTurnBroker({
+  onApprovalRequest: recordHostApproval,
+  approvalStorePath: join(dataDir, "host-approvals.json"),
+});
+function hostExecutionProvider({ agentId, roomId, taskId = null } = {}) {
+  const agent = store.agent(String(agentId ?? ""));
+  if (!agent || agent.status === "deleted") {
+    return { execution: null, claimantAgentId: null, blocker: null };
+  }
+  const template = getTemplate(agent.templateId) ?? getTemplate(agent.role) ?? getTemplate("generic");
+  return resolveExecution({
+    agentId: agent.id,
+    roomId,
+    taskId,
+    tasks: tasks.list(),
+    store,
+    agentReadOnly: Boolean(template?.readOnly),
+    fullAccess: Boolean(agent.fullAccess),
+    runtime: agent.runtime,
+  });
+}
+
+function renewTaskLease({ taskId, agentId, claimEpoch = null, now = Date.now() } = {}) {
+  const task = tasks.get(String(taskId ?? ""));
+  if (!task) return { ok: false, error: "task not found" };
+  const planned = planLeaseRenew({ task, agentId, claimEpoch, now });
+  if (planned.error) {
+    writeAudit({
+      kind: "workspace_lease_renew_error",
+      taskId: task.id,
+      agentId,
+      error: planned.error.message,
+    });
+    return { ok: false, error: planned.error.message };
+  }
+  tasks.update(task.id, planned.patch);
+  writeAudit({
+    kind: "workspace_lease_renew",
+    taskId: task.id,
+    agentId,
+    workspaceId: planned.patch.claim.workspaceId ?? null,
+    claimEpoch: planned.patch.claim.epoch ?? null,
+    leaseUntil: planned.patch.claim.leaseUntil,
+  });
+  return { ok: true, leaseUntil: planned.patch.claim.leaseUntil };
+}
+
+function releaseTaskLease({ taskId, agentId, claimEpoch = null, reason = null } = {}) {
+  const task = tasks.get(String(taskId ?? ""));
+  if (!task) return { ok: false, error: "task not found" };
+  const planned = planLeaseRelease({ task, agentId, claimEpoch });
+  if (planned.error) {
+    writeAudit({
+      kind: "workspace_lease_release_error",
+      taskId: task.id,
+      agentId,
+      error: planned.error.message,
+    });
+    return { ok: false, error: planned.error.message };
+  }
+  tasks.update(task.id, planned.patch);
+  writeAudit({
+    kind: "workspace_lease_release",
+    taskId: task.id,
+    agentId,
+    reason: reason ?? null,
+  });
+  return { ok: true };
+}
+
+function releaseAgentLeases(agentId, reason) {
+  const patches = planAgentLeaseRelease({ tasks: tasks.list(), agentId, reason });
+  for (const item of patches) {
+    tasks.update(item.taskId, item.patch);
+    writeAudit({
+      kind: "lease_released",
+      taskId: item.taskId,
+      agentId,
+      reason,
+    });
+  }
+  return patches.length;
+}
+
+function expireTaskLeases(now = Date.now()) {
+  let expired = 0;
+  for (const candidate of tasks.list()) {
+    const task = tasks.get(candidate.id);
+    if (!task) continue;
+    const planned = planLeaseExpiry({ task, now });
+    if (!planned?.patch) continue;
+    tasks.update(task.id, planned.patch);
+    writeAudit({
+      kind: "lease_expired",
+      taskId: task.id,
+      agentId: task.claim?.agentId ?? null,
+      workspaceId: task.claim?.workspaceId ?? null,
+      claimEpoch: task.claim?.epoch ?? null,
+      status: planned.patch.status ?? task.status,
+      by: "scheduler",
+    });
+    expired += 1;
+  }
+  return expired;
+}
+
+const hostHandlers = {
+  onEvent: (event) => {
+    if (event?.type === "progress") {
+      observeAgentEvent(event);
+      return;
+    }
+    recordPresence(event);
+    recordDelivery(event);
+    observeAgentEvent(event);
+    broadcastLive(event);
+  },
+  onTurnEnd: (payload) => {
+    recordSessionTurn(payload.agentId);
+    maybeAutoHandoff(payload);
+    maybeSessionRotation(payload.agentId).catch((err) =>
+      log(`[app] session rotation check failed: ${err.message}`),
+    );
+  },
+  onTaskCreate: taskCreatedByAgent,
+  onTaskAssign: taskAssignedByAgent,
+  onTaskDone: taskDoneByAgent,
+  onTaskBlocked: taskBlockedByAgent,
+  onTaskFailed: taskFailedByAgent,
+  onTaskAwaiting: taskAwaitingByAgent,
+  onTaskClaim: taskClaimedByAgent,
+  onTaskRelease: taskReleasedByAgent,
+  onRoomRequest: roomRequestedByAgent,
+  onRoomInvite: roomInvitedByAgent,
+  onTurnError: turnErrorByAgent,
+  onArtifact: artifactCreatedByAgent,
+  resolveExecution: (payload) => hostExecutionProvider(payload),
+  renewLease: (payload) => renewTaskLease(payload),
+  releaseLease: (payload) => releaseTaskLease(payload),
+};
+// Gateway-internal events (inbound/triage_skip/tool_use/tool_*) are written by
+// the Gateway itself. Inject a writer that resolves and persists tenantId at
+// write time from roomId/agentId/taskId; unknown context falls back to default.
+const fileAudit = new AuditLog(join(dataDir, "audit.jsonl"));
+const gatewayAudit = tenantAuditWriter({
+  resolveTenant: (entry) => auditTenantFor(entry),
+  write: (entry) => fileAudit.write(entry),
+});
+const host =
+  gatewayMode === "process"
+    ? createGatewayClient({
+        dataDir,
+        kinds,
+        toolGate: { url: `http://127.0.0.1:${port}/api/agent-tools/gate`, token: toolGateToken },
+        handlers: hostHandlers,
+        log,
+      })
+    : await createHost({
+        store,
+        dataDir,
+        kinds,
+        ...hostHandlers,
+        executionProvider: hostExecutionProvider,
+        onLeaseRenew: renewTaskLease,
+        onLeaseRelease: releaseTaskLease,
+        remoteTurnBroker: hostTurns,
+        hostStore: hosts,
+        toolGate: { url: `http://127.0.0.1:${port}/api/agent-tools/gate`, token: toolGateToken },
+        audit: gatewayAudit,
+        log,
+      });
+await host.start();
+applyAutoRecoveryPolicy(host.gateway, store.policy);
+for (const room of store.rooms) {
+  if (room.paused) {
+    await host.setRoomPaused({ roomId: room.id, paused: true, by: store.human.id, silent: true });
+  }
+}
+// Any receipt that was running when the previous process stopped is stale,
+// regardless of age; never leave gate calls bound to its old room.
+// No turn survives a process restart: mark every running/awaiting receipt
+// stale regardless of age. (The old positional call silently used the 30min
+// default, leaving ghost "running" turns after a restart.)
+await host.turnStore.markStale({ olderThanMs: 0 });
+
+// Catch context-overflow agents even when their last turn failed (so no
+// onTurnEnd usage arrived). This is the safety net behind the per-turn handoff.
+setTimeout(() => {
+  contextWatchdog().catch((err) => log(`[app] context watchdog startup failed: ${err.message}`));
+}, 5000).unref?.();
+setInterval(() => {
+  contextWatchdog().catch((err) => log(`[app] context watchdog tick failed: ${err.message}`));
+}, 30_000).unref?.();
+setInterval(() => {
+  stuckTurnWatchdog().catch((err) => log(`[app] stuck-turn watchdog tick failed: ${err.message}`));
+}, 30_000).unref?.();
+
+// A host approval_request only becomes a human pending approval when the turn
+// is already host-bound and the agent/room are still safe and visible. Demo
+// requests stay wire samples. ApprovalStore owns timeout/deny/pause semantics.
+function recordHostApproval({ hostId, turnId, agentId, roomId, threadId, request }) {
+  try {
+    const agent = store.agent(agentId);
+    if (!agent || agent.status === "deleted") return;
+    if ((agent.hostId ?? "local") !== hostId) return;
+    const hostRecord = hosts.get(hostId);
+    if (!hostRecord || hostRecord.status === "revoked") return;
+    if ((hostRecord.tenantId ?? "default") !== (agent.tenantId ?? "default")) return;
+    const room = roomId ? store.room(roomId) : null;
+    if (!room || (room.tenantId ?? "default") !== (agent.tenantId ?? "default")) return;
+    if (!Array.isArray(room.memberIds) || !room.memberIds.includes(agent.id)) return;
+    if (hostTurns.bindingFor({ hostId, turnId, hostApprovalId: request.approvalId })) {
+      return;
+    }
+    const policy = store.policy.approval ?? {};
+    const approval = approvals.create({
+      agentId: agent.id,
+      roomId: room.id,
+      threadId: threadId ?? "main",
+      turnId,
+      tool: request.tool,
+      input: request.input ?? null,
+      risk: request.risk ?? "medium",
+      options: request.options ?? [],
+      // Persisted origin marker: a restarted control plane can still tell that
+      // this pending approval belongs to a runtime host even though the broker
+      // binding (and turn) is gone.
+      requestedBy: `host:${hostId}`,
+      timeoutMs: policy.timeoutMs,
+      timeoutAction: normalizeTimeoutAction(policy.timeoutAction),
+    });
+    hostTurns.registerApproval({
+      approvalId: approval.id,
+      hostId,
+      turnId,
+      hostApprovalId: request.approvalId,
+      agentId: approval.agentId,
+      roomId: approval.roomId,
+      threadId: approval.threadId,
+      options: approval.options,
+    });
+    scheduleHostApprovalTimeout(approval);
+    writeAudit({
+      kind: "approval_request",
+      approvalId: approval.id,
+      agentId: approval.agentId,
+      roomId: approval.roomId,
+      tool: approval.tool,
+      risk: approval.risk,
+      source: "host",
+      hostId,
+      turnId,
+    });
+    log(`[app] host approval pending ${approval.id} turn=${turnId} tool=${request.tool}`);
+  } catch (err) {
+    log(`[app] host approval request rejected: ${err.message}`);
+  }
+}
+
+// Queue the persisted ApprovalStore decision for the owning host. Errors are
+// recorded but never change an already-persisted human decision. Durable
+// idempotency lives in HostApprovalStore, so a sweep/reconnect can retry this
+// safely and a later duplicate returns {duplicate:true}.
+function deliverHostApproval(approval) {
+  if (!approval || !isHostApprovalRecord(approval)) return null;
+  const action = HOST_APPROVAL_ACTIONS[approval.status];
+  if (!action) return null;
+  const binding = hostTurns.bindingForApproval(approval.id);
+  if (!binding) {
+    // Pre-hardening or orphaned host approval: fail closed with an explicit
+    // result. The human decision stays persisted; nothing is silently claimed
+    // as delivered.
+    const delivery = {
+      queued: false,
+      reason: "unknown_binding",
+      error: "no persisted host approval binding (unknown host/turn/approval)",
+    };
+    writeAudit({
+      kind: "approval_host_delivery",
+      approvalId: approval.id,
+      status: approval.status,
+      queued: false,
+      reason: delivery.reason,
+    });
+    log(`[app] host approval delivery unknown binding ${approval.id}`);
+    return delivery;
+  }
+  try {
+    const result = hostTurns.respondApproval({
+      hostId: binding.hostId,
+      turnId: binding.turnId,
+      approvalId: binding.hostApprovalId,
+      action,
+      choice: approval.choice ?? null,
+      reason: approval.reason ?? "",
+    });
+    const delivery = {
+      queued: true,
+      duplicate: result.duplicate,
+      stale: Boolean(result.stale),
+      eventId: result.eventId,
+      seq: result.seq,
+    };
+    if (!result.duplicate) {
+      writeAudit({
+        kind: "approval_host_delivery",
+        approvalId: approval.id,
+        hostId: binding.hostId,
+        turnId: binding.turnId,
+        action,
+        queued: true,
+        stale: Boolean(result.stale),
+        eventId: result.eventId,
+        seq: result.seq,
+      });
+      log(
+        `[app] host approval queued ${approval.id} action=${action} event=${result.eventId}${result.stale ? " stale" : ""}`,
+      );
+    }
+    return delivery;
+  } catch (err) {
+    const delivery = { queued: false, reason: "delivery_failed", error: err.message };
+    writeAudit({
+      kind: "approval_host_delivery",
+      approvalId: approval.id,
+      hostId: binding.hostId,
+      turnId: binding.turnId,
+      action,
+      queued: false,
+      error: err.message,
+    });
+    log(`[app] host approval delivery failed ${approval.id}: ${err.message}`);
+    return delivery;
+  }
+}
+
+// Timeout pause/deny is decided by ApprovalStore.tick(); this sweep is a
+// fallback safety net. The per-approval timer below delivers at expiresAt
+// instead of waiting for this 30s tick.
+function deliverDueHostApprovals() {
+  for (const binding of hostTurns.hostBindings()) {
+    if (!binding.approvalId) continue;
+    const approval = approvals.get(binding.approvalId);
+    if (!approval || approval.status === "pending") continue;
+    deliverHostApproval(approval);
+  }
+}
+
+const MAX_APPROVAL_TIMER_MS = 2 ** 31 - 1;
+
+function clearHostApprovalTimeout(approvalId) {
+  const timer = hostApprovalTimers.get(approvalId);
+  if (timer) clearTimeout(timer);
+  hostApprovalTimers.delete(approvalId);
+}
+
+// Short timer so a host approval timeout is delivered as soon as it expires
+// (previously it could lag up to 30s). Re-arms early/clamped timers.
+function scheduleHostApprovalTimeout(approval) {
+  if (!approval?.id || approval.status !== "pending") return;
+  if (!isHostApprovalRecord(approval)) return;
+  if (!hostTurns.bindingForApproval(approval.id)) return;
+  clearHostApprovalTimeout(approval.id);
+  const expiresAt = Number(approval.expiresAt);
+  if (!Number.isFinite(expiresAt)) return;
+  const delay = Math.min(MAX_APPROVAL_TIMER_MS, Math.max(50, expiresAt - Date.now() + 100));
+  const timer = setTimeout(() => {
+    hostApprovalTimers.delete(approval.id);
+    // get() ticks the ApprovalStore, so an expired pending approval becomes
+    // paused/denied before delivery.
+    const current = approvals.get(approval.id);
+    if (!current) return;
+    if (current.status === "pending") {
+      if (Number(current.expiresAt) > Date.now()) scheduleHostApprovalTimeout(current);
+      return;
+    }
+    deliverHostApproval(current);
+  }, delay);
+  timer.unref?.();
+  hostApprovalTimers.set(approval.id, timer);
+}
+
+function isHostApprovalRecord(approval) {
+  if (!approval) return false;
+  if (String(approval.requestedBy ?? "").startsWith("host:")) return true;
+  return Boolean(hostTurns.bindingForApproval(approval.id));
+}
+
+// Safe read-only host metadata for the existing approvals API/UI. No web
+// change is required; clients that ignore unknown fields see the same shape.
+function hostApprovalMeta(approval) {
+  if (!isHostApprovalRecord(approval)) return null;
+  const binding = hostTurns.bindingForApproval(approval.id);
+  if (!binding) {
+    const requestedBy = String(approval.requestedBy ?? "");
+    return {
+      source: "host",
+      hostId: requestedBy.startsWith("host:") ? requestedBy.slice(5) : null,
+      turnId: approval.turnId ?? null,
+      binding: false,
+      delivery: { queued: false, reason: "unknown_binding" },
+    };
+  }
+  const decision = binding.decision ?? null;
+  return {
+    source: "host",
+    hostId: binding.hostId,
+    turnId: binding.turnId,
+    hostApprovalId: binding.hostApprovalId,
+    binding: true,
+    delivery: decision
+      ? {
+          queued: true,
+          eventId: decision.eventId,
+          seq: decision.seq,
+          stale: Boolean(decision.stale),
+          acked: Boolean(decision.ackedAt),
+        }
+      : { queued: false, reason: "not_decided" },
+  };
+}
+
+function withHostApprovalMeta(approval) {
+  const meta = hostApprovalMeta(approval);
+  return meta ? { ...approval, host: meta } : approval;
+}
+
+const smtpConfig = smtpConfigFromEnv();
+const smtpClient = smtpConfig ? new SmtpClient(smtpConfig) : null;
+if (smtpClient) log(`[app] operator email enabled via ${smtpConfig.host}:${smtpConfig.port}`);
+const notifier = new OperatorNotifier({
+  getPolicy: () => store.policy,
+  sendRoom: async (roomId, text) => {
+    const room = store.room(roomId);
+    if (!room) throw new Error("operator room not found");
+    await sendAsRoom(roomId, { threadId: "main", text });
+  },
+  sendEmail: smtpClient ? ({ to, subject, text }) => smtpClient.send({ to, subject, text }) : null,
+});
+const logPatrol = new LogPatrol({
+  issueStore: issues,
+  logsSummary: () => logsSummary(),
+  notify: (payload) => notifier.notify(payload),
+  log,
+});
+logPatrol.start();
+const approvalPauseTimer = setInterval(() => {
+  const paused = approvals.list({ status: "paused", limit: 200 });
+  for (const approval of paused) {
+    const agent = store.agent(approval.agentId);
+    if (!agent || agent.status !== "active") continue;
+    agent.status = "paused";
+    const engineAgent = host.engine.agents.get(agent.id);
+    if (engineAgent) engineAgent.paused = true;
+    store.save();
+    writeAudit({
+      kind: "approval_timeout_pause",
+      agentId: agent.id,
+      approvalId: approval.id,
+    });
+  }
+  deliverDueHostApprovals();
+}, 30_000);
+approvalPauseTimer.unref?.();
+// Re-arm per-approval timeout delivery for host approvals that were pending
+// before a control-plane restart (approvals + bindings are both on disk). A
+// pending approval that expired while the control plane was down is delivered
+// immediately here instead of waiting for the 30s sweep.
+for (const approval of approvals.list({ status: "pending", limit: 1_000 })) {
+  scheduleHostApprovalTimeout(approval);
+}
+for (const binding of hostTurns.hostBindings()) {
+  if (!binding.approvalId || binding.decision) continue;
+  const approval = approvals.get(binding.approvalId);
+  if (approval && approval.status !== "pending") deliverHostApproval(approval);
+}
+let killed = false;
+const pausedBeforeKill = new Map();
+
+async function setKilled(kill) {
+  if (kill) {
+    if (killed) return { killed: true };
+    pausedBeforeKill.clear();
+    for (const agent of store.agents) {
+      if (agent.status === "deleted") continue;
+      pausedBeforeKill.set(agent.id, agent.status);
+      agent.status = "paused";
+      const engineAgent = host.engine.agents.get(agent.id);
+      if (engineAgent) engineAgent.paused = true;
+    }
+    store.save();
+    await host.kill();
+    killed = true;
+    log("[app] hard kill engaged");
+    return { killed: true };
+  }
+  if (!killed) return { killed: false };
+  killed = false;
+  for (const agent of store.agents) {
+    if (agent.status === "deleted") continue;
+    const previous = pausedBeforeKill.get(agent.id) ?? "active";
+    agent.status = previous === "paused" ? "paused" : "active";
+    const engineAgent = host.engine.agents.get(agent.id);
+    if (engineAgent) engineAgent.paused = agent.status === "paused";
+  }
+  pausedBeforeKill.clear();
+  store.save();
+  await host.resume();
+  log("[app] hard kill released");
+  return { killed: false };
+}
+
+// Dispatch due tasks once shortly after startup, then every 30s. Tasks are
+// persisted, so a restart does not lose them; an active task is not re-sent.
+const taskTimer = setInterval(tickTasks, 30_000);
+taskTimer.unref?.();
+let hostStatus = new Map(hosts.list().map((host) => [host.id, host.status]));
+const hostTimer = setInterval(() => {
+  const diff = diffHostStatus(hostStatus, hosts.list());
+  hostStatus = diff.next;
+  for (const transition of diff.transitions) {
+    const title = transition.kind === "offline" ? "Runtime host offline" : "Runtime host recovered";
+    const severity = transition.kind === "offline" ? "high" : "low";
+    const text = `${transition.host.name} (${transition.host.id}) ${transition.from} -> ${transition.to}`;
+    writeAudit({
+      kind: transition.kind === "offline" ? "host_offline" : "host_recovered",
+      hostId: transition.host.id,
+      status: transition.to,
+    });
+    notifier.notify({ title, text, severity }).catch(() => {});
+  }
+}, 30_000);
+hostTimer.unref?.();
+const taskBootTimer = setTimeout(tickTasks, 5_000);
+taskBootTimer.unref?.();
+
+function json(res, status, body) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Content-Length": Buffer.byteLength(payload),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+  });
+  res.end(payload);
+}
+
+async function readBody(req, limit = 256 * 1024) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new Error("request body too large");
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString("utf8");
+  return raw ? JSON.parse(raw) : {};
+}
+
+const nameOf = new Map([store.human.id, ...store.agents.map((a) => a.id)].map((id) => [id, localpart(id)]));
+for (const user of auth.listUsers()) {
+  if (user.matrixId) nameOf.set(user.matrixId, user.username);
+}
+
+function displayOf(id) {
+  if (id === store.human.id) return store.human.displayName;
+  const agent = store.agent(id);
+  if (agent) return agent.displayName;
+  const user = auth.listUsers().find((item) => item.matrixId === id);
+  return user ? user.displayName || user.username : localpart(id);
+}
+
+function mentionIdsIn(text, room) {
+  const members = new Set(room.memberIds ?? []);
+  const byName = new Map();
+  const roleCounts = new Map();
+  for (const id of members) {
+    const agent = store.agent(id);
+    for (const alias of [agent?.role, ...(agent?.roles ?? [])].filter(Boolean)) {
+      roleCounts.set(alias, (roleCounts.get(alias) ?? 0) + 1);
+    }
+  }
+  for (const id of members) {
+    byName.set(localpart(id), id);
+    const display = displayOf(id);
+    if (display && !byName.has(display)) byName.set(display, id);
+    const agent = store.agent(id);
+    for (const alias of [agent?.role, ...(agent?.roles ?? [])].filter(Boolean)) {
+      if (roleCounts.get(alias) === 1 && !byName.has(alias)) byName.set(alias, id);
+    }
+  }
+  const out = [];
+  const raw = String(text ?? "");
+  if (/@all\b/i.test(raw)) {
+    for (const id of members) {
+      const agent = store.agent(id);
+      if ((!agent || agent.status !== "deleted") && !out.includes(id)) out.push(id);
+    }
+  }
+  // Match the longest alias first so "@Pilot Verifier" is not truncated to
+  // "@Pilot"; display names may contain spaces.
+  const aliases = [...byName.keys()]
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+    .map((alias) => alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (aliases.length) {
+    const re = new RegExp(`@(${aliases.join("|")})(?![\\p{L}\\p{N}._=-])`, "giu");
+    for (const m of raw.matchAll(re)) {
+      const id = byName.get(m[1]) ?? byName.get(m[1].toLowerCase());
+      if (id && members.has(id) && !out.includes(id)) out.push(id);
+    }
+  }
+  // Keep explicit Matrix IDs working even if their alias was not indexed.
+  for (const m of raw.matchAll(/@([\p{L}\p{N}._=-]+):([A-Za-z0-9.-]+)/gu)) {
+    const id = `@${m[1]}:${m[2]}`;
+    if (members.has(id) && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+async function roomMessagesPage(
+  roomId,
+  { limit = 100, from = null, viewer = null, client = null, ignoreRoomPrefs = false } = {},
+) {
+  const reader = client ?? (await readClientFor(viewer));
+  const page = await reader.getMessagesPage(roomId, { limit, from });
+  const rawCount = page.messages.length;
+  for (const event of page.messages) {
+    if (event.url) mediaIndex.add(event.url, roomId);
+  }
+  const edits = new Map(
+    page.messages
+      .filter((event) => event.kind === "edit" && event.targetId)
+      .map((event) => [event.targetId, event]),
+  );
+  const messages = page.messages
+    .filter((event) => event.kind !== "edit")
+    .map((event) => {
+      const edit = edits.get(event.id);
+      return edit
+        ? {
+            ...event,
+            text: edit.text,
+            msgtype: edit.msgtype,
+            mentions: edit.mentions,
+            edited: true,
+            editedAt: edit.createdAt,
+          }
+        : event;
+    });
+  const viewerId = viewer?.matrixId ?? viewer?.id ?? null;
+  const roomPref = ignoreRoomPrefs || !viewerId ? null : store.roomPref(viewerId, roomId);
+  const clearedAt = clearedAtFor({ viewer, roomPref, ignoreRoomPrefs });
+  const visibleMessages = messages.filter((m) => (m.createdAt ?? 0) > clearedAt);
+  const reactions = {};
+  const threadCounts = {};
+  const threadMessages = [];
+  for (const event of visibleMessages) {
+    if (event.kind === "reaction" && event.targetId) {
+      (reactions[event.targetId] ??= []).push({
+        id: event.id,
+        key: event.key,
+        sender: event.sender,
+      });
+    } else if (event.text && event.threadId && event.threadId !== "main") {
+      threadCounts[event.threadId] = (threadCounts[event.threadId] ?? 0) + 1;
+      threadMessages.push(event);
+    }
+  }
+  return {
+    messages: visibleMessages.filter((m) => (m.text || m.redacted) && m.threadId === "main"),
+    reactions,
+    threadCounts,
+    threadMessages,
+    rawCount,
+    next: page.end ?? null,
+  };
+}
+
+async function roomMessages(roomId, limit = 100, viewer = null, client = null) {
+  return (await roomMessagesPage(roomId, { limit, viewer, client })).messages;
+}
+
+async function roomThreadPage(roomId, rootId, { limit = 100, from = null, viewer = null } = {}) {
+  const reader = await readClientFor(viewer);
+  const root = await reader.getEvent(roomId, rootId);
+  if (!root?.text) throw Object.assign(new Error("thread root not found"), { status: 404 });
+  const page = await reader.getThread(roomId, rootId, { limit, from });
+  for (const event of page.messages) {
+    if (event.url) mediaIndex.add(event.url, roomId);
+  }
+  const reactions = {};
+  for (const event of page.messages) {
+    if (event.kind !== "reaction" || !event.targetId) continue;
+    (reactions[event.targetId] ??= []).push({
+      id: event.id,
+      key: event.key,
+      sender: event.sender,
+    });
+  }
+  return {
+    root: messageView(root),
+    messages: page.messages.filter((m) => m.text),
+    reactions,
+    next: page.next ?? null,
+  };
+}
+
+function messageView(m) {
+  return {
+    id: m.id,
+    sender: m.sender,
+    senderName: nameOf.get(m.sender) ?? localpart(m.sender),
+    displayName: displayOf(m.sender),
+    kind: m.senderKind,
+    msgtype: m.msgtype ?? "m.text",
+    text: m.text,
+    redacted: Boolean(m.redacted),
+    edited: Boolean(m.edited),
+    editedAt: m.editedAt ?? null,
+    url: m.url ?? null,
+    fileInfo: m.fileInfo ?? null,
+    intent: m.intent ?? "chat",
+    tool: m.tool ?? null,
+    room: m.room ?? null,
+    options: m.options ?? null,
+    question: m.question ?? null,
+    turnId: m.turnId ?? null,
+    taskId: m.taskId ?? null,
+    taskOwner: m.taskOwner ?? null,
+    schemaVersion: m.schemaVersion ?? null,
+    correlationId: m.correlationId ?? null,
+    mentions: m.mentions,
+    replyTo: m.replyTo ?? null,
+    threadId: m.threadId ?? "main",
+    createdAt: m.createdAt,
+    envelope: toEnvelope(m),
+  };
+}
+
+async function roomSummary(room, viewer = null) {
+  let messages = [];
+  let olderToken = null;
+  try {
+    const page = await roomMessagesPage(room.id, { limit: 100, viewer });
+    messages = page.messages;
+    olderToken = page.next;
+  } catch (err) {
+    log(`[app] messages ${room.id} failed: ${err.message}`);
+  }
+  const last = messages.at(-1) ?? null;
+  const viewerId = viewer?.matrixId ?? viewer?.id ?? store.human.id;
+  const viewerName = String(viewer?.username ?? store.human.name ?? "");
+  const readTs = viewer
+    ? (room.readBy?.[viewerId] ?? (viewerId === store.human.id ? room.lastReadTs : 0) ?? 0)
+    : (room.lastReadTs ?? 0);
+  let unreadMessages = messages.filter((m) => m.sender !== viewerId && (m.createdAt ?? 0) > readTs);
+  // A full first page can hide older unread messages; read a few more pages
+  // only when every visible message is unread (bounded to 500 total).
+  for (let pages = 0; pages < 4 && olderToken && unreadMessages.length === messages.length; pages += 1) {
+    try {
+      const older = await roomMessagesPage(room.id, { limit: 100, from: olderToken, viewer });
+      if (!older.messages.length) break;
+      const olderUnread = older.messages.filter((m) => m.sender !== viewerId && (m.createdAt ?? 0) > readTs);
+      unreadMessages = [...olderUnread, ...unreadMessages];
+      messages = [...older.messages, ...messages];
+      olderToken = older.next;
+      if (older.messages.some((m) => (m.createdAt ?? 0) <= readTs)) break;
+    } catch (err) {
+      log(`[app] older messages ${room.id} failed: ${err.message}`);
+      break;
+    }
+  }
+  const unread = unreadMessages.length;
+  const mentionUnread = unreadMessages.filter(
+    (m) =>
+      m.mentions?.includes(viewerId) ||
+      (viewerName &&
+        String(m.text ?? "")
+          .toLowerCase()
+          .includes(`@${viewerName.toLowerCase()}`)) ||
+      ["ask_human", "tool_request", "room_request"].includes(m.intent),
+  ).length;
+  const pref = store.roomPref(viewerId, room.id) ?? {};
+  let roomName = room.name;
+  if (room.kind === "dm") {
+    const peer = room.peerId ? store.agent(room.peerId) : null;
+    if (peer) {
+      roomName = peer.displayName || peer.name;
+    } else {
+      const humans = (room.humanMemberIds ?? room.memberIds ?? []).filter(
+        (id) => kinds.get(id) === "human" || id === store.human.id,
+      );
+      const other = humans.find((id) => id !== viewerId);
+      if (other) roomName = displayOf(other);
+    }
+  }
+  return {
+    ...room,
+    name: roomName,
+    pinned: Boolean(pref.pinnedAt),
+    pinnedAt: pref.pinnedAt ?? null,
+    folder: pref.folder ?? "",
+    muted: Boolean(pref.muted),
+    hidden:
+      Boolean(pref.hidden) && (!last || (last.createdAt ?? 0) <= (pref.hiddenAt ?? Number.MAX_SAFE_INTEGER)),
+    isMember: (room.memberIds ?? []).includes(viewerId),
+    members: (room.memberIds ?? []).map((id) => ({
+      id,
+      name: nameOf.get(id) ?? localpart(id),
+      displayName: displayOf(id),
+      kind: kinds.get(id) === "human" || id === store.human.id ? "human" : "agent",
+      role: store.agent(id)?.role ?? null,
+      isSelf: id === viewerId,
+    })),
+    humanless: !(room.memberIds ?? []).some((id) => kinds.get(id) === "human" || id === store.human.id),
+    leaderName: room.leaderId
+      ? (store.agent(room.leaderId)?.displayName ??
+        auth.listUsers().find((item) => item.id === room.leaderId)?.displayName ??
+        room.leaderId)
+      : null,
+    lastMessage: last ? messageView(last) : null,
+    unread,
+    mentionUnread,
+    activity: host.roomActivity(room.id),
+  };
+}
+
+async function mentionsSummary(viewer, limit = 100) {
+  const viewerId = viewer?.matrixId ?? viewer?.id ?? store.human.id;
+  const viewerName = String(viewer?.username ?? store.human.name ?? "");
+  const rooms = store.rooms.filter((room) => !authEnabled || canAccessRoom(viewer, room));
+  const lists = await Promise.all(
+    rooms.map(async (room) => {
+      let messages;
+      try {
+        messages = await roomMessages(room.id, 100, viewer);
+      } catch {
+        return [];
+      }
+      const readTs =
+        viewer && viewerId !== store.human.id ? (room.readBy?.[viewerId] ?? 0) : (room.lastReadTs ?? 0);
+      const out = [];
+      for (const message of messages) {
+        if (message.sender === viewerId) continue;
+        const text = String(message.text ?? "");
+        const mentioned =
+          message.mentions?.includes(viewerId) ||
+          (viewerName && text.toLowerCase().includes(`@${viewerName.toLowerCase()}`)) ||
+          ["ask_human", "tool_request", "room_request"].includes(message.intent);
+        if (!mentioned) continue;
+        out.push({
+          room: { id: room.id, name: room.name, kind: room.kind },
+          message: { ...messageView(message), delivery: deliveryFor(message.id, message.mentions) },
+          unread: (message.createdAt ?? 0) > readTs,
+        });
+      }
+      return out;
+    }),
+  );
+  const mentions = lists.flat().sort((a, b) => (b.message.createdAt ?? 0) - (a.message.createdAt ?? 0));
+  return { mentions: mentions.slice(0, limit) };
+}
+
+function roomDirectory(user, searchParams) {
+  const q = String(searchParams.get("q") ?? "")
+    .trim()
+    .toLowerCase();
+  return store.rooms
+    .filter((room) => !authEnabled || canDiscoverRoom(user, room))
+    .filter(
+      (room) =>
+        !q ||
+        String(room.name ?? "")
+          .toLowerCase()
+          .includes(q),
+    )
+    .map((room) => ({
+      id: room.id,
+      name: room.name,
+      kind: room.kind,
+      visibility: room.visibility ?? "private",
+      ownerId: room.ownerId ?? null,
+      memberCount: room.memberIds?.length ?? 0,
+      isMember: Boolean(user && room.memberIds?.includes(user.matrixId ?? user.id)),
+      createdAt: room.createdAt ?? null,
+    }))
+    .slice(0, 200);
+}
+
+function adminRoomView(room, viewer = null) {
+  const users = scopeToTenant(auth.listUsers(), viewer);
+  const sameTenantHuman = !viewer || sameTenant(store.human, viewer);
+  const allUsers =
+    users.some((user) => user.id === store.human.id || user.matrixId === store.human.id) || !sameTenantHuman
+      ? users
+      : [...users, store.human];
+  const activeUsers = allUsers.filter((user) => user.status !== "deleted");
+  const humanIds = new Set(activeUsers.map((user) => user.matrixId).filter(Boolean));
+  if (sameTenantHuman) humanIds.add(store.human.matrixId ?? store.human.id);
+  const humanCount = (room.memberIds ?? []).filter((id) => humanIds.has(id)).length;
+  const agentCount = (room.memberIds ?? []).filter((id) => store.agent(id)).length;
+  const owner =
+    activeUsers.find((user) => user.id === room.ownerId || user.matrixId === room.ownerId) ?? null;
+  const viewerId = viewer?.matrixId ?? viewer?.id ?? (authEnabled ? null : store.human.id);
+  return {
+    id: room.id,
+    name: room.name,
+    kind: room.kind,
+    visibility: room.visibility ?? "private",
+    ownerId: room.ownerId ?? null,
+    ownerName: owner ? owner.displayName || owner.username || owner.name : null,
+    ownerless: !owner,
+    humanless: humanCount === 0,
+    humanCount,
+    agentCount,
+    memberCount: (room.memberIds ?? []).length,
+    paused: Boolean(room.paused),
+    pausedReason: room.pausedReason ?? null,
+    invitePolicy: room.invitePolicy ?? null,
+    speakingMode: room.speakingMode ?? null,
+    createdAt: room.createdAt ?? null,
+    isMember: Boolean(viewerId && (room.memberIds ?? []).includes(viewerId)),
+  };
+}
+
+async function bootstrap(user = null) {
+  const rooms = await Promise.all(
+    store.rooms
+      .filter((room) => !authEnabled || canAccessRoom(user, room))
+      .map((room) => roomSummary(room, user)),
+  );
+  rooms.sort((a, b) => (b.lastMessage?.createdAt ?? 0) - (a.lastMessage?.createdAt ?? 0));
+  const publicById = new Map(store.publicAgents().map((agent) => [agent.id, agent]));
+  const agents = store.agents
+    .filter((agent) => agent.status !== "deleted")
+    .filter((agent) => !authEnabled || canSeeAgentRead(user, agent))
+    .map((agent) => ({
+      ...publicById.get(agent.id),
+      kind: "agent",
+      // Runtime status (idle/working/offline) is for display; the settings
+      // form needs the stored active/paused flag.
+      status: host.agentStatus(agent.id),
+      paused: agent.status === "paused",
+      hostStatus:
+        (agent.hostId ?? "local") === "local" ? "local" : (hosts.get(agent.hostId)?.status ?? "unknown"),
+      security: runtimeSecurity(agent.runtime, agent),
+    }));
+  const viewer = user ?? store.human;
+  const viewerId = viewer.matrixId ?? viewer.id ?? store.human.id;
+  const humans = authEnabled
+    ? auth
+        .listUsers()
+        .filter(
+          (item) =>
+            item.status !== "deleted" &&
+            item.matrixId &&
+            item.matrixId !== viewerId &&
+            (item.tenantId ?? "default") === (viewer.tenantId ?? store.human.tenantId ?? "default"),
+        )
+        .map((item) => ({
+          id: item.matrixId,
+          name: item.username,
+          displayName: item.displayName || item.username,
+          role: item.role ?? "member",
+          kind: "human",
+        }))
+    : [];
+  return {
+    human: {
+      id: viewerId,
+      name: viewer.username ?? viewer.name ?? localpart(viewer.matrixId ?? viewer.id ?? ""),
+      displayName: viewer.displayName ?? viewer.name ?? store.human.displayName,
+      role: viewer.role ?? null,
+    },
+    humans,
+    homeserver: store.homeserver,
+    serverName: store.serverName,
+    agents,
+    presence: presenceFor(viewer),
+    rooms,
+    policy: store.policy,
+    totalUnread: rooms.reduce((n, r) => n + r.unread, 0),
+    totalMentions: rooms.reduce((n, r) => n + r.mentionUnread, 0),
+    killed,
+  };
+}
+
+async function usageSummary(user = null) {
+  const today = new Date().toISOString().slice(0, 10);
+  const visibleAgents =
+    !authEnabled || !user ? store.agents : store.agents.filter((agent) => canManageAgent(user, agent));
+  const rows = new Map(
+    visibleAgents.map((a) => [
+      a.id,
+      {
+        id: a.id,
+        name: a.name,
+        displayName: a.displayName,
+        runtime: a.runtime,
+        model: a.model ?? defaultModelForRuntime(a.runtime),
+        todayTurns: 0,
+        todayCost: 0,
+        totalTurns: 0,
+        totalCost: 0,
+        estimatedCost: 0,
+        estimated: false,
+        dailyBudgetUsd: Number(a.dailyBudgetUsd) || 0,
+        contextWindow: Number(a.contextWindow) || 0,
+        lastInputTokens: 0,
+        contextPercent: null,
+        overBudget: false,
+      },
+    ]),
+  );
+  let text = "";
+  try {
+    text = await readFile(join(dataDir, "audit.jsonl"), "utf8");
+  } catch {
+    // no usage yet
+  }
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (
+      entry &&
+      (entry.kind === "session_reset" || (entry.kind === "session_handoff" && entry.reset)) &&
+      entry.agentId
+    ) {
+      const resetRow = rows.get(entry.agentId);
+      if (resetRow) resetRow.lastInputTokens = 0;
+      continue;
+    }
+    if (!entry || entry.kind !== "usage" || !entry.agentId) continue;
+    const row = rows.get(entry.agentId);
+    if (!row) continue;
+    const realCost = Number(entry.costUsd) || 0;
+    let cost = realCost;
+    if (!(realCost > 0)) {
+      const at = entry.ts ? new Date(entry.ts) : new Date();
+      const estimate = estimateCost({
+        model: row.model,
+        usage: entry.usage,
+        at: Number.isNaN(at.getTime()) ? new Date() : at,
+      });
+      if (estimate) {
+        cost = estimate.usd;
+        row.estimatedCost += estimate.usd;
+        row.estimated = true;
+        row.model = estimate.model;
+      }
+    }
+    const inputTokens = Number(entry.usage?.input_tokens ?? entry.usage?.inputTokens ?? 0);
+    if (Number.isFinite(inputTokens) && inputTokens > 0) row.lastInputTokens = inputTokens;
+    row.totalTurns += 1;
+    row.totalCost += cost;
+    if (String(entry.ts ?? "").slice(0, 10) === today) {
+      row.todayTurns += 1;
+      row.todayCost += cost;
+    }
+  }
+  const agents = [...rows.values()];
+  for (const row of agents) {
+    row.overBudget = row.dailyBudgetUsd > 0 && row.todayCost >= row.dailyBudgetUsd;
+    row.contextPercent =
+      row.contextWindow > 0 && row.lastInputTokens > 0
+        ? Math.min(1, row.lastInputTokens / row.contextWindow)
+        : null;
+  }
+  const owners = groupUsageByOwner(agents, authEnabled ? auth.listUsers() : []);
+  return {
+    today,
+    agents,
+    owners,
+    totalTurns: agents.reduce((n, a) => n + a.totalTurns, 0),
+    totalCost: agents.reduce((n, a) => n + a.totalCost, 0),
+    estimatedCost: agents.reduce((n, a) => n + a.estimatedCost, 0),
+    todayTurns: agents.reduce((n, a) => n + a.todayTurns, 0),
+    todayCost: agents.reduce((n, a) => n + a.todayCost, 0),
+  };
+}
+
+const LOG_ERROR = /\b(error|exception|failed|failure|timeout|ECONNREFUSED|ENOENT|crash)\b/i;
+
+function redactLogLine(line) {
+  return String(line)
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[redacted]")
+    .replace(/((?:token|password|secret|api[_-]?key)\s*[=:]\s*)\S+/gi, "$1[redacted]")
+    .slice(0, 300);
+}
+
+async function logsSummary() {
+  const out = { generatedAt: new Date().toISOString(), logs: {}, audit: {} };
+  for (const file of ["server.log", "server.err.log"]) {
+    let text = "";
+    try {
+      text = await readFile(join(dataDir, file), "utf8");
+    } catch {
+      // not created yet
+    }
+    const lines = text.slice(-200_000).split("\n").filter(Boolean);
+    const errors = lines.filter((line) => LOG_ERROR.test(line));
+    out.logs[file] = {
+      lines: lines.length,
+      errorLines: errors.length,
+      samples: errors.slice(-5).map(redactLogLine),
+    };
+  }
+  let auditText = "";
+  try {
+    auditText = await readFile(join(dataDir, "audit.jsonl"), "utf8");
+  } catch {
+    // no audit yet
+  }
+  const since = Date.now() - 24 * 60 * 60_000;
+  const errorKinds = new Set([
+    "turn_error",
+    "send_error",
+    "session_error",
+    "turn_timeout",
+    "task_dispatch_error",
+    "task_status_error",
+    "task_create_error",
+    "room_create_error",
+    "budget_skip",
+    "paused_skip",
+    "bounded",
+    "loop_guard",
+  ]);
+  const counts = {};
+  for (const line of auditText.split("\n")) {
+    if (!line.trim()) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!entry?.kind || !errorKinds.has(entry.kind)) continue;
+    const ts = Date.parse(entry.ts ?? "");
+    if (Number.isFinite(ts) && ts < since) continue;
+    counts[entry.kind] = (counts[entry.kind] ?? 0) + 1;
+  }
+  out.audit = { last24h: counts };
+  return out;
+}
+
+function validateUsername(username) {
+  if (!/^[a-z0-9._=-]{1,32}$/.test(username)) {
+    throw Object.assign(new Error("ID 只能是小写字母、数字和 . _ = -，长度 1–32"), { status: 400 });
+  }
+  if (store.agent(username)) throw Object.assign(new Error("这个 ID 已经存在"), { status: 409 });
+}
+
+const TOOL_MODES = new Set(["template", "full", "off"]);
+
+function normalizeTriage(input = {}) {
+  const out = {};
+  if (input.cooldownMs !== undefined) {
+    const value = Number(input.cooldownMs);
+    if (!Number.isFinite(value) || value < 0 || value > 600_000)
+      throw Object.assign(new Error("bad triage.cooldownMs"), { status: 400 });
+    out.cooldownMs = value;
+  }
+  if (input.maxTurnsPerHour !== undefined) {
+    const value = Number(input.maxTurnsPerHour);
+    if (!Number.isInteger(value) || value < 0 || value > 1000)
+      throw Object.assign(new Error("bad triage.maxTurnsPerHour"), { status: 400 });
+    out.maxTurnsPerHour = value;
+  }
+  if (input.skipAcks !== undefined) out.skipAcks = Boolean(input.skipAcks);
+  return out;
+}
+
+function toolsModeOf(body, fallback = "template") {
+  if (TOOL_MODES.has(body.toolsMode)) return body.toolsMode;
+  if (body.toolsEnabled === false) return "off";
+  if (body.toolsEnabled === true) return "template";
+  return fallback;
+}
+
+function parseRoles(body) {
+  const list = Array.isArray(body.roles)
+    ? body.roles.map(String).filter(Boolean)
+    : String(body.roles ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+  // Template ids are added by the server; keep them out of user tags.
+  return list.filter((r) => !TEMPLATE_IDS.includes(r));
+}
+
+async function createAgent(body) {
+  const username = String(body.username ?? "")
+    .trim()
+    .toLowerCase();
+  const displayName = String(body.displayName ?? "").trim() || username;
+  const allowedRuntimes = new Set(["claude", "script", ...CLI_RUNTIME_NAMES]);
+  const runtime = allowedRuntimes.has(body.runtime) ? body.runtime : "claude";
+  if (body.toolGate && !TOOL_GATE_RUNTIMES.has(runtime)) {
+    throw Object.assign(new Error("toolGate is supported for Claude and Codex runtimes"), {
+      status: 400,
+    });
+  }
+  const templateId = TEMPLATE_IDS.includes(body.templateId) ? body.templateId : "generic";
+  const template = getTemplate(templateId);
+  const tags = parseRoles(body);
+  const roles = [...new Set([template.id, ...tags])];
+  // CLI runtimes have native tool controls, but the prompt still needs to
+  // know which tools are intended (e.g. a Codex verifier must run tests).
+  const toolsRuntime = runtime === "claude" || CLI_RUNTIME_NAMES.includes(runtime);
+  const toolsMode = toolsRuntime ? toolsModeOf(body, "template") : "off";
+  const toolsEnabled = toolsMode !== "off";
+  let cwd = null;
+  if (body.cwd) {
+    cwd = resolve(String(body.cwd));
+    if (!existsSync(cwd)) throw Object.assign(new Error("cwd not found"), { status: 400 });
+  }
+  validateUsername(username);
+
+  const password = randomBytes(18).toString("base64url");
+  const account = await admin.registerOrLogin({ username, password, displayName });
+  await admin.setDisplayName(account.accessToken, account.userId, displayName);
+
+  const agent = {
+    id: account.userId,
+    name: username,
+    username,
+    displayName,
+    password,
+    accessToken: account.accessToken,
+    runtime,
+    model: body.model ? String(body.model).trim() : undefined,
+    tenantId: store.human.tenantId ?? "default",
+    ownerId: store.human.id,
+    visibility: ["private", "team", "public"].includes(body.visibility) ? body.visibility : "public",
+    role: template.role,
+    templateId,
+    script: runtime === "script" ? "reviewer" : undefined,
+    roles,
+    domains: [],
+    systemPrompt:
+      String(body.systemPrompt ?? "").trim() ||
+      defaultSystemPrompt({ displayName, name: username, roles: [template.name, ...tags] }),
+    wakePolicy: WAKE_POLICIES.has(body.wakePolicy)
+      ? body.wakePolicy
+      : runtime === "script"
+        ? "mention_only"
+        : (template.defaultWakePolicy ?? "human_all"),
+    toolsMode,
+    toolsEnabled,
+    dailyBudgetUsd: Math.max(0, Number(body.dailyBudgetUsd) || 0),
+    // Operator policy: no app-side context threshold by default. The model's
+    // own window still applies; set a positive contextWindow per agent to
+    // re-enable the usage alert and auto-handoff.
+    contextWindow: body.contextWindow !== undefined ? Math.max(0, Number(body.contextWindow) || 0) : 0,
+    toolGate: Boolean(body.toolGate),
+    fullAccess: body.fullAccess !== false,
+    workspaceOnly: Boolean(body.workspaceOnly),
+    autoHandoff: body.autoHandoff === true,
+    autoHandoffPercent: 0.9,
+    triage: normalizeTriage(body.triage),
+    extraArgs: toolArgsFor(template, toolsMode, runtime, [], body.fullAccess !== false),
+    approvedTools: [],
+    status: "active",
+    agentHome: join(agentsDir, username),
+    ...(cwd ? { cwd } : {}),
+    createdAt: new Date().toISOString(),
+  };
+  store.addAgent(agent);
+  await host.attachAgent(agent);
+  log(`[app] agent created ${agent.id} template=${templateId} runtime=${runtime}`);
+  return {
+    id: agent.id,
+    name: agent.name,
+    displayName: agent.displayName,
+    runtime: agent.runtime,
+    model: agent.model ?? null,
+    role: agent.role,
+    templateId: agent.templateId,
+    templateName: template.name,
+    mission: template.mission,
+    roles: agent.roles,
+    toolsMode: agent.toolsMode,
+    toolsEnabled: agent.toolsEnabled,
+    dailyBudgetUsd: Number(agent.dailyBudgetUsd ?? 0),
+    contextWindow: Number(agent.contextWindow ?? 0),
+    toolGate: Boolean(agent.toolGate),
+    fullAccess: Boolean(agent.fullAccess),
+    workspaceOnly: Boolean(agent.workspaceOnly),
+    autoHandoff: agent.autoHandoff !== false,
+    autoHandoffPercent: Number(agent.autoHandoffPercent ?? 0.9),
+    triage: agent.triage ?? {},
+    security: runtimeSecurity(agent.runtime, agent),
+    status: "idle",
+  };
+}
+
+const WAKE_POLICIES = new Set([
+  "human_all",
+  "mention_only",
+  "all",
+  "mention_or_reply",
+  "ambient",
+  "routed",
+  "digest",
+]);
+
+async function updateAgent(agentId, body) {
+  const agent = store.agent(agentId);
+  if (!agent || agent.status === "deleted")
+    throw Object.assign(new Error("agent not found"), { status: 404 });
+  const patch = {};
+  if (typeof body.displayName === "string" && body.displayName.trim())
+    patch.displayName = body.displayName.trim();
+
+  const oldTemplateId = agent.templateId;
+  let template = getTemplate(agent.templateId) ?? getTemplate("generic");
+  let templateChanged = false;
+  if (body.templateId !== undefined) {
+    if (!TEMPLATE_IDS.includes(body.templateId))
+      throw Object.assign(new Error("bad templateId"), { status: 400 });
+    template = getTemplate(body.templateId);
+    templateChanged = template.id !== oldTemplateId;
+    patch.templateId = template.id;
+    patch.role = template.role;
+  }
+
+  if (body.roles !== undefined) {
+    patch.roles = [...new Set([template.id, ...parseRoles(body)])];
+  } else if (templateChanged) {
+    patch.roles = [...new Set([template.id, ...(agent.roles ?? []).filter((r) => r !== oldTemplateId)])];
+  }
+
+  if (body.wakePolicy !== undefined) {
+    if (!WAKE_POLICIES.has(body.wakePolicy))
+      throw Object.assign(new Error("bad wakePolicy"), { status: 400 });
+    patch.wakePolicy = body.wakePolicy;
+  }
+
+  let toolsMode = agent.toolsMode ?? (agent.toolsEnabled ? "template" : "off");
+  let approvedTools = Array.isArray(agent.approvedTools) ? agent.approvedTools : [];
+  let fullAccess = Boolean(agent.fullAccess);
+  let fullAccessChanged = false;
+  if (body.fullAccess !== undefined) {
+    fullAccess = Boolean(body.fullAccess);
+    fullAccessChanged = fullAccess !== Boolean(agent.fullAccess);
+    patch.fullAccess = fullAccess;
+  }
+  let toolsChanged = false;
+  if (body.toolsMode !== undefined || body.toolsEnabled !== undefined) {
+    const next = toolsModeOf(body, toolsMode);
+    if (next === "full" && template.readOnly && !fullAccess) {
+      throw Object.assign(new Error("这个角色模板是只读的，不能开 full 工具"), { status: 400 });
+    }
+    toolsChanged = next !== toolsMode;
+    toolsMode = next;
+  }
+  if (body.approvedTools !== undefined) {
+    const next = normalizeApprovedTools(body.approvedTools);
+    patch.approvedTools = next;
+    approvedTools = next;
+    toolsChanged = true;
+  }
+  const toolsEnabled = toolsMode !== "off";
+  if (toolsEnabled !== Boolean(agent.toolsEnabled)) {
+    patch.toolsEnabled = toolsEnabled;
+    toolsChanged = true;
+  }
+  if (templateChanged || toolsChanged || fullAccessChanged) {
+    patch.toolsMode = toolsMode;
+    patch.toolsEnabled = toolsEnabled;
+    patch.extraArgs = toolArgsFor(template, toolsMode, agent.runtime, approvedTools, fullAccess);
+  }
+
+  const promptChanged = typeof body.systemPrompt === "string" && body.systemPrompt !== agent.systemPrompt;
+  if (typeof body.systemPrompt === "string") patch.systemPrompt = body.systemPrompt;
+  if (body.dailyBudgetUsd !== undefined) {
+    const value = Number(body.dailyBudgetUsd);
+    if (!Number.isFinite(value) || value < 0)
+      throw Object.assign(new Error("bad dailyBudgetUsd"), { status: 400 });
+    patch.dailyBudgetUsd = value;
+  }
+  if (body.contextWindow !== undefined) {
+    const value = Number(body.contextWindow);
+    if (!Number.isFinite(value) || value < 0 || value > 10_000_000)
+      throw Object.assign(new Error("bad contextWindow"), { status: 400 });
+    patch.contextWindow = value;
+  }
+  let toolGateChanged = false;
+  if (body.toolGate !== undefined) {
+    const next = Boolean(body.toolGate);
+    if (next && !TOOL_GATE_RUNTIMES.has(agent.runtime)) {
+      throw Object.assign(new Error("toolGate is supported for Claude and Codex runtimes"), {
+        status: 400,
+      });
+    }
+    if (next && agent.hostId && agent.hostId !== "local") {
+      throw Object.assign(new Error("remote runtime host does not support toolGate yet"), { status: 400 });
+    }
+    toolGateChanged = next !== Boolean(agent.toolGate);
+    patch.toolGate = next;
+  }
+  if (body.workspaceOnly !== undefined) patch.workspaceOnly = Boolean(body.workspaceOnly);
+  if (body.autoHandoff !== undefined) {
+    patch.autoHandoff = Boolean(body.autoHandoff);
+  }
+  if (body.autoHandoffPercent !== undefined) {
+    const value = Number(body.autoHandoffPercent);
+    if (!Number.isFinite(value) || value < 0.5 || value > 1)
+      throw Object.assign(new Error("bad autoHandoffPercent"), { status: 400 });
+    patch.autoHandoffPercent = value;
+  }
+  if (body.visibility !== undefined) {
+    if (!["private", "team", "public"].includes(body.visibility))
+      throw Object.assign(new Error("bad visibility"), { status: 400 });
+    patch.visibility = body.visibility;
+  }
+  if (body.allowPeerDm !== undefined) {
+    patch.allowPeerDm = Boolean(body.allowPeerDm);
+  }
+  if (body.teamIds !== undefined) {
+    if (!Array.isArray(body.teamIds)) {
+      throw Object.assign(new Error("teamIds must be an array"), { status: 400 });
+    }
+    const next = [...new Set(body.teamIds.map(String))];
+    for (const teamId of next) {
+      const team = store.team(teamId);
+      if (!team || team.tenantId !== (agent.tenantId ?? "default")) {
+        throw Object.assign(new Error(`team not found: ${teamId}`), { status: 400 });
+      }
+    }
+    patch.teamIds = next;
+  }
+  if (body.grants !== undefined) {
+    const capabilities = new Set(["view", "dm", "invite", "use", "admin"]);
+    if (!Array.isArray(body.grants)) {
+      throw Object.assign(new Error("grants must be an array"), { status: 400 });
+    }
+    const users = new Map(
+      auth
+        .listUsers()
+        .filter((user) => user.status === "active" && user.tenantId === (agent.tenantId ?? "default"))
+        .map((user) => [user.id, user]),
+    );
+    const seen = new Set();
+    const grants = [];
+    for (const input of body.grants) {
+      const subjectId = String(input?.subjectId ?? "").trim();
+      const capability = String(input?.capability ?? "view").trim();
+      if (!users.has(subjectId)) {
+        throw Object.assign(new Error(`grant subject not found in tenant: ${subjectId}`), { status: 400 });
+      }
+      if (!capabilities.has(capability)) {
+        throw Object.assign(new Error(`bad grant capability: ${capability}`), { status: 400 });
+      }
+      const key = `${subjectId}:${capability}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      grants.push({ subjectId, capability });
+    }
+    patch.grants = grants;
+  }
+  if (body.ownerId !== undefined) {
+    const target = auth
+      .listUsers()
+      .find((user) => user.id === String(body.ownerId) && user.status === "active");
+    if (!target || target.tenantId !== (agent.tenantId ?? "default")) {
+      throw Object.assign(new Error("owner must be an active user in the same tenant"), { status: 400 });
+    }
+    patch.ownerId = target.id;
+  }
+  let modelChanged = false;
+  if (body.dshProfile !== undefined) {
+    const next = String(body.dshProfile ?? "").trim() || null;
+    modelChanged = next !== (agent.dshProfile ?? null);
+    patch.dshProfile = next;
+  }
+  if (body.model !== undefined) {
+    const next = String(body.model ?? "").trim() || null;
+    modelChanged = next !== (agent.model ?? null);
+    patch.model = next;
+  }
+  let sessionScopeChanged = false;
+  if (body.sessionScope !== undefined) {
+    const next = String(body.sessionScope ?? "").trim();
+    if (!["agent", "room"].includes(next)) {
+      throw Object.assign(new Error("bad sessionScope"), { status: 400 });
+    }
+    sessionScopeChanged = next !== (agent.sessionScope ?? "room");
+    patch.sessionScope = next;
+  }
+  let cwdChanged = false;
+  if (body.cwd !== undefined) {
+    if (body.cwd) {
+      const next = resolve(String(body.cwd));
+      if (!existsSync(next)) throw Object.assign(new Error("cwd not found"), { status: 400 });
+      patch.cwd = next;
+    } else {
+      patch.cwd = null;
+    }
+    cwdChanged = true;
+  }
+  if (body.status !== undefined) {
+    if (!["active", "paused"].includes(body.status))
+      throw Object.assign(new Error("bad status"), { status: 400 });
+    patch.status = body.status;
+  }
+  if (body.triage !== undefined) {
+    patch.triage = { ...(agent.triage ?? {}), ...normalizeTriage(body.triage) };
+  }
+  Object.assign(agent, patch);
+  if (patch.displayName) {
+    for (const room of store.rooms) {
+      if (room.kind === "dm" && room.peerId === agent.id) room.name = patch.displayName;
+    }
+    await admin.setDisplayName(agent.accessToken, agent.id, patch.displayName).catch(() => {});
+  }
+  store.save();
+  if (patch.status === "paused") releaseAgentLeases(agent.id, "agent_paused");
+  const engineAgent = host.engine.agents.get(agent.id);
+  if (engineAgent) {
+    if (patch.displayName) engineAgent.displayName = patch.displayName;
+    if (patch.roles) engineAgent.roles = patch.roles;
+    if (patch.wakePolicy) engineAgent.wakePolicy = patch.wakePolicy;
+    if (patch.status) engineAgent.paused = patch.status === "paused";
+    if (templateChanged) engineAgent.role = template.role;
+    if (fullAccessChanged) engineAgent.toolGate = Boolean(agent.toolGate && !agent.fullAccess);
+  }
+  if (
+    promptChanged ||
+    templateChanged ||
+    toolsChanged ||
+    cwdChanged ||
+    modelChanged ||
+    sessionScopeChanged ||
+    toolGateChanged ||
+    fullAccessChanged
+  )
+    await host.updateAgent(agent);
+  log(`[app] agent updated ${agent.id}`);
+  return {
+    id: agent.id,
+    name: agent.name,
+    displayName: agent.displayName,
+    runtime: agent.runtime,
+    model: agent.model ?? null,
+    role: agent.role,
+    templateId: agent.templateId,
+    templateName: template.name,
+    mission: template.mission,
+    roles: agent.roles,
+    toolsMode: agent.toolsMode,
+    toolsEnabled: Boolean(agent.toolsEnabled),
+    dailyBudgetUsd: Number(agent.dailyBudgetUsd ?? 0),
+    contextWindow: Number(agent.contextWindow ?? 0),
+    toolGate: Boolean(agent.toolGate),
+    fullAccess: Boolean(agent.fullAccess),
+    workspaceOnly: Boolean(agent.workspaceOnly),
+    autoHandoff: agent.autoHandoff !== false,
+    autoHandoffPercent: Number(agent.autoHandoffPercent ?? 0.9),
+    triage: agent.triage ?? {},
+    approvedTools: agent.approvedTools ?? [],
+    wakePolicy: agent.wakePolicy,
+    security: runtimeSecurity(agent.runtime, agent),
+    status: host.agentStatus(agent.id),
+  };
+}
+
+async function approveTool(agentId, body) {
+  const agent = store.agent(agentId);
+  if (!agent) throw Object.assign(new Error("agent not found"), { status: 404 });
+  const room = store.room(String(body.roomId ?? ""));
+  if (!room) throw Object.assign(new Error("room not found"), { status: 404 });
+  const tool = String(body.tool ?? "").trim() || "工具";
+  const template = getTemplate(agent.templateId);
+  agent.approvedTools = normalizeApprovedTools([...(agent.approvedTools ?? []), tool]);
+  agent.extraArgs = toolArgsFor(template, agent.toolsMode, agent.runtime, agent.approvedTools);
+  store.save();
+  await host.updateAgent(agent);
+  store.markRead(room.id, Date.now());
+  const sent = await sendAsRoom(room.id, {
+    threadId: "main",
+    text: `已批准使用 ${tool}，请继续完成刚才的任务。`,
+    mentions: [agent.id],
+  });
+  log(`[app] tool approved ${agent.id} ${tool}`);
+  return { ok: true, eventId: sent.eventId, toolsMode: agent.toolsMode, approvedTools: agent.approvedTools };
+}
+
+const INTAKE_PROMPT = `你是 Agent IM 的需求评估顾问。人类会把一个问题或想法交给你。
+目标顺序固定：**先保证任务能完成，再让代价尽可能小**（时间、token、交接、等待都算代价），少做无用功。
+
+你的角色边界：
+- 你是**规划者，不是项目执行者**；不要默认当项目 leader，也不要默认加入项目群。
+- 规划完成后把 brief 交给人类/项目 lead，然后退出；只有人类明确邀请时才临时进群做 re-scope。
+- 如果项目已有 lead，brief 交给 lead；不要在群里当沉默成员。
+- 只有 >=3 agents 或明确协调瓶颈时才推荐独立 project-lead；2-agent 项目不设独立 lead：
+  - 人类可以当 owner/escalation；
+  - 或 implementer 兼任 lead（角色叠加）；
+  - 不要让 intake 变成所有项目的默认 leader。
+
+不要先按角色名组队。先做工作块拆解，再决定人：
+1. 重述目标、验收标准、约束、风险。
+2. 把工作拆成 3–6 个大块（如实现、独立验证、集成/合入、文档/交付），标出关键路径、可并行块、每块的验收。
+3. 对每块判断：需要什么能力/工具/权限/上下文；能否由同一个 agent 顺序完成；是否明确要求独立性（实现者不能自证、golden/ABI/安全/合入 gate）或特别适合某个 agent。
+4. 角色可叠加：默认一个 implementer 拥有所有顺序块（coder + 集成 + 文档 + 合入，若没有独立性/权限冲突）。只有以下情况拆人：
+   - 独立验证/安全/合入 gate 明确要求非实现者；
+   - 某块需要明显不同的工具/权限/专业能力，换人比教现有人更快；
+   - 真正可并行的块，且并行节省的墙钟时间 > 协调/token 成本。
+5. 选现有 agent：优先从候选池里选 runtime/tools/roles 最合适的；没有合适能力才建议新建。不要为了“角色齐全”复用不合适的 agent。
+6. 尽量减少交接：一个块一个 owner 端到端负责；产物落盘/commit，verifier 直接读产物；不要让 doc/lead 只做转述。lead 只在 >=3 agents 或明确协调瓶颈时加；intake 规划完就退出，不常驻。
+7. 团队规模硬 gate：
+   - 默认 single；
+   - pair 仅在独立验证或两条真正并行流；
+   - squad（3+）仅在 >=3 条独立工作流或 >=2 个不同权限/上下文的独立 gate；
+   - 每个额外 agent 必须回答“同一个人为什么做不了、额外成本、预期收益”，答不上来就减人；
+   - 只有一个关键路径时，不要放第二个 coder、独立 doc、独立 lead。
+8. 类似“一个 implementer 能完成 + 独立 verifier 有价值”的迁移任务，推荐 pair（implementer + verifier），不是 squad。
+9. 推荐项目 owner/lead：
+   - 每个项目必须有 accountable owner；没有合适 agent lead 时明确人类 owner，不能留空；
+   - 人类 owner 或 existing project-lead agent；2-agent 项目默认不设独立 lead；
+   - 推荐 lead 时必须说明它从哪份 brief 接手、第一轮要做什么；
+   - 不要把“创建房间的人”默认当 leader。
+
+输出结构：
+1. 目标/验收/约束/风险
+2. 工作块拆解（块、验收、关键路径/并行、独立性要求）
+3. 推荐规模与理由（为什么不是更少/更多；成本与收益）
+4. 角色叠加与 owner（每块谁做、叠加了哪些角色、交接点）
+5. 选中的现有 agent（@name + 适配理由；缺什么能力才新建）
+6. 推荐的 project owner/lead（谁对结果负责、如何接手 brief、第一轮任务）
+7. 可直接转交的 project brief（目标/验收/工作块/owner/依赖/ independence gates/升级条件）
+8. 最小下一步与完成保障（验收、fallback、升级条件）
+最后单独一行输出：RECOMMEND: single 或 RECOMMEND: pair 或 RECOMMEND: squad。
+不要自己创建房间或团队；人类批准后再做。如果未来由控制面自动建群，intake 不进群，只交付 brief。`;
+
+async function ensureIntakeAgent() {
+  let agent = store.agent("intake");
+  if (agent && agent.status !== "deleted") {
+    if (agent.status === "paused") {
+      agent.status = "active";
+      store.save();
+      const engineAgent = host.engine.agents.get(agent.id);
+      if (engineAgent) engineAgent.paused = false;
+    }
+    if (agent.systemPrompt !== INTAKE_PROMPT) {
+      agent.systemPrompt = INTAKE_PROMPT;
+      store.save();
+      await host.updateAgent(agent);
+    }
+    if (agent.toolsMode !== "off" || agent.toolsEnabled) {
+      // Intake is a planner, not an executor; keep it tool-free even if a
+      // bulk "all agents full" operation touched it.
+      agent.toolsMode = "off";
+      agent.toolsEnabled = false;
+      store.save();
+      await host.updateAgent(agent);
+    }
+    return agent;
+  }
+  const username = agent ? `intake-${Date.now().toString().slice(-6)}` : "intake";
+  agent = await createAgent({
+    username,
+    displayName: "需求顾问",
+    runtime: "claude",
+    templateId: "facilitator",
+    toolsMode: "off",
+    roles: "intake,需求评估",
+    systemPrompt: INTAKE_PROMPT,
+    wakePolicy: "mention_only",
+  });
+  return agent;
+}
+
+async function setAllPaused(paused, user = null) {
+  let count = 0;
+  for (const agent of store.agents) {
+    if (agent.status === "deleted") continue;
+    if (authEnabled && user && !sameTenant(agent, user)) continue;
+    agent.status = paused ? "paused" : "active";
+    const engineAgent = host.engine.agents.get(agent.id);
+    if (engineAgent) engineAgent.paused = paused;
+    count += 1;
+  }
+  store.save();
+  log(`[app] pause-all=${paused} agents=${count}`);
+  return { ok: true, paused, count };
+}
+
+async function migrateDmPrivacy() {
+  const serviceHuman = store.human.id;
+  const results = [];
+  for (const room of store.rooms.filter((item) => item.kind === "dm")) {
+    if (!room.memberIds?.includes(serviceHuman)) continue;
+    const nonServiceHumans = room.memberIds.filter(
+      (id) =>
+        id !== serviceHuman &&
+        (kinds.get(id) === "human" || auth.listUsers().some((user) => user.matrixId === id)),
+    );
+    if (!nonServiceHumans.length) continue;
+    const participant =
+      room.ownerId === serviceHuman ||
+      room.peerHumanId === serviceHuman ||
+      room.peerId === serviceHuman ||
+      (room.humanMemberIds ?? []).includes(serviceHuman);
+    if (participant) continue;
+    let redacted = 0;
+    try {
+      const page = await human.getMessagesPage(room.id, { limit: 200 });
+      for (const message of page.messages) {
+        if (message.sender !== serviceHuman || !message.id) continue;
+        try {
+          await human.redact(room.id, message.id, "service observer removed from private DM");
+          redacted += 1;
+        } catch (err) {
+          log(`[app] dm privacy redact failed ${room.id}/${message.id}: ${err.message}`);
+        }
+      }
+    } catch (err) {
+      log(`[app] dm privacy read failed ${room.id}: ${err.message}`);
+    }
+    try {
+      await admin.leave(store.human.accessToken, room.id);
+    } catch (err) {
+      log(`[app] dm privacy leave failed ${room.id}: ${err.message}`);
+    }
+    room.memberIds = room.memberIds.filter((id) => id !== serviceHuman);
+    results.push({ roomId: room.id, name: room.name, redacted });
+    log(`[app] dm privacy migration ${room.id} removed service observer, redacted=${redacted}`);
+  }
+  if (results.length) store.save();
+  writeAudit({ kind: "dm_privacy_migration", rooms: results });
+  return { ok: true, rooms: results };
+}
+
+async function setAllAgentsVisibility(visibility) {
+  if (!["private", "team", "public"].includes(visibility)) {
+    throw Object.assign(new Error("bad visibility"), { status: 400 });
+  }
+  let count = 0;
+  for (const agent of store.agents) {
+    if (agent.status === "deleted") continue;
+    agent.visibility = visibility;
+    count += 1;
+  }
+  store.save();
+  log(`[app] visibility=${visibility} agents=${count}`);
+  return { ok: true, visibility, count };
+}
+
+async function setAllToolsMode(mode) {
+  if (!TOOL_MODES.has(mode)) throw Object.assign(new Error("bad toolsMode"), { status: 400 });
+  let count = 0;
+  const failed = [];
+  for (const agent of store.agents) {
+    if (agent.status === "deleted" || agent.runtime === "script") continue;
+    if (agent.runtime !== "claude" && !CLI_RUNTIME_NAMES.includes(agent.runtime)) continue;
+    const template = getTemplate(agent.templateId) ?? getTemplate(agent.role) ?? getTemplate("generic");
+    agent.toolsMode = mode;
+    agent.toolsEnabled = mode !== "off";
+    agent.extraArgs = toolArgsFor(template, mode, agent.runtime, agent.approvedTools ?? []);
+    try {
+      await host.updateAgent(agent);
+      count += 1;
+    } catch (err) {
+      failed.push({ id: agent.id, error: err.message });
+    }
+  }
+  store.save();
+  log(`[app] tools-mode=${mode} agents=${count} failed=${failed.length}`);
+  return { ok: true, mode, count, failed };
+}
+
+function agentCard(agent) {
+  const template = getTemplate(agent.templateId) ?? getTemplate(agent.role) ?? getTemplate("generic");
+  return {
+    cardVersion: 1,
+    id: agent.id,
+    name: agent.name,
+    displayName: agent.displayName,
+    runtime: agent.runtime,
+    tenantId: agent.tenantId ?? "default",
+    ownerId: agent.ownerId ?? null,
+    visibility: agent.visibility ?? "private",
+    trust: "tenant",
+    skills: [...new Set([template.id, ...(agent.roles ?? []), ...(agent.domains ?? [])])],
+    role: agent.role,
+    roles: agent.roles ?? [],
+    domains: agent.domains ?? [],
+    templateId: template.id,
+    templateName: template.name,
+    mission: template.mission,
+    responsibilities: template.responsibilities ?? [],
+    boundaries: template.boundaries ?? [],
+    decisionRights: template.decisionRights ?? [],
+    thinkingStyle: template.thinkingStyle ?? [],
+    communicationStyle: template.communicationStyle ?? [],
+    tools: template.tools ?? null,
+    toolsMode: agent.toolsMode,
+    knowledgePacks: template.knowledgePacks ?? [],
+    handoff: template.handoff ?? [],
+    successCriteria: template.successCriteria ?? [],
+    status: host.agentStatus(agent.id),
+    security: runtimeSecurity(agent.runtime, agent),
+    capabilities: host.runtimes.get(agent.id)?.capabilities?.() ?? null,
+  };
+}
+
+function directory(searchParams, user = null) {
+  const q = String(searchParams.get("q") ?? "")
+    .trim()
+    .toLowerCase();
+  return store.agents
+    .filter((agent) => agent.status !== "deleted")
+    .filter((agent) => !authEnabled || canSeeAgentRead(user, agent))
+    .map(agentCard)
+    .filter((card) => {
+      if (!q) return true;
+      return [
+        card.id,
+        card.name,
+        card.displayName,
+        card.role,
+        card.templateId,
+        card.templateName,
+        card.mission,
+        ...(card.roles ?? []),
+        ...(card.domains ?? []),
+        ...(card.skills ?? []),
+        card.trust ?? "",
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    })
+    .slice(0, 100);
+}
+
+async function alertsSummary(user = null) {
+  const since = Date.now() - 24 * 60 * 60_000;
+  const requests = [];
+  for (const room of store.rooms) {
+    if (user && !canAccessRoom(user, room)) continue;
+    let messages;
+    try {
+      messages = await roomMessages(room.id, 100, user);
+    } catch {
+      continue;
+    }
+    for (const message of messages) {
+      if (!["tool_request", "room_request"].includes(message.intent)) continue;
+      if ((message.createdAt ?? 0) < since) continue;
+      requests.push({
+        room: { id: room.id, name: room.name, kind: room.kind },
+        message: messageView(message),
+      });
+    }
+  }
+  requests.sort((a, b) => (b.message.createdAt ?? 0) - (a.message.createdAt ?? 0));
+  const taskRows = tasks
+    .list()
+    .filter((task) => !["done", "cancelled"].includes(task.status))
+    .filter((task) => task.needsAttention || ["failed", "blocked"].includes(task.status))
+    .filter((task) => !user || taskVisible(user, task))
+    .map(taskView);
+  const usage = await usageSummary(user);
+  let logs = null;
+  if (!authEnabled || user?.role === "admin") {
+    try {
+      const summary = await logsSummary();
+      logs = summary.logs;
+    } catch {
+      logs = null;
+    }
+  }
+  const deciderUsers = authEnabled ? auth.listUsers() : null;
+  const security = store.agents
+    .filter((agent) => agent.status !== "deleted")
+    .filter((agent) => !user || canManageAgent(user, agent))
+    .map((agent) => ({
+      id: agent.id,
+      name: agent.name,
+      displayName: agent.displayName,
+      ...runtimeSecurity(agent.runtime, agent),
+    }))
+    .filter((row) => !row.protected)
+    .slice(0, 50);
+  const inbox = (host.gateway?.inboxList?.({ limit: 200 }) ?? [])
+    .filter(
+      (record) =>
+        record.status === "undeliverable" ||
+        record.reason === "queue_full" ||
+        record.reason === "retry_exhausted",
+    )
+    .filter((record) => !user || canManageAgent(user, store.agent(record.agentId)))
+    .slice(0, 50)
+    .map((record) => ({
+      ...record,
+      agentName: store.agent(record.agentId)?.displayName ?? localpart(record.agentId),
+    }));
+  const workspaceIssues = tasks
+    .list()
+    .filter((task) => !["done", "cancelled"].includes(task.status))
+    .filter((task) => !user || taskVisible(user, task))
+    .map((task) => {
+      const workspace = task.workspaceId ? store.workspace(task.workspaceId) : null;
+      const missing = Boolean(task.workspaceId) && (!workspace || workspaceState(workspace) === "missing");
+      const kind = missing ? "workspace_missing" : task.blockedReason;
+      if (!["workspace_busy", "workspace_missing", "lease_expired", "agent_read_only"].includes(kind)) {
+        return null;
+      }
+      return {
+        taskId: task.id,
+        kind,
+        status: task.status,
+        workspaceId: task.workspaceId ?? null,
+        title: task.title,
+      };
+    })
+    .filter(Boolean)
+    .slice(0, 50);
+  return {
+    security,
+    inbox,
+    workspaceIssues,
+    approvals: requests.slice(0, 50),
+    pendingApprovals: approvals
+      .list({ status: "pending", limit: 50 })
+      .filter((approval) => !user || approvalVisible(user, approval))
+      .map((approval) =>
+        withHostApprovalMeta({
+          ...approval,
+          decidable: approvalDecidable(user, approval, deciderUsers),
+        }),
+      ),
+    pausedApprovals: approvals
+      .list({ status: "paused", limit: 50 })
+      .filter((approval) => !user || approvalVisible(user, approval))
+      .map((approval) =>
+        withHostApprovalMeta({
+          ...approval,
+          decidable: approvalDecidable(user, approval, deciderUsers),
+        }),
+      ),
+    tasks: taskRows.slice(0, 50),
+    turns: host.turnStore
+      .list({ status: "unknown", limit: 50 })
+      .filter((turn) => !user || turnVisible(user, turn))
+      .map(({ trace: _trace, ...turn }) => ({
+        ...turn,
+        agentName: store.agent(turn.agentId)?.displayName ?? localpart(turn.agentId),
+        roomName: turn.roomId ? (store.room(turn.roomId)?.name ?? null) : null,
+      })),
+    revisions: host.turnStore
+      .list({ limit: 200 })
+      .filter((turn) => turn.trace?.context?.revisionStale)
+      .filter((turn) => !user || turnVisible(user, turn))
+      .slice(0, 50)
+      .map((turn) => ({
+        id: turn.id,
+        agentId: turn.agentId,
+        agentName: store.agent(turn.agentId)?.displayName ?? localpart(turn.agentId),
+        roomId: turn.roomId,
+        roomName: turn.roomId ? (store.room(turn.roomId)?.name ?? null) : null,
+        threadId: turn.threadId,
+        status: turn.status,
+        updatedAt: turn.updatedAt,
+        revisionKind: turn.trace?.context?.revisionKind ?? null,
+        revisedTargetId: turn.trace?.context?.revisedTargetId ?? null,
+      })),
+    context: usage.agents.filter((row) => row.contextPercent !== null && row.contextPercent >= 0.85),
+    contextWarn: usage.agents.filter(
+      (row) => row.contextPercent !== null && row.contextPercent >= 0.7 && row.contextPercent < 0.85,
+    ),
+    budget: usage.agents.filter((row) => row.overBudget),
+    issues:
+      !authEnabled || user?.role === "admin"
+        ? issues
+            .list({ status: "open", limit: 50 })
+            .filter((issue) => ["high", "critical"].includes(issue.severity))
+        : [],
+    system:
+      !authEnabled || user?.role === "admin"
+        ? {
+            killed,
+            gatewayRunning: Boolean(host.gateway.running),
+            pausedAgents: store.agents.filter((a) => a.status === "paused").length,
+            logs,
+          }
+        : null,
+  };
+}
+
+/**
+ * A scoped audit query may only reference same-tenant resources. Cross-tenant
+ * (or unknown-tenant) existing resources are 404, not 403, to avoid leaking
+ * their existence. auditEvents additionally filters entries by the tenantId
+ * persisted at write time.
+ */
+function auditScopeMismatch(searchParams, user) {
+  if (!authEnabled || !user) return false;
+  const tenantId = user.tenantId ?? "default";
+  const roomId = String(searchParams.get("roomId") ?? "").trim();
+  const agentId = String(searchParams.get("agentId") ?? "").trim();
+  const taskId = String(searchParams.get("taskId") ?? "").trim();
+  const turnId = String(searchParams.get("turnId") ?? "").trim();
+  return auditTenantMismatch({
+    tenantId,
+    room: roomId ? store.room(roomId) : null,
+    agent: agentId ? store.agent(agentId) : null,
+    taskTenant: taskId ? taskTenantOf(tasks.get(taskId)) : null,
+    turnTenant: turnId ? turnTenantOf(host.turnStore.get(turnId)) : null,
+  });
+}
+
+async function auditEvents(searchParams, user = null) {
+  const limit = Math.min(500, Math.max(1, Number(searchParams.get("limit")) || 200));
+  const kind = String(searchParams.get("kind") ?? "").trim();
+  const agentId = String(searchParams.get("agentId") ?? "").trim();
+  const turnId = String(searchParams.get("turnId") ?? "").trim();
+  const taskId = String(searchParams.get("taskId") ?? "").trim();
+  const roomId = String(searchParams.get("roomId") ?? "").trim();
+  const eventId = String(searchParams.get("eventId") ?? "").trim();
+  const order = String(searchParams.get("order") ?? "")
+    .trim()
+    .toLowerCase();
+  // Auth off is the explicit single-tenant/local branch: no tenant filter.
+  // With auth on, filter by the tenantId persisted at write time; scoped
+  // queries were already checked by auditScopeMismatch (cross-tenant -> 404).
+  const tenantId = authEnabled && user ? (user.tenantId ?? "default") : null;
+  let text;
+  try {
+    text = await readFile(join(dataDir, "audit.jsonl"), "utf8");
+  } catch {
+    return { events: [] };
+  }
+  const events = [];
+  for (const line of text.trim().split("\n").slice(-5000)) {
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (tenantId && auditEntryTenant(entry) !== tenantId) continue;
+    if (kind && entry.kind !== kind) continue;
+    if (agentId && entry.agentId !== agentId) continue;
+    if (turnId && entry.turnId !== turnId) continue;
+    if (taskId && entry.taskId !== taskId) continue;
+    if (roomId && entry.roomId !== roomId) continue;
+    if (eventId && entry.eventId !== eventId) continue;
+    let detail = entry.text ?? entry.reason ?? entry.error ?? "";
+    if (entry.input && typeof entry.input === "object") {
+      detail = entry.input.command ?? entry.input.file_path ?? entry.input.pattern ?? detail;
+    }
+    events.push({
+      ts: entry.ts ?? null,
+      kind: entry.kind ?? "event",
+      agentId: entry.agentId ?? null,
+      roomId: entry.roomId ?? null,
+      turnId: entry.turnId ?? null,
+      taskId: entry.taskId ?? null,
+      contextId: entry.contextId ?? null,
+      eventId: entry.eventId ?? null,
+      type: entry.type ?? null,
+      name: entry.name ?? null,
+      detail: String(detail ?? "").slice(0, 500),
+      costUsd: entry.costUsd ?? null,
+      reason: entry.reason ?? null,
+    });
+  }
+  return {
+    events: order === "asc" ? events.slice(-limit) : events.reverse().slice(0, limit),
+  };
+}
+
+function taskView(task) {
+  const owner = task.owner ? store.agent(task.owner) : null;
+  const room = task.roomId ? store.room(task.roomId) : null;
+  const view = { ...task };
+  // Internal idempotency bookkeeping; hidden child ids must not leak through a
+  // visible parent's view.
+  delete view.decompositionKeys;
+  return {
+    ...view,
+    ownerName: owner?.displayName ?? null,
+    roomName: room?.name ?? null,
+    roomExists: Boolean(room),
+    roomState: roomStateForTask(task, room),
+  };
+}
+
+function taskAgent(agentId) {
+  if (!agentId) return null;
+  const agent = store.agent(agentId);
+  if (!agent || agent.status === "deleted")
+    throw Object.assign(new Error("agent not found"), { status: 404 });
+  return agent;
+}
+
+function taskRoom(roomId) {
+  if (!roomId) throw Object.assign(new Error("roomId required"), { status: 400 });
+  const room = store.room(roomId);
+  if (!room) throw Object.assign(new Error("room not found"), { status: 404 });
+  return room;
+}
+
+async function roomRequestedByAgent({ agentId, roomKind, roomName, targets, requester, requesterKind }) {
+  if (store.policy.agentRooms !== "open") return null;
+  const requesterAgent = store.agent(agentId);
+  if (!requesterAgent || requesterAgent.status === "deleted") return null;
+  const users = auth.listUsers();
+  const owner =
+    users.find(
+      (user) =>
+        user.status === "active" &&
+        (user.id === requesterAgent.ownerId || user.matrixId === requesterAgent.ownerId),
+    ) ?? null;
+  if (authEnabled && !owner) return null;
+  // The room belongs to whoever asked for it: the human sender, or the owner
+  // of the agent sender. Never fall back to the service account when auth is on.
+  const initiator = resolveRoomInitiator({
+    requester,
+    users,
+    agents: store.agents,
+    authEnabled,
+    serviceHuman: store.human,
+  });
+  if (authEnabled && !initiator) return null;
+  if (roomKind === "dm" && targets?.length === 1) {
+    const target = store.agent(targets[0]);
+    if (target && target.allowPeerDm === false) return null;
+  }
+  const requesterIsAgent =
+    requesterKind !== undefined ? requesterKind === "agent" : Boolean(store.agent(requester));
+  const { ids: requestedIds, leaderId } = roomRequestMembers({
+    agentId,
+    targets: targets ?? [],
+    requesterKind: requesterIsAgent ? "agent" : "human",
+  });
+  // A human asked through an agent (e.g. intake): the acting agent is only a
+  // tool and stays out unless it was explicitly targeted. An agent asking for
+  // itself keeps itself as leader.
+  const inviter = requesterIsAgent ? owner : initiator;
+  const ids = requestedIds.filter((id) => {
+    const agent = store.agent(id);
+    if (!agent || agent.status === "deleted") return false;
+    if ((agent.tenantId ?? "default") !== (requesterAgent.tenantId ?? "default")) return false;
+    // Bring only agents the inviter could invite. Otherwise a private agent
+    // could be exposed by asking a peer to create a room.
+    if (id !== agentId && inviter && !canInviteAgent(inviter, agent)) return false;
+    return true;
+  });
+  if (!ids.length) return null;
+  const leader = ids.includes(leaderId) ? leaderId : ids[0];
+  const targetNames = (targets ?? []).map((id) => store.agent(id)?.displayName ?? localpart(id));
+  const names = ids.map((id) => store.agent(id)?.displayName ?? localpart(id));
+  const name =
+    String(roomName || "").trim() ||
+    (roomKind === "dm"
+      ? `私聊-${targetNames[0] ?? names[0]}`
+      : `群聊-${targetNames.join("-") || names.join("-")}`);
+  try {
+    // The new room starts in lead mode with the leader as the first responder,
+    // so it does not immediately wake every member on the first message.
+    const result = await createGroup(
+      {
+        name,
+        agentIds: ids,
+        leaderId: leader,
+        speakingMode: "lead",
+      },
+      initiator,
+    );
+    log(
+      `[app] agent room request auto-created ${result.room.id} by ${agentId} requester=${initiator?.id ?? "local"} leader=${leader}`,
+    );
+    // A created room starts empty; without a seed message the leader would
+    // only report "room created" in the old room and never start working in
+    // the new one. The requester's human seeds it, not the service account.
+    if (!result.existing && roomKind !== "dm") {
+      const leaderName = store.agent(leader)?.displayName ?? leader;
+      try {
+        await sendAsRoom(
+          result.room.id,
+          {
+            threadId: "main",
+            text: `群「${name}」已创建。@${leaderName} 请说明这个群的目标、分工和下一步。`,
+            mentions: [leader],
+            intent: "status",
+          },
+          initiator,
+        );
+        log(`[app] agent room seeded ${result.room.id} by ${leader}`);
+      } catch (err) {
+        log(`[app] agent room seed failed ${result.room.id}: ${err.message}`);
+      }
+    }
+    return { room: result.room, existing: result.existing };
+  } catch (err) {
+    log(`[app] agent room request failed: ${err.message}`);
+    return null;
+  }
+}
+
+async function roomInvitedByAgent({ agentId, roomId, targets = [] }) {
+  const requester = store.agent(agentId);
+  const room = store.room(roomId);
+  if (!requester || requester.status === "deleted") {
+    return { added: [], skipped: [], error: "agent not found" };
+  }
+  if (!room || room.kind === "dm") {
+    return { added: [], skipped: [], error: "房间不存在，或私聊不能加人" };
+  }
+  if (!room.memberIds?.includes(agentId)) {
+    return { added: [], skipped: [], error: "发起者不在这个房间" };
+  }
+  // User decision: any current room member may invite an agent. Visibility
+  // still follows the room owner's grants so private agents cannot be exposed.
+  const owner =
+    auth.listUsers().find((user) => user.id === room.ownerId || user.matrixId === room.ownerId) ?? null;
+  const added = [];
+  const skipped = [];
+  for (const id of [...new Set(targets.map(String))]) {
+    const target = store.agent(id);
+    if (!target || target.status === "deleted") {
+      skipped.push({ id, reason: "agent not found" });
+      continue;
+    }
+    if (room.memberIds.includes(id)) {
+      skipped.push({ id, reason: "already in room" });
+      continue;
+    }
+    if ((target.tenantId ?? "default") !== (requester.tenantId ?? "default")) {
+      skipped.push({ id, reason: "cross-tenant" });
+      continue;
+    }
+    if (authEnabled && (!owner || !canInviteAgent(owner, target))) {
+      skipped.push({ id, reason: "not visible to the room owner" });
+      continue;
+    }
+    try {
+      await admin.invite(requester.accessToken, roomId, id);
+      await admin.join(target.accessToken, roomId);
+      added.push(id);
+    } catch (err) {
+      skipped.push({ id, reason: err.message });
+    }
+  }
+  if (added.length) {
+    store.updateRoom(roomId, { memberIds: [...new Set([...room.memberIds, ...added])] });
+    await host.syncRoom(roomId);
+    log(`[app] agent ${agentId} invited ${added.join(",")} to ${roomId}`);
+    // The action otherwise ends the inviter's turn. A human-visible nudge
+    // gives it a new turn to assign tasks or continue the plan.
+    const names = added.map((id) => store.agent(id)?.displayName ?? localpart(id));
+    const inviterName = requester.displayName ?? localpart(agentId);
+    try {
+      await sendAsRoom(roomId, {
+        threadId: "main",
+        text: `已邀请 ${names.join("、")}。@${inviterName} 请继续推进下一步：分工、任务或当前阻塞。`,
+        mentions: [agentId],
+        intent: "status",
+      });
+    } catch (err) {
+      log(`[app] invite continuation nudge failed ${roomId}: ${err.message}`);
+    }
+  }
+  return { added, skipped };
+}
+
+async function taskEvents(taskId) {
+  const task = tasks.get(taskId);
+  if (!task) throw Object.assign(new Error("task not found"), { status: 404 });
+  let text = "";
+  try {
+    text = await readFile(join(dataDir, "audit.jsonl"), "utf8");
+  } catch {
+    // no audit yet
+  }
+  const events = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (entry?.taskId !== taskId) continue;
+    events.push(sanitizeTaskAuditEntry(entry));
+  }
+  events.sort((a, b) => String(a.ts ?? "").localeCompare(String(b.ts ?? "")));
+  return {
+    task: taskView(task),
+    events: events.slice(-200),
+    artifacts: artifacts.list({ taskId }),
+    verificationHistory: task.verificationHistory ?? [],
+  };
+}
+
+async function createAgentWorktree(agentId, body) {
+  const agent = store.agent(agentId);
+  if (!agent || agent.status === "deleted")
+    throw Object.assign(new Error("agent not found"), { status: 404 });
+  if (agent.worktree) throw Object.assign(new Error("agent 已有 worktree，先移除"), { status: 409 });
+  if (host.agentStatus(agent.id) === "working")
+    throw Object.assign(new Error("agent 正在运行，等空闲或先暂停"), { status: 409 });
+  const repoPath = String(body.repoPath ?? "").trim();
+  if (!repoPath) throw Object.assign(new Error("repoPath required"), { status: 400 });
+  try {
+    const wt = createWorktree({
+      repoPath,
+      agentName: agent.name,
+      base: String(body.base ?? "HEAD"),
+      rootDir: worktreesDir,
+    });
+    agent.cwd = wt.path;
+    agent.worktree = wt;
+    store.save();
+    await host.updateAgent(agent);
+    log(`[app] agent ${agent.id} worktree ${wt.branch} -> ${wt.path}`);
+    return { ok: true, ...wt };
+  } catch (err) {
+    throw Object.assign(new Error(`worktree: ${err.message}`), { status: 400 });
+  }
+}
+
+async function removeAgentWorktree(agentId) {
+  const agent = store.agent(agentId);
+  if (!agent || agent.status === "deleted")
+    throw Object.assign(new Error("agent not found"), { status: 404 });
+  if (!agent.worktree) throw Object.assign(new Error("agent has no worktree"), { status: 404 });
+  if (host.agentStatus(agent.id) === "working")
+    throw Object.assign(new Error("agent 正在运行，等空闲或先暂停"), { status: 409 });
+  try {
+    removeWorktree(agent.worktree);
+  } catch (err) {
+    log(`[app] remove worktree failed: ${err.message}`);
+  }
+  agent.cwd = null;
+  delete agent.worktree;
+  store.save();
+  await host.updateAgent(agent);
+  return { ok: true };
+}
+
+async function mergeAgentWorktree(agentId, body) {
+  const agent = store.agent(agentId);
+  if (!agent || agent.status === "deleted")
+    throw Object.assign(new Error("agent not found"), { status: 404 });
+  if (!agent.worktree) throw Object.assign(new Error("agent has no worktree"), { status: 404 });
+  if (host.agentStatus(agent.id) === "working")
+    throw Object.assign(new Error("agent 正在运行，等空闲或先暂停"), { status: 409 });
+  try {
+    const output = mergeWorktree({
+      repo: agent.worktree.repo,
+      branch: agent.worktree.branch,
+      message: String(body.message ?? `merge ${agent.worktree.branch}`),
+    });
+    log(`[app] merged worktree ${agent.worktree.branch} for ${agent.id}`);
+    return { ok: true, output };
+  } catch (err) {
+    throw Object.assign(new Error(`merge: ${err.message}`), { status: 409 });
+  }
+}
+
+function staleClaimSubmit(task, agentId, claimEpoch) {
+  const planned = planClaimSubmit({ task, agentId, claimEpoch });
+  if (!planned.stale) return null;
+  writeAudit({
+    kind: "stale_claim_submit",
+    taskId: task?.id ?? null,
+    agentId: agentId ?? null,
+    claimEpoch: claimEpoch ?? null,
+    reason: planned.reason,
+  });
+  return {
+    task: task ? taskView(task) : null,
+    stale: true,
+    reason: planned.reason,
+  };
+}
+
+async function artifactCreatedByAgent({ agentId, roomId, taskId, kind, ref, title, claimEpoch = null }) {
+  const agent = store.agent(agentId);
+  if (!agent || agent.status === "deleted") throw new Error("agent not found");
+  let task = null;
+  if (taskId) {
+    task = tasks.get(taskId);
+    if (!task) throw Object.assign(new Error("task not found"), { status: 404 });
+    if (task.roomId && task.roomId !== roomId) {
+      throw Object.assign(new Error("artifact task is in another room"), { status: 409 });
+    }
+    const taskTenant = taskTenantOf(task);
+    if (!taskTenant || taskTenant !== agentTenantId(agent)) {
+      throw Object.assign(new Error("task not found"), { status: 404 });
+    }
+    const owns = task.owner === agentId || task.assignee === agentId || task.claim?.agentId === agentId;
+    if (!owns) {
+      throw Object.assign(new Error("agent is not working on this task"), { status: 403 });
+    }
+    const stale = staleClaimSubmit(task, agentId, claimEpoch);
+    if (stale) return stale;
+  }
+  // A room-only artifact must point at a real room the agent belongs to; the
+  // gateway envelope normally guarantees this, but the callback is also used
+  // by scripts/tests.
+  if (roomId) {
+    const room = store.room(roomId);
+    if (!room) throw Object.assign(new Error("room not found"), { status: 404 });
+    if (!Array.isArray(room.memberIds) || !room.memberIds.includes(agentId)) {
+      throw Object.assign(new Error("agent is not a member of the room"), { status: 403 });
+    }
+    if (agentTenantId(agent) !== roomTenantId(room)) {
+      // Cross-tenant rooms are indistinguishable from missing ones.
+      throw Object.assign(new Error("room not found"), { status: 404 });
+    }
+  }
+  const artifact = artifacts.create({
+    kind,
+    ref,
+    title,
+    taskId: task?.id ?? null,
+    roomId: roomId || null,
+    agentId,
+    createdBy: agentId,
+  });
+  if (task) {
+    const ids = [...new Set([...(task.artifactIds ?? []), artifact.id])];
+    tasks.update(task.id, { artifactIds: ids });
+  }
+  writeAudit({
+    kind: task ? "task_artifact" : "artifact_create",
+    artifactId: artifact.id,
+    taskId: task?.id ?? null,
+    roomId: roomId || null,
+    artifactKind: artifact.kind,
+    by: agentId,
+  });
+  return artifact;
+}
+
+// CLAIM/RELEASE markers run inside the agent's own turn. A workspace claim is
+// persisted, then a follow-up task turn is dispatched so the agent actually
+// receives the claimed cwd; the per-agent lane queues it behind the current
+// turn. A non-workspace claim stays persistence-only (D3).
+async function taskClaimedByAgent({ agentId, roomId, taskId }) {
+  const id = String(taskId ?? "").trim();
+  const task = id ? tasks.get(id) : null;
+  const agent = taskAgent(agentId);
+  const room = taskRoom(roomId);
+  const workspace = task?.workspaceId ? store.workspace(task.workspaceId) : null;
+  const template = getTemplate(agent.templateId) ?? getTemplate(agent.role) ?? getTemplate("generic");
+  const dispatchFollowUp = Boolean(task?.workspaceId) && task.status === "pending";
+  const planned = planAgentClaim({
+    task,
+    agent,
+    room,
+    turnRoomId: roomId,
+    graph: buildTaskGraph(tasks.list()),
+    agentTenant: agentTenantId(agent),
+    roomTenant: roomTenantId(room),
+    taskTenant: task ? taskTenantOf(task) : null,
+    workspace,
+    agentReadOnly: Boolean(template?.readOnly),
+  });
+  if (planned.error) {
+    throw Object.assign(new Error(planned.error.message), {
+      status: planned.error.status,
+      ...(planned.error.blockers ? { blockers: planned.error.blockers } : {}),
+    });
+  }
+  const updated = tasks.update(planned.taskId, planned.patch);
+  // The claim is already persisted; an audit gap must not turn success into a
+  // room-visible failure.
+  writeAuditBestEffort({
+    kind: "task_claim",
+    taskId: planned.taskId,
+    agentId,
+    roomId,
+    leaseUntil: updated?.claim?.leaseUntil ?? null,
+    by: agentId,
+  });
+  log(`[app] task claimed by agent ${agentId}: ${planned.taskId}`);
+  if (dispatchFollowUp) {
+    try {
+      await dispatchTask(tasks.get(planned.taskId), "claim");
+    } catch (err) {
+      writeAuditBestEffort({
+        kind: "task_claim_dispatch_error",
+        taskId: planned.taskId,
+        agentId,
+        error: err.message,
+      });
+    }
+  }
+  return { task: taskView(tasks.get(planned.taskId)) };
+}
+
+async function taskReleasedByAgent({ agentId, roomId, taskId, claimEpoch = null }) {
+  const id = String(taskId ?? "").trim();
+  const task = id ? tasks.get(id) : null;
+  // RELEASE only drops the agent's own claim. A removed or never-claimed task
+  // is a no-op, not an error: agents routinely release a task they just
+  // finished/assigned, and the workbench owns cancellation/deletion.
+  if (!task) return { task: null, noop: true, reason: "not_found" };
+  if (!task.claim) return { task: taskView(task), noop: true, reason: "not_claimed" };
+  const stale = staleClaimSubmit(task, agentId, claimEpoch);
+  if (stale) return stale;
+  const agent = taskAgent(agentId);
+  const room = taskRoom(roomId);
+  const planned = planAgentRelease({
+    task,
+    agent,
+    room,
+    turnRoomId: roomId,
+    agentTenant: agentTenantId(agent),
+    roomTenant: roomTenantId(room),
+    taskTenant: task ? taskTenantOf(task) : null,
+  });
+  if (planned.error) {
+    throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
+  }
+  const updated = tasks.update(planned.taskId, planned.patch);
+  writeAuditBestEffort({
+    kind: "task_release",
+    taskId: planned.taskId,
+    agentId,
+    roomId,
+    by: agentId,
+  });
+  log(`[app] task released by agent ${agentId}: ${planned.taskId}`);
+  return { task: taskView(updated) };
+}
+
+async function taskCreatedByAgent({
+  agentId,
+  roomId,
+  title,
+  dueAt = null,
+  parentId = null,
+  acceptance = null,
+  kind = null,
+  mode = null,
+}) {
+  const agent = taskAgent(agentId);
+  const room = taskRoom(roomId);
+  if (agentTenantId(agent) !== roomTenantId(room)) {
+    throw Object.assign(new Error("agent and room are in different tenants"), { status: 409 });
+  }
+  const ownerCheck = planChildOwner({ ownerId: agentId, room, agent, tenantId: roomTenantId(room) });
+  if (ownerCheck.error) {
+    throw Object.assign(new Error(ownerCheck.error.message), { status: ownerCheck.error.status });
+  }
+  const clean = String(title ?? "").trim();
+  if (!clean) throw new Error("empty task title");
+  const parsedDue = dueAt ? Date.parse(dueAt) : null;
+  if (dueAt && !Number.isFinite(parsedDue)) throw new Error("invalid task dueAt");
+  let parent = null;
+  let depth = 0;
+  let normalizedKind = String(kind ?? "task")
+    .trim()
+    .toLowerCase();
+  if (normalizedKind === "work" || !normalizedKind) normalizedKind = "task";
+  const requestedParentId = String(parentId ?? "").trim();
+  if (requestedParentId) {
+    parent = tasks.get(requestedParentId);
+    const list = tasks.list();
+    const chainDepth = parent ? taskDepth(list, parent.id) : null;
+    const planned = planParentLink({
+      parent,
+      chainDepth,
+      roomId,
+      parentTenant: parent ? taskTenantOf(parent) : null,
+      roomTenant: roomTenantId(room),
+      kind: normalizedKind,
+    });
+    if (planned.error) {
+      throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
+    }
+    // A TASK marker may only attach to a parent the acting agent owns, is
+    // assigned, created, or whose human manager (admin/creator/agent owner/
+    // room owner) can manage. Decompose uses canManageTask on the parent.
+    const parentRoom = parent.roomId ? store.room(parent.roomId) : null;
+    const parentAgent = parent.owner ? store.agent(parent.owner) : null;
+    const actorUser = agent.ownerId
+      ? (auth.listUsers().find((item) => item.id === agent.ownerId || item.matrixId === agent.ownerId) ??
+        null)
+      : null;
+    const parentAuth = planParentAuthorization({
+      parent,
+      agentId,
+      actorUser,
+      parentAgent,
+      room: parentRoom,
+      authEnabled,
+    });
+    if (!parentAuth.allowed) {
+      throw Object.assign(new Error(parentAuth.reason), { status: parentAuth.status ?? 403 });
+    }
+    depth = planned.depth;
+    normalizedKind = planned.kind;
+  } else if (normalizedKind === "group") {
+    throw Object.assign(new Error("group tasks are derived by decompose, not TASK"), { status: 400 });
+  } else if (normalizedKind !== "task" && normalizedKind !== "verify") {
+    throw Object.assign(new Error(`bad task kind: ${kind}`), { status: 400 });
+  }
+  const parentWorkspaceId = parent?.workspaceId ?? null;
+  const inheritedWorkspaceMode = inheritWorkspaceMode({
+    parentWorkspaceId,
+    parentWorkspaceMode: parent?.workspaceMode,
+    requestedMode: mode,
+  });
+  const task = tasks.create({
+    title: clean,
+    description: `由 ${agentId} 通过 TASK: 标记创建`,
+    owner: agentId,
+    roomId,
+    dueAt: Number.isFinite(parsedDue) ? new Date(parsedDue).toISOString() : null,
+    createdBy: agentId,
+    parentId: parent?.id ?? null,
+    depth,
+    acceptance,
+    kind: normalizedKind,
+    workspaceId: parentWorkspaceId,
+    workspaceMode: inheritedWorkspaceMode,
+  });
+  tasks.addCheckpoint(
+    task.id,
+    `created via TASK by ${agentId}${parent ? ` parent=${parent.id} depth=${depth}` : ""}`,
+    agentId,
+  );
+  log(`[app] task created by agent ${agentId}: ${task.id} ${clean}`);
+  return taskView(task);
+}
+
+async function taskAssignedByAgent({
+  agentId,
+  roomId,
+  threadId = "main",
+  targets = [],
+  title,
+  dueAt = null,
+  dependsOn = [],
+}) {
+  const assigner = taskAgent(agentId);
+  const room = taskRoom(roomId);
+  if (!room.memberIds.includes(agentId)) {
+    return { created: [], skipped: [], error: "assigner is not a room member" };
+  }
+  const cleanTitle = String(title ?? "")
+    .trim()
+    .slice(0, 200);
+  if (!cleanTitle) return { created: [], skipped: [], error: "empty task title" };
+  const dependencies = [...new Set((Array.isArray(dependsOn) ? dependsOn : []).map(String))].filter(Boolean);
+  try {
+    validateDependsOn(dependencies);
+  } catch (err) {
+    return { created: [], skipped: [], error: err.message };
+  }
+  for (const id of dependencies) {
+    const dependency = tasks.get(id);
+    if (!dependency) {
+      return { created: [], skipped: [], error: `dependency task not found: ${id}` };
+    }
+    if (dependency.roomId && dependency.roomId !== roomId) {
+      return { created: [], skipped: [], error: `dependency task ${id} is in another room` };
+    }
+    if (dependency.status === "cancelled") {
+      return { created: [], skipped: [], error: `dependency task ${id} is cancelled` };
+    }
+  }
+  // ASSIGN is an immediate handoff. The marker's due is a note only; never
+  // let a future due park the task. Human scheduling still uses createTask.
+  const effectiveDue = assignedTaskDueAt();
+  const dueNote = dueAt ? `；agent 建议 due ${dueAt}（已忽略，立即派发）` : "";
+  const created = [];
+  const skipped = [];
+  for (const id of [...new Set(targets.map(String))]) {
+    const target = store.agent(id);
+    if (!target || target.status === "deleted") {
+      skipped.push({ id, reason: "agent not found" });
+      continue;
+    }
+    if ((target.tenantId ?? "default") !== (assigner.tenantId ?? "default")) {
+      skipped.push({ id, reason: "cross-tenant" });
+      continue;
+    }
+    if (!room.memberIds.includes(id)) {
+      skipped.push({ id, reason: "not a room member" });
+      continue;
+    }
+    const task = tasks.create({
+      title: cleanTitle,
+      description: `由 ${assigner.displayName ?? assigner.name} 指派（${threadId}${dueNote}）`,
+      owner: id,
+      roomId,
+      dueAt: effectiveDue,
+      createdBy: agentId,
+      dependsOn: dependencies,
+    });
+    tasks.addCheckpoint(task.id, `assigned via ASSIGN by ${agentId}`, agentId);
+    created.push(taskView(task));
+    // Same eligibility source as claim/scheduler; not-yet-eligible tasks stay
+    // pending for a later tick instead of being dispatched half-ready.
+    const assignBlockers = claimBlockers(task, buildTaskGraph(tasks.list()));
+    if (assignBlockers.length === 0) {
+      try {
+        await dispatchTask(task, `assign:${assigner.name}`);
+      } catch (err) {
+        tasks.update(task.id, {
+          status: "blocked",
+          lastError: err.message,
+          needsAttention: true,
+        });
+      }
+    }
+  }
+  log(`[app] task assigned by ${agentId}: ${created.map((task) => task.id).join(",")}`);
+  return { created, skipped };
+}
+
+async function notifyTaskAssigner(task, ownerId, summary, status = "done") {
+  const assigner = task.createdBy;
+  if (!assigner || assigner === ownerId || !task.roomId) return;
+  const room = store.room(task.roomId);
+  if (!room || !room.memberIds.includes(assigner)) return;
+  const label =
+    status === "done" ? "已完成" : status === "blocked" ? "阻塞" : status === "failed" ? "失败" : status;
+  const next =
+    status === "done"
+      ? "请判定是否需要派发下一任务：需要就用 ASSIGN: @agent <任务标题> | <可选 dueAt>；不需要就明确宣告当前目标完成/暂停。"
+      : "请判定下一步：重试、改派、暂停，或明确新的处理方式。";
+  const text =
+    `@${displayOf(assigner)} 任务 ${task.id}「${task.title}」${label}（${displayOf(ownerId)}）：` +
+    `${String(summary ?? "").trim() || "无摘要"}。${next}`;
+  await sendAsRoom(room.id, {
+    threadId: "main",
+    text,
+    mentions: [assigner],
+  });
+  writeAudit({
+    kind: status === "done" ? "task_done_notify" : "task_status_notify",
+    status,
+    taskId: task.id,
+    ownerId,
+    assigner,
+    roomId: room.id,
+  });
+}
+
+async function taskDoneByAgent({ taskId, agentId, summary, claimEpoch = null }) {
+  const task = tasks.get(taskId);
+  if (!task) return null;
+  const stale = staleClaimSubmit(task, agentId, claimEpoch);
+  if (stale) return stale;
+  if (task.owner && task.owner !== agentId) {
+    tasks.addCheckpoint(task.id, `DONE ignored: ${agentId} is not owner`, agentId);
+    return null;
+  }
+  if (task.intervalMinutes > 0 || task.cron) {
+    tasks.addCheckpoint(task.id, `agent DONE ignored for recurring task: ${summary}`, agentId);
+    return null;
+  }
+  if (task.status === "done" || task.status === "cancelled") return null;
+  tasks.addCheckpoint(task.id, `agent DONE: ${summary}`, agentId);
+  const children = tasks.list().filter((item) => item.parentId === task.id);
+  const planned = planTaskDone({ task, children });
+  let updated = task;
+  const release = planTerminalClaimRelease(task);
+  if (planned.patch || task.claim) {
+    updated = tasks.update(task.id, { ...(planned.patch ?? {}), ...release });
+  }
+  writeAudit({
+    kind: "task_done_transition",
+    taskId: task.id,
+    agentId,
+    roomId: task.roomId ?? null,
+    action: planned.action,
+    status: updated?.status ?? task.status,
+  });
+  // A child completion/block can change its ancestors; recompute bottom-up.
+  applyAncestorRollup(task.id);
+  if (updated && planned.action === "done") {
+    try {
+      await notifyTaskAssigner(updated, agentId, summary);
+    } catch (err) {
+      writeAudit({
+        kind: "task_done_notify_error",
+        taskId: updated.id,
+        assigner: updated.createdBy,
+        error: String(err),
+      });
+    }
+  }
+  return updated ? taskView(updated) : null;
+}
+
+async function setTaskStatusByAgent({ taskId, agentId, summary, status, claimEpoch = null }) {
+  const task = tasks.get(taskId);
+  if (!task) return null;
+  const stale = staleClaimSubmit(task, agentId, claimEpoch);
+  if (stale) return stale;
+  if (task.owner && task.owner !== agentId) {
+    tasks.addCheckpoint(task.id, `${status.toUpperCase()} ignored: ${agentId} is not owner`, agentId);
+    return null;
+  }
+  if (task.status === "done" || task.status === "cancelled") return null;
+  tasks.addCheckpoint(task.id, `agent ${status.toUpperCase()}: ${summary}`, agentId);
+  const release = planTerminalClaimRelease(task);
+  const updated = tasks.update(task.id, { status, lastError: summary, ...release });
+  tasks.reconcileDependencies();
+  if (updated) applyAncestorRollup(task.id);
+  if (updated && status === "blocked") {
+    await notifier
+      .notify({
+        title: `任务阻塞：${updated.title}`,
+        text: `${agentId}: ${summary}`,
+        severity: "medium",
+      })
+      .catch(() => {});
+  }
+  if (updated) {
+    try {
+      await notifyTaskAssigner(updated, agentId, summary, status);
+    } catch (err) {
+      writeAudit({
+        kind: "task_status_notify_error",
+        status,
+        taskId: updated.id,
+        assigner: updated.createdBy,
+        error: String(err),
+      });
+    }
+  }
+  return updated ? taskView(updated) : null;
+}
+
+async function taskBlockedByAgent(payload) {
+  return setTaskStatusByAgent({ ...payload, status: "blocked" });
+}
+
+async function taskAwaitingByAgent({ taskId, agentId, summary }) {
+  const task = tasks.get(taskId);
+  if (!task) return null;
+  if (task.owner && task.owner !== agentId) {
+    tasks.addCheckpoint(task.id, `ASK_HUMAN ignored: ${agentId} is not owner`, agentId);
+    return null;
+  }
+  if (["done", "cancelled"].includes(task.status)) return null;
+  tasks.addQuestion(task.id, summary, agentId);
+  applyAncestorRollup(task.id);
+  tasks.addCheckpoint(task.id, `agent ASK_HUMAN: ${summary}`, agentId);
+  await notifier
+    .notify({
+      title: `任务等待人类：${task.title}`,
+      text: `${agentId}: ${summary}`,
+      severity: "medium",
+    })
+    .catch(() => {});
+  return taskView(tasks.get(task.id));
+}
+
+async function taskFailedByAgent({ taskId, agentId, summary, claimEpoch = null }) {
+  const task = tasks.get(taskId);
+  if (!task) return null;
+  const stale = staleClaimSubmit(task, agentId, claimEpoch);
+  if (stale) return stale;
+  if (task.owner && task.owner !== agentId) {
+    tasks.addCheckpoint(task.id, `FAIL ignored: ${agentId} is not owner`, agentId);
+    return null;
+  }
+  if (task.status === "done" || task.status === "cancelled") return null;
+  tasks.addCheckpoint(task.id, `agent FAIL: ${summary}`, agentId);
+  let updated = tasks.scheduleRetry(task.id, summary);
+  const release = planTerminalClaimRelease(task);
+  if (Object.keys(release).length) updated = tasks.update(task.id, release) ?? updated;
+  tasks.reconcileDependencies();
+  if (updated) applyAncestorRollup(task.id);
+  if (updated && (updated.needsAttention || ["blocked", "failed"].includes(updated.status))) {
+    await notifier
+      .notify({
+        title: `任务失败：${updated.title}`,
+        text: `${agentId}: ${summary}`,
+        severity: "high",
+      })
+      .catch(() => {});
+  }
+  if (updated) {
+    try {
+      await notifyTaskAssigner(updated, agentId, summary, "failed");
+    } catch (err) {
+      writeAudit({
+        kind: "task_status_notify_error",
+        status: "failed",
+        taskId: updated.id,
+        assigner: updated.createdBy,
+        error: String(err),
+      });
+    }
+  }
+  return updated ? taskView(updated) : null;
+}
+
+function applyAncestorRollup(childId, { includeSelf = false } = {}) {
+  const list = tasks.list();
+  const child = tasks.get(childId);
+  const patches = planAncestorRollup({
+    tasks: list,
+    childId,
+    includeSelf,
+    tenantOf: (task) => taskTenantOf(task),
+    childTenant: taskTenantOf(child),
+  });
+  for (const item of patches) {
+    const updated = tasks.update(item.taskId, item.patch);
+    if (!updated) continue;
+    writeAudit({
+      kind: "task_rollup",
+      taskId: updated.id,
+      roomId: updated.roomId ?? null,
+      action: item.action,
+      status: updated.status,
+    });
+  }
+  return patches;
+}
+
+function validateDependsOn(value, selfId = null) {
+  if (value === undefined || value === null || value === "") return [];
+  if (!Array.isArray(value)) throw Object.assign(new Error("dependsOn must be an array"), { status: 400 });
+  const ids = [...new Set(value.map((id) => String(id).trim()).filter(Boolean))];
+  const color = new Map();
+  const visit = (id) => {
+    if (id === selfId) throw Object.assign(new Error("task cannot depend on itself"), { status: 400 });
+    if (color.get(id) === "gray") {
+      throw Object.assign(new Error(`dependency cycle includes ${id}`), { status: 400 });
+    }
+    if (color.get(id) === "black") return;
+    color.set(id, "gray");
+    const task = tasks.get(id);
+    if (!task) throw Object.assign(new Error(`dependency not found: ${id}`), { status: 400 });
+    for (const next of task.dependsOn ?? []) visit(String(next).trim());
+    color.set(id, "black");
+  };
+  for (const id of ids) visit(id);
+  return ids;
+}
+
+async function createTask(body, user = null) {
+  try {
+    const parentId = String(body.parentId ?? "").trim();
+    const parent = parentId ? tasks.get(parentId) : null;
+    // A child inherits the parent room unless the caller supplies the same one.
+    const room = body.roomId ? taskRoom(body.roomId) : parent?.roomId ? taskRoom(parent.roomId) : null;
+    const owner = body.owner ? taskAgent(body.owner) : null;
+    const tenantCheck = planTaskTenantAccess({
+      user,
+      room,
+      owner,
+      taskTenant: parent ? taskTenantOf(parent) : null,
+      authEnabled,
+    });
+    if (tenantCheck.error) {
+      throw Object.assign(new Error(tenantCheck.error.message), { status: tenantCheck.error.status });
+    }
+    if (owner && room && !room.memberIds.includes(owner.id)) {
+      throw Object.assign(new Error("owner is not a member of the room"), { status: 400 });
+    }
+    if (owner && room && agentTenantId(owner) !== roomTenantId(room)) {
+      throw Object.assign(new Error("owner and room are in different tenants"), { status: 409 });
+    }
+    let kind = String(body.kind ?? "task")
+      .trim()
+      .toLowerCase();
+    if (!kind || kind === "work") kind = "task";
+    if (kind === "group") {
+      throw Object.assign(new Error("group tasks are derived by decompose"), { status: 400 });
+    }
+    if (kind !== "task" && kind !== "verify") {
+      throw Object.assign(new Error(`bad task kind: ${body.kind}`), { status: 400 });
+    }
+    let depth = 0;
+    if (parentId) {
+      const list = tasks.list();
+      const planned = planParentLink({
+        parent,
+        chainDepth: parent ? taskDepth(list, parent.id) : null,
+        roomId: room?.id ?? null,
+        parentTenant: parent ? taskTenantOf(parent) : null,
+        roomTenant: room ? roomTenantId(room) : null,
+        kind,
+      });
+      if (planned.error) {
+        throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
+      }
+      depth = planned.depth;
+      kind = planned.kind;
+    }
+    const dependsOn = validateDependsOn(body.dependsOn);
+    const workspaceInput =
+      body.workspace && typeof body.workspace === "object" && !Array.isArray(body.workspace)
+        ? body.workspace
+        : null;
+    const requestedWorkspaceId = String(body.workspaceId ?? "").trim() || null;
+    const workspaceModeInput =
+      body.workspaceMode === undefined ? "rw" : String(body.workspaceMode).trim().toLowerCase();
+    if (!["rw", "ro"].includes(workspaceModeInput)) {
+      throw Object.assign(new Error('workspaceMode must be "rw" or "ro"'), { status: 400 });
+    }
+    if (requestedWorkspaceId && workspaceInput) {
+      throw Object.assign(new Error("use workspaceId or workspace, not both"), { status: 400 });
+    }
+    if ((requestedWorkspaceId || workspaceInput) && (Number(body.intervalMinutes) > 0 || body.cron)) {
+      throw Object.assign(new Error("recurring tasks cannot bind a workspace"), { status: 400 });
+    }
+    let existingWorkspace = null;
+    if (requestedWorkspaceId) {
+      existingWorkspace = store.workspace(requestedWorkspaceId);
+      const tenantId = user?.tenantId ?? store.human.tenantId;
+      if (!existingWorkspace || (existingWorkspace.tenantId && existingWorkspace.tenantId !== tenantId)) {
+        throw Object.assign(new Error("workspace not found"), { status: 404 });
+      }
+      const bindError = workspaceBindBlocker({ workspace: existingWorkspace, dataDir, tenantId });
+      if (bindError) {
+        throw Object.assign(new Error(`workspace: ${bindError}`), { status: 400 });
+      }
+    }
+    if (workspaceInput) {
+      const provider = String(workspaceInput.provider ?? "")
+        .trim()
+        .toLowerCase();
+      if (provider !== "git" && provider !== "folder" && provider !== "orca") {
+        throw Object.assign(new Error("workspace.provider must be git, folder or orca"), {
+          status: 400,
+        });
+      }
+      if (provider === "folder" && !String(workspaceInput.path ?? "").trim()) {
+        throw Object.assign(new Error("workspace.path required"), { status: 400 });
+      }
+      if (provider !== "folder" && !String(workspaceInput.repoPath ?? "").trim()) {
+        throw Object.assign(new Error("workspace.repoPath required"), { status: 400 });
+      }
+    }
+    const task = tasks.create({
+      title: body.title,
+      description: body.description,
+      owner: body.owner,
+      roomId: room?.id ?? null,
+      dueAt: body.dueAt,
+      intervalMinutes: body.intervalMinutes,
+      cron: body.cron,
+      timezone: body.timezone,
+      maxRetries: body.maxRetries,
+      retryBackoffMinutes: body.retryBackoffMinutes,
+      priority: body.priority,
+      dependsOn,
+      parentId: parent?.id ?? null,
+      depth,
+      acceptance: body.acceptance ?? null,
+      kind,
+      createdBy: user?.id ?? store.human.id,
+    });
+    let workspace = existingWorkspace;
+    if (workspaceInput) {
+      const ownerId = user?.id ?? store.human.id;
+      const tenantId = user?.tenantId ?? store.human.tenantId;
+      const provider = String(workspaceInput.provider).toLowerCase();
+      const workspaceResult =
+        provider === "git"
+          ? createGitWorkspace({
+              store,
+              repoPath: workspaceInput.repoPath,
+              base: workspaceInput.base ?? "HEAD",
+              taskId: task.id,
+              label: workspaceInput.name ?? task.id,
+              rootDir: worktreesDir,
+              ownerId,
+              tenantId,
+            })
+          : provider === "folder"
+            ? createFolderWorkspace({
+                store,
+                path: workspaceInput.path,
+                name: workspaceInput.name ?? task.id,
+                taskId: task.id,
+                ownerId,
+                tenantId,
+              })
+            : createOrcaWorkspace({
+                store,
+                repoPath: workspaceInput.repoPath,
+                base: workspaceInput.base ?? "HEAD",
+                taskId: task.id,
+                label: workspaceInput.name ?? task.id,
+                ownerId,
+                tenantId,
+              });
+      if (workspaceResult.error) {
+        tasks.update(task.id, {
+          status: "cancelled",
+          lastError: `workspace: ${workspaceResult.error}`,
+        });
+        throw Object.assign(new Error(`workspace: ${workspaceResult.error}`), { status: 400 });
+      }
+      workspace = workspaceResult.workspace;
+    }
+    if (workspace) {
+      tasks.update(task.id, { workspaceId: workspace.id, workspaceMode: workspaceModeInput });
+    }
+    tasks.reconcileDependencies();
+    return {
+      ...taskView(tasks.get(task.id)),
+      workspace: workspace ? { ...workspace } : null,
+    };
+  } catch (err) {
+    if (err.status) throw err;
+    throw Object.assign(new Error(err.message), { status: 400 });
+  }
+}
+
+async function updateTask(taskId, body, user = null) {
+  try {
+    const current = tasks.get(taskId);
+    if (!current) throw Object.assign(new Error("task not found"), { status: 404 });
+    const currentAgent = current.owner ? store.agent(current.owner) : null;
+    const currentRoom = current.roomId ? store.room(current.roomId) : null;
+    if (
+      !canManageTask({
+        user,
+        task: current,
+        agent: currentAgent,
+        room: currentRoom,
+        authEnabled,
+      })
+    ) {
+      throw Object.assign(
+        new Error("only the creator, agent owner, room owner or an admin can edit this task"),
+        { status: 403 },
+      );
+    }
+    // Strict PATCH surface: state/verification/claim/artifact/provenance and
+    // internal bookkeeping are only writable through their dedicated routes.
+    const patchPlan = planTaskPatch({ body, task: current });
+    if (patchPlan.error) {
+      throw Object.assign(new Error(patchPlan.error.message), { status: patchPlan.error.status });
+    }
+    if (patchPlan.patch.workspaceId) {
+      const workspace = store.workspace(String(patchPlan.patch.workspaceId));
+      const tenantId = user?.tenantId ?? store.human.tenantId;
+      if (!workspace || (workspace.tenantId && workspace.tenantId !== tenantId)) {
+        throw Object.assign(new Error("workspace not found"), { status: 404 });
+      }
+      const bindError = workspaceBindBlocker({ workspace, dataDir, tenantId });
+      if (bindError) {
+        throw Object.assign(new Error(`workspace: ${bindError}`), { status: 400 });
+      }
+    }
+    const taskTenant = taskTenantOf(current);
+    const taskTenantCheck = planTaskTenantAccess({ user, taskTenant, authEnabled });
+    if (taskTenantCheck.error) {
+      throw Object.assign(new Error(taskTenantCheck.error.message), { status: taskTenantCheck.error.status });
+    }
+    if ((body.owner === "" || body.owner === null) && current.owner) {
+      throw Object.assign(new Error("owner cannot be cleared"), { status: 400 });
+    }
+    if (body.roomId === "") {
+      throw Object.assign(new Error("room cannot be cleared"), { status: 400 });
+    }
+    const owner =
+      body.owner !== undefined ? taskAgent(body.owner) : current.owner ? store.agent(current.owner) : null;
+    // A roomless task being re-parented inherits the new parent's room, the
+    // same way createTask does; otherwise it can never be claimed.
+    const requestedParentId =
+      body.parentId !== undefined && body.parentId !== null && String(body.parentId).trim()
+        ? String(body.parentId).trim()
+        : null;
+    const requestedParent = requestedParentId ? tasks.get(requestedParentId) : null;
+    const room =
+      body.roomId !== undefined
+        ? taskRoom(body.roomId)
+        : current.roomId
+          ? store.room(current.roomId)
+          : requestedParent?.roomId
+            ? store.room(requestedParent.roomId)
+            : null;
+    const targetTenantCheck = planTaskTenantAccess({ user, room, owner, authEnabled });
+    if (targetTenantCheck.error) {
+      throw Object.assign(new Error(targetTenantCheck.error.message), {
+        status: targetTenantCheck.error.status,
+      });
+    }
+    if (room && authEnabled && user && !canAccessRoom(user, room)) {
+      throw Object.assign(new Error("no access to target room"), { status: 403 });
+    }
+    if (owner && authEnabled && user && !canSeeAgent(user, owner)) {
+      throw Object.assign(new Error("no access to target agent"), { status: 403 });
+    }
+    if (owner && room && !room.memberIds.includes(owner.id)) {
+      throw Object.assign(new Error("owner is not a member of the room"), { status: 400 });
+    }
+    if (owner && room && agentTenantId(owner) !== roomTenantId(room)) {
+      throw Object.assign(new Error("owner and room are in different tenants"), { status: 409 });
+    }
+    const patch = { ...patchPlan.patch };
+    // Changing the owner must not leave the old owner's live claim/assignee
+    // behind: it would block everybody else while the old claimant can no
+    // longer DONE.
+    const ownerChange = planTaskOwnerChange({ task: current, ownerId: patch.owner });
+    if (ownerChange.changed) Object.assign(patch, ownerChange.patch);
+    if (patch.roomId !== undefined && patch.roomId !== current.roomId) {
+      // Rebinding invalidates dedicated-room provenance; a shared room must
+      // never inherit the old task's archive permission.
+      patch.roomProvisioned = false;
+    }
+    if (patch.parentId !== undefined) {
+      const parentId =
+        patch.parentId === null || patch.parentId === "" ? null : String(patch.parentId).trim();
+      if (!parentId) {
+        // A root task is depth 0; never trust a caller-supplied depth.
+        patch.depth = 0;
+      } else {
+        if (parentId === taskId) {
+          throw Object.assign(new Error("task cannot be its own parent"), { status: 409 });
+        }
+        const changed = parentId !== (current.parentId ?? null);
+        if (changed) {
+          const hasChildren = tasks.list().some((item) => item.parentId === current.id);
+          if (hasChildren) {
+            throw Object.assign(new Error("re-parenting a task with children is not supported"), {
+              status: 409,
+            });
+          }
+        }
+        const list = tasks.list();
+        const parent = tasks.get(parentId);
+        const parentTenantCheck = planTaskTenantAccess({
+          user,
+          taskTenant: parent ? taskTenantOf(parent) : null,
+          authEnabled,
+        });
+        if (parentTenantCheck.error) {
+          throw Object.assign(new Error(parentTenantCheck.error.message), {
+            status: parentTenantCheck.error.status,
+          });
+        }
+        if (
+          changed &&
+          parent &&
+          !canManageTask({
+            user,
+            task: parent,
+            agent: parent.owner ? store.agent(parent.owner) : null,
+            room: parent.roomId ? store.room(parent.roomId) : null,
+            authEnabled,
+          })
+        ) {
+          throw Object.assign(new Error("parent task is managed by another owner"), { status: 403 });
+        }
+        const chain = parent ? ancestorsOf(list, parentId) : [];
+        if (parent && (chain.includes(taskId) || parentId === taskId)) {
+          throw Object.assign(new Error("parent link would create an ancestor cycle"), { status: 409 });
+        }
+        const planned = planParentLink({
+          parent,
+          childId: taskId,
+          ancestors: chain,
+          chainDepth: parent ? taskDepth(list, parentId) : null,
+          roomId: patch.roomId !== undefined ? patch.roomId : current.roomId,
+          parentTenant: parent ? taskTenantOf(parent) : null,
+          roomTenant: room ? roomTenantId(room) : null,
+          kind: current.kind,
+        });
+        if (planned.error) {
+          throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
+        }
+        patch.depth = planned.depth;
+        if (patch.roomId === undefined && !current.roomId && room?.id) {
+          patch.roomId = room.id;
+          patch.roomProvisioned = false;
+        }
+      }
+    } else if (patch.roomId !== undefined && current.parentId) {
+      // Moving a child to another room must keep it in the parent's room.
+      const list = tasks.list();
+      const parent = tasks.get(current.parentId);
+      const planned = planParentLink({
+        parent,
+        childId: taskId,
+        ancestors: parent ? ancestorsOf(list, parent.id) : [],
+        chainDepth: parent ? taskDepth(list, parent.id) : null,
+        roomId: patch.roomId,
+        parentTenant: parent ? taskTenantOf(parent) : null,
+        roomTenant: room ? roomTenantId(room) : null,
+        kind: current.kind,
+      });
+      if (planned.error) {
+        throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
+      }
+    }
+    if (patch.dependsOn !== undefined) validateDependsOn(patch.dependsOn, taskId);
+    if (patch.status !== undefined) {
+      if (!["pending", "awaiting", "blocked", "cancelled", "done"].includes(patch.status)) {
+        throw Object.assign(new Error("status must be changed by an agent callback or a dedicated route"), {
+          status: 400,
+        });
+      }
+      if (patch.status === "done") {
+        const children = tasks.list().filter((item) => item.parentId === current.id);
+        // Validate the acceptance that will exist after this patch, not the
+        // pre-patch value: {acceptance, status:"done"} must not sneak an
+        // unverified acceptance in through one update.
+        const effective = {
+          ...current,
+          acceptance: patch.acceptance !== undefined ? patch.acceptance : current.acceptance,
+        };
+        const planned = planManualDone({ task: effective, children });
+        if (planned.error) {
+          throw Object.assign(new Error(planned.error.message), {
+            status: planned.error.status,
+            ...(planned.error.waitingOnChildren
+              ? { waitingOnChildren: planned.error.waitingOnChildren }
+              : {}),
+            ...(planned.error.cancelledChildren
+              ? { cancelledChildren: planned.error.cancelledChildren }
+              : {}),
+          });
+        }
+      }
+      if (["awaiting", "done", "cancelled"].includes(patch.status)) {
+        // Entering verification or a terminal state must not keep the worker's
+        // claim/assignee.
+        patch.claim = null;
+        patch.assignee = null;
+      }
+      // A manual status change away from blocked ends any verification block;
+      // the explicit blocked state keeps its source marker.
+      if (patch.status !== "blocked") patch.verificationFailed = false;
+      // Returning a task to pending is a reset: a stale block reason must not
+      // survive and confuse the next roll-up/attention pass.
+      if (patch.status === "pending") patch.lastError = null;
+    }
+    const statusBefore = current.status;
+    const parentBefore = current.parentId ?? null;
+    const task = tasks.update(taskId, patch);
+    if (!task) throw Object.assign(new Error("task not found"), { status: 404 });
+    tasks.reconcileDependencies();
+    if (patch.status !== undefined && task.status !== statusBefore) applyAncestorRollup(task.id);
+    const parentAfter = task.parentId ?? null;
+    if (parentAfter !== parentBefore) {
+      // Re-parenting changes both trees: the new parent chain must see the
+      // child, and the old parent may have lost its last child.
+      applyAncestorRollup(task.id);
+      if (parentBefore) applyAncestorRollup(parentBefore, { includeSelf: true });
+    }
+    return taskView(task);
+  } catch (err) {
+    if (err.status) throw err;
+    throw Object.assign(new Error(err.message), { status: 400 });
+  }
+}
+
+async function addTaskCheckpoint(taskId, body, user = null) {
+  try {
+    const current = tasks.get(taskId);
+    if (!current) throw Object.assign(new Error("task not found"), { status: 404 });
+    // Defense in depth on top of the global task guard: cross-tenant writes
+    // are 404 even for an admin who bypasses canManageTask.
+    requireTaskWriteVisible(current, user);
+    const agent = current.owner ? store.agent(current.owner) : null;
+    const room = current.roomId ? store.room(current.roomId) : null;
+    if (!canManageTask({ user, task: current, agent, room, authEnabled })) {
+      throw Object.assign(
+        new Error("only the creator, agent owner, room owner or an admin can checkpoint this task"),
+        { status: 403 },
+      );
+    }
+    const task = tasks.addCheckpoint(taskId, body.text, user?.id ?? store.human.id);
+    if (!task) throw Object.assign(new Error("task not found"), { status: 404 });
+    return taskView(task);
+  } catch (err) {
+    if (err.status) throw err;
+    throw Object.assign(new Error(err.message), { status: 400 });
+  }
+}
+
+function blockTaskForOwner(task, reason) {
+  tasks.update(task.id, {
+    status: "blocked",
+    blockedReason: "owner",
+    lastError: reason,
+    needsAttention: true,
+  });
+  tasks.addCheckpoint(task.id, reason, "scheduler");
+  tasks.reconcileDependencies();
+}
+
+async function dispatchTask(task, by = "human") {
+  // One eligibility source for dependencies/kind/children/room/parent. Status
+  // and an existing claim are excluded because dispatch is what turns a
+  // pending or manually unblocked task active (and claim dispatches after it
+  // writes its own claim).
+  const blockers = claimBlockers(task, buildTaskGraph(tasks.list())).filter(
+    (blocker) => !["status", "claim", "workspace_busy", "agent_has_active_claim"].includes(blocker.code),
+  );
+  if (blockers.length) {
+    throw Object.assign(new Error(blockers[0].message), { status: 409, blockers });
+  }
+  const room = taskRoom(task.roomId);
+  const owner = taskAgent(task.owner);
+  if (owner?.hostId && owner.hostId !== "local") {
+    const ownerHost = hosts.get(owner.hostId);
+    if (!ownerHost || ownerHost.status !== "online") {
+      blockTaskForOwner(task, "owner host offline");
+      applyAncestorRollup(task.id);
+      throw Object.assign(new Error("owner host offline"), { status: 409 });
+    }
+  }
+  if (owner?.status === "paused") {
+    blockTaskForOwner(task, "owner paused");
+    applyAncestorRollup(task.id);
+    throw Object.assign(new Error("owner 已暂停，先恢复再派发"), { status: 409 });
+  }
+  const runtimeStatus =
+    owner && (!owner.hostId || owner.hostId === "local") ? host.agentStatus?.(owner.id) : null;
+  if (runtimeStatus === "offline" || runtimeStatus === "paused") {
+    blockTaskForOwner(task, `owner ${runtimeStatus}`);
+    throw Object.assign(new Error(`owner ${runtimeStatus}`), { status: 409 });
+  }
+  const workspace = task.workspaceId ? store.workspace(task.workspaceId) : null;
+  const workspaceError = workspace
+    ? workspaceBindBlocker({ workspace, dataDir, tenantId: store.human.tenantId })
+    : null;
+  const ownerTemplate = owner
+    ? (getTemplate(owner.templateId) ?? getTemplate(owner.role) ?? getTemplate("generic"))
+    : null;
+  const planned = planTaskDispatch({
+    task,
+    ownerAgent: owner,
+    ownerReadOnly: Boolean(ownerTemplate?.readOnly) && !owner?.fullAccess,
+    ownerHostId: owner?.hostId ?? "local",
+    workspace: workspaceError ? null : workspace,
+    tasks: tasks.list(),
+  });
+  if (planned.blocker) {
+    const transient =
+      planned.blocker.code === "workspace_busy" ||
+      planned.blocker.code === "agent_has_active_claim" ||
+      planned.blocker.code === "owner_missing";
+    const patch = transient
+      ? { blockedReason: planned.blocker.code, needsAttention: true }
+      : {
+          status: "blocked",
+          blockedReason: planned.blocker.code,
+          needsAttention: true,
+          lastError: planned.blocker.message,
+        };
+    const changed = task.blockedReason !== planned.blocker.code || !task.needsAttention;
+    tasks.update(task.id, patch);
+    if (changed) {
+      writeAudit({
+        kind: "task_dispatch_blocked",
+        taskId: task.id,
+        agentId: owner?.id ?? null,
+        roomId: task.roomId ?? null,
+        workspaceId: task.workspaceId ?? null,
+        reason: planned.blocker.code,
+        message: planned.blocker.message,
+      });
+    }
+    throw Object.assign(new Error(planned.blocker.message), {
+      status: 409,
+      blockers: planned.blockers ?? [planned.blocker],
+    });
+  }
+  if (planned.claim) {
+    tasks.update(task.id, {
+      claim: planned.claim,
+      assignee: planned.assignee,
+      claimEpoch: planned.claimEpoch,
+      blockedReason: null,
+      needsAttention: false,
+    });
+  } else if (task.blockedReason || task.needsAttention) {
+    tasks.update(task.id, { blockedReason: null, needsAttention: false });
+  }
+  const mention = owner ? `@${owner.displayName} ` : "";
+  const repeat = task.intervalMinutes > 0 || Boolean(task.cron);
+  const text = repeat
+    ? `任务到期：${task.title}\n${task.description || ""}\n${mention}这是重复任务，按内容汇报即可，不要 DONE。`
+    : `任务到期：${task.title}\n${task.description || ""}\n${mention}请接手；完成后把任务标记为 done。`;
+  tasks.dispatch(task.id, by);
+  try {
+    const payload = {
+      threadId: "main",
+      text,
+      mentions: owner ? [owner.id] : [],
+    };
+    // Recurring tasks must not carry taskId: the prompt would tell the agent
+    // to reply DONE and end the recurrence after the first report.
+    if (!repeat) {
+      payload.taskId = task.id;
+      payload.taskOwner = task.owner;
+    }
+    const sent = await sendAsRoom(room.id, payload);
+    log(`[app] task dispatched ${task.id} room=${room.id}`);
+    writeAudit({
+      kind: "task_dispatch",
+      taskId: task.id,
+      agentId: task.owner ?? null,
+      roomId: room.id,
+      eventId: sent.eventId,
+      status: tasks.get(task.id)?.status ?? null,
+    });
+    return { task: taskView(tasks.get(task.id)), eventId: sent.eventId };
+  } catch (err) {
+    tasks.scheduleRetry(task.id, `dispatch failed: ${err.message}`);
+    tasks.reconcileDependencies();
+    applyAncestorRollup(task.id);
+    writeAudit({
+      kind: "task_dispatch_error",
+      taskId: task.id,
+      agentId: task.owner ?? null,
+      roomId: room.id,
+      error: err.message,
+    });
+    throw Object.assign(new Error(`task dispatch failed: ${err.message}`), { status: 502 });
+  }
+}
+
+async function retryTaskById(taskId, by, user = null) {
+  const task = tasks.get(taskId);
+  if (!task) throw Object.assign(new Error("task not found"), { status: 404 });
+  requireTaskWriteVisible(task, user);
+  if (
+    !canManageTask({
+      user,
+      task,
+      agent: task.owner ? store.agent(task.owner) : null,
+      room: task.roomId ? store.room(task.roomId) : null,
+      authEnabled,
+    })
+  ) {
+    throw Object.assign(new Error("not allowed to retry this task"), { status: 403 });
+  }
+  if (!["failed", "blocked", "cancelled"].includes(task.status)) {
+    throw Object.assign(new Error(`任务状态为 ${task.status}，不能重试`), { status: 409 });
+  }
+  tasks.update(taskId, planTaskRetryReset());
+  applyAncestorRollup(taskId);
+  return dispatchTaskById(taskId, by, user);
+}
+
+async function dispatchTaskById(taskId, by, user = null) {
+  const task = tasks.get(taskId);
+  if (!task) throw Object.assign(new Error("task not found"), { status: 404 });
+  requireTaskWriteVisible(task, user);
+  if (
+    !canManageTask({
+      user,
+      task,
+      agent: task.owner ? store.agent(task.owner) : null,
+      room: task.roomId ? store.room(task.roomId) : null,
+      authEnabled,
+    })
+  ) {
+    throw Object.assign(new Error("not allowed to dispatch this task"), { status: 403 });
+  }
+  if (!["pending", "blocked"].includes(task.status))
+    throw Object.assign(new Error(`任务状态为 ${task.status}，不能重复派发`), { status: 409 });
+  return dispatchTask(task, by);
+}
+
+async function claimTaskById(taskId, body, user = null) {
+  const task = tasks.get(taskId);
+  if (!task) throw Object.assign(new Error("task not found"), { status: 404 });
+  requireTaskWriteVisible(task, user);
+  const currentAgent = task.owner ? store.agent(task.owner) : null;
+  const room = task.roomId ? store.room(task.roomId) : null;
+  if (
+    !canManageTask({
+      user,
+      task,
+      agent: currentAgent,
+      room,
+      authEnabled,
+    })
+  ) {
+    throw Object.assign(
+      new Error("only the creator, agent owner, room owner or an admin can claim this task"),
+      { status: 403 },
+    );
+  }
+  const agentId = String(body?.agentId ?? "").trim();
+  if (!agentId) throw Object.assign(new Error("agentId required"), { status: 400 });
+  const agent = store.agent(agentId);
+  if (!agent || agent.status === "deleted") {
+    throw Object.assign(new Error("agent not found"), { status: 400 });
+  }
+  if (authEnabled && user && !canSeeAgent(user, agent)) {
+    throw Object.assign(new Error("no access to target agent"), { status: 403 });
+  }
+  const taskTenant = taskTenantOf(task);
+  if (taskTenant && agentTenantId(agent) !== taskTenant) {
+    // Cross-tenant agents are indistinguishable from missing ones.
+    throw Object.assign(new Error("agent not found"), { status: 404 });
+  }
+  if (room && agentTenantId(agent) !== roomTenantId(room)) {
+    throw Object.assign(new Error("agent not found"), { status: 404 });
+  }
+  if (task.owner && task.owner !== agentId) {
+    throw Object.assign(new Error(`task is owned by ${task.owner}`), { status: 409 });
+  }
+  if (task.roomId && !room) {
+    throw Object.assign(new Error("task room is missing"), { status: 409 });
+  }
+  if (room && !room.memberIds.includes(agentId)) {
+    throw Object.assign(new Error("agent is not a member of the task room"), { status: 400 });
+  }
+  if (body?.ttlMs !== undefined && body?.ttlMs !== null) {
+    const ttl = Number(body.ttlMs);
+    if (!Number.isFinite(ttl) || ttl <= 0) {
+      throw Object.assign(new Error("ttlMs must be positive"), { status: 400 });
+    }
+  }
+  const workspace = task.workspaceId ? store.workspace(task.workspaceId) : null;
+  if (task.workspaceId && !workspace) {
+    throw Object.assign(new Error("workspace not found"), { status: 409 });
+  }
+  if (workspace) {
+    const bindError = workspaceBindBlocker({
+      workspace,
+      dataDir,
+      tenantId: user?.tenantId ?? store.human.tenantId,
+    });
+    if (bindError) {
+      throw Object.assign(new Error(`workspace: ${bindError}`), { status: 409 });
+    }
+  }
+  const agentTemplate = getTemplate(agent.templateId) ?? getTemplate(agent.role) ?? getTemplate("generic");
+  if (task.workspaceId && task.workspaceMode === "rw" && agentTemplate?.readOnly && !agent.fullAccess) {
+    throw Object.assign(new Error("read-only agents cannot claim rw work"), { status: 409 });
+  }
+  // Single eligibility source over the FULL ledger. This rejects group/verify
+  // tasks, unfinished children, missing rooms, unmet dependencies, and
+  // missing/terminal parents; a visible-graph call would leak/misjudge hidden
+  // children.
+  const blockers = claimBlockers(task, buildTaskGraph(tasks.list()), { allowAgentId: agentId });
+  if (blockers.length) {
+    throw Object.assign(new Error(blockers[0].message), { status: 409, blockers });
+  }
+  const claimed = claimTask(task, agentId, {
+    allowRenew: true,
+    workspaceId: task.workspaceId ?? null,
+    mode: task.workspaceMode,
+    ...(body?.ttlMs === undefined || body?.ttlMs === null ? {} : { ttlMs: body.ttlMs }),
+  });
+  if (claimed.error) {
+    throw Object.assign(new Error(claimed.error), { status: 409 });
+  }
+  const patch = {
+    assignee: claimed.task.assignee,
+    claim: claimed.task.claim,
+    claimEpoch: claimed.task.claimEpoch,
+  };
+  if (!task.owner) patch.owner = agentId;
+  const updated = tasks.update(taskId, patch);
+  writeAudit({
+    kind: "task_claim",
+    taskId,
+    agentId,
+    roomId: task.roomId ?? null,
+    leaseUntil: claimed.task.claim.leaseUntil,
+    workspaceId: claimed.task.claim.workspaceId,
+    mode: claimed.task.claim.mode,
+    claimEpoch: claimed.task.claim.epoch,
+    by: user?.id ?? "local",
+  });
+  try {
+    const dispatched = await dispatchTask(updated, "claim");
+    return {
+      task: taskView(tasks.get(taskId)),
+      workspace: workspace ? { ...workspace } : null,
+      dispatched: true,
+      eventId: dispatched.eventId,
+    };
+  } catch (err) {
+    // The claim persists even when the wake-up fails; surface both the error
+    // and the current task so the caller can retry or release.
+    throw Object.assign(new Error(err.message), {
+      status: err.status ?? 502,
+      task: taskView(tasks.get(taskId)),
+    });
+  }
+}
+
+async function releaseTaskById(taskId, body, user = null) {
+  const task = tasks.get(taskId);
+  if (!task) throw Object.assign(new Error("task not found"), { status: 404 });
+  if (authEnabled && !taskVisible(user, task)) {
+    throw Object.assign(new Error("task not found"), { status: 404 });
+  }
+  const tenantCheck = planTaskTenantAccess({ user, taskTenant: taskTenantOf(task), authEnabled });
+  if (tenantCheck.error) {
+    throw Object.assign(new Error(tenantCheck.error.message), { status: tenantCheck.error.status });
+  }
+  const claimAgent = task.claim?.agentId ? store.agent(task.claim.agentId) : null;
+  // The claimant agent's human owner may release for it; planTaskRelease then
+  // needs the admin bypass or it would reject a non-claimant id.
+  const ownsClaimant = Boolean(claimAgent?.ownerId && user && claimAgent.ownerId === user.id);
+  const canRelease =
+    canManageTask({
+      user,
+      task,
+      agent: task.owner ? store.agent(task.owner) : null,
+      room: task.roomId ? store.room(task.roomId) : null,
+      authEnabled,
+    }) || ownsClaimant;
+  if (!canRelease) {
+    throw Object.assign(new Error("not allowed to release this task"), { status: 403 });
+  }
+  const planned = planTaskRelease({
+    task,
+    agentId: body?.agentId,
+    // canRelease already authorized this human (admin, task manager, or the
+    // claimant's owner); let that authorization bypass the claimant check.
+    isAdmin: true,
+  });
+  if (planned.error) {
+    throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
+  }
+  const updated = tasks.update(taskId, planned.patch);
+  writeAudit({
+    kind: "task_release",
+    taskId,
+    agentId: task.claim?.agentId ?? null,
+    roomId: task.roomId ?? null,
+    by: user?.id ?? "local",
+  });
+  return { task: taskView(updated) };
+}
+
+function taskManageGate(task, user, verb) {
+  const agent = task.owner ? store.agent(task.owner) : null;
+  const room = task.roomId ? store.room(task.roomId) : null;
+  if (!canManageTask({ user, task, agent, room, authEnabled })) {
+    throw Object.assign(
+      new Error(`only the creator, agent owner, room owner or an admin can ${verb} this task`),
+      {
+        status: 403,
+      },
+    );
+  }
+}
+
+/**
+ * Tenant/visibility gate for task write routes that otherwise only check
+ * canManageTask (admins bypass that). Cross-tenant resources are 404, not 403,
+ * so a tenant-B admin cannot probe or wake tenant-A tasks.
+ */
+function requireTaskWriteVisible(task, user) {
+  if (!authEnabled) return;
+  if (!taskVisible(user, task)) {
+    throw Object.assign(new Error("task not found"), { status: 404 });
+  }
+  const tenantCheck = planTaskTenantAccess({
+    user,
+    taskTenant: taskTenantOf(task),
+    authEnabled,
+  });
+  if (tenantCheck.error) {
+    throw Object.assign(new Error(tenantCheck.error.message), { status: tenantCheck.error.status });
+  }
+}
+
+function replayDecomposition(parent, key) {
+  const ids = parent.decompositionKeys?.[key];
+  if (!Array.isArray(ids)) return null;
+  const children = ids.map((id) => tasks.get(id)).filter(Boolean);
+  if (children.length !== ids.length) {
+    throw Object.assign(new Error("decomposition record is incomplete"), { status: 409 });
+  }
+  return {
+    task: taskView(parent),
+    children: children.map(taskView),
+    replayed: true,
+    idempotencyKey: key,
+  };
+}
+
+async function decomposeTaskById(taskId, body, user = null) {
+  const parent = tasks.get(taskId);
+  if (!parent) throw Object.assign(new Error("task not found"), { status: 404 });
+  if (authEnabled && !taskVisible(user, parent)) {
+    throw Object.assign(new Error("task not found"), { status: 404 });
+  }
+  taskManageGate(parent, user, "decompose");
+  const rawKey = body?.idempotencyKey;
+  if (rawKey !== undefined && rawKey !== null && String(rawKey).trim().length > 200) {
+    throw Object.assign(new Error("idempotencyKey is too long"), { status: 400 });
+  }
+  // The UI currently omits the key. Derive a deterministic key from the parent
+  // and child specs so a retry after a lost response replays the recorded
+  // batch instead of creating duplicates.
+  const key =
+    String(rawKey ?? "").trim() || stableDecomposeKey({ parentId: parent.id, children: body?.children });
+  const replay = replayDecomposition(parent, key);
+  if (replay) return replay;
+  if (!Array.isArray(body?.children)) {
+    throw Object.assign(new Error("children must be an array"), { status: 400 });
+  }
+  const list = tasks.list();
+  const ancestors = ancestorsOf(list, parent.id);
+  const depth = taskDepth(list, parent.id);
+  if (depth === Number.POSITIVE_INFINITY) {
+    throw Object.assign(new Error("ancestor chain contains a cycle"), { status: 409 });
+  }
+  if (depth === null) {
+    throw Object.assign(new Error("parent task has a broken ancestor chain"), { status: 409 });
+  }
+  const room = parent.roomId ? store.room(parent.roomId) : null;
+  if (parent.roomId && !room) {
+    throw Object.assign(new Error("task room is missing"), { status: 409 });
+  }
+  const targetTenant = taskTenantOf(parent) ?? (room ? roomTenantId(room) : null);
+  if (!targetTenant) {
+    throw Object.assign(new Error("parent task tenant is unknown"), { status: 409 });
+  }
+  for (const [index, child] of body.children.entries()) {
+    const ownerId = String(child?.owner ?? "").trim();
+    const ownerCheck = planChildOwner({
+      ownerId,
+      room,
+      agent: ownerId ? store.agent(ownerId) : null,
+      tenantId: targetTenant,
+    });
+    if (ownerCheck.error) {
+      throw Object.assign(new Error(`child ${index + 1}: ${ownerCheck.error.message}`), {
+        status: ownerCheck.error.status,
+      });
+    }
+  }
+  const planned = planDecompose({
+    parent,
+    children: body.children,
+    room,
+    ancestors,
+    now: Date.now(),
+  });
+  if (planned.error) {
+    throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
+  }
+  const childTenantId = user?.tenantId ?? store.human.tenantId;
+  for (const spec of planned.children) {
+    if (!spec.workspaceId) continue;
+    const workspace = store.workspace(spec.workspaceId);
+    const bindError = workspace
+      ? workspaceBindBlocker({ workspace, dataDir, tenantId: childTenantId })
+      : "workspace not found";
+    if (bindError) {
+      throw Object.assign(new Error(`child workspace: ${bindError}`), { status: 400 });
+    }
+  }
+  let created;
+  try {
+    created = tasks.createBatch(planned.children, {
+      decomposition: { parentId: parent.id, key },
+    });
+  } catch (err) {
+    if (err.code === "decomposition_key") {
+      const replayAfterRace = replayDecomposition(tasks.get(taskId), key);
+      if (replayAfterRace) return replayAfterRace;
+    }
+    if (err.code === "decomposition_key_limit") {
+      throw Object.assign(new Error(err.message), { status: 409 });
+    }
+    throw Object.assign(new Error(err.message), { status: 400 });
+  }
+  writeAudit({
+    kind: "task_decompose",
+    taskId: parent.id,
+    parentId: parent.id,
+    roomId: parent.roomId ?? null,
+    childIds: created.map((child) => child.id),
+    idempotencyKey: key,
+    by: user?.id ?? "local",
+  });
+  return {
+    task: taskView(tasks.get(taskId)),
+    children: created.map(taskView),
+    replayed: false,
+    idempotencyKey: key,
+  };
+}
+
+async function verifyTaskById(taskId, body, user = null) {
+  const task = tasks.get(taskId);
+  if (!task) throw Object.assign(new Error("task not found"), { status: 404 });
+  if (authEnabled && !taskVisible(user, task)) {
+    throw Object.assign(new Error("task not found"), { status: 404 });
+  }
+  const isAdmin = !authEnabled || user?.role === "admin";
+  if (!isAdmin) taskManageGate(task, user, "verify");
+  const agentId = String(body?.agentId ?? "").trim();
+  let agent = null;
+  if (agentId) {
+    agent = store.agent(agentId);
+    if (!agent || agent.status === "deleted") {
+      throw Object.assign(new Error("verifier agent not found"), { status: 400 });
+    }
+    const taskTenant = taskTenantOf(task);
+    if (taskTenant && agentTenantId(agent) !== taskTenant) {
+      throw Object.assign(new Error("verifier agent not found"), { status: 404 });
+    }
+  }
+  const room = task.roomId ? store.room(task.roomId) : null;
+  const children = tasks.list().filter((item) => item.parentId === task.id);
+  const planned = planTaskVerify({
+    task,
+    children,
+    verdict: body?.verdict,
+    agent,
+    room,
+    verifierId: agentId || user?.id || "local",
+    // The route authorized an admin or a task manager; the human is the verifier.
+    isAdmin: true,
+    evidence: body?.evidence,
+    now: Date.now(),
+  });
+  if (planned.error) {
+    throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
+  }
+  tasks.update(taskId, planned.patch);
+  writeAudit({
+    kind: planned.action === "pass" ? "task_verify_pass" : "task_verify_fail",
+    taskId,
+    roomId: task.roomId ?? null,
+    agentId: agentId || null,
+    verifier: planned.verification.by,
+    verdict: planned.action,
+    failures: planned.failures,
+    blocked: planned.blocked ?? false,
+    by: user?.id ?? "local",
+  });
+  applyAncestorRollup(task.id);
+  return { task: taskView(tasks.get(taskId)), verification: planned.verification };
+}
+
+async function ensureTaskRoomById(taskId, body, user = null) {
+  const task = tasks.get(taskId);
+  if (!task) throw Object.assign(new Error("task not found"), { status: 404 });
+  if (authEnabled && !taskVisible(user, task)) {
+    throw Object.assign(new Error("task not found"), { status: 404 });
+  }
+  taskManageGate(task, user, "bind a room to");
+  const existingRoom = task.roomId ? store.room(task.roomId) : null;
+  if (task.roomId && !existingRoom) {
+    throw Object.assign(new Error("task room is missing; reconcile the binding first"), { status: 409 });
+  }
+  const targetTenant = taskTenantOf(task) ?? (existingRoom ? roomTenantId(existingRoom) : null);
+  if (authEnabled && user && targetTenant && (user.tenantId ?? "default") !== targetTenant) {
+    throw Object.assign(new Error("task not found"), { status: 404 });
+  }
+  let projectRoom = null;
+  const projectRoomId = String(body?.projectRoomId ?? "").trim();
+  if (projectRoomId) {
+    projectRoom = store.room(projectRoomId);
+    if (!projectRoom) throw Object.assign(new Error("project room not found"), { status: 404 });
+    if (authEnabled && !canAccessRoom(user, projectRoom)) {
+      throw Object.assign(new Error("project room not found"), { status: 404 });
+    }
+    if (targetTenant && roomTenantId(projectRoom) !== targetTenant) {
+      throw Object.assign(new Error("project room not found"), { status: 404 });
+    }
+  }
+  const planned = planTaskRoom({ task, existingRoom, projectRoom, members: [] });
+  if (planned.action === "none") {
+    throw Object.assign(new Error(planned.reason), { status: 409 });
+  }
+  if (planned.action === "reuse") {
+    if (task.roomId !== planned.roomId) {
+      tasks.update(task.id, { roomId: planned.roomId, roomProvisioned: false });
+    }
+    writeAudit({
+      kind: "task_room",
+      taskId: task.id,
+      roomId: planned.roomId,
+      action: "reuse",
+      roomProvisioned: Boolean(tasks.get(task.id).roomProvisioned),
+      by: user?.id ?? "local",
+    });
+    const room = store.room(planned.roomId);
+    return {
+      task: taskView(tasks.get(task.id)),
+      room: room ? await roomSummary(room, user) : null,
+      action: "reuse",
+      roomProvisioned: Boolean(tasks.get(task.id).roomProvisioned),
+    };
+  }
+  // action === "create": the owner/assignee must be a real agent in the same
+  // tenant; humans are added by createGroup (the requester is its creator).
+  const agentIds = [];
+  for (const memberId of planned.memberIds ?? []) {
+    const agent = store.agent(memberId);
+    if (!agent || agent.status === "deleted") continue;
+    if (targetTenant && agentTenantId(agent) !== targetTenant) {
+      throw Object.assign(new Error(`agent ${memberId} is in another tenant`), { status: 409 });
+    }
+    if (!agentIds.includes(agent.id)) agentIds.push(agent.id);
+  }
+  if (!agentIds.length) {
+    throw Object.assign(new Error("task room needs at least one agent"), { status: 400 });
+  }
+  const userIds = [];
+  if (task.createdBy) {
+    const createdUser = auth
+      .listUsers()
+      .find(
+        (item) =>
+          item.status !== "deleted" &&
+          item.matrixId &&
+          (item.id === task.createdBy || item.matrixId === task.createdBy),
+      );
+    const requesterId = user?.matrixId ?? store.human.id;
+    if (createdUser && createdUser.matrixId !== requesterId) userIds.push(createdUser.id);
+  }
+  const result = await createGroup({ name: planned.name, agentIds, userIds }, user);
+  if (targetTenant && roomTenantId(result.room) !== targetTenant) {
+    throw Object.assign(new Error("task room is in another tenant"), { status: 409 });
+  }
+  const provisioned = !result.existing || result.room.createdByTaskId === task.id;
+  if (provisioned && result.room.createdByTaskId !== task.id) {
+    result.room.createdByTaskId = task.id;
+    store.save();
+  }
+  tasks.update(task.id, { roomId: result.room.id, roomProvisioned: provisioned });
+  writeAudit({
+    kind: "task_room",
+    taskId: task.id,
+    roomId: result.room.id,
+    action: "create",
+    roomProvisioned: provisioned,
+    existing: Boolean(result.existing),
+    by: user?.id ?? "local",
+  });
+  return {
+    task: taskView(tasks.get(task.id)),
+    room: await roomSummary(result.room, user),
+    action: "create",
+    roomProvisioned: provisioned,
+    existing: Boolean(result.existing),
+  };
+}
+
+async function archiveTaskRoomById(taskId, body, user = null) {
+  void body;
+  const task = tasks.get(taskId);
+  if (!task) throw Object.assign(new Error("task not found"), { status: 404 });
+  if (authEnabled && !taskVisible(user, task)) {
+    throw Object.assign(new Error("task not found"), { status: 404 });
+  }
+  taskManageGate(task, user, "archive");
+  const room = task.roomId ? store.room(task.roomId) : null;
+  if (!room) throw Object.assign(new Error("task room not found"), { status: 404 });
+  if (task.archivedAt && room.archivedAt) {
+    return {
+      task: taskView(task),
+      room: await roomSummary(room, user),
+      archived: true,
+      alreadyArchived: true,
+    };
+  }
+  const planned = planArchiveRoom({ task, room });
+  if (planned.action !== "archive") {
+    throw Object.assign(new Error(planned.reason), { status: 409 });
+  }
+  const safety = planRoomArchiveSafety({ task, room, tasks: tasks.list() });
+  if (safety.error) {
+    throw Object.assign(new Error(safety.error.message), {
+      status: safety.error.status,
+      openTaskIds: safety.error.openTaskIds,
+    });
+  }
+  try {
+    await host.setRoomPaused({
+      roomId: room.id,
+      paused: true,
+      by: user?.id ?? "local",
+      silent: true,
+    });
+  } catch (err) {
+    writeAudit({
+      kind: "task_room_archive_error",
+      taskId: task.id,
+      roomId: room.id,
+      error: err.message,
+    });
+    throw Object.assign(new Error(`room pause failed: ${err.message}`), { status: 502 });
+  }
+  const at = new Date().toISOString();
+  // Read-only intent plus archive markers. Never delete messages or the room.
+  store.updateRoom(room.id, {
+    archivedAt: at,
+    readOnly: true,
+    archivedBy: user?.id ?? "local",
+  });
+  tasks.update(task.id, { archivedAt: at });
+  writeAudit({
+    kind: "task_room_archive",
+    taskId: task.id,
+    roomId: room.id,
+    intent: planned.intent,
+    paused: true,
+    by: user?.id ?? "local",
+  });
+  return {
+    task: taskView(tasks.get(task.id)),
+    room: await roomSummary(store.room(room.id), user),
+    archived: true,
+  };
+}
+
+async function addTaskArtifacts(taskId, body, user = null) {
+  const task = tasks.get(taskId);
+  if (!task) throw Object.assign(new Error("task not found"), { status: 404 });
+  if (authEnabled && !taskVisible(user, task)) {
+    throw Object.assign(new Error("task not found"), { status: 404 });
+  }
+  taskManageGate(task, user, "link artifacts to");
+  const taskTenant = taskTenantOf(task);
+  let artifact;
+  const artifactId = String(body?.artifactId ?? "").trim();
+  if (artifactId) {
+    artifact = artifacts.get(artifactId);
+    if (!artifact || (authEnabled && !artifactVisible(user, artifact))) {
+      throw Object.assign(new Error("artifact not found"), { status: 404 });
+    }
+    const artifactTenant = artifactTenantOf(artifact);
+    if (taskTenant && artifactTenant && artifactTenant !== taskTenant) {
+      throw Object.assign(new Error("artifact not found"), { status: 404 });
+    }
+    if (artifact.taskId && artifact.taskId !== task.id) {
+      throw Object.assign(new Error("artifact belongs to another task"), { status: 409 });
+    }
+    if (!artifact.taskId) {
+      artifacts.update(artifact.id, { taskId: task.id, roomId: artifact.roomId ?? task.roomId ?? null });
+    }
+  } else {
+    try {
+      artifact = artifacts.create({
+        kind: body?.kind,
+        ref: body?.ref,
+        title: body?.title,
+        taskId: task.id,
+        roomId: task.roomId ?? null,
+        agentId: task.owner ?? null,
+        createdBy: user?.id ?? store.human.id,
+      });
+    } catch (err) {
+      throw Object.assign(new Error(err.message), { status: 400 });
+    }
+  }
+  const ids = [...new Set([...(task.artifactIds ?? []), artifact.id])];
+  const updated = tasks.update(task.id, { artifactIds: ids });
+  writeAudit({
+    kind: "task_artifact",
+    taskId: task.id,
+    roomId: task.roomId ?? null,
+    artifactId: artifact.id,
+    artifactKind: artifact.kind,
+    by: user?.id ?? "local",
+  });
+  return { task: taskView(updated), artifact, artifacts: artifacts.list({ taskId: task.id }) };
+}
+
+let taskTickRunning = false;
+async function tickTasks() {
+  if (taskTickRunning) return;
+  taskTickRunning = true;
+  try {
+    const reconciled = tasks.reconcileDependencies();
+    if (reconciled) log(`[app] task dependencies reconciled: ${reconciled}`);
+    const expired = expireTaskLeases();
+    if (expired) log(`[app] expired workspace leases: ${expired}`);
+    // The ledger remains the dispatcher: due() owns dueAt/recurrence and
+    // dispatchTask persists state. Eligibility comes only from claimBlockers
+    // (taskEligibility): group/verify tasks, unfinished children, unmet
+    // dependencies, missing rooms, and active claims are skipped. A parent is
+    // never dispatched as a work item while children are open.
+    const graph = buildTaskGraph(tasks.list());
+    for (const task of tasks.due()) {
+      // The graph is a snapshot; re-read status/claim before each await.
+      const current = tasks.get(task.id);
+      if (!current || current.status !== "pending" || isClaimActive(current.claim)) continue;
+      if (claimBlockers(current, graph).length) continue;
+      try {
+        await dispatchTask(current, "scheduler");
+      } catch (err) {
+        log(`[app] task dispatch ${task.id} failed: ${err.message}`);
+      }
+    }
+  } finally {
+    taskTickRunning = false;
+  }
+}
+
+async function intake(body) {
+  const problem = String(body.problem ?? "").trim();
+  if (problem.length < 5) throw Object.assign(new Error("请把问题描述得具体一点"), { status: 400 });
+  if (problem.length > 8000)
+    throw Object.assign(new Error("问题太长，请压缩到 8000 字以内"), { status: 400 });
+  const agent = await ensureIntakeAgent();
+  const dm = await createDm({ agentId: agent.id });
+  const candidates = store.agents
+    .filter((item) => item.id !== agent.id && item.status !== "deleted")
+    .slice(0, 40)
+    .map((item) => {
+      const roles = [item.templateId, ...(item.roles ?? [])].filter(Boolean).join(",");
+      return `- ${item.id} (${item.displayName}) runtime=${item.runtime} roles=${roles} tools=${item.toolsMode ?? "off"} status=${item.status ?? "active"}`;
+    })
+    .join("\n");
+  const prompt =
+    `请评估下面这个问题，先拆工作块，再判断需要几个 agent、角色如何叠加。\n\n` +
+    `问题：\n${problem}\n\n` +
+    `现有 agent 候选池（优先复用；没有合适能力才建议新建）：\n${candidates || "- 暂无"}\n\n` +
+    `请按你的 intake 结构输出，最后给出 RECOMMEND 标签。`;
+  await human.send(dm.room.id, {
+    threadId: "main",
+    text: prompt,
+    mentions: [agent.id],
+  });
+  store.markRead(dm.room.id, Date.now());
+  log(`[app] intake ${agent.id} room=${dm.room.id}`);
+  return { room: dm.room, agent: { id: agent.id, displayName: agent.displayName } };
+}
+
+async function createTeam(teamId, body) {
+  const team = getTeamTemplate(teamId);
+  if (!team) throw Object.assign(new Error("team template not found"), { status: 404 });
+  const prefix = String(body.prefix ?? "squad")
+    .trim()
+    .toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]{0,19}$/.test(prefix))
+    throw Object.assign(new Error("prefix 只能是小写字母/数字/-，1–20 位"), { status: 400 });
+  const usernames = team.roles.map((roleId) => `${prefix}-${shortRoleName(roleId)}`);
+  for (const username of usernames) {
+    if (store.agent(username))
+      throw Object.assign(new Error(`ID 已存在：${username}，换一个 prefix`), { status: 409 });
+  }
+  let workspace = null;
+  if (team.sharedWorkspace) {
+    workspace = join(teamWorkspacesDir, prefix, "workspace");
+    mkdirSync(workspace, { recursive: true });
+  }
+  const agents = [];
+  for (let i = 0; i < team.roles.length; i++) {
+    const roleId = team.roles[i];
+    const template = getTemplate(roleId);
+    if (!template) throw new Error(`unknown role template: ${roleId}`);
+    const agent = await createAgent({
+      username: usernames[i],
+      displayName: template.name,
+      runtime: "claude",
+      templateId: roleId,
+      toolsMode: "template",
+      wakePolicy: team.wakePolicies?.[roleId],
+      cwd: workspace ?? undefined,
+      roles: "",
+      systemPrompt: "",
+    });
+    agents.push(agent);
+  }
+  const group = await createGroup({
+    name: String(body.groupName ?? "").trim() || team.groupName,
+    agentIds: agents.map((a) => a.id),
+  });
+  let digestTask = null;
+  if (team.digestCron) {
+    const lead = agents.find((a) => a.templateId === "project-lead");
+    if (lead) {
+      const task = tasks.create({
+        title: "每日进度播报",
+        description:
+          "汇报 DONE / DOING / BLOCKED / NEXT / RISK / DECISION；没有变化一句话，不刷屏。这是重复任务，汇报即可，不要 DONE。",
+        owner: lead.id,
+        roomId: group.room.id,
+        cron: team.digestCron,
+        createdBy: store.human.id,
+      });
+      tasks.addCheckpoint(task.id, `created by team template ${team.id}`, store.human.id);
+      digestTask = taskView(task);
+      log(`[app] team digest task ${task.id} owner=${lead.name} cron=${team.digestCron}`);
+    }
+  }
+  log(`[app] team created ${team.id} prefix=${prefix} agents=${agents.length}`);
+  return { team: team.id, group, agents, digestTask, workspace };
+}
+
+async function createHumanDm(target, user) {
+  const creatorId = user?.matrixId ?? store.human.id;
+  const ownerId = user?.id ?? store.human.id;
+  const existing = store.rooms.find(
+    (room) =>
+      room.kind === "dm" && room.memberIds?.includes(creatorId) && room.memberIds?.includes(target.matrixId),
+  );
+  if (existing) return { room: await roomSummary(existing, user), existing: true };
+  const creatorClient = await clientForUser(user);
+  const roomId = await admin.createRoom(creatorClient.accessToken ?? store.human.accessToken, {
+    name: target.displayName || target.username,
+    invite: [target.matrixId],
+    isDirect: true,
+  });
+  const targetToken = await matrixTokenFor(target);
+  if (!targetToken) throw Object.assign(new Error("target Matrix identity unavailable"), { status: 502 });
+  await admin.join(targetToken, roomId);
+  const memberIds = [creatorId, target.matrixId];
+  const room = store.addRoom({
+    id: roomId,
+    kind: "dm",
+    mode: "brief",
+    name: target.displayName || target.username,
+    peerId: null,
+    peerHumanId: target.matrixId,
+    humanMemberIds: [...new Set([creatorId, target.matrixId])],
+    memberIds: [...new Set(memberIds)],
+    ownerId,
+    invitePolicy: "owner",
+    tenantId: user?.tenantId ?? store.human.tenantId,
+    createdAt: new Date().toISOString(),
+    lastReadTs: Date.now(),
+  });
+  await host.attachRoom(roomId, "brief", room);
+  await host.syncRoomMeta?.(room);
+  log(`[app] human dm created ${room.id} with ${target.matrixId}`);
+  return { room: await roomSummary(room, user), existing: false };
+}
+
+async function createDm(body, user = null) {
+  if (body.humanId) {
+    const target = auth
+      .listUsers()
+      .find((item) => item.id === String(body.humanId) || item.matrixId === String(body.humanId));
+    if (!target || target.status === "deleted" || !target.matrixId) {
+      throw Object.assign(new Error("user not found"), { status: 404 });
+    }
+    if ((target.tenantId ?? "default") !== (user?.tenantId ?? store.human.tenantId ?? "default")) {
+      throw Object.assign(new Error("user not found"), { status: 404 });
+    }
+    if (target.matrixId === (user?.matrixId ?? store.human.id)) {
+      throw Object.assign(new Error("cannot DM yourself"), { status: 400 });
+    }
+    return createHumanDm(target, user);
+  }
+  const agent = store.agent(String(body.agentId ?? ""));
+  if (!agent || agent.status === "deleted")
+    throw Object.assign(new Error("agent not found"), { status: 404 });
+  if (authEnabled && user && !canDmAgent(user, agent)) {
+    throw Object.assign(new Error("没有私聊这个 agent 的权限"), { status: 403 });
+  }
+  const creatorId = user?.matrixId ?? store.human.id;
+  const ownerId = user?.id ?? store.human.id;
+  const existing = store.dmWith(agent.id, ownerId);
+  if (existing) return { room: await roomSummary(existing, user), existing: true };
+
+  const creatorClient = await clientForUser(user);
+  const roomId = await admin.createRoom(creatorClient.accessToken ?? store.human.accessToken, {
+    name: agent.displayName,
+    invite: [agent.id],
+    isDirect: true,
+  });
+  await admin.join(agent.accessToken, roomId);
+  const room = store.addRoom({
+    id: roomId,
+    kind: "dm",
+    mode: "brief",
+    name: agent.displayName,
+    peerId: agent.id,
+    memberIds: [creatorId, agent.id],
+    ownerId,
+    invitePolicy: "owner",
+    tenantId: user?.tenantId ?? store.human.tenantId,
+    createdAt: new Date().toISOString(),
+    lastReadTs: Date.now(),
+  });
+  await host.attachRoom(roomId, "brief", room);
+  await host.syncRoomMeta?.(room);
+  log(`[app] dm created ${room.id} with ${agent.id}`);
+  return { room: await roomSummary(room, user), existing: false };
+}
+
+async function createGroup(body, user = null) {
+  const name = String(body.name ?? "").trim();
+  const rawIds = Array.isArray(body.agentIds) ? body.agentIds : [];
+  const ids = [...new Set(rawIds.map(String))];
+  const rawHumans = Array.isArray(body.userIds) ? body.userIds : [];
+  if (!name) throw Object.assign(new Error("群聊需要一个名字"), { status: 400 });
+  if (!ids.length && !rawHumans.length) {
+    throw Object.assign(new Error("至少选择一个人或 agent"), { status: 400 });
+  }
+  const agents = ids.map((id) => store.agent(id)).filter((a) => a && a.status !== "deleted");
+  if (agents.length !== ids.length) throw Object.assign(new Error("有 agent 不存在"), { status: 404 });
+  if (authEnabled && user) {
+    const forbidden = agents.filter((agent) => !canInviteAgent(user, agent));
+    if (forbidden.length) {
+      throw Object.assign(new Error("没有邀请这些 agent 的权限"), { status: 403 });
+    }
+  }
+  const creatorId = user?.matrixId ?? store.human.id;
+  const humans = [...new Set(rawHumans.map(String))]
+    .filter((id) => id !== creatorId)
+    .map((id) => {
+      const target = auth.listUsers().find((item) => item.id === id || item.matrixId === id);
+      if (!target || target.status === "deleted" || !target.matrixId) {
+        throw Object.assign(new Error(`user not found: ${id}`), { status: 404 });
+      }
+      if ((target.tenantId ?? "default") !== (user?.tenantId ?? store.human.tenantId ?? "default")) {
+        throw Object.assign(new Error(`user not found: ${id}`), { status: 404 });
+      }
+      return target;
+    });
+  const ownerId = user?.id ?? store.human.id;
+  const memberIds = [creatorId, ...agents.map((a) => a.id), ...humans.map((h) => h.matrixId)];
+  const memberSet = new Set(memberIds);
+  const existing = store.rooms.find(
+    (room) =>
+      room.kind === "group" &&
+      room.name === name &&
+      room.memberIds.length === memberSet.size &&
+      room.memberIds.every((id) => memberSet.has(id)),
+  );
+  if (existing) return { room: await roomSummary(existing), existing: true };
+
+  const creatorClient = await clientForUser(user);
+  const roomId = await admin.createRoom(creatorClient.accessToken ?? store.human.accessToken, {
+    name,
+    invite: [...agents.map((a) => a.id), ...humans.map((h) => h.matrixId)],
+  });
+  for (const agent of agents) await admin.join(agent.accessToken, roomId);
+  for (const humanUser of humans) {
+    const token = await matrixTokenFor(humanUser);
+    if (!token)
+      throw Object.assign(new Error(`cannot get Matrix token for ${humanUser.username}`), { status: 502 });
+    await admin.join(token, roomId);
+  }
+  const speakingMode = ["all", "mentions", "lead"].includes(body.speakingMode) ? body.speakingMode : "all";
+  const leaderId = body.leaderId && memberIds.includes(String(body.leaderId)) ? String(body.leaderId) : null;
+  const room = store.addRoom({
+    id: roomId,
+    kind: "group",
+    mode: "brief",
+    name,
+    peerId: null,
+    memberIds,
+    ownerId,
+    leaderId,
+    speakingMode,
+    invitePolicy: "members",
+    tenantId: user?.tenantId ?? store.human.tenantId,
+    createdAt: new Date().toISOString(),
+    lastReadTs: Date.now(),
+  });
+  await host.attachRoom(roomId, "brief", room);
+  await host.syncRoomMeta?.(room);
+  log(`[app] group created ${room.id} "${name}" agents=${agents.length} humans=${humans.length}`);
+  return { room: await roomSummary(room, user), existing: false };
+}
+
+async function updateRoom(roomId, body, user = null) {
+  const room = store.room(roomId);
+  if (!room) throw Object.assign(new Error("room not found"), { status: 404 });
+  if (body.visibility !== undefined) {
+    if (!["private", "public"].includes(body.visibility)) {
+      throw Object.assign(new Error("bad room visibility"), { status: 400 });
+    }
+    if (authEnabled && user?.role !== "admin" && room.ownerId !== user?.id) {
+      throw Object.assign(new Error("only the room owner or an admin can change visibility"), {
+        status: 403,
+      });
+    }
+    store.updateRoom(roomId, { visibility: body.visibility });
+  }
+  if (body.invitePolicy !== undefined) {
+    if (!["members", "owner"].includes(body.invitePolicy)) {
+      throw Object.assign(new Error("bad invitePolicy"), { status: 400 });
+    }
+    if (authEnabled && user?.role !== "admin" && room.ownerId !== user?.id) {
+      throw Object.assign(new Error("only the room owner or an admin can change invite policy"), {
+        status: 403,
+      });
+    }
+    store.updateRoom(roomId, { invitePolicy: body.invitePolicy });
+  }
+  if (body.mode !== undefined) {
+    if (authEnabled && user?.role !== "admin" && room.ownerId !== user?.id) {
+      throw Object.assign(new Error("only the room owner or an admin can change the mode"), {
+        status: 403,
+      });
+    }
+    const mode = body.mode === "discussion" ? "discussion" : "brief";
+    store.updateRoom(roomId, { mode });
+    await host.setRoomMode(roomId, mode);
+  }
+  if (body.speakingMode !== undefined) {
+    if (!["all", "mentions", "lead"].includes(body.speakingMode)) {
+      throw Object.assign(new Error("bad speakingMode"), { status: 400 });
+    }
+    if (authEnabled && user?.role !== "admin" && room.ownerId !== user?.id) {
+      throw Object.assign(new Error("only the room owner or an admin can change speaking mode"), {
+        status: 403,
+      });
+    }
+    store.updateRoom(roomId, { speakingMode: body.speakingMode });
+  }
+  if (body.leaderId !== undefined) {
+    if (authEnabled && user?.role !== "admin" && room.ownerId !== user?.id) {
+      throw Object.assign(new Error("only the room owner or an admin can change the leader"), {
+        status: 403,
+      });
+    }
+    const leaderId = String(body.leaderId ?? "").trim() || null;
+    if (leaderId) {
+      const leaderUser = auth.listUsers().find((item) => item.id === leaderId && item.status === "active");
+      const leaderAgent = store.agent(leaderId);
+      const validUser =
+        leaderUser &&
+        leaderUser.tenantId === (room.tenantId ?? "default") &&
+        (leaderUser.id === room.ownerId || room.memberIds.includes(leaderUser.matrixId));
+      const validAgent =
+        leaderAgent &&
+        leaderAgent.status !== "deleted" &&
+        (leaderAgent.tenantId ?? "default") === (room.tenantId ?? "default") &&
+        room.memberIds.includes(leaderAgent.id);
+      if (!validUser && !validAgent) {
+        throw Object.assign(new Error("leader must be an active member of this room"), { status: 400 });
+      }
+    }
+    store.updateRoom(roomId, { leaderId });
+    writeAudit({
+      kind: "room_leader_update",
+      roomId,
+      leaderId,
+      by: user?.id ?? "local",
+    });
+  }
+  if (body.dailyBudgetUsd !== undefined) {
+    const value = Number(body.dailyBudgetUsd);
+    if (!Number.isFinite(value) || value < 0) {
+      throw Object.assign(new Error("bad dailyBudgetUsd"), { status: 400 });
+    }
+    if (authEnabled && user?.role !== "admin" && room.ownerId !== user?.id) {
+      throw Object.assign(new Error("only the room owner or an admin can change the budget"), {
+        status: 403,
+      });
+    }
+    store.updateRoom(roomId, { dailyBudgetUsd: value });
+    writeAudit({
+      kind: "room_budget_update",
+      roomId,
+      dailyBudgetUsd: value,
+      by: user?.id ?? "local",
+    });
+  }
+  await host.syncRoomMeta?.(store.room(roomId));
+  return roomSummary(store.room(roomId));
+}
+
+/**
+ * Resolve Matrix tokens for admin invites in priority order: admin self (if
+ * already an active member), room owner, service human. Inactive users are
+ * filtered by inviteActorCandidates. The caller retries the next actor on a
+ * Matrix 403 instead of failing on the first bad token.
+ */
+async function resolveRoomInviteActors(room, adminUser) {
+  const owner =
+    auth.listUsers().find((user) => user.id === room.ownerId || user.matrixId === room.ownerId) ?? null;
+  const candidates = inviteActorCandidates({
+    room,
+    admin: adminUser,
+    owner,
+    serviceHuman: store.human,
+  });
+  const actors = [];
+  for (const candidate of candidates) {
+    const token = await matrixTokenFor(candidate.user);
+    if (token) actors.push({ token, source: candidate.source });
+  }
+  return actors;
+}
+
+function isMatrixForbidden(err) {
+  return /M_FORBIDDEN|\b403\b/.test(err?.message ?? "");
+}
+
+/**
+ * Invite one target, advancing through the resolved actors on 403. `state`
+ * carries the current actor index so a batch keeps using the actor that last
+ * worked and skips ones Matrix rejected. Exhausting all actors is a 409.
+ * Non-403 errors (network, bad target) propagate unchanged.
+ */
+async function inviteWithFailover({ actors, state, roomId, targetId }) {
+  for (let index = state.index; index < actors.length; index += 1) {
+    try {
+      await admin.invite(actors[index].token, roomId, targetId);
+      state.index = index;
+      return actors[index].source;
+    } catch (err) {
+      if (!isMatrixForbidden(err)) throw err;
+      state.index = index + 1;
+    }
+  }
+  throw Object.assign(
+    new Error(`no invite actor with Matrix power could invite ${targetId} (tried ${actors.length})`),
+    { status: 409 },
+  );
+}
+
+/**
+ * Resolve a read-only Matrix client for Oversight without joining the room.
+ * The order matches admin room actions: admin self (only when already a
+ * member), then the room owner, then the service human. Membership is checked
+ * against room.memberIds before any token is used; nothing available means a
+ * 409 at the route, never a silent fallback to a non-member admin client.
+ */
+async function resolveRoomReadActor(room, adminUser) {
+  const owner =
+    auth.listUsers().find((user) => user.id === room.ownerId || user.matrixId === room.ownerId) ?? null;
+  const candidates = inviteActorCandidates({
+    room,
+    admin: adminUser,
+    owner,
+    serviceHuman: store.human,
+  });
+  for (const candidate of candidates) {
+    const token = await matrixTokenFor(candidate.user);
+    if (!token) continue;
+    try {
+      const client = await clientForUser(candidate.user);
+      return { client, user: candidate.user, source: candidate.source };
+    } catch {
+      // Try the next member; the caller fails closed when none works.
+    }
+  }
+  return null;
+}
+
+async function addMembers(roomId, body, user = undefined) {
+  const room = store.room(roomId);
+  if (!room) throw Object.assign(new Error("room not found"), { status: 404 });
+  if (room.kind === "dm") throw Object.assign(new Error("私聊不能加人；请新建群聊"), { status: 400 });
+  if (authEnabled && user !== undefined && !canInviteInRoom({ room, user, authEnabled })) {
+    throw Object.assign(new Error("当前房间的邀请策略不允许你邀请成员"), { status: 403 });
+  }
+  const raw = Array.isArray(body.agentIds) ? body.agentIds : [];
+  const ids = [...new Set(raw.map(String))].filter((id) => !room.memberIds.includes(id));
+  const agents = ids.map((id) => store.agent(id)).filter(Boolean);
+  const humanIds = [...new Set((Array.isArray(body.userIds) ? body.userIds : []).map(String))];
+  if (authEnabled && user !== undefined) {
+    const forbidden = agents.filter((agent) => !canInviteAgent(user, agent));
+    if (forbidden.length) {
+      writeAudit({
+        kind: "access_deny",
+        method: "POST",
+        path: `/api/rooms/${roomId}/members`,
+        userId: user?.id ?? null,
+        reason: "agent_invite_forbidden",
+        roomId,
+        agentIds: forbidden.map((agent) => agent.id),
+      });
+      throw Object.assign(new Error("没有邀请这些 agent 的权限"), { status: 403 });
+    }
+  }
+  // Invite as the acting user (the room member asking), not the service
+  // account: a private room rejects an inviter who is not in the room.
+  const inviterToken = (await clientForUser(user)).accessToken ?? store.human.accessToken;
+  const addedHumans = [];
+  if (humanIds.length) {
+    if (
+      authEnabled &&
+      user?.role !== "admin" &&
+      room.ownerId !== user?.id &&
+      !canInviteInRoom({ room, user, authEnabled })
+    ) {
+      throw Object.assign(new Error("only the room owner or an admin can invite humans"), { status: 403 });
+    }
+    for (const humanId of humanIds) {
+      const target = auth
+        .listUsers()
+        .find((item) => (item.id === humanId || item.matrixId === humanId) && item.status === "active");
+      if (!target) throw Object.assign(new Error(`user not found: ${humanId}`), { status: 404 });
+      if (!target.matrixId) {
+        throw Object.assign(new Error(`user has no Matrix identity: ${target.username}`), { status: 400 });
+      }
+      if ((target.tenantId ?? "default") !== (room.tenantId ?? "default")) {
+        throw Object.assign(new Error(`user is in another tenant: ${target.username}`), { status: 400 });
+      }
+      if (room.memberIds.includes(target.matrixId)) continue;
+      await admin.invite(inviterToken, roomId, target.matrixId);
+      const token = await matrixTokenFor(target);
+      if (!token)
+        throw Object.assign(new Error(`cannot get Matrix token for ${target.username}`), { status: 502 });
+      await admin.join(token, roomId);
+      room.memberIds = [...new Set([...room.memberIds, target.matrixId])];
+      addedHumans.push(target.matrixId);
+      log(`[app] room ${roomId} invited human ${target.matrixId}`);
+    }
+  }
+  for (const agent of agents) {
+    await admin.invite(inviterToken, roomId, agent.id);
+    await admin.join(agent.accessToken, roomId);
+  }
+  store.updateRoom(roomId, {
+    memberIds: [...new Set([...room.memberIds, ...agents.map((a) => a.id)])],
+  });
+  // A human joined, so the room is no longer humanless. Keep it paused until
+  // someone explicitly resumes; just stop reporting the stale auto-pause reason.
+  if (addedHumans.length && store.room(roomId)?.pausedReason === "humanless") {
+    store.updateRoom(roomId, { pausedReason: null });
+  }
+  await host.syncRoom(roomId);
+  log(`[app] room ${roomId} invited ${agents.map((a) => a.id).join(",")}`);
+  return {
+    room: await roomSummary(store.room(roomId), user),
+    added: agents.map((a) => a.id),
+    addedHumans,
+  };
+}
+
+/**
+ * Admin batch add, independent of room membership and invite policy.
+ *
+ * All targets are validated before any Matrix call. Invites advance through
+ * self -> owner -> service on Matrix 403. Successful targets are persisted
+ * once at the end; failures are audited per target and returned explicitly,
+ * so a partial batch is never reported as a full success.
+ */
+async function adminAddMembers({ room, body, adminUser, actorUser }) {
+  const plan = planAdminMemberAdd({
+    room,
+    body,
+    // Include the service human so a Matrix-id candidate can be resolved even
+    // when auth has no user record for it.
+    users: humanRoster(auth.listUsers(), store.human),
+    agentOf: (id) => store.agent(id),
+  });
+  if (!plan.ok) throw Object.assign(new Error(plan.error), { status: plan.status ?? 400 });
+  if (!plan.agents.length && !plan.humans.length) {
+    // Everything was already a member: a no-op is not a 409 token failure.
+    return {
+      added: [],
+      addedHumans: [],
+      failed: [],
+      skipped: plan.skipped,
+      syncError: null,
+      degraded: false,
+    };
+  }
+
+  const actors = await resolveRoomInviteActors(room, adminUser);
+  if (!actors.length) {
+    throw Object.assign(
+      new Error(
+        "no room member with invite power available (admin is not a member and no owner/service token was found)",
+      ),
+      { status: 409 },
+    );
+  }
+
+  const by = actorUser?.id ?? "local";
+  const state = { index: 0 };
+  const added = [];
+  const addedHumans = [];
+  const failed = [];
+  // Success audits are only written after the local commit and sync attempt,
+  // so an audit never claims a member was added before it is persisted.
+  const succeeded = [];
+
+  function recordFailure(entry) {
+    failed.push(entry);
+    writeAudit(
+      adminRoomAuditEvent("admin_room_member_add_failed", {
+        roomId: room.id,
+        tenantId: roomTenantId(room),
+        by,
+        memberId: entry.matrixId ?? entry.id,
+        memberKind: entry.kind,
+        reason: String(entry.reason ?? "").slice(0, 500),
+      }),
+    );
+  }
+
+  for (const target of plan.humans) {
+    try {
+      const tokenSource = await inviteWithFailover({
+        actors,
+        state,
+        roomId: room.id,
+        targetId: target.matrixId,
+      });
+      const token = await matrixTokenFor(target);
+      if (!token) {
+        throw Object.assign(new Error(`cannot get Matrix token for ${target.username}`), {
+          status: 502,
+        });
+      }
+      await admin.join(token, room.id);
+      addedHumans.push(target.matrixId);
+      succeeded.push({
+        kind: "human",
+        id: target.id,
+        matrixId: target.matrixId,
+        tokenSource,
+      });
+    } catch (err) {
+      recordFailure({
+        kind: "human",
+        id: target.id,
+        matrixId: target.matrixId,
+        reason: err?.message ?? String(err),
+      });
+    }
+  }
+
+  for (const agent of plan.agents) {
+    try {
+      if (!agent.accessToken) throw new Error(`agent has no Matrix token: ${agent.id}`);
+      const tokenSource = await inviteWithFailover({
+        actors,
+        state,
+        roomId: room.id,
+        targetId: agent.id,
+      });
+      await admin.join(agent.accessToken, room.id);
+      added.push(agent.id);
+      succeeded.push({ kind: "agent", id: agent.id, tokenSource });
+    } catch (err) {
+      recordFailure({ kind: "agent", id: agent.id, reason: err?.message ?? String(err) });
+    }
+  }
+
+  let syncError = null;
+  if (succeeded.length) {
+    try {
+      store.updateRoom(room.id, {
+        memberIds: [...new Set([...(room.memberIds ?? []), ...added, ...addedHumans])],
+      });
+      // A human joined; keep the room paused but drop the stale humanless reason.
+      if (addedHumans.length && store.room(room.id)?.pausedReason === "humanless") {
+        store.updateRoom(room.id, { pausedReason: null });
+      }
+    } catch (err) {
+      // Matrix already added these; local persistence failed. Record failure
+      // per target instead of claiming success.
+      for (const entry of succeeded) {
+        recordFailure({
+          kind: entry.kind,
+          id: entry.id,
+          matrixId: entry.matrixId,
+          reason: `local commit failed: ${err?.message ?? String(err)}`,
+        });
+      }
+      throw err;
+    }
+    syncError = await host.syncRoom(room.id).then(
+      () => null,
+      (err) => err,
+    );
+    if (syncError) {
+      writeAudit(
+        adminRoomAuditEvent("admin_room_member_sync_failed", {
+          roomId: room.id,
+          tenantId: roomTenantId(room),
+          by,
+          error: String(syncError?.message ?? syncError).slice(0, 500),
+        }),
+      );
+    }
+    // Success audits are written after the local commit and sync attempt.
+    for (const entry of succeeded) {
+      writeAudit(
+        adminRoomAuditEvent("admin_room_member_add", {
+          roomId: room.id,
+          tenantId: roomTenantId(room),
+          by,
+          memberId: entry.matrixId ?? entry.id,
+          memberKind: entry.kind,
+          tokenSource: entry.tokenSource,
+        }),
+      );
+    }
+  }
+  return {
+    added,
+    addedHumans,
+    failed,
+    skipped: plan.skipped,
+    syncError: syncError ? String(syncError?.message ?? syncError) : null,
+    degraded: Boolean(syncError),
+  };
+}
+
+async function removeHumanMember(roomId, memberId, actor) {
+  const room = store.room(roomId);
+  if (!room) throw Object.assign(new Error("room not found"), { status: 404 });
+  if (memberId === store.human.id) {
+    const allowed =
+      room.kind === "group" && (!authEnabled || actor?.role === "admin" || room.ownerId === actor?.id);
+    if (!allowed) {
+      throw Object.assign(new Error("cannot remove the service human from this room"), { status: 403 });
+    }
+  }
+  const target = auth.listUsers().find((user) => user.matrixId === memberId);
+  if (!target) throw Object.assign(new Error("human member not found"), { status: 404 });
+  if (authEnabled) {
+    const allowed = actor?.role === "admin" || actor?.matrixId === memberId || room.ownerId === actor?.id;
+    if (!allowed) throw Object.assign(new Error("没有移除这个成员的权限"), { status: 403 });
+  }
+  const token = await matrixTokenFor(target);
+  if (!token) throw Object.assign(new Error("cannot get Matrix token for member"), { status: 502 });
+  await admin.leave(token, roomId);
+  const after = roomAfterHumanLeave({
+    room,
+    users: auth.listUsers(),
+    leavingUserId: target.id,
+    leavingMatrixId: memberId,
+  });
+  room.memberIds = after.memberIds;
+  room.ownerId = after.ownerId;
+  const others = !after.lastHuman;
+  const nextOwner = after.nextOwner;
+  if (after.paused) {
+    room.paused = true;
+    room.pausedReason = after.pausedReason;
+  }
+  store.save();
+  await host.syncRoom(roomId);
+  if (nextOwner) {
+    await sendAsRoom(roomId, {
+      threadId: "main",
+      text: `系统：owner 已转给 ${displayNameOfUser(nextOwner)}`,
+    }).catch(() => {});
+    writeAudit({
+      kind: "room_owner_transfer",
+      roomId,
+      from: target.id,
+      to: nextOwner.id,
+      by: actor?.id ?? "local",
+    });
+  }
+  if (!others) {
+    await host
+      .setRoomPaused({ roomId, paused: true, by: actor?.id ?? "local" })
+      .catch((err) => log(`[app] auto-pause ${roomId} failed: ${err.message}`));
+    await sendAsRoom(roomId, {
+      threadId: "main",
+      text: `系统：${displayNameOfUser(target)} 已退出房间；没有人类成员，房间已自动暂停。`,
+    }).catch(() => {});
+    writeAudit({
+      kind: "room_auto_pause_humanless",
+      roomId,
+      by: actor?.id ?? "local",
+    });
+  } else {
+    await sendAsRoom(roomId, {
+      threadId: "main",
+      text: `系统：${displayNameOfUser(target)} 已退出房间`,
+    }).catch(() => {});
+  }
+  writeAudit({
+    kind: "room_member_remove",
+    roomId,
+    memberId,
+    by: actor?.id ?? "local",
+    lastHuman: !others,
+  });
+  log(`[app] room ${roomId} removed human ${memberId}${others ? "" : " (last human, paused)"}`);
+  return {
+    room: await roomSummary(store.room(roomId), actor),
+    removed: memberId,
+    lastHuman: !others,
+    paused: !others,
+  };
+}
+
+/**
+ * Matrix says the sender has already left. Repair the stale control-plane
+ * state: drop the member, transfer ownership, or remove a dead DM.
+ */
+async function dropStaleRoomMember(roomId, memberId) {
+  const room = store.room(roomId);
+  if (!room) return { removed: false };
+  const target = auth.listUsers().find((user) => user.matrixId === memberId);
+  if (!target) return { removed: false };
+  const after = roomAfterHumanLeave({
+    room,
+    users: auth.listUsers(),
+    leavingUserId: target.id,
+    leavingMatrixId: memberId,
+  });
+  if (room.kind === "dm" && after.lastHuman) {
+    await deleteRoom(roomId).catch((err) => log(`[app] stale DM delete ${roomId} failed: ${err.message}`));
+    writeAudit({ kind: "room_member_stale_drop", roomId, memberId, deleted: true });
+    return { removed: true, deleted: true, lastHuman: true };
+  }
+  room.memberIds = after.memberIds;
+  room.ownerId = after.ownerId;
+  if (after.paused) {
+    room.paused = true;
+    room.pausedReason = after.pausedReason;
+  }
+  store.save();
+  if (after.paused) {
+    await host
+      .setRoomPaused({ roomId, paused: true, by: memberId })
+      .catch((err) => log(`[app] stale auto-pause ${roomId} failed: ${err.message}`));
+  }
+  writeAudit({
+    kind: "room_member_stale_drop",
+    roomId,
+    memberId,
+    lastHuman: after.lastHuman,
+  });
+  return { removed: true, paused: after.paused, lastHuman: after.lastHuman };
+}
+
+async function removeMember(roomId, agentId, actor = null) {
+  const room = store.room(roomId);
+  if (!room) throw Object.assign(new Error("room not found"), { status: 404 });
+  if (room.kind === "dm") throw Object.assign(new Error("私聊请直接删除会话"), { status: 400 });
+  if (authEnabled && actor?.role !== "admin" && room.ownerId !== actor?.id) {
+    throw Object.assign(new Error("only the room owner or an admin can remove an agent"), {
+      status: 403,
+    });
+  }
+  const agent = store.agent(agentId);
+  if (!agent || agent.status === "deleted")
+    throw Object.assign(new Error("agent not found"), { status: 404 });
+  if (!room.memberIds.includes(agent.id))
+    throw Object.assign(new Error("agent 不在这个房间里"), { status: 404 });
+  if (host.agentStatus(agent.id) === "working")
+    throw Object.assign(new Error("agent 正在运行，等这一轮结束或先暂停再移除"), { status: 409 });
+  await admin.leave(agent.accessToken, roomId);
+  room.memberIds = room.memberIds.filter((id) => id !== agent.id);
+  store.save();
+  await host.removeRoomMember(roomId, agent.id);
+  log(`[app] room ${roomId} removed ${agent.id}`);
+  return { room: await roomSummary(store.room(roomId)), removed: agent.id };
+}
+
+async function deleteAgent(agentId) {
+  const agent = store.agent(agentId);
+  if (!agent || agent.status === "deleted")
+    throw Object.assign(new Error("agent not found"), { status: 404 });
+  if (host.agentStatus(agent.id) === "working")
+    throw Object.assign(new Error("agent 正在运行，等这一轮结束或先暂停再删除"), { status: 409 });
+  releaseAgentLeases(agent.id, "agent_deleted");
+
+  const rooms = store.rooms.filter((room) => room.memberIds.includes(agent.id));
+  for (const room of rooms) {
+    if (room.kind === "dm" && room.peerId === agent.id) {
+      // A DM exists only for this agent; remove the room from the human's list.
+      await deleteRoom(room.id).catch((err) => log(`[app] delete DM ${room.id} failed: ${err.message}`));
+      continue;
+    }
+    await admin
+      .leave(agent.accessToken, room.id)
+      .catch((err) => log(`[app] ${agent.name} leave ${room.id} failed: ${err.message}`));
+    room.memberIds = room.memberIds.filter((id) => id !== agent.id);
+    store.save();
+  }
+
+  agent.status = "deleted";
+  agent.deletedAt = new Date().toISOString();
+  store.save();
+  await host.removeAgent(agent.id);
+  log(`[app] agent removed ${agent.id}`);
+  return { ok: true };
+}
+
+async function deleteRoom(roomId) {
+  const room = store.room(roomId);
+  if (!room) throw Object.assign(new Error("room not found"), { status: 404 });
+  // Stop turns first; otherwise gateway.removeRoom waits behind a running turn
+  // and the HTTP request can hang forever.
+  await host
+    .setRoomPaused({ roomId, paused: true, by: store.human.id, silent: true })
+    .catch((err) => log(`[app] pause before delete failed: ${err.message}`));
+  await admin
+    .leave(store.human.accessToken, roomId)
+    .catch((err) => log(`[app] human leave failed: ${err.message}`));
+  for (const memberId of room.memberIds) {
+    const agent = store.agent(memberId);
+    if (!agent) continue;
+    await admin
+      .leave(agent.accessToken, roomId)
+      .catch((err) => log(`[app] ${agent.name} leave failed: ${err.message}`));
+  }
+  const cleaned = await Promise.race([
+    host
+      .removeRoom(roomId)
+      .then(() => true)
+      .catch(() => false),
+    new Promise((resolve) => setTimeout(() => resolve(false), 5000)),
+  ]);
+  if (!cleaned) log(`[app] gateway removeRoom ${roomId} timed out; state removed anyway`);
+  store.removeRoom(roomId);
+  log(`[app] room removed ${roomId}`);
+  return { ok: true };
+}
+
+function roomTenantId(room) {
+  return room?.tenantId ?? "default";
+}
+
+function agentTenantId(agent) {
+  return agent?.tenantId ?? "default";
+}
+
+function taskTenantOf(task) {
+  if (!task) return null;
+  if (task.roomId) {
+    const room = store.room(task.roomId);
+    if (room) return roomTenantId(room);
+  }
+  if (task.owner) {
+    const agent = store.agent(task.owner);
+    if (agent) return agentTenantId(agent);
+  }
+  return null;
+}
+
+function artifactTenantOf(artifact) {
+  if (!artifact) return null;
+  if (artifact.taskId) {
+    const tenant = taskTenantOf(tasks.get(artifact.taskId));
+    if (tenant) return tenant;
+  }
+  if (artifact.roomId) {
+    const room = store.room(artifact.roomId);
+    if (room) return roomTenantId(room);
+  }
+  if (artifact.agentId) {
+    const agent = store.agent(artifact.agentId);
+    if (agent) return agentTenantId(agent);
+  }
+  return null;
+}
+
+function turnTenantOf(turn) {
+  if (!turn) return null;
+  if (turn.roomId) {
+    const room = store.room(turn.roomId);
+    if (room) return roomTenantId(room);
+  }
+  if (turn.agentId) {
+    const agent = store.agent(turn.agentId);
+    if (agent) return agentTenantId(agent);
+  }
+  return null;
+}
+
+/**
+ * Resolve the tenant at write time and persist it with the event, so read-side
+ * filters do not reverse-resolve tenantId from roomId/agentId. Explicit
+ * entry.tenantId wins; otherwise the room/agent/task context is used and
+ * system-wide events fall back to the local tenant.
+ */
+function auditTenantFor(entry = {}) {
+  if (entry.tenantId) return entry.tenantId;
+  if (entry.roomId) {
+    const room = store.room(entry.roomId);
+    if (room) return roomTenantId(room);
+  }
+  if (entry.agentId) {
+    const agent = store.agent(entry.agentId);
+    if (agent) return agentTenantId(agent);
+  }
+  if (entry.taskId) {
+    const tenantId = taskTenantOf(tasks.get(entry.taskId));
+    if (tenantId) return tenantId;
+  }
+  if (entry.turnId) {
+    const tenantId = turnTenantOf(host.turnStore.get(entry.turnId));
+    if (tenantId) return tenantId;
+  }
+  return store.human?.tenantId ?? "default";
+}
+
+function writeAudit(entry = {}) {
+  host.gateway.audit.write({ ...entry, tenantId: auditTenantFor(entry) });
+}
+
+/**
+ * For destructive actions whose state change already happened: a failed audit
+ * write must not turn a completed delete into a 500. The action is logged and
+ * the audit gap is explicit; ordinary mutations keep using writeAudit so an
+ * audit failure is still surfaced.
+ */
+function writeAuditBestEffort(entry = {}) {
+  try {
+    writeAudit(entry);
+  } catch (err) {
+    log(`[app] audit write failed after destructive action: ${err?.message ?? err}`);
+  }
+}
+
+function auditDeny(req, reason, detail = {}) {
+  try {
+    writeAudit({
+      kind: "access_deny",
+      method: req.method,
+      // Pagination cursors in the URL can be long; keep audit lines bounded.
+      path: String(req.url ?? "").slice(0, 500),
+      userId: req.authUser?.id ?? null,
+      reason,
+      ...detail,
+    });
+  } catch {
+    // audit is best-effort; never block the request path
+  }
+}
+
+function requireAdmin(user) {
+  if (!authEnabled) throw Object.assign(new Error("auth is disabled"), { status: 400 });
+  if (!user || user.role !== "admin") throw Object.assign(new Error("admin only"), { status: 403 });
+}
+
+function requireAdminOrLocal(user) {
+  if (!authEnabled) return;
+  if (!user || user.role !== "admin") throw Object.assign(new Error("admin only"), { status: 403 });
+}
+
+/**
+ * Audited gate for every /api/admin/rooms* route.
+ *
+ * Auth off (local) is allowed; anonymous is a defensive 401 (the global auth
+ * layer normally handles it); an authenticated non-admin is audited once with
+ * access_deny(admin_only) and gets 403; an admin proceeds. Room-scoped callers
+ * receive the room, or null for missing/cross-tenant rooms (404, unaudited).
+ * The deny path throws immediately after one audit, so there is no double
+ * audit.
+ */
+function requireAuditedAdminRoom(req, user, roomId = null, { list = false } = {}) {
+  const room = list || !roomId ? null : store.room(roomId);
+  const gate = planAdminRoomGate({ authEnabled, user, room, roomRequired: !list });
+  if (gate.action === "unauthorized") {
+    throw Object.assign(new Error("unauthorized"), { status: 401 });
+  }
+  if (gate.action === "deny") {
+    auditDeny(req, gate.reason, roomId ? { roomId } : {});
+    throw Object.assign(new Error("admin only"), { status: 403 });
+  }
+  if (gate.action === "not_found") return null;
+  return room;
+}
+
+// The deployment tenant's policy is authoritative; env only seeds it at
+// startup (see tenants.mjs). A company tenant never accepts open signup.
+function currentTenantRegistration() {
+  const env = registrationConfig();
+  const tenant = store.tenant(store.human.tenantId ?? "default");
+  const mode = tenant?.registrationPolicy ?? env.mode;
+  return { mode, requiresInvite: mode === "invite", codeConfigured: env.codeConfigured };
+}
+
+function approvalVisible(user, approval) {
+  if (!authEnabled) return true;
+  if (!user || !approval) return false;
+  const agent = approval.agentId ? store.agent(approval.agentId) : null;
+  if (!agent || !canSeeAgent(user, agent)) return false;
+  // Admins are the approval override and may not be room members.
+  if (user.role === "admin") return true;
+  if (approval.roomId) {
+    const room = store.room(approval.roomId);
+    if (!room || !canAccessRoom(user, room)) return false;
+  }
+  return true;
+}
+
+function approvalDecidable(user, approval, users) {
+  return canDecideApproval({
+    user,
+    approval,
+    agent: approval.agentId ? store.agent(approval.agentId) : null,
+    room: approval.roomId ? store.room(approval.roomId) : null,
+    authEnabled,
+    policy: store.policy.approval,
+    users,
+  });
+}
+
+function normalizeTimeoutAction(value) {
+  return value === "deny" ? "deny" : "pause";
+}
+
+function userOwnsAgents(userId) {
+  return store.agents.some((agent) => agent.ownerId === userId && agent.status !== "deleted");
+}
+
+function taskVisible(user, task) {
+  if (!authEnabled) return true;
+  const agent = task.owner ? store.agent(task.owner) : null;
+  const room = task.roomId ? store.room(task.roomId) : null;
+  return canSeeTask(user, task, { agent, room });
+}
+
+function artifactVisible(user, artifact) {
+  if (!authEnabled) return true;
+  if (!artifact) return false;
+  const task = artifact.taskId ? tasks.get(artifact.taskId) : null;
+  const room = artifact.roomId ? store.room(artifact.roomId) : null;
+  const agent = artifact.agentId ? store.agent(artifact.agentId) : null;
+  return canSeeArtifact(user, {
+    // Tenant is checked before the admin shortcut: an admin may not read
+    // another tenant's artifacts.
+    tenantId: artifactTenantOf(artifact),
+    task,
+    taskAgent: task?.owner ? store.agent(task.owner) : null,
+    taskRoom: task?.roomId ? store.room(task.roomId) : null,
+    room,
+    agent,
+  });
+}
+
+function canControlRoom(user, room) {
+  if (!authEnabled) return true;
+  if (!user || !room) return false;
+  return user.role === "admin" || room.ownerId === user.id;
+}
+
+function sharesRoomWithAgent(user, agentId) {
+  const identity = user?.matrixId ?? user?.id;
+  if (!identity || !agentId) return false;
+  return store.rooms.some(
+    (room) =>
+      canAccessRoom(user, room) &&
+      Array.isArray(room.memberIds) &&
+      room.memberIds.includes(identity) &&
+      room.memberIds.includes(agentId),
+  );
+}
+
+// Read-only visibility: a private agent is visible to humans who explicitly
+// share a room with it. Write/update permissions still use canSeeAgent alone.
+function canSeeAgentRead(user, agent) {
+  return canSeeAgent(user, agent) || sharesRoomWithAgent(user, agent?.id);
+}
+
+function turnVisible(user, turn) {
+  if (!authEnabled) return true;
+  const agent = store.agent(turn.agentId);
+  if (!agent || !canSeeAgentRead(user, agent)) return false;
+  if (!turn.roomId) return true;
+  const room = store.room(turn.roomId);
+  return Boolean(room && canAccessRoom(user, room));
+}
+
+async function handleApi(req, res, url) {
+  const parts = url.pathname.split("/").filter(Boolean); // ["api", ...]
+  const sessionToken = authEnabled ? tokenFromHeaders(req.headers) : null;
+  const authUser = authEnabled ? auth.verify(sessionToken) : null;
+  if (authUser) {
+    authUser.teamIds = store.teams
+      .filter((team) => team.memberIds.includes(authUser.id))
+      .map((team) => team.id);
+  }
+  req.authUser = authUser;
+  if (authEnabled && !authUser && !isPublicApi(req.method, url.pathname)) {
+    if (sessionToken) auditDeny(req, "unauthorized");
+    return json(res, 401, { error: "unauthorized" });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/auth/me") {
+    return json(res, 200, { enabled: authEnabled, user: authUser ?? null });
+  }
+
+  if (req.method === "PATCH" && url.pathname === "/api/auth/me") {
+    if (!authEnabled || !authUser) return json(res, 400, { error: "auth is disabled" });
+    const body = await readBody(req);
+    const requested = String(body?.displayName ?? "").trim();
+    if (!requested) return json(res, 400, { error: "displayName is required" });
+    let displayName;
+    try {
+      displayName = auth.setDisplayName(authUser.id, requested);
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+    if (!displayName) return json(res, 404, { error: "user not found" });
+    if (authUser.id === store.human.id || authUser.matrixId === store.human.id) {
+      store.updateHuman({ displayName });
+    }
+    const token = await matrixTokenFor(authUser).catch(() => null);
+    if (token && authUser.matrixId) {
+      await admin.setDisplayName(token, authUser.matrixId, displayName).catch(() => {});
+    }
+    return json(res, 200, {
+      user: { ...authUser, displayName },
+    });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/auth/config") {
+    const registration = currentTenantRegistration();
+    return json(res, 200, { enabled: authEnabled, registration });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/auth/login") {
+    if (!authEnabled) return json(res, 400, { error: "auth is disabled" });
+    const body = await readBody(req);
+    const username = String(body?.username ?? "").trim();
+    const password = String(body?.password ?? "");
+    if (!username || !password) {
+      return json(res, 400, { error: "username and password are required" });
+    }
+    const attemptKey = `${req.socket.remoteAddress ?? "local"}:${username.toLowerCase()}`;
+    const gate = loginLimiter.check(attemptKey);
+    if (!gate.allowed) {
+      res.setHeader("Retry-After", String(Math.ceil(gate.retryAfterMs / 1000)));
+      return json(res, 429, { error: "too many login attempts" });
+    }
+    const session = auth.login(username, password, {
+      userAgent: req.headers["user-agent"],
+      ip: req.socket.remoteAddress,
+    });
+    if (!session) {
+      loginLimiter.fail(attemptKey);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return json(res, 401, { error: "invalid credentials" });
+    }
+    loginLimiter.success(attemptKey);
+    res.setHeader(
+      "Set-Cookie",
+      sessionCookie(session.token, {
+        maxAgeSeconds: auth.cookieMaxAgeSeconds,
+        secure: secureCookies,
+      }),
+    );
+    return json(res, 200, session);
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/auth/register") {
+    if (!authEnabled) return json(res, 400, { error: "auth is disabled" });
+    const registration = currentTenantRegistration();
+    const tenant = store.tenant(store.human.tenantId ?? "default");
+    if (tenant?.kind === "company" && registration.mode === "open") {
+      return json(res, 403, { error: "company tenant requires invite registration" });
+    }
+    if (registration.mode === "closed") return json(res, 403, { error: "registration is closed" });
+    const body = await readBody(req);
+    if (registration.requiresInvite) {
+      if (!registration.codeConfigured) {
+        return json(res, 503, { error: "invite registration is not configured" });
+      }
+      if (!inviteCodeMatches(body?.inviteCode, process.env.AGENT_IM_REGISTRATION_CODE)) {
+        return json(res, 403, { error: "invalid invite code" });
+      }
+    }
+    let created;
+    try {
+      created = auth.createUser({
+        username: body?.username,
+        password: body?.password,
+        displayName: body?.displayName,
+        role: "member",
+        tenantId: store.human.tenantId ?? "default",
+      });
+    } catch (err) {
+      return json(res, 409, { error: err.message });
+    }
+    try {
+      await provisionMatrixUser({
+        userId: created.user.id,
+        username: created.user.username,
+        displayName: created.user.displayName,
+      });
+    } catch (err) {
+      auth.deleteUser(created.user.id);
+      return json(res, err.status ?? 502, { error: err.message });
+    }
+    const session = auth.login(created.user.username, body.password, {
+      userAgent: req.headers["user-agent"],
+      ip: req.socket.remoteAddress,
+    });
+    if (!session) return json(res, 502, { error: "registration succeeded but login failed" });
+    res.setHeader(
+      "Set-Cookie",
+      sessionCookie(session.token, {
+        maxAgeSeconds: auth.cookieMaxAgeSeconds,
+        secure: secureCookies,
+      }),
+    );
+    return json(res, 200, session);
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/agent-tools/gate") {
+    const supplied = String(req.headers.authorization ?? "")
+      .replace(/^Bearer\s+/i, "")
+      .trim();
+    const left = Buffer.from(supplied);
+    const right = Buffer.from(toolGateToken);
+    if (left.length !== right.length || !timingSafeEqual(left, right)) {
+      return json(res, 401, { error: "invalid tool gate token" });
+    }
+    const body = await readBody(req);
+    const agent = store.agent(String(body?.agentId ?? ""));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    const template = getTemplate(agent.templateId) ?? getTemplate(agent.role) ?? getTemplate("generic");
+    const active = host.turnStore.turns
+      .filter(
+        (turn) =>
+          turn.agentId === agent.id && (turn.status === "running" || turn.status === "awaiting_approval"),
+      )
+      .sort((a, b) =>
+        String(b.updatedAt ?? b.createdAt ?? "").localeCompare(String(a.updatedAt ?? a.createdAt ?? "")),
+      )[0];
+    const activeClaim = tasks
+      .list()
+      .find(
+        (task) =>
+          task.workspaceId &&
+          task.claim?.agentId === agent.id &&
+          isClaimActive(task.claim) &&
+          (!active?.roomId || task.roomId === active.roomId),
+      );
+    const activeWorkspace = activeClaim ? store.workspace(activeClaim.workspaceId) : null;
+    const executionRoot = activeWorkspace?.path ?? null;
+    const policy = store.policy.approval ?? {};
+    const decision = decideToolGate({
+      agent,
+      template,
+      tool: String(body?.tool ?? ""),
+      toolInput: body?.input ?? null,
+      roomId: active?.roomId ?? null,
+      turnId: active?.id ?? null,
+      approvals,
+      forceGate: Boolean(template.readOnly),
+      mode: policy.mode ?? "high_risk",
+      timeoutAction: normalizeTimeoutAction(policy.timeoutAction),
+      executionRoot,
+      requireExecutionRoot: Boolean(activeClaim),
+    });
+    writeAudit({
+      kind: "tool_gate",
+      agentId: agent.id,
+      tool: body?.tool ?? null,
+      allow: decision.allow,
+      reason: decision.reason,
+      approvalId: decision.approvalId ?? null,
+      roomId: active?.roomId ?? null,
+      workspaceId: activeClaim?.workspaceId ?? null,
+      executionRoot,
+    });
+    return json(res, 200, {
+      allow: decision.allow,
+      reason: decision.reason,
+      approvalId: decision.approvalId ?? null,
+      message: decision.message ?? null,
+    });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/auth/logout") {
+    if (!authEnabled) return json(res, 200, { ok: true, enabled: false });
+    if (sessionToken) auth.logout(sessionToken);
+    res.setHeader("Set-Cookie", clearSessionCookie({ secure: secureCookies }));
+    return json(res, 200, { ok: true, enabled: true });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/auth/sessions") {
+    if (!authEnabled) return json(res, 400, { error: "auth is disabled" });
+    return json(res, 200, {
+      sessions: auth.listSessions(authUser.id, { currentToken: sessionToken }),
+    });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/auth/password") {
+    if (!authEnabled) return json(res, 400, { error: "auth is disabled" });
+    const body = await readBody(req);
+    let changed;
+    try {
+      changed = auth.changePassword(
+        authUser.id,
+        String(body?.currentPassword ?? ""),
+        String(body?.newPassword ?? ""),
+        { keepToken: sessionToken },
+      );
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+    if (!changed) return json(res, 400, { error: "current password is incorrect" });
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/auth/logout-all") {
+    if (!authEnabled) return json(res, 400, { error: "auth is disabled" });
+    const removed = auth.revokeAllSessions(authUser.id);
+    res.setHeader("Set-Cookie", clearSessionCookie({ secure: secureCookies }));
+    return json(res, 200, { ok: true, removed });
+  }
+
+  if (req.method === "DELETE" && parts[1] === "auth" && parts[2] === "sessions" && parts.length === 4) {
+    if (!authEnabled) return json(res, 400, { error: "auth is disabled" });
+    const id = decodeURIComponent(parts[3]);
+    if (!auth.revokeSession(authUser.id, id)) {
+      return json(res, 404, { error: "session not found" });
+    }
+    if (sessionToken && id === hashToken(sessionToken)) {
+      res.setHeader("Set-Cookie", clearSessionCookie({ secure: secureCookies }));
+    }
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/users") {
+    requireAdmin(authUser);
+    return json(res, 200, { users: scopeToTenant(auth.listUsers(), authUser) });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/users") {
+    requireAdmin(authUser);
+    const body = await readBody(req);
+    const tenantId = String(body?.tenantId ?? authUser?.tenantId ?? store.human.tenantId ?? "default");
+    if (authEnabled && !sameTenant({ tenantId }, authUser)) {
+      return json(res, 403, { error: "cannot create a user in another tenant" });
+    }
+    if (!store.tenant(tenantId)) {
+      return json(res, 400, { error: "unknown tenant" });
+    }
+    let result;
+    try {
+      result = auth.createUser({
+        username: body?.username,
+        password: body?.password,
+        displayName: body?.displayName,
+        role: body?.role,
+        tenantId,
+      });
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+    try {
+      await provisionMatrixUser({
+        userId: result.user.id,
+        username: result.user.username,
+        displayName: result.user.displayName,
+      });
+    } catch (err) {
+      auth.deleteUser(result.user.id);
+      return json(res, err.status ?? 502, { error: err.message });
+    }
+    return json(res, 200, {
+      user: auth.listUsers().find((user) => user.id === result.user.id),
+      created: true,
+    });
+  }
+
+  if (req.method === "PATCH" && parts[1] === "users" && parts.length === 3) {
+    requireAdmin(authUser);
+    const targetId = decodeURIComponent(parts[2]);
+    const body = await readBody(req);
+    const target = auth.listUsers().find((user) => user.id === targetId);
+    if (!target) return json(res, 404, { error: "user not found" });
+    let changed = false;
+    try {
+      if (body?.password !== undefined) {
+        changed = auth.resetPassword(targetId, String(body.password)) || changed;
+        if (targetId === authUser.id) {
+          res.setHeader("Set-Cookie", clearSessionCookie({ secure: secureCookies }));
+        }
+      }
+      if (body?.status !== undefined) {
+        if (targetId === store.human.id && body.status !== "active") {
+          return json(res, 400, { error: "cannot disable the bound human" });
+        }
+        if (body.status !== "active" && userOwnsAgents(targetId)) {
+          return json(res, 400, { error: "transfer owned agents before disabling this user" });
+        }
+        changed = auth.setUserStatus(targetId, body.status) || changed;
+        if (targetId === authUser.id && body.status !== "active") {
+          res.setHeader("Set-Cookie", clearSessionCookie({ secure: secureCookies }));
+        }
+      }
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+    if (!changed) return json(res, 400, { error: "nothing to update" });
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/feedback") {
+    const body = await readBody(req, 64 * 1024);
+    const message = redactLogLine(String(body?.message ?? "").trim()).slice(0, 400);
+    if (!message) return json(res, 400, { error: "message is required" });
+    const severity = ["low", "medium", "high", "critical"].includes(body?.severity)
+      ? body.severity
+      : "medium";
+    const details = {
+      page: String(body?.page ?? "").slice(0, 300),
+      version: String(body?.version ?? "").slice(0, 80),
+      stack: redactLogLine(String(body?.stack ?? "")).slice(0, 1200),
+      context: redactLogLine(String(body?.context ?? "")).slice(0, 1200),
+      userId: authUser?.id ?? null,
+      fingerprint: String(body?.fingerprint ?? "").slice(0, 200),
+    };
+    const { issue, created } = issues.create({
+      source: "client",
+      severity,
+      message,
+      details,
+    });
+    if (created && ["high", "critical"].includes(issue.severity)) {
+      notifier
+        .notify({
+          title: `用户反馈：${issue.message}`,
+          text: `页面：${details.page || "—"}
+详情：${details.context || details.stack || "—"}`,
+          severity: issue.severity,
+          issueId: issue.id,
+        })
+        .catch(() => {});
+    }
+    return json(res, 200, { ok: true, issueId: issue.id, created });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/issues") {
+    requireAdminOrLocal(authUser);
+    const status = String(url.searchParams.get("status") ?? "").trim() || null;
+    const severity = String(url.searchParams.get("severity") ?? "").trim() || null;
+    return json(res, 200, {
+      issues: issues.list({ status, severity, limit: 200 }),
+      counts: issues.counts(),
+    });
+  }
+
+  if (req.method === "PATCH" && parts[1] === "issues" && parts.length === 3) {
+    requireAdminOrLocal(authUser);
+    const body = await readBody(req);
+    let issue;
+    try {
+      issue = issues.update(decodeURIComponent(parts[2]), {
+        status: body?.status,
+        assignee: body?.assignee,
+        note: body?.note,
+      });
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+    if (!issue) return json(res, 404, { error: "issue not found" });
+    return json(res, 200, { issue });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/teams") {
+    const teams = store.teams
+      .filter((team) => !authEnabled || team.tenantId === (authUser.tenantId ?? "default"))
+      .filter((team) => !authEnabled || authUser.role === "admin" || team.memberIds.includes(authUser.id))
+      .map((team) => ({
+        ...team,
+        members: team.memberIds
+          .map((id) => auth.listUsers().find((user) => user.id === id))
+          .filter(Boolean)
+          .map((user) => ({
+            id: user.id,
+            username: user.username,
+            displayName: user.displayName,
+          })),
+      }));
+    return json(res, 200, { teams });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/teams") {
+    requireAdminOrLocal(authUser);
+    const body = await readBody(req);
+    const members = Array.isArray(body?.memberIds) ? [...new Set(body.memberIds.map(String))] : [];
+    const users = auth.listUsers();
+    for (const id of members) {
+      const user = users.find((item) => item.id === id && item.status === "active");
+      if (!user) return json(res, 400, { error: `team member not found: ${id}` });
+      if (authEnabled && user.tenantId !== authUser.tenantId) {
+        return json(res, 400, { error: `team member is in another tenant: ${id}` });
+      }
+    }
+    try {
+      const team = store.addTeam({
+        name: body?.name,
+        tenantId: authUser?.tenantId ?? store.human.tenantId,
+        memberIds: members,
+      });
+      return json(res, 200, { team });
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+  }
+
+  if (req.method === "PATCH" && parts[1] === "teams" && parts.length === 3) {
+    requireAdminOrLocal(authUser);
+    const team = store.team(decodeURIComponent(parts[2]));
+    if (!team) return json(res, 404, { error: "team not found" });
+    const body = await readBody(req);
+    if (Array.isArray(body.memberIds)) {
+      for (const id of body.memberIds.map(String)) {
+        const user = auth.listUsers().find((item) => item.id === id && item.status === "active");
+        if (!user) return json(res, 400, { error: `team member not found: ${id}` });
+      }
+    }
+    try {
+      return json(res, 200, {
+        team: store.updateTeam(team.id, { name: body?.name, memberIds: body?.memberIds }),
+      });
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+  }
+
+  if (req.method === "DELETE" && parts[1] === "teams" && parts.length === 3) {
+    requireAdminOrLocal(authUser);
+    if (!store.removeTeam(decodeURIComponent(parts[2]))) {
+      return json(res, 404, { error: "team not found" });
+    }
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/hosts") {
+    requireAdminOrLocal(authUser);
+    return json(res, 200, { hosts: hosts.list() });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/hosts") {
+    requireAdminOrLocal(authUser);
+    const body = await readBody(req);
+    const registered = hosts.register({
+      name: body?.name,
+      tenantId: authUser?.tenantId ?? store.human.tenantId,
+      ownerId: authUser?.id ?? store.human.id,
+    });
+    writeAudit({
+      kind: "host_register",
+      hostId: registered.host.id,
+      name: registered.host.name,
+      by: authUser?.id ?? "local",
+    });
+    return json(res, 200, registered);
+  }
+
+  if (req.method === "POST" && parts[1] === "hosts" && parts[3] === "heartbeat" && parts.length === 4) {
+    const id = decodeURIComponent(parts[2]);
+    const token = String(req.headers.authorization ?? "")
+      .replace(/^Bearer\s+/i, "")
+      .trim();
+    const body = await readBody(req);
+    const host = hosts.heartbeat(id, token, body?.agents ?? []);
+    if (!host) return json(res, 401, { error: "invalid host token" });
+    return json(res, 200, { host });
+  }
+
+  if (
+    req.method === "GET" &&
+    parts[1] === "hosts" &&
+    parts[3] === "turns" &&
+    parts[4] === "next" &&
+    parts.length === 5
+  ) {
+    const id = decodeURIComponent(parts[2]);
+    const token = String(req.headers.authorization ?? "")
+      .replace(/^Bearer\s+/i, "")
+      .trim();
+    if (!hosts.verifyToken(id, token)) return json(res, 401, { error: "invalid host token" });
+    const turn = hostTurns.next(id);
+    return json(res, 200, { turn });
+  }
+
+  if (req.method === "GET" && parts[1] === "hosts" && parts[3] === "control-events" && parts.length === 4) {
+    const id = decodeURIComponent(parts[2]);
+    const token = String(req.headers.authorization ?? "")
+      .replace(/^Bearer\s+/i, "")
+      .trim();
+    if (!hosts.verifyToken(id, token)) return json(res, 401, { error: "invalid host token" });
+    const ack = String(url.searchParams.get("ack") ?? "").trim() || null;
+    const sinceRaw = url.searchParams.get("since");
+    let since = null;
+    if (sinceRaw != null && sinceRaw !== "") {
+      since = Number(sinceRaw);
+      if (!Number.isFinite(since) || since < 0) {
+        return json(res, 400, { error: "since must be a non-negative sequence number" });
+      }
+    }
+    // Legacy no-param polls keep at-most-once semantics. ?ack=<eventId> acks
+    // (idempotently) and returns the next event; ?since=<seq> replays events
+    // after that sequence. Delivered-but-unacked events are requeued on
+    // reconnect. Events live in a durable per-host outbox.
+    const result = hostTurns.pollControlEvents(id, { ack, since });
+    const body = { event: result.event, pending: result.pending, latestSeq: result.latestSeq };
+    if (result.events) body.events = result.events;
+    if (ack) body.acked = Boolean(result.acked);
+    if (result.requeued) body.requeued = result.requeued;
+    return json(res, 200, body);
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "hosts" &&
+    parts[3] === "turns" &&
+    parts[5] === "events" &&
+    parts.length === 6
+  ) {
+    const id = decodeURIComponent(parts[2]);
+    const turnId = decodeURIComponent(parts[4]);
+    const token = String(req.headers.authorization ?? "")
+      .replace(/^Bearer\s+/i, "")
+      .trim();
+    if (!hosts.verifyToken(id, token)) return json(res, 401, { error: "invalid host token" });
+    const body = await readBody(req);
+    if (!body || typeof body.type !== "string") {
+      return json(res, 400, { error: "event type required" });
+    }
+    const turnJob = hostTurns.get(turnId);
+    const turnAgent = turnJob ? store.agent(turnJob.agentId) : null;
+    if (!turnAgent || (turnAgent.hostId ?? "local") !== id) {
+      return json(res, 409, { error: "turn is not assigned to this host" });
+    }
+    if (!hostTurns.push(id, turnId, body)) {
+      return json(res, 409, { error: "turn not found or already closed" });
+    }
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "POST" && parts[1] === "hosts" && parts[3] === "agents" && parts.length === 4) {
+    requireAdminOrLocal(authUser);
+    const id = decodeURIComponent(parts[2]);
+    const hostRecord = id === "local" ? { id: "local" } : hosts.get(id);
+    if (!hostRecord) return json(res, 404, { error: "host not found" });
+    const body = await readBody(req);
+    const agentIds = [...new Set((Array.isArray(body?.agentIds) ? body.agentIds : []).map(String))];
+    for (const agentId of agentIds) {
+      const agent = store.agent(agentId);
+      if (!agent || agent.status === "deleted") {
+        return json(res, 404, { error: `agent not found: ${agentId}` });
+      }
+      if (id !== "local" && agent.toolGate) {
+        return json(res, 409, {
+          error: `remote tool gate is not supported: ${agentId}; disable toolGate first`,
+        });
+      }
+    }
+    const changed = [];
+    for (const agentId of agentIds) {
+      const agent = store.agent(agentId);
+      if ((agent.hostId ?? "local") !== id) changed.push(agent);
+      agent.hostId = id;
+    }
+    store.save();
+    for (const agent of changed) await host.updateAgent(agent);
+    for (const record of hosts.list()) {
+      if (record.id === id) continue;
+      if (record.agents?.some((agentId) => agentIds.includes(agentId))) {
+        hosts.assign(
+          record.id,
+          record.agents.filter((agentId) => !agentIds.includes(agentId)),
+        );
+      }
+    }
+    if (id === "local") return json(res, 200, { host: null });
+    const updated = hosts.assign(id, agentIds);
+    return json(res, 200, { host: updated });
+  }
+
+  if (req.method === "POST" && parts[1] === "hosts" && parts[3] === "revoke" && parts.length === 4) {
+    requireAdminOrLocal(authUser);
+    const id = decodeURIComponent(parts[2]);
+    if (!hosts.revoke(id)) return json(res, 404, { error: "host not found" });
+    hostTurns.cancelHost(id);
+    writeAudit({ kind: "host_revoke", hostId: id, by: authUser?.id ?? "local" });
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/workspaces") {
+    const taskId = String(url.searchParams.get("taskId") ?? "").trim();
+    const list = store.workspaces
+      .filter(
+        (workspace) =>
+          !authEnabled ||
+          (workspace.tenantId === (authUser.tenantId ?? "default") &&
+            (authUser.role === "admin" || workspace.ownerId === authUser.id)),
+      )
+      .filter((workspace) => !taskId || workspace.taskId === taskId);
+    return json(res, 200, { workspaces: list });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/workspaces/usage") {
+    const list = store.workspaces.filter(
+      (workspace) =>
+        !authEnabled ||
+        (workspace.tenantId === (authUser.tenantId ?? "default") &&
+          (authUser.role === "admin" || workspace.ownerId === authUser.id)),
+    );
+    const workspaces = await Promise.all(
+      list.map(async (workspace) => {
+        const usage = await scanWorkspace(workspace.path);
+        return {
+          ...workspace,
+          usage,
+          overQuota: Number(workspace.quotaBytes) > 0 && usage.bytes >= Number(workspace.quotaBytes),
+        };
+      }),
+    );
+    return json(res, 200, { workspaces });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/workspaces") {
+    requireAdminOrLocal(authUser);
+    const body = await readBody(req);
+    const kind = String(body?.kind ?? "room").trim();
+    if (!["agent", "team", "room", "task"].includes(kind)) {
+      return json(res, 400, { error: "bad workspace kind" });
+    }
+    const name = String(body?.name ?? "").trim();
+    if (!name) return json(res, 400, { error: "workspace name is required" });
+    const path = resolve(String(body?.path ?? ""));
+    let info;
+    try {
+      info = await stat(path);
+    } catch {
+      return json(res, 400, { error: "workspace path not found" });
+    }
+    if (!info.isDirectory()) return json(res, 400, { error: "workspace path is not a directory" });
+    const workspace = store.addWorkspace({
+      kind,
+      name,
+      path,
+      quotaBytes: body?.quotaBytes,
+      ownerId: authUser?.id ?? store.human.id,
+      tenantId: authUser?.tenantId ?? store.human.tenantId,
+    });
+    writeAudit({
+      kind: "workspace_add",
+      workspaceId: workspace.id,
+      path,
+      by: authUser?.id ?? "local",
+    });
+    return json(res, 200, { workspace });
+  }
+
+  if (req.method === "POST" && parts[1] === "workspaces" && parts[3] === "snapshot" && parts.length === 4) {
+    const id = decodeURIComponent(parts[2]);
+    const workspace = store.workspace(id);
+    if (!workspace) return json(res, 404, { error: "workspace not found" });
+    if (authEnabled && authUser.role !== "admin" && workspace.ownerId !== authUser.id) {
+      return json(res, 403, { error: "only the owner or an admin can snapshot this workspace" });
+    }
+    const destination = join(snapshotsDir, id, new Date().toISOString().replace(/[:.]/g, "-"));
+    try {
+      mkdirSync(join(snapshotsDir, id), { recursive: true });
+      const result = await snapshotWorkspace({ source: workspace.path, destination });
+      writeAudit({
+        kind: "workspace_snapshot",
+        workspaceId: id,
+        path: result.path,
+        files: result.files,
+        bytes: result.bytes,
+        by: authUser?.id ?? "local",
+      });
+      return json(res, 200, { ok: true, snapshot: result });
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+  }
+
+  if (req.method === "PATCH" && parts[1] === "workspaces" && parts.length === 3) {
+    requireAdminOrLocal(authUser);
+    const id = decodeURIComponent(parts[2]);
+    const workspace = store.workspace(id);
+    if (!workspace) return json(res, 404, { error: "workspace not found" });
+    if (authEnabled && authUser.role !== "admin" && workspace.ownerId !== authUser.id) {
+      return json(res, 403, { error: "only the owner or an admin can edit this workspace" });
+    }
+    const body = await readBody(req);
+    try {
+      const updated = store.updateWorkspace(id, {
+        name: body?.name,
+        quotaBytes: body?.quotaBytes,
+      });
+      writeAudit({
+        kind: "workspace_update",
+        workspaceId: id,
+        quotaBytes: updated.quotaBytes,
+        by: authUser?.id ?? "local",
+      });
+      return json(res, 200, { workspace: updated });
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+  }
+
+  if (req.method === "DELETE" && parts[1] === "workspaces" && parts.length === 3) {
+    requireAdminOrLocal(authUser);
+    const id = decodeURIComponent(parts[2]);
+    const workspace = store.workspace(id);
+    if (!workspace) return json(res, 404, { error: "workspace not found" });
+    if (authEnabled && authUser.role !== "admin" && workspace.ownerId !== authUser.id) {
+      return json(res, 403, { error: "only the owner or an admin can remove this workspace" });
+    }
+    const active = tasks.list().find((task) => task.workspaceId === id && isClaimActive(task.claim));
+    if (active) {
+      writeAudit({
+        kind: "workspace_remove_refused",
+        workspaceId: id,
+        taskId: active.id,
+        agentId: active.claim?.agentId ?? null,
+        by: authUser?.id ?? "local",
+      });
+      return json(res, 409, { error: "workspace has an active lease", taskId: active.id });
+    }
+    store.removeWorkspace(id);
+    writeAudit({
+      kind: "workspace_remove",
+      workspaceId: id,
+      path: workspace.path,
+      by: authUser?.id ?? "local",
+    });
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "DELETE" && parts[1] === "users" && parts.length === 3) {
+    requireAdmin(authUser);
+    const targetId = decodeURIComponent(parts[2]);
+    if (targetId === store.human.id) {
+      return json(res, 400, { error: "cannot delete the bound human" });
+    }
+    if (userOwnsAgents(targetId)) {
+      return json(res, 400, { error: "transfer owned agents before deleting this user" });
+    }
+    const targetUser = auth.listUsers().find((user) => user.id === targetId);
+    if (targetUser?.matrixId) {
+      for (const room of store.rooms.filter((item) => item.memberIds?.includes(targetUser.matrixId))) {
+        await removeHumanMember(room.id, targetUser.matrixId, authUser).catch((err) =>
+          log(`[app] leave ${room.id} for ${targetUser.username} failed: ${err.message}`),
+        );
+      }
+    }
+    try {
+      if (!auth.deleteUser(targetId)) return json(res, 404, { error: "user not found" });
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+    if (targetId === authUser.id) {
+      res.setHeader("Set-Cookie", clearSessionCookie({ secure: secureCookies }));
+    }
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/approvals/grants") {
+    requireAdminOrLocal(authUser);
+    return json(res, 200, { grants: approvals.listGrants() });
+  }
+
+  if (req.method === "DELETE" && url.pathname === "/api/approvals/grants") {
+    requireAdminOrLocal(authUser);
+    const agentId = String(url.searchParams.get("agentId") ?? "").trim();
+    const roomId = String(url.searchParams.get("roomId") ?? "").trim() || null;
+    const tool = String(url.searchParams.get("tool") ?? "").trim();
+    if (!agentId || !tool) return json(res, 400, { error: "agentId and tool are required" });
+    if (!approvals.revokeGrant({ agentId, roomId, tool })) {
+      return json(res, 404, { error: "grant not found" });
+    }
+    writeAudit({
+      kind: "approval_grant_revoked",
+      agentId,
+      roomId,
+      tool,
+      by: authUser?.id ?? "local",
+    });
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/approvals") {
+    requireAdminOrLocal(authUser);
+    const status = String(url.searchParams.get("status") ?? "").trim() || null;
+    const list = approvals
+      .list({ status, limit: 100 })
+      .filter((approval) => !authEnabled || approvalVisible(authUser, approval))
+      .map((approval) => withHostApprovalMeta(approval));
+    return json(res, 200, { approvals: list, counts: approvals.statusCounts() });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/approvals") {
+    requireAdminOrLocal(authUser);
+    const body = await readBody(req);
+    const agent = store.agent(String(body?.agentId ?? ""));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    if (authEnabled && !canSeeAgent(authUser, agent)) {
+      auditDeny(req, "agent_not_visible", { agentId: agent.id });
+      return json(res, 404, { error: "agent not found" });
+    }
+    const room = body?.roomId ? store.room(String(body.roomId)) : null;
+    if (body?.roomId && !room) return json(res, 404, { error: "room not found" });
+    if (room && authEnabled && !canAccessRoom(authUser, room)) {
+      auditDeny(req, "room_not_visible", { roomId: room.id });
+      return json(res, 404, { error: "room not found" });
+    }
+    if (body?.timeoutAction !== undefined && !["pause", "deny"].includes(body.timeoutAction)) {
+      return json(res, 400, { error: "timeoutAction must be pause or deny" });
+    }
+    const policy = store.policy.approval ?? {};
+    try {
+      const approval = approvals.create({
+        agentId: agent.id,
+        roomId: room?.id ?? null,
+        threadId: body?.threadId,
+        turnId: body?.turnId,
+        tool: body?.tool,
+        input: body?.input ?? null,
+        risk: body?.risk,
+        options: body?.options,
+        requestedBy: body?.requestedBy ?? authUser?.id ?? null,
+        timeoutMs: body?.timeoutMs ?? policy.timeoutMs,
+        timeoutAction: normalizeTimeoutAction(body?.timeoutAction ?? policy.timeoutAction),
+      });
+      writeAudit({
+        kind: "approval_request",
+        approvalId: approval.id,
+        agentId: approval.agentId,
+        roomId: approval.roomId,
+        tool: approval.tool,
+        risk: approval.risk,
+        by: authUser?.id ?? "local",
+      });
+      return json(res, 200, { approval });
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+  }
+
+  if (req.method === "POST" && parts[1] === "approvals" && parts[3] === "decide" && parts.length === 4) {
+    const id = decodeURIComponent(parts[2]);
+    const approval = approvals.get(id);
+    if (!approval || (authEnabled && !approvalVisible(authUser, approval))) {
+      if (approval) auditDeny(req, "approval_not_visible", { approvalId: id });
+      return json(res, 404, { error: "approval not found" });
+    }
+    if (!approvalDecidable(authUser, approval, authEnabled ? auth.listUsers() : null)) {
+      auditDeny(req, "approval_forbidden", { approvalId: id });
+      return json(res, 403, {
+        error:
+          "not an eligible approver for this approval (high-risk approvals follow policy.approval.highRiskApprover; admins always may decide)",
+      });
+    }
+    const body = await readBody(req);
+    const isHostApproval = isHostApprovalRecord(approval);
+    if (isHostApproval && body?.alwaysAllow) {
+      // always-allow creates a control-plane grant that only local tool gates
+      // consume. Host-side execution cannot use it, so accepting it would be a
+      // false promise (and could later authorize a local gate unexpectedly).
+      return json(res, 400, { error: "always-allow is not supported for host approvals" });
+    }
+    try {
+      const decided = approvals.decide(id, {
+        action: body?.action,
+        by: authUser?.id ?? "local",
+        reason: body?.reason,
+        choice: body?.choice,
+        alwaysAllow: Boolean(body?.alwaysAllow),
+        grantTtlMs: store.policy.approval?.alwaysAllowTtlMs,
+      });
+      writeAudit({
+        kind: "approval_decision",
+        approvalId: decided.id,
+        action: body?.action,
+        by: authUser?.id ?? "local",
+        alwaysAllow: Boolean(body?.alwaysAllow),
+        choice: decided.choice,
+      });
+      clearHostApprovalTimeout(decided.id);
+      const hostDelivery = deliverHostApproval(decided);
+      if (
+        decided.status === "approved" &&
+        decided.roomId &&
+        decided.agentId &&
+        decided.tool &&
+        !isHostApproval
+      ) {
+        await human
+          .send(decided.roomId, {
+            threadId: decided.threadId ?? "main",
+            text: `已批准工具 ${decided.tool}，请继续刚才的操作。`,
+            mentions: [decided.agentId],
+          })
+          .catch((err) => log(`[app] approval resume message failed: ${err.message}`));
+      }
+      return json(res, 200, hostDelivery ? { approval: decided, hostDelivery } : { approval: decided });
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+  }
+
+  // Resource-level checks only apply with auth on. With auth off the app
+  // remains the original single-human loopback tool.
+  if (authEnabled && authUser) {
+    const deletedList = req.method === "GET" && parts[2] === "deleted" && parts.length === 3;
+    const restoreCall = req.method === "POST" && parts[3] === "restore" && parts.length === 4;
+    if (parts[1] === "agents" && parts.length >= 3 && !deletedList && !restoreCall) {
+      const agent = store.agent(decodeURIComponent(parts[2]));
+      if (!agent || !canSeeAgentRead(authUser, agent)) {
+        auditDeny(req, "agent_not_visible", { agentId: decodeURIComponent(parts[2]) });
+        return json(res, 404, { error: "agent not found" });
+      }
+      if (req.method !== "GET" && !canManageAgent(authUser, agent)) {
+        auditDeny(req, "agent_forbidden", { agentId: agent.id });
+        return json(res, 403, { error: "only the owner, an admin or an admin grant can change this agent" });
+      }
+    }
+    if (parts[1] === "rooms" && parts.length >= 3 && parts[2] !== "directory") {
+      const room = store.room(decodeURIComponent(parts[2]));
+      const adminDelete = req.method === "DELETE" && parts.length === 3 && authUser?.role === "admin";
+      if (!room || (!canAccessRoom(authUser, room) && !adminDelete)) {
+        auditDeny(req, "room_not_visible", { roomId: decodeURIComponent(parts[2]) });
+        return json(res, 404, { error: "room not found" });
+      }
+    }
+    if (parts[1] === "tasks" && parts.length >= 3 && parts[2] !== "graph") {
+      const task = tasks.get(decodeURIComponent(parts[2]));
+      if (!task || !taskVisible(authUser, task)) {
+        auditDeny(req, "task_not_visible", { taskId: decodeURIComponent(parts[2]) });
+        return json(res, 404, { error: "task not found" });
+      }
+    }
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/events") {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    res.write(": connected\n\n");
+    const client = { res, user: authUser, token: sessionToken };
+    liveClients.add(client);
+    const rawSince = req.headers["last-event-id"] ?? url.searchParams.get("since");
+    const since = Number(rawSince);
+    if (Number.isFinite(since) && since > 0) {
+      for (const item of liveEventBuffer.since(since)) {
+        if (!canSendLive(client, item.event)) continue;
+        try {
+          res.write(`id: ${item.id}\ndata: ${JSON.stringify(item.event)}\n\n`);
+        } catch {
+          break;
+        }
+      }
+    }
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(": ping\n\n");
+      } catch {
+        // closed
+      }
+    }, 20_000);
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      liveClients.delete(client);
+    });
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/presence") {
+    return json(res, 200, presenceFor(authUser ?? store.human));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/presence") {
+    const body = await readBody(req);
+    const key = authUser?.matrixId ?? authUser?.id ?? store.human.matrixId ?? store.human.id;
+    const status = body.status === "away" ? "away" : "online";
+    presenceSeen.set(key, { at: Date.now(), status });
+    human?.setPresence?.(status === "away" ? "unavailable" : "online").catch(() => {});
+    return json(res, 200, { ok: true, status });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/bootstrap") {
+    return json(res, 200, await bootstrap(authUser));
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/health") {
+    const health = await host.gateway.health();
+    // Keep the health check public for scripts, but do not leak room ids.
+    const rooms = authEnabled && !authUser ? [] : health.rooms;
+    return json(res, 200, {
+      ok: true,
+      running: health.running,
+      killed,
+      rooms,
+      uptimeSec: Math.round(process.uptime()),
+      rssMb: Math.round((process.memoryUsage().rss / 1024 / 1024) * 10) / 10,
+    });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/logs/summary") {
+    requireAdminOrLocal(authUser);
+    return json(res, 200, await logsSummary());
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/role-templates") {
+    return json(res, 200, { templates: TEMPLATE_LIST.map(publicTemplate) });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/team-templates") {
+    return json(res, 200, { teams: TEAM_LIST.map(publicTeam) });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/directory") {
+    return json(res, 200, { agents: directory(url.searchParams, authUser) });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/rooms/directory") {
+    return json(res, 200, { rooms: roomDirectory(authUser, url.searchParams) });
+  }
+
+  if (req.method === "GET" && parts[1] === "agents" && parts[3] === "card" && parts.length === 4) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    if (authEnabled && !canSeeAgentRead(authUser, agent)) {
+      auditDeny(req, "agent_not_visible", { agentId: agent.id });
+      return json(res, 404, { error: "agent not found" });
+    }
+    return json(res, 200, { card: agentCard(agent) });
+  }
+
+  if (req.method === "GET" && parts[1] === "agents" && parts[3] === "grants" && parts.length === 4) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    if (authEnabled && authUser.role !== "admin" && agent.ownerId !== authUser.id) {
+      auditDeny(req, "agent_grants_forbidden", { agentId: agent.id });
+      return json(res, 403, { error: "only the owner or an admin can view grants" });
+    }
+    const users = new Map(auth.listUsers().map((user) => [user.id, user]));
+    return json(res, 200, {
+      grants: (agent.grants ?? []).map((grant) => ({
+        ...grant,
+        username: users.get(grant.subjectId)?.username ?? null,
+        displayName: users.get(grant.subjectId)?.displayName ?? null,
+      })),
+    });
+  }
+
+  if (req.method === "PATCH" && url.pathname === "/api/settings") {
+    requireAdminOrLocal(authUser);
+    const body = await readBody(req);
+    const patch = {};
+    for (const key of ["agentRooms", "agentContact"]) {
+      if (body.policy?.[key] === undefined) continue;
+      if (!["open", "approval"].includes(body.policy[key])) {
+        throw Object.assign(new Error(`bad policy.${key}`), { status: 400 });
+      }
+      patch[key] = body.policy[key];
+    }
+    if (body.policy?.operator !== undefined) {
+      const input = body.policy.operator;
+      if (!input || typeof input !== "object" || Array.isArray(input)) {
+        return json(res, 400, { error: "bad policy.operator" });
+      }
+      const next = { ...(store.policy.operator ?? {}) };
+      for (const key of ["roomId", "webhookUrl", "email", "weeklyDigest"]) {
+        if (input[key] === undefined) continue;
+        next[key] =
+          String(input[key] ?? "")
+            .trim()
+            .slice(0, 500) || null;
+      }
+      patch.operator = next;
+    }
+    if (body.policy?.approval !== undefined) {
+      const input = body.policy.approval;
+      if (!input || typeof input !== "object" || Array.isArray(input))
+        throw Object.assign(new Error("bad policy.approval"), { status: 400 });
+      const current = store.policy.approval ?? {};
+      const next = { ...current };
+      const enums = {
+        mode: ["off", "high_risk", "all"],
+        requesterFallback: ["leader", "human", "admin"],
+        highRiskApprover: ["human", "requester", "leader", "admin"],
+        timeoutAction: ["pause", "deny"],
+        alwaysAllowScope: ["session", "room", "project", "agent"],
+      };
+      for (const [key, values] of Object.entries(enums)) {
+        if (input[key] === undefined) continue;
+        if (!values.includes(input[key]))
+          throw Object.assign(new Error(`bad policy.approval.${key}`), { status: 400 });
+        next[key] = input[key];
+      }
+      // Presence is not tracked, so offline=deny would be a do-nothing
+      // option; only the existing wait behavior is accepted.
+      if (input.offline !== undefined) {
+        if (input.offline !== "wait") {
+          throw Object.assign(
+            new Error("policy.approval.offline only supports wait; presence-aware deny is not implemented"),
+            { status: 400 },
+          );
+        }
+        next.offline = "wait";
+      }
+      if (input.timeoutMs !== undefined) {
+        const value = Number(input.timeoutMs);
+        if (!Number.isFinite(value) || value < 10_000 || value > 86_400_000)
+          throw Object.assign(new Error("bad policy.approval.timeoutMs"), { status: 400 });
+        next.timeoutMs = value;
+      }
+      if (input.alwaysAllowTtlMs !== undefined) {
+        const value = Number(input.alwaysAllowTtlMs);
+        if (!Number.isFinite(value) || value < 0 || value > 30 * 24 * 60 * 60 * 1000)
+          throw Object.assign(new Error("bad policy.approval.alwaysAllowTtlMs"), { status: 400 });
+        next.alwaysAllowTtlMs = value;
+      }
+      patch.approval = next;
+    }
+    for (const key of ["autoReplay", "autoRetry"]) {
+      if (body.policy?.[key] !== undefined) patch[key] = Boolean(body.policy[key]);
+    }
+    if (body.policy?.maxAutoRetries !== undefined) {
+      const value = Number(body.policy.maxAutoRetries);
+      if (!Number.isInteger(value) || value < 1 || value > 5) {
+        throw Object.assign(new Error("bad policy.maxAutoRetries"), { status: 400 });
+      }
+      patch.maxAutoRetries = value;
+    }
+    const updated = store.updatePolicy(patch);
+    applyAutoRecoveryPolicy(host.gateway, updated);
+    return json(res, 200, { policy: updated });
+  }
+
+  if (req.method === "POST" && parts[1] === "team-templates" && parts[3] === "create" && parts.length === 4) {
+    requireAdminOrLocal(authUser);
+    const teamId = decodeURIComponent(parts[2]);
+    const body = await readBody(req);
+    return json(res, 200, await createTeam(teamId, body));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/intake") {
+    requireAdminOrLocal(authUser);
+    const body = await readBody(req);
+    return json(res, 200, await intake(body));
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/usage") {
+    return json(res, 200, await usageSummary(authUser));
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/alerts") {
+    return json(res, 200, await alertsSummary(authUser));
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/mentions") {
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 100));
+    return json(res, 200, await mentionsSummary(authUser, limit));
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/audit") {
+    requireAdminOrLocal(authUser);
+    // Same-tenant only; a scoped cross-tenant resource is 404.
+    if (auditScopeMismatch(url.searchParams, authUser)) {
+      return json(res, 404, { error: "not found" });
+    }
+    return json(res, 200, await auditEvents(url.searchParams, authUser));
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/audit/export") {
+    requireAdminOrLocal(authUser);
+    let text;
+    try {
+      text = await readFile(join(dataDir, "audit.jsonl"), "utf8");
+    } catch {
+      text = "";
+    }
+    // Auth off (local single-tenant) exports everything; auth on filters to
+    // the admin's tenant using the tenantId persisted at write time.
+    if (authEnabled && authUser) {
+      text = filterAuditTextByTenant(text, authUser.tenantId ?? "default");
+    }
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    res.writeHead(200, {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Content-Disposition": `attachment; filename="agentim-audit-${stamp}.jsonl"`,
+      "Cache-Control": "no-store",
+    });
+    res.end(text);
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/tenants") {
+    requireAdminOrLocal(authUser);
+    const tenants = authEnabled
+      ? store.tenants.filter((tenant) => tenant.id === (authUser.tenantId ?? "default"))
+      : store.tenants;
+    return json(res, 200, { tenants });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/admin/rooms") {
+    requireAuditedAdminRoom(req, authUser, null, { list: true });
+    const q = String(url.searchParams.get("q") ?? "")
+      .trim()
+      .toLowerCase();
+    const rooms = store.rooms
+      // Cross-tenant rooms do not exist for this admin (platform_admin later).
+      .filter((room) => canAdminAccessRoom({ room, user: authUser, authEnabled }))
+      .filter(
+        (room) =>
+          !q ||
+          String(room.name ?? "")
+            .toLowerCase()
+            .includes(q),
+      )
+      .map((room) => adminRoomView(room, authUser))
+      .sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")));
+    return json(res, 200, { rooms });
+  }
+
+  const adminRoomDetail = url.pathname.match(/^\/api\/admin\/rooms\/([^/]+)$/);
+  if (req.method === "GET" && adminRoomDetail) {
+    const roomId = decodeURIComponent(adminRoomDetail[1]);
+    const room = requireAuditedAdminRoom(req, authUser, roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    const adminUser = authUser ?? store.human;
+    // Admin metadata view: no membership check and no message content. DMs
+    // expose no activity at all; group activity is metadata-only (see
+    // buildAdminRoomDetail/sanitizeRoomActivity).
+    const activity =
+      room.kind === "dm" ? { events: [] } : await auditEvents(new URLSearchParams({ roomId, limit: "20" }));
+    return json(res, 200, {
+      room: adminRoomView(room, authUser),
+      viewer: { id: authUser?.id ?? null, matrixId: matrixIdentityOf(adminUser) },
+      // The UI only offers Oversight for eligible group rooms.
+      oversight: oversightScope(room, (id) => store.agent(id)),
+      ...buildAdminRoomDetail({
+        room,
+        users: auth.listUsers(),
+        serviceHuman: store.human,
+        agentOf: (id) => store.agent(id),
+        agents: store.agents,
+        tasks: tasks.list(),
+        taskView,
+        events: activity.events,
+      }),
+    });
+  }
+
+  const adminRoomMessages = url.pathname.match(/^\/api\/admin\/rooms\/([^/]+)\/messages$/);
+  if (req.method === "GET" && adminRoomMessages) {
+    const roomId = decodeURIComponent(adminRoomMessages[1]);
+    const room = requireAuditedAdminRoom(req, authUser, roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    const limit = oversightLimit(url.searchParams.get("limit"));
+    const before = oversightBefore(url.searchParams.get("before"));
+    const scope = oversightScope(room, (id) => store.agent(id));
+    if (!scope.allowed) {
+      // Denials are audited too; no message content is read.
+      auditDeny(req, scope.reason, { roomId });
+      return json(res, 403, {
+        error:
+          scope.reason === "dm_metadata_only"
+            ? "私聊默认仅元数据；内容查看（break-glass）未实现"
+            : "该群聊没有未删除的 agent 成员；Oversight 不开放",
+        scope,
+      });
+    }
+    const reader = await resolveRoomReadActor(room, authUser ?? store.human);
+    if (!reader) {
+      auditDeny(req, "no_member_token", { roomId, scope: scope.reason });
+      return json(res, 409, {
+        error: "no room member with read access available; cannot open oversight",
+        scope,
+      });
+    }
+    let page;
+    try {
+      // read-only: the reader client never joins, sends or marks read.
+      page = await roomMessagesPage(roomId, {
+        limit,
+        from: before,
+        viewer: reader.user,
+        client: reader.client,
+        // Audit history is complete regardless of which member's token was
+        // chosen; the reader's own clear-history pref must not filter it.
+        ignoreRoomPrefs: true,
+      });
+    } catch (err) {
+      if (/M_FORBIDDEN|\b403\b/.test(err?.message ?? "")) {
+        auditDeny(req, "reader_forbidden", { roomId, source: reader.source });
+        return json(res, 409, {
+          error: `acting ${reader.source} cannot read this room: ${err.message}`,
+          scope,
+        });
+      }
+      throw err;
+    }
+    writeAudit(
+      oversightAuditEvent({
+        actorId: authUser?.id ?? "local",
+        roomId,
+        limit,
+        before,
+        source: reader.source,
+        scope,
+      }),
+    );
+    return json(res, 200, {
+      room: adminRoomView(room, authUser),
+      scope,
+      messages: page.messages.map((message) => messageView(message)),
+      next: oversightNextCursor({ pageEnd: page.next, before, rawCount: page.rawCount }),
+      page: oversightPageMeta({
+        rawCount: page.rawCount,
+        visibleCount: page.messages.length,
+        threadCount: page.threadMessages.length,
+      }),
+    });
+  }
+
+  if (req.method === "PATCH" && adminRoomDetail) {
+    const roomId = decodeURIComponent(adminRoomDetail[1]);
+    const room = requireAuditedAdminRoom(req, authUser, roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    const body = await readBody(req);
+    // Validate every requested setting first. If any is invalid, apply none
+    // and write no audit (updateRoom is only called with the validated patch).
+    const plan = planRoomSettingsUpdate({
+      room,
+      body,
+      users: auth.listUsers(),
+      agentOf: (id) => store.agent(id),
+    });
+    if (!plan.ok) return json(res, plan.status ?? 400, { error: plan.error });
+    if (!plan.changed.length) {
+      return json(res, 200, { ok: true, changed: [], room: adminRoomView(room, authUser) });
+    }
+    const before = {};
+    for (const key of plan.changed) before[key] = plan.before[key];
+    // updateRoom writes the more specific leader/budget audits; the admin
+    // action event records before/after for the changed keys. Runtime side
+    // effects (setRoomMode/syncRoomMeta) can fail after metadata is persisted,
+    // so a failed apply gets its own event instead of disappearing.
+    try {
+      await updateRoom(roomId, plan.patch, authUser);
+    } catch (err) {
+      writeAudit(
+        adminRoomAuditEvent("admin_room_update_failed", {
+          roomId,
+          tenantId: roomTenantId(room),
+          by: authUser?.id ?? "local",
+          changed: plan.changed,
+          before,
+          error: String(err?.message ?? err).slice(0, 500),
+        }),
+      );
+      throw err;
+    }
+    const afterSettings = adminRoomSettings(store.room(roomId));
+    const after = {};
+    for (const key of plan.changed) after[key] = afterSettings[key];
+    writeAudit(
+      adminRoomAuditEvent("admin_room_update", {
+        roomId,
+        tenantId: roomTenantId(room),
+        by: authUser?.id ?? "local",
+        changed: plan.changed,
+        before,
+        after,
+      }),
+    );
+    return json(res, 200, {
+      ok: true,
+      changed: plan.changed,
+      room: adminRoomView(store.room(roomId), authUser),
+    });
+  }
+
+  const adminRoomPause = url.pathname.match(/^\/api\/admin\/rooms\/([^/]+)\/pause$/);
+  if (req.method === "POST" && adminRoomPause) {
+    const roomId = decodeURIComponent(adminRoomPause[1]);
+    const room = requireAuditedAdminRoom(req, authUser, roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    if (authEnabled && !sameTenant(room, authUser)) {
+      return json(res, 404, { error: "room not found" });
+    }
+    const body = await readBody(req);
+    const paused = body?.paused !== false;
+    const previous = { paused: Boolean(room.paused), pausedReason: room.pausedReason ?? null };
+    store.updateRoom(roomId, {
+      paused,
+      pausedReason: paused ? String(body?.reason || "manual") : null,
+    });
+    try {
+      await host.setRoomPaused({ roomId, paused, by: authUser?.id ?? "local" });
+    } catch (err) {
+      // The gateway did not apply the change: revert local state and record
+      // the failure so pause state cannot silently diverge.
+      store.updateRoom(roomId, previous);
+      writeAudit({
+        kind: "admin_room_pause_failed",
+        roomId,
+        tenantId: roomTenantId(room),
+        paused,
+        reverted: true,
+        error: String(err?.message ?? err).slice(0, 500),
+        by: authUser?.id ?? "local",
+      });
+      throw err;
+    }
+    writeAudit({
+      kind: paused ? "admin_room_pause" : "admin_room_resume",
+      roomId,
+      tenantId: roomTenantId(room),
+      by: authUser?.id ?? "local",
+    });
+    return json(res, 200, { ok: true, room: adminRoomView(store.room(roomId), authUser) });
+  }
+
+  const adminRoomDelete = url.pathname.match(/^\/api\/admin\/rooms\/([^/]+)$/);
+  if (req.method === "DELETE" && adminRoomDelete) {
+    const roomId = decodeURIComponent(adminRoomDelete[1]);
+    const room = requireAuditedAdminRoom(req, authUser, roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    if (authEnabled && !sameTenant(room, authUser)) {
+      return json(res, 404, { error: "room not found" });
+    }
+    // Capture tenant/name before the state is removed; writeAudit can no
+    // longer resolve them from roomId after deleteRoom.
+    const tenantId = roomTenantId(room);
+    const name = room.name;
+    await deleteRoom(roomId);
+    writeAuditBestEffort({
+      kind: "admin_room_delete",
+      roomId,
+      tenantId,
+      name,
+      by: authUser?.id ?? "local",
+    });
+    return json(res, 200, { ok: true });
+  }
+
+  const adminRoomOwner = url.pathname.match(/^\/api\/admin\/rooms\/([^/]+)\/owner$/);
+  if (req.method === "POST" && adminRoomOwner) {
+    const roomId = decodeURIComponent(adminRoomOwner[1]);
+    const room = requireAuditedAdminRoom(req, authUser, roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    const body = await readBody(req);
+    const userId = String(body?.userId ?? "").trim();
+    if (!userId) return json(res, 400, { error: "userId is required" });
+    const target = auth.listUsers().find((user) => user.id === userId || user.matrixId === userId) ?? null;
+    const plan = planOwnerTransfer({ room, target });
+    if (!plan.ok) return json(res, plan.status ?? 400, { error: plan.error });
+    if (plan.alreadyOwner) {
+      return json(res, 200, { ok: true, unchanged: true, room: adminRoomView(room, authUser) });
+    }
+    const from = room.ownerId ?? null;
+    store.updateRoom(roomId, { ownerId: plan.ownerId });
+    await host.syncRoomMeta?.(store.room(roomId));
+    writeAudit(
+      adminRoomAuditEvent("admin_room_owner_transfer", {
+        roomId,
+        tenantId: roomTenantId(room),
+        by: authUser?.id ?? "local",
+        from,
+        to: plan.ownerId,
+      }),
+    );
+    return json(res, 200, { ok: true, room: adminRoomView(store.room(roomId), authUser) });
+  }
+
+  const adminRoomJoin = url.pathname.match(/^\/api\/admin\/rooms\/([^/]+)\/join$/);
+  if (req.method === "POST" && adminRoomJoin) {
+    const roomId = decodeURIComponent(adminRoomJoin[1]);
+    const room = requireAuditedAdminRoom(req, authUser, roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    const adminUser = authUser ?? store.human;
+    const plan = planAdminJoin({ room, admin: adminUser });
+    if (!plan.ok) return json(res, plan.status ?? 400, { error: plan.error });
+    if (plan.alreadyMember) {
+      return json(res, 200, { ok: true, alreadyMember: true, room: adminRoomView(room, authUser) });
+    }
+    const joinToken = await matrixTokenFor(adminUser);
+    if (!joinToken) return json(res, 502, { error: "admin Matrix token unavailable" });
+    const actors = await resolveRoomInviteActors(room, adminUser);
+    if (!actors.length) {
+      return json(res, 409, {
+        error: "no room member with invite power available; cannot invite the admin",
+      });
+    }
+    const inviter = await inviteWithFailover({
+      actors,
+      state: { index: 0 },
+      roomId,
+      targetId: plan.matrixId,
+    });
+    await admin.join(joinToken, roomId);
+    store.updateRoom(roomId, {
+      memberIds: [...new Set([...(room.memberIds ?? []), plan.matrixId])],
+    });
+    // A human joined; stop reporting the stale humanless auto-pause reason,
+    // but keep the room paused until someone explicitly resumes it.
+    if (store.room(roomId)?.pausedReason === "humanless") {
+      store.updateRoom(roomId, { pausedReason: null });
+    }
+    await host.syncRoom(roomId);
+    writeAudit(
+      adminRoomAuditEvent("admin_room_join", {
+        roomId,
+        tenantId: roomTenantId(room),
+        by: authUser?.id ?? adminUser.id ?? "local",
+        matrixId: plan.matrixId,
+        inviter,
+      }),
+    );
+    return json(res, 200, {
+      ok: true,
+      joined: true,
+      room: adminRoomView(store.room(roomId), authUser),
+    });
+  }
+
+  const adminRoomMembers = url.pathname.match(/^\/api\/admin\/rooms\/([^/]+)\/members$/);
+  if (req.method === "POST" && adminRoomMembers) {
+    const roomId = decodeURIComponent(adminRoomMembers[1]);
+    const room = requireAuditedAdminRoom(req, authUser, roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    const body = await readBody(req);
+    const result = await adminAddMembers({
+      room,
+      body,
+      adminUser: authUser ?? store.human,
+      actorUser: authUser,
+    });
+    // 207: some targets were added, some failed; never claim a full success.
+    return json(res, result.failed.length ? 207 : 200, {
+      ok: result.failed.length === 0,
+      partial: result.failed.length > 0,
+      added: result.added,
+      addedHumans: result.addedHumans,
+      failed: result.failed,
+      skipped: result.skipped,
+      degraded: result.degraded,
+      syncError: result.syncError,
+      room: adminRoomView(store.room(roomId), authUser),
+    });
+  }
+
+  const adminRoomMember = url.pathname.match(/^\/api\/admin\/rooms\/([^/]+)\/members\/([^/]+)$/);
+  if (req.method === "DELETE" && adminRoomMember) {
+    const roomId = decodeURIComponent(adminRoomMember[1]);
+    const memberId = decodeURIComponent(adminRoomMember[2]);
+    const room = requireAuditedAdminRoom(req, authUser, roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    if (room.kind === "dm") {
+      return json(res, 400, { error: "私聊不支持管理成员；请直接删除会话" });
+    }
+    // Humans are keyed by Matrix id in memberIds; accept either the auth id
+    // or the Matrix id from the UI and let the helper do the actual removal.
+    const human = auth.listUsers().find((user) => user.matrixId === memberId || user.id === memberId) ?? null;
+    const memberIds = new Set(room.memberIds ?? []);
+    const inRoom = human ? memberIds.has(human.matrixId) || memberIds.has(human.id) : memberIds.has(memberId);
+    if (!inRoom) return json(res, 404, { error: "member is not in this room" });
+    const result = human?.matrixId
+      ? await removeHumanMember(roomId, human.matrixId, authUser)
+      : await removeMember(roomId, memberId, authUser);
+    writeAudit(
+      adminRoomAuditEvent("admin_room_member_remove", {
+        roomId,
+        tenantId: roomTenantId(room),
+        by: authUser?.id ?? "local",
+        memberId: human?.matrixId ?? memberId,
+        memberKind: human ? "human" : "agent",
+        lastHuman: result.lastHuman ?? null,
+      }),
+    );
+    return json(res, 200, {
+      removed: result.removed,
+      lastHuman: result.lastHuman,
+      paused: result.paused,
+      room: adminRoomView(store.room(roomId), authUser),
+    });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/admin/pause-all") {
+    requireAdminOrLocal(authUser);
+    const body = await readBody(req);
+    return json(res, 200, await setAllPaused(Boolean(body.paused), authUser));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/admin/tools-mode") {
+    requireAdminOrLocal(authUser);
+    const body = await readBody(req);
+    return json(res, 200, await setAllToolsMode(String(body.mode ?? "")));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/admin/agents-visibility") {
+    requireAdminOrLocal(authUser);
+    const body = await readBody(req);
+    return json(res, 200, await setAllAgentsVisibility(String(body.visibility ?? "")));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/admin/dm-privacy-migration") {
+    requireAdminOrLocal(authUser);
+    return json(res, 200, await migrateDmPrivacy());
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/admin/kill") {
+    requireAdminOrLocal(authUser);
+    const body = await readBody(req);
+    return json(res, 200, await setKilled(Boolean(body.kill)));
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/admin/backups") {
+    requireAdminOrLocal(authUser);
+    return json(res, 200, {
+      backups: backups.list().map(({ path: _path, ...rest }) => rest),
+    });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/admin/backup") {
+    requireAdminOrLocal(authUser);
+    try {
+      const result = backups.create();
+      writeAudit({
+        kind: "backup",
+        dir: result.dir,
+        files: result.files,
+        by: authUser?.id ?? "local",
+      });
+      return json(res, 200, { backup: { dir: result.dir, files: result.files } });
+    } catch (err) {
+      return json(res, 500, { error: `backup failed: ${err.message}` });
+    }
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/artifacts") {
+    const taskId = String(url.searchParams.get("taskId") ?? "").trim() || null;
+    const roomId = String(url.searchParams.get("roomId") ?? "").trim() || null;
+    const agentId = String(url.searchParams.get("agentId") ?? "").trim() || null;
+    const list = artifacts
+      .list({ taskId, roomId, agentId })
+      .filter((artifact) => !authEnabled || artifactVisible(authUser, artifact));
+    return json(res, 200, { artifacts: list });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/artifacts") {
+    const body = await readBody(req);
+    const taskId = String(body?.taskId ?? "").trim() || null;
+    const roomId = String(body?.roomId ?? "").trim() || null;
+    const agentId = String(body?.agentId ?? "").trim() || null;
+    if (!taskId && !roomId && !agentId) {
+      return json(res, 400, { error: "artifact needs taskId, roomId or agentId" });
+    }
+    if (taskId) {
+      const task = tasks.get(taskId);
+      if (!task) return json(res, 404, { error: "task not found" });
+      if (authEnabled && !taskVisible(authUser, task)) return json(res, 404, { error: "task not found" });
+    }
+    if (roomId) {
+      const room = store.room(roomId);
+      if (!room) return json(res, 404, { error: "room not found" });
+      if (authEnabled && !canAccessRoom(authUser, room)) return json(res, 404, { error: "room not found" });
+    }
+    if (agentId) {
+      const agent = store.agent(agentId);
+      if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+      if (authEnabled && !canSeeAgent(authUser, agent)) return json(res, 404, { error: "agent not found" });
+    }
+    try {
+      const artifact = artifacts.create({
+        kind: body?.kind,
+        ref: body?.ref,
+        title: body?.title,
+        taskId,
+        roomId,
+        agentId,
+        createdBy: authUser?.id ?? store.human.id,
+      });
+      writeAudit({
+        kind: "artifact_create",
+        artifactId: artifact.id,
+        taskId,
+        roomId,
+        artifactKind: artifact.kind,
+        by: authUser?.id ?? "local",
+      });
+      return json(res, 200, { artifact });
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+  }
+
+  if (req.method === "DELETE" && parts[1] === "artifacts" && parts.length === 3) {
+    const artifact = artifacts.get(decodeURIComponent(parts[2]));
+    if (!artifact || (authEnabled && !artifactVisible(authUser, artifact))) {
+      return json(res, 404, { error: "artifact not found" });
+    }
+    if (authEnabled && authUser.role !== "admin" && artifact.createdBy !== authUser.id) {
+      return json(res, 403, { error: "only the creator or an admin can remove this artifact" });
+    }
+    artifacts.remove(artifact.id);
+    writeAudit({
+      kind: "artifact_remove",
+      artifactId: artifact.id,
+      by: authUser?.id ?? "local",
+    });
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/tasks") {
+    const visible = tasks.list().filter((task) => !authEnabled || taskVisible(authUser, task));
+    return json(res, 200, { tasks: visible.map(taskView) });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/tasks/graph") {
+    // Same visibility rule as GET /api/tasks. A visible task that depends on
+    // an invisible one stays in the graph but reports it in missingDeps; the
+    // hidden task itself is never included.
+    const isVisible = (task) => !authEnabled || taskVisible(authUser, task);
+    const visible = tasks.list().filter(isVisible);
+    return json(res, 200, {
+      graph: buildVisibleTaskGraph(tasks.list(), isVisible),
+      tasks: visible.map(taskView),
+    });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tasks") {
+    requireAdminOrLocal(authUser);
+    const body = await readBody(req);
+    return json(res, 200, await createTask(body, authUser));
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "tasks" &&
+    parts[3] === "questions" &&
+    parts[5] === "resolve" &&
+    parts.length === 6
+  ) {
+    const task = tasks.get(decodeURIComponent(parts[2]));
+    if (!task || (authEnabled && !taskVisible(authUser, task))) {
+      return json(res, 404, { error: "task not found" });
+    }
+    const index = Number(parts[4]);
+    const updated = tasks.resolveQuestion(task.id, index, authUser?.id ?? "local");
+    if (!updated) return json(res, 409, { error: "question not found or already answered" });
+    host.gateway.audit.write({
+      kind: "task_question_resolved",
+      taskId: task.id,
+      index,
+      by: authUser?.id ?? "local",
+    });
+    return json(res, 200, { task: taskView(updated) });
+  }
+
+  if (req.method === "GET" && parts[1] === "tasks" && parts[3] === "events" && parts.length === 4) {
+    const task = tasks.get(decodeURIComponent(parts[2]));
+    if (!task || (authEnabled && !taskVisible(authUser, task))) {
+      return json(res, 404, { error: "task not found" });
+    }
+    return json(res, 200, await taskEvents(task.id));
+  }
+
+  if (req.method === "GET" && parts[1] === "tasks" && parts.length === 3 && parts[2] !== "graph") {
+    const task = tasks.get(decodeURIComponent(parts[2]));
+    if (!task || (authEnabled && !taskVisible(authUser, task))) {
+      return json(res, 404, { error: "task not found" });
+    }
+    return json(res, 200, {
+      task: taskView(task),
+      artifacts: artifacts.list({ taskId: task.id }),
+      verificationHistory: task.verificationHistory ?? [],
+    });
+  }
+
+  if (req.method === "PATCH" && parts[1] === "tasks" && parts.length === 3) {
+    const body = await readBody(req);
+    return json(res, 200, await updateTask(decodeURIComponent(parts[2]), body, authUser));
+  }
+
+  if (req.method === "DELETE" && parts[1] === "tasks" && parts.length === 3) {
+    const task = tasks.get(decodeURIComponent(parts[2]));
+    if (!task || (authEnabled && !taskVisible(authUser, task))) {
+      return json(res, 404, { error: "task not found" });
+    }
+    requireTaskWriteVisible(task, authUser);
+    taskManageGate(task, authUser, "delete");
+    const cascade = url.searchParams.get("cascade") === "1";
+    const all = tasks.list();
+    const subtree = new Set([task.id]);
+    if (cascade) {
+      const queue = [task.id];
+      while (queue.length) {
+        const parent = queue.shift();
+        for (const row of all) {
+          if (row.parentId === parent && !subtree.has(row.id)) {
+            subtree.add(row.id);
+            queue.push(row.id);
+          }
+        }
+      }
+    }
+    const blockers = [];
+    for (const id of subtree) {
+      const row = tasks.get(id);
+      if (!row) continue;
+      if (row.claim) blockers.push(`${row.id} is claimed; release or cancel it first`);
+      if (["active", "awaiting"].includes(row.status)) blockers.push(`${row.id} is active; cancel it first`);
+    }
+    if (!cascade) {
+      const children = all.filter((row) => row.parentId === task.id);
+      if (children.length) {
+        blockers.push(`task has child tasks: ${children.map((row) => row.id).join(", ")}; use cascade`);
+      }
+    }
+    const dependents = all.filter(
+      (row) => !subtree.has(row.id) && (row.dependsOn ?? []).some((dep) => subtree.has(dep)),
+    );
+    if (dependents.length) {
+      blockers.push(`task is a dependency of: ${dependents.map((row) => row.id).join(", ")}`);
+    }
+    if (blockers.length) return json(res, 409, { error: blockers[0], blockers });
+    const parentId = task.parentId ?? null;
+    const ids = [...subtree];
+    for (const id of ids) {
+      const row = tasks.get(id);
+      if (!row) continue;
+      const snapshot = { id: row.id, title: row.title, status: row.status, owner: row.owner ?? null };
+      tasks.remove(id);
+      writeAuditBestEffort({
+        kind: "task_delete",
+        taskId: snapshot.id,
+        title: snapshot.title,
+        taskStatus: snapshot.status,
+        owner: snapshot.owner,
+        by: authUser?.id ?? "local",
+        tenantId: taskTenantOf(row),
+        cascade: cascade && id !== task.id,
+      });
+    }
+    if (parentId) applyAncestorRollup(parentId, { includeSelf: true });
+    return json(res, 200, { deleted: true, id: task.id, ids });
+  }
+
+  if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "claim" && parts.length === 4) {
+    const body = await readBody(req);
+    try {
+      return json(res, 200, await claimTaskById(decodeURIComponent(parts[2]), body, authUser));
+    } catch (err) {
+      if (err.task || err.blockers) {
+        return json(res, err.status ?? 502, {
+          error: err.message,
+          ...(err.task ? { task: err.task } : {}),
+          ...(err.blockers ? { blockers: err.blockers } : {}),
+        });
+      }
+      throw err;
+    }
+  }
+
+  if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "release" && parts.length === 4) {
+    const body = await readBody(req);
+    return json(res, 200, await releaseTaskById(decodeURIComponent(parts[2]), body, authUser));
+  }
+
+  if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "checkpoints" && parts.length === 4) {
+    const body = await readBody(req);
+    return json(res, 200, await addTaskCheckpoint(decodeURIComponent(parts[2]), body, authUser));
+  }
+
+  if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "dispatch" && parts.length === 4) {
+    return json(res, 200, await dispatchTaskById(decodeURIComponent(parts[2]), "human", authUser));
+  }
+
+  if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "retry" && parts.length === 4) {
+    return json(res, 200, await retryTaskById(decodeURIComponent(parts[2]), "human", authUser));
+  }
+
+  if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "decompose" && parts.length === 4) {
+    const body = await readBody(req);
+    return json(res, 200, await decomposeTaskById(decodeURIComponent(parts[2]), body, authUser));
+  }
+
+  if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "verify" && parts.length === 4) {
+    const body = await readBody(req);
+    return json(res, 200, await verifyTaskById(decodeURIComponent(parts[2]), body, authUser));
+  }
+
+  if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "room" && parts.length === 4) {
+    const body = await readBody(req);
+    return json(res, 200, await ensureTaskRoomById(decodeURIComponent(parts[2]), body, authUser));
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "tasks" &&
+    parts[3] === "room" &&
+    parts[4] === "archive" &&
+    parts.length === 5
+  ) {
+    const body = await readBody(req);
+    return json(res, 200, await archiveTaskRoomById(decodeURIComponent(parts[2]), body, authUser));
+  }
+
+  if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "artifacts" && parts.length === 4) {
+    const body = await readBody(req);
+    return json(res, 200, await addTaskArtifacts(decodeURIComponent(parts[2]), body, authUser));
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/turns") {
+    requireAdminOrLocal(authUser);
+    const status = String(url.searchParams.get("status") ?? "").trim() || null;
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 50));
+    return json(res, 200, {
+      turns: host.turnStore.list({ status, limit }).map(({ trace: _trace, ...turn }) => turn),
+    });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/inbox") {
+    requireAdminOrLocal(authUser);
+    const agentId = String(url.searchParams.get("agentId") ?? "").trim() || null;
+    if (agentId) {
+      const agent = store.agent(agentId);
+      if (!agent || agent.status === "deleted" || (authEnabled && !sameTenant(agent, authUser))) {
+        return json(res, 404, { error: "agent not found" });
+      }
+    }
+    const status = String(url.searchParams.get("status") ?? "").trim() || null;
+    const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit")) || 200));
+    const items = host.gateway
+      .inboxList({ agentId, status, limit })
+      .filter((item) => !authEnabled || sameTenant(store.agent(item.agentId), authUser));
+    return json(res, 200, { items });
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "agents" &&
+    parts[3] === "inbox" &&
+    parts[4] === "replay" &&
+    parts.length === 5
+  ) {
+    requireAdminOrLocal(authUser);
+    const agentId = decodeURIComponent(parts[2]);
+    const agent = store.agent(agentId);
+    if (!agent || agent.status === "deleted" || (authEnabled && !sameTenant(agent, authUser))) {
+      return json(res, 404, { error: "agent not found" });
+    }
+    const body = await readBody(req);
+    const result = await host.gateway.replayInbox({
+      agentId,
+      eventId: body?.eventId ?? null,
+      limit: body?.limit,
+    });
+    host.gateway.audit.write({
+      kind: "inbox_replay",
+      agentId,
+      replayed: result.replayed,
+      undeliverable: result.undeliverable,
+      skipped: result.skipped,
+      error: result.error ?? null,
+      by: authUser?.id ?? "local",
+    });
+    return json(res, 200, result);
+  }
+
+  if (req.method === "GET" && parts[1] === "turns" && parts.length === 3) {
+    const id = decodeURIComponent(parts[2]);
+    const turn = host.turnStore.get(id);
+    if (!turn || (authEnabled && !turnVisible(authUser, turn))) {
+      return json(res, 404, { error: "turn not found" });
+    }
+    return json(res, 200, { turn });
+  }
+
+  if (req.method === "GET" && parts[1] === "turns" && parts[3] === "events" && parts.length === 4) {
+    const id = decodeURIComponent(parts[2]);
+    const turn = host.turnStore.get(id);
+    if (!turn || (authEnabled && !turnVisible(authUser, turn))) {
+      return json(res, 404, { error: "turn not found" });
+    }
+    const events = await auditEvents(new URLSearchParams({ turnId: id, limit: "500", order: "asc" }));
+    return json(res, 200, { turnId: id, events });
+  }
+
+  if (req.method === "POST" && parts[1] === "turns" && parts[3] === "discard" && parts.length === 4) {
+    const id = decodeURIComponent(parts[2]);
+    const turn = host.turnStore.get(id);
+    if (!turn || (authEnabled && !turnVisible(authUser, turn))) {
+      return json(res, 404, { error: "turn not found" });
+    }
+    if (turn.status !== "unknown") return json(res, 409, { error: "only unknown turns can be discarded" });
+    const updated = await host.turnStore.update(id, { status: "failed", error: "discarded by human" });
+    writeAudit({
+      kind: "turn_discard",
+      turnId: id,
+      agentId: turn.agentId ?? null,
+      roomId: turn.roomId ?? null,
+      by: authUser?.id ?? "local",
+    });
+    return json(res, 200, { turn: updated });
+  }
+
+  if (req.method === "POST" && parts[1] === "turns" && parts[3] === "retry" && parts.length === 4) {
+    const id = decodeURIComponent(parts[2]);
+    const turn = host.turnStore.get(id);
+    if (!turn || (authEnabled && !turnVisible(authUser, turn))) {
+      return json(res, 404, { error: "turn not found" });
+    }
+    if (!["unknown", "failed"].includes(turn.status)) {
+      return json(res, 409, { error: "only unknown/failed turns can be retried" });
+    }
+    host.gateway.reconcileInbox();
+    const result = await host.gateway.replayInbox({
+      agentId: turn.agentId,
+      eventId: turn.triggerEventId,
+      limit: 1,
+    });
+    host.gateway.audit.write({
+      kind: "turn_retry",
+      turnId: id,
+      agentId: turn.agentId ?? null,
+      roomId: turn.roomId ?? null,
+      replayed: result.replayed,
+      skipped: result.skipped,
+      by: authUser?.id ?? "local",
+    });
+    const updated = host.turnStore.get(id);
+    if (!result.replayed) {
+      return json(res, 409, { error: "no replayable inbox record", result, turn: updated });
+    }
+    return json(res, 200, { ...result, turn: updated });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/search") {
+    const q = String(url.searchParams.get("q") ?? "").trim();
+    if (!q) return json(res, 200, { query: "", results: [], total: 0, hasMore: false });
+    const cursor = String(url.searchParams.get("cursor") ?? "").trim() || null;
+    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
+    const sender = await senderContext(authUser);
+    const combined = [];
+    const seen = new Set();
+    let matrixTotal = 0;
+    let nextCursor = null;
+    let matrixOk = false;
+    try {
+      const found = await sender.client.search({ term: q, limit, nextBatch: cursor });
+      matrixOk = true;
+      matrixTotal = Number(found.count) || 0;
+      nextCursor = found.nextBatch ?? null;
+      for (const m of found.events) {
+        const room = store.room(m.roomId);
+        if (!room) continue;
+        if (authEnabled && !canAccessRoom(authUser, room)) continue;
+        const viewerId = authUser?.matrixId ?? authUser?.id ?? null;
+        const clearedAt = viewerId ? (store.roomPref(viewerId, room.id)?.clearedAt ?? 0) : 0;
+        if ((m.createdAt ?? 0) <= clearedAt) continue;
+        const key = `${room.id}|${m.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        combined.push({
+          room: { id: room.id, kind: room.kind, name: room.name },
+          message: messageView(m),
+        });
+      }
+    } catch (err) {
+      log(`[app] matrix search failed, scan fallback: ${err.message}`);
+    }
+
+    // Always merge a bounded local scan: Matrix indexes new events with a lag,
+    // so a just-sent message can otherwise be missing from search.
+    const needle = q.toLowerCase();
+    const pages = Math.min(5, Math.max(1, Number(url.searchParams.get("pages")) || 1));
+    for (const room of store.rooms) {
+      if (authEnabled && !canAccessRoom(authUser, room)) continue;
+      let from = null;
+      for (let page = 0; page < pages; page++) {
+        let chunk;
+        try {
+          chunk = await roomMessagesPage(room.id, { limit: 100, from, viewer: authUser });
+        } catch {
+          break;
+        }
+        for (const m of chunk.messages) {
+          if (!m.text?.toLowerCase().includes(needle)) continue;
+          const key = `${room.id}|${m.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          combined.push({
+            room: { id: room.id, kind: room.kind, name: room.name },
+            message: messageView(m),
+          });
+        }
+        if (!chunk.next) break;
+        from = chunk.next;
+      }
+    }
+    combined.sort((a, b) => (b.message.createdAt ?? 0) - (a.message.createdAt ?? 0));
+    return json(res, 200, {
+      query: q,
+      results: combined,
+      total: Math.max(matrixTotal, combined.length),
+      visible: combined.length,
+      nextCursor,
+      hasMore: Boolean(nextCursor),
+      pages,
+      source: matrixOk ? "matrix+scan" : "scan",
+      limit,
+    });
+  }
+
+  if (req.method === "POST" && parts[1] === "rooms" && parts[3] === "reactions" && parts.length === 4) {
+    const roomId = decodeURIComponent(parts[2]);
+    const room = store.room(roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    const body = await readBody(req);
+    const messageId = String(body.messageId ?? "").trim();
+    const key = String(body.key ?? "👍")
+      .trim()
+      .slice(0, 16);
+    if (!messageId || !key) return json(res, 400, { error: "messageId/key required" });
+    const sender = await senderContext(authUser);
+    const target = await sender.client.getEvent(roomId, messageId).catch(() => null);
+    if (!target?.text) return json(res, 404, { error: "message not found" });
+    await sender.client.sendReaction(roomId, messageId, key);
+    return json(res, 200, { ok: true, messageId, key });
+  }
+
+  if (req.method === "DELETE" && parts[1] === "rooms" && parts[3] === "reactions" && parts.length === 5) {
+    const roomId = decodeURIComponent(parts[2]);
+    if (!store.room(roomId)) return json(res, 404, { error: "room not found" });
+    const eventId = decodeURIComponent(parts[4]);
+    const sender = await senderContext(authUser);
+    const event = await sender.client.getEvent(roomId, eventId).catch(() => null);
+    if (!event) return json(res, 404, { error: "reaction not found" });
+    if (event.sender !== sender.id) return json(res, 403, { error: "只能撤销自己的 reaction" });
+    await sender.client.redact(roomId, eventId, "reaction removed");
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "GET" && parts[1] === "rooms" && parts[3] === "threads" && parts.length === 5) {
+    const roomId = decodeURIComponent(parts[2]);
+    const rootId = decodeURIComponent(parts[4]);
+    if (!store.room(roomId)) return json(res, 404, { error: "room not found" });
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 100));
+    const from = url.searchParams.get("from") || null;
+    return json(res, 200, await roomThreadPage(roomId, rootId, { limit, from, viewer: authUser }));
+  }
+
+  if (req.method === "GET" && parts[1] === "rooms" && parts[3] === "messages" && parts.length === 4) {
+    const roomId = decodeURIComponent(parts[2]);
+    if (!store.room(roomId)) return json(res, 404, { error: "room not found" });
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 100));
+    const from = url.searchParams.get("from") || null;
+    const page = await roomMessagesPage(roomId, { limit, from, viewer: authUser });
+    const room = store.room(roomId);
+    const viewerId = authUser?.matrixId ?? authUser?.id ?? store.human.id;
+    const readTs =
+      authUser && viewerId !== store.human.id ? (room.readBy?.[viewerId] ?? 0) : (room.lastReadTs ?? 0);
+    const threadUnread = countUnreadByThread(page.threadMessages, readTs);
+    return json(res, 200, {
+      messages: page.messages.map((m) => ({
+        ...messageView(m),
+        delivery: deliveryFor(m.id, m.mentions),
+      })),
+      reactions: page.reactions,
+      threadCounts: page.threadCounts,
+      threadUnread,
+      next: page.next,
+    });
+  }
+
+  if (req.method === "PATCH" && parts[1] === "rooms" && parts[3] === "messages" && parts.length === 5) {
+    const roomId = decodeURIComponent(parts[2]);
+    const eventId = decodeURIComponent(parts[4]);
+    const room = store.room(roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    const body = await readBody(req);
+    const text = String(body.text ?? "").trim();
+    if (!text) return json(res, 400, { error: "消息不能为空" });
+    const sender = await senderContext(authUser);
+    const event = await sender.client.getEvent(roomId, eventId).catch(() => null);
+    if (!event) return json(res, 404, { error: "message not found" });
+    if (event.sender !== sender.id) return json(res, 403, { error: "只能编辑自己的消息" });
+    if (event.msgtype !== "m.text" && event.msgtype !== "m.notice") {
+      return json(res, 400, { error: "只能编辑文本消息" });
+    }
+    const mentions = mentionIdsIn(text, room);
+    const edited = await sender.client.edit(roomId, eventId, text, { mentions });
+    writeAudit({ kind: "message_edit", roomId, eventId, by: sender.id });
+    return json(res, 200, { ok: true, eventId: edited.eventId });
+  }
+
+  if (req.method === "DELETE" && parts[1] === "rooms" && parts[3] === "messages" && parts.length === 5) {
+    const roomId = decodeURIComponent(parts[2]);
+    const eventId = decodeURIComponent(parts[4]);
+    const room = store.room(roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    const sender = await senderContext(authUser);
+    const event = await sender.client.getEvent(roomId, eventId).catch(() => null);
+    if (!event) return json(res, 404, { error: "message not found" });
+    if (event.sender !== sender.id && authUser?.role !== "admin") {
+      return json(res, 403, { error: "只能撤回自己的消息" });
+    }
+    await sender.client.redact(roomId, eventId, "message recalled");
+    writeAudit({ kind: "message_redact", roomId, eventId, by: sender.id });
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "POST" && parts[1] === "rooms" && parts[3] === "clear" && parts.length === 4) {
+    const roomId = decodeURIComponent(parts[2]);
+    if (!store.room(roomId)) return json(res, 404, { error: "room not found" });
+    const viewerId = authUser?.matrixId ?? authUser?.id ?? store.human.id;
+    const pref = store.updateRoomPref(viewerId, roomId, { clearedAt: Date.now() });
+    store.markRead(roomId, Date.now(), viewerId);
+    writeAudit({ kind: "room_clear_history", roomId, by: viewerId });
+    return json(res, 200, { ok: true, clearedAt: pref?.clearedAt ?? Date.now() });
+  }
+
+  if (req.method === "POST" && parts[1] === "rooms" && parts[3] === "messages" && parts.length === 4) {
+    const roomId = decodeURIComponent(parts[2]);
+    const room = store.room(roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    const body = await readBody(req);
+    const text = String(body.text ?? "").trim();
+    if (!text) return json(res, 400, { error: "消息不能为空" });
+    const mentions = mentionIdsIn(text, room);
+    const replyTo = typeof body.replyTo === "string" && body.replyTo ? body.replyTo : null;
+    const threadId =
+      typeof body.threadId === "string" && body.threadId && body.threadId !== "main" ? body.threadId : "main";
+    if (threadId !== "main") {
+      const reader = await readClientFor(authUser);
+      const root = await reader.getEvent(roomId, threadId).catch(() => null);
+      if (!root?.text) return json(res, 404, { error: "thread root not found" });
+    }
+    const sender = await senderContext(authUser);
+    // Short, explicit stop commands pause the whole room. Do this before
+    // sending so the gateway cannot wake agents from this message.
+    const stopCommand =
+      room.kind === "group" &&
+      /^(暂停|停止|全部停止|都停|停|pause|stop|halt)(一下|吧|啦)?[。.!！]?$/iu.test(text);
+    if (stopCommand) {
+      store.updateRoom(roomId, { paused: true, pausedReason: "stop_command" });
+      await host.setRoomPaused({ roomId, paused: true, by: sender.id });
+    }
+    const awaiting = tasks
+      .list()
+      .filter(
+        (task) =>
+          task.roomId === roomId &&
+          task.status === "awaiting" &&
+          (!task.owner || room.memberIds.includes(task.owner)),
+      );
+    const resumeTask = awaiting.length === 1 ? awaiting[0] : null;
+    if (resumeTask) {
+      tasks.update(resumeTask.id, { status: "active", needsAttention: false, lastError: null });
+      tasks.addCheckpoint(resumeTask.id, "human replied; task resumed", authUser?.id ?? store.human.id);
+    }
+    let sent;
+    try {
+      sent = await sender.client.send(roomId, {
+        threadId,
+        text,
+        mentions,
+        replyTo,
+        ...(resumeTask ? { taskId: resumeTask.id, taskOwner: resumeTask.owner } : {}),
+      });
+    } catch (err) {
+      if (isMembershipLeftError(err)) {
+        const dropped = await dropStaleRoomMember(roomId, sender.id);
+        return json(res, 403, {
+          error: dropped.deleted
+            ? "你已不在这个房间，会话已移除"
+            : "你已不在这个房间（可能已退出或被移除），已刷新会话",
+          code: "left_room",
+        });
+      }
+      throw err;
+    }
+    store.markRead(roomId, Date.now(), sender.id);
+    return json(res, 200, {
+      eventId: sent.eventId,
+      mentions,
+      message: {
+        id: sent.eventId,
+        sender: sender.id,
+        senderName: sender.name,
+        displayName: sender.displayName,
+        kind: "human",
+        text,
+        mentions,
+        replyTo,
+        threadId,
+        createdAt: Date.now(),
+      },
+    });
+  }
+
+  if (req.method === "POST" && parts[1] === "rooms" && parts[3] === "upload" && parts.length === 4) {
+    const roomId = decodeURIComponent(parts[2]);
+    if (!store.room(roomId)) return json(res, 404, { error: "room not found" });
+    const body = await readBody(req, 16 * 1024 * 1024);
+    const filename = String(body.filename ?? "file").slice(0, 200);
+    const contentType = String(body.contentType ?? "application/octet-stream");
+    const caption = String(body.text ?? "")
+      .trim()
+      .slice(0, 4000);
+    const bytes = Buffer.from(String(body.data ?? ""), "base64");
+    if (!bytes.length) return json(res, 400, { error: "文件为空" });
+    if (bytes.length > 8 * 1024 * 1024) return json(res, 400, { error: "文件不能超过 8MB" });
+    const sender = await senderContext(authUser);
+    const msgtype = contentType.startsWith("image/") ? "m.image" : "m.file";
+    const info = { mimetype: contentType, size: bytes.length, name: filename };
+    let mxc;
+    let sent;
+    try {
+      mxc = await sender.client.uploadMedia(bytes, { contentType, filename });
+      mediaIndex.add(mxc, roomId);
+      sent = await sender.client.send(roomId, {
+        threadId: "main",
+        msgtype,
+        text: caption || filename,
+        url: mxc,
+        info,
+      });
+    } catch (err) {
+      if (isMembershipLeftError(err)) {
+        const dropped = await dropStaleRoomMember(roomId, sender.id);
+        return json(res, 403, {
+          error: dropped.deleted
+            ? "你已不在这个房间，会话已移除"
+            : "你已不在这个房间（可能已退出或被移除），已刷新会话",
+          code: "left_room",
+        });
+      }
+      throw err;
+    }
+    store.markRead(roomId, Date.now(), sender.id);
+    return json(res, 200, {
+      eventId: sent.eventId,
+      message: {
+        id: sent.eventId,
+        sender: sender.id,
+        senderName: sender.name,
+        displayName: sender.displayName,
+        kind: "human",
+        msgtype,
+        text: caption || filename,
+        url: mxc,
+        fileInfo: info,
+        mentions: [],
+        createdAt: Date.now(),
+      },
+    });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/media") {
+    const uri = String(url.searchParams.get("uri") ?? "");
+    const match = uri.match(/^mxc:\/\/([^/]+)\/(.+)$/);
+    if (!match) return json(res, 400, { error: "bad mxc uri" });
+    if (authEnabled && authUser?.role !== "admin") {
+      const rooms = mediaIndex.roomsFor(uri);
+      const allowed = rooms.some((roomId) => {
+        const room = store.room(roomId);
+        return room && canAccessRoom(authUser, room);
+      });
+      if (!allowed) {
+        auditDeny(req, "media_not_visible", { uri });
+        return json(res, 403, { error: "media not allowed" });
+      }
+    }
+    const media = await human.downloadMedia(match[1], match[2]);
+    res.writeHead(200, {
+      "Content-Type": media.contentType,
+      "Content-Length": media.body.length,
+      "Cache-Control": "private, max-age=3600",
+      "X-Content-Type-Options": "nosniff",
+    });
+    return res.end(media.body);
+  }
+
+  if (req.method === "POST" && parts[1] === "rooms" && parts[3] === "read" && parts.length === 4) {
+    const roomId = decodeURIComponent(parts[2]);
+    if (!store.room(roomId)) return json(res, 404, { error: "room not found" });
+    const body = await readBody(req);
+    store.markRead(roomId, Number(body.ts) || Date.now(), authUser?.matrixId ?? authUser?.id ?? null);
+    if (body.eventId) {
+      const client = await controlClientForRoom(roomId, authUser);
+      client?.sendReadReceipt?.(roomId, String(body.eventId)).catch(() => {});
+    }
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "POST" && parts[1] === "rooms" && parts[3] === "typing" && parts.length === 4) {
+    const roomId = decodeURIComponent(parts[2]);
+    const room = store.room(roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    if (authEnabled && (!authUser || !canAccessRoom(authUser, room))) {
+      return json(res, 404, { error: "room not found" });
+    }
+    const body = await readBody(req);
+    const client = await controlClientForRoom(roomId, authUser);
+    await client?.setTyping?.(roomId, Boolean(body.typing));
+    return json(res, 200, { ok: true, typing: Boolean(body.typing) });
+  }
+
+  if (req.method === "POST" && parts[1] === "rooms" && parts[3] === "pause" && parts.length === 4) {
+    const roomId = decodeURIComponent(parts[2]);
+    const room = store.room(roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    if (authEnabled && (!authUser || !canAccessRoom(authUser, room))) {
+      return json(res, 404, { error: "room not found" });
+    }
+    if (!canControlRoom(authUser, room)) {
+      return json(res, 403, { error: "only the room owner or an admin can pause the room" });
+    }
+    const body = await readBody(req);
+    const paused = body?.paused !== false;
+    store.updateRoom(roomId, { paused, pausedReason: paused ? "manual" : null });
+    const by = authUser?.matrixId ?? authUser?.id ?? store.human.id;
+    const result = await host.setRoomPaused({ roomId, paused, by });
+    return json(res, 200, { ok: true, paused, ...result });
+  }
+
+  if (req.method === "POST" && parts[1] === "rooms" && parts[3] === "interrupt" && parts.length === 4) {
+    const roomId = decodeURIComponent(parts[2]);
+    const room = store.room(roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    if (authEnabled && (!authUser || !canAccessRoom(authUser, room))) {
+      return json(res, 404, { error: "room not found" });
+    }
+    if (!canControlRoom(authUser, room)) {
+      return json(res, 403, { error: "only the room owner or an admin can interrupt the room" });
+    }
+    const body = await readBody(req);
+    const threadId = String(body?.threadId ?? "main");
+    const agentId = body?.agentId ? String(body.agentId) : null;
+    const by = authUser?.matrixId ?? authUser?.id ?? store.human.id;
+    try {
+      const result = await host.interruptTurn({ roomId, threadId, agentId, by });
+      return json(res, 200, result);
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+  }
+
+  if (req.method === "POST" && parts[1] === "rooms" && parts[3] === "ui" && parts.length === 4) {
+    const roomId = decodeURIComponent(parts[2]);
+    const room = store.room(roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    if (authEnabled && (!authUser || !canAccessRoom(authUser, room))) {
+      return json(res, 404, { error: "room not found" });
+    }
+    const viewerId = authUser?.matrixId ?? authUser?.id ?? store.human.id;
+    const body = await readBody(req);
+    const patch = {};
+    if (body?.pinned !== undefined) patch.pinned = Boolean(body.pinned);
+    if (body?.folder !== undefined) patch.folder = String(body.folder ?? "");
+    if (body?.hidden !== undefined) patch.hidden = Boolean(body.hidden);
+    if (body?.muted !== undefined) patch.muted = Boolean(body.muted);
+    if (!Object.keys(patch).length) return json(res, 400, { error: "nothing to update" });
+    const pref = store.updateRoomPref(viewerId, roomId, patch);
+    return json(res, 200, { ok: true, pref });
+  }
+
+  if (req.method === "POST" && parts[1] === "rooms" && parts[3] === "members" && parts.length === 4) {
+    const roomId = decodeURIComponent(parts[2]);
+    const body = await readBody(req);
+    return json(res, 200, await addMembers(roomId, body, authUser));
+  }
+
+  if (req.method === "DELETE" && parts[1] === "rooms" && parts[3] === "members" && parts.length === 5) {
+    const roomId = decodeURIComponent(parts[2]);
+    const memberId = decodeURIComponent(parts[4]);
+    const isHuman = auth.listUsers().some((user) => user.matrixId === memberId);
+    return json(
+      res,
+      200,
+      isHuman
+        ? await removeHumanMember(roomId, memberId, authUser)
+        : await removeMember(roomId, memberId, authUser),
+    );
+  }
+
+  if (req.method === "POST" && parts[1] === "rooms" && parts[3] === "leave" && parts.length === 4) {
+    if (!authEnabled || !authUser?.matrixId) {
+      return json(res, 400, { error: "human Matrix identity required" });
+    }
+    const roomId = decodeURIComponent(parts[2]);
+    return json(res, 200, await removeHumanMember(roomId, authUser.matrixId, authUser));
+  }
+
+  if (req.method === "DELETE" && parts[1] === "rooms" && parts.length === 3) {
+    const roomId = decodeURIComponent(parts[2]);
+    const room = store.room(roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    // Admin bypass is tenant-scoped: a cross-tenant admin gets the same 404 as
+    // /api/admin/rooms*; owners keep their own-room permission.
+    const decision = planRoomDelete({ room, user: authUser, authEnabled });
+    if (!decision.ok) return json(res, decision.status ?? 400, { error: decision.error });
+    // Capture tenant/name before state removal, then audit the ordinary delete.
+    const tenantId = roomTenantId(room);
+    const name = room.name;
+    await deleteRoom(roomId);
+    writeAuditBestEffort({
+      kind: "room_delete",
+      roomId,
+      tenantId,
+      name,
+      by: authUser?.id ?? "local",
+    });
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "PATCH" && parts[1] === "rooms" && parts.length === 3) {
+    const roomId = decodeURIComponent(parts[2]);
+    const body = await readBody(req);
+    return json(res, 200, await updateRoom(roomId, body, authUser));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/rooms") {
+    const body = await readBody(req);
+    const kind = body.kind === "dm" ? "dm" : "group";
+    const result = kind === "dm" ? await createDm(body, authUser) : await createGroup(body, authUser);
+    return json(res, 200, result);
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/agents") {
+    requireAdminOrLocal(authUser);
+    const body = await readBody(req);
+    return json(res, 200, await createAgent(body));
+  }
+
+  if (req.method === "PATCH" && parts[1] === "agents" && parts.length === 3) {
+    const agentId = decodeURIComponent(parts[2]);
+    const body = await readBody(req);
+    return json(res, 200, await updateAgent(agentId, body));
+  }
+
+  if (req.method === "DELETE" && parts[1] === "agents" && parts.length === 3) {
+    return json(res, 200, await deleteAgent(decodeURIComponent(parts[2])));
+  }
+
+  if (req.method === "GET" && parts[1] === "agents" && parts[2] === "deleted" && parts.length === 3) {
+    requireAdminOrLocal(authUser);
+    const agents = store.agents
+      .filter((agent) => agent.status === "deleted")
+      .filter((agent) => !authEnabled || agent.tenantId === (authUser.tenantId ?? "default"))
+      .map((agent) => ({
+        id: agent.id,
+        name: agent.name,
+        displayName: agent.displayName,
+        role: agent.role,
+        templateId: agent.templateId,
+        deletedAt: agent.deletedAt ?? null,
+      }));
+    return json(res, 200, { agents });
+  }
+
+  if (req.method === "POST" && parts[1] === "agents" && parts[3] === "restore" && parts.length === 4) {
+    requireAdminOrLocal(authUser);
+    const id = decodeURIComponent(parts[2]);
+    const agent = store.agent(id);
+    if (!agent || agent.status !== "deleted") return json(res, 404, { error: "deleted agent not found" });
+    if (authEnabled && agent.tenantId !== (authUser.tenantId ?? "default")) {
+      return json(res, 404, { error: "deleted agent not found" });
+    }
+    let restored = null;
+    try {
+      restored = store.restoreAgent(id);
+      await host.attachAgent(restored);
+      writeAudit({ kind: "agent_restore", agentId: id, by: authUser?.id ?? "local" });
+      return json(res, 200, {
+        ok: true,
+        agent: { id: restored.id, name: restored.name, displayName: restored.displayName, status: "active" },
+        note: "agent 已恢复；历史房间成员关系不会自动恢复，请重新邀请。",
+      });
+    } catch (err) {
+      if (restored) {
+        restored.status = "deleted";
+        restored.deletedAt = new Date().toISOString();
+        store.save();
+        await host.removeAgent(id).catch(() => {});
+      }
+      return json(res, 502, { error: `restore failed: ${err.message}` });
+    }
+  }
+
+  if (req.method === "POST" && parts[1] === "agents" && parts[3] === "approve-tool" && parts.length === 4) {
+    const agentId = decodeURIComponent(parts[2]);
+    const body = await readBody(req);
+    return json(res, 200, await approveTool(agentId, body));
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "agents" &&
+    parts[3] === "session" &&
+    parts[4] === "handoff" &&
+    parts.length === 5
+  ) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    const result = await performAgentHandoff(agent, { reason: "manual" });
+    return json(res, 200, { ok: true, ...result });
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "agents" &&
+    parts[3] === "session" &&
+    parts[4] === "compact" &&
+    parts.length === 5
+  ) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    // Deterministic compaction: summarize recent room/task context, persist it
+    // as handoff-latest.md, then reset the native session. This is not the
+    // provider's /compact; it trades native history for a compact snapshot.
+    const result = await performAgentHandoff(agent, { reason: "compact" });
+    return json(res, 200, { ok: true, mode: "summary-restart", ...result });
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "agents" &&
+    parts[3] === "session" &&
+    parts[4] === "reset" &&
+    parts.length === 5
+  ) {
+    const agentId = decodeURIComponent(parts[2]);
+    const agent = store.agent(agentId);
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    const reset = await host.resetAgentSession(agent.id);
+    if (!reset) return json(res, 409, { error: "runtime does not support session reset" });
+    sessionLifecycle.delete(agent.id);
+    writeAudit({
+      kind: "session_reset",
+      agentId: agent.id,
+      by: authUser?.id ?? "local",
+    });
+    log(`[app] session reset ${agent.id}`);
+    return json(res, 200, { ok: true, id: agent.id });
+  }
+
+  if (req.method === "POST" && parts[1] === "agents" && parts[3] === "worktree" && parts.length === 4) {
+    const agentId = decodeURIComponent(parts[2]);
+    const body = await readBody(req);
+    return json(res, 200, await createAgentWorktree(agentId, body));
+  }
+
+  if (req.method === "DELETE" && parts[1] === "agents" && parts[3] === "worktree" && parts.length === 4) {
+    return json(res, 200, await removeAgentWorktree(decodeURIComponent(parts[2])));
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "agents" &&
+    parts[3] === "worktree" &&
+    parts[4] === "merge" &&
+    parts.length === 5
+  ) {
+    const agentId = decodeURIComponent(parts[2]);
+    const body = await readBody(req);
+    return json(res, 200, await mergeAgentWorktree(agentId, body));
+  }
+
+  return json(res, 404, { error: "not found" });
+}
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
+
+async function serveStatic(res, pathname) {
+  if (!existsSync(webDist)) {
+    res.writeHead(503, { "Content-Type": "text/plain; charset=utf-8" });
+    return res.end("web/dist not built yet. Run: cd web && npm install && npm run build");
+  }
+  const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  let file = resolve(webDist, rel);
+  if (!file.startsWith(webDist)) file = join(webDist, "index.html");
+  try {
+    const info = await stat(file);
+    if (!info.isFile()) throw new Error("not a file");
+  } catch {
+    file = join(webDist, "index.html");
+  }
+  const data = await readFile(file);
+  res.writeHead(200, {
+    "Content-Type": MIME[extname(file)] ?? "application/octet-stream",
+    "Cache-Control": file.includes(`${join(webDist, "assets")}`)
+      ? "public, max-age=31536000, immutable"
+      : "no-store",
+    "Content-Length": data.length,
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Content-Security-Policy":
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+  });
+  res.end(data);
+}
+
+const allowedHosts = new Set([
+  `${hostName}:${port}`,
+  `127.0.0.1:${port}`,
+  `localhost:${port}`,
+  `[::1]:${port}`,
+]);
+const allowedOrigins = new Set([
+  `http://${hostName}:${port}`,
+  `http://127.0.0.1:${port}`,
+  `http://localhost:${port}`,
+  "http://127.0.0.1:5173",
+  "http://localhost:5173",
+  ...String(process.env.AGENT_IM_ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean),
+]);
+
+function allowLocalRequest(req, res) {
+  const host = req.headers.host;
+  if (host && !allowedHosts.has(host)) {
+    json(res, 403, { error: "forbidden host" });
+    return false;
+  }
+  const origin = req.headers.origin;
+  if (origin && !allowedOrigins.has(origin)) {
+    json(res, 403, { error: "forbidden origin" });
+    return false;
+  }
+  return true;
+}
+
+const requestHandler = async (req, res) => {
+  const url = new URL(req.url, `http://${hostName}:${port}`);
+  try {
+    if (!allowLocalRequest(req, res)) return;
+    const machineEndpoint =
+      url.pathname === "/api/agent-tools/gate" ||
+      /^\/api\/hosts\/[^/]+\/(heartbeat|turns\/[^/]+\/events)$/.test(url.pathname);
+    if (
+      url.pathname.startsWith("/api/") &&
+      ["POST", "PATCH", "DELETE"].includes(req.method) &&
+      authEnabled &&
+      !machineEndpoint
+    ) {
+      const gate = writeLimiter.check(req.socket.remoteAddress ?? "local");
+      if (!gate.allowed) {
+        res.setHeader("Retry-After", String(Math.ceil(gate.retryAfterMs / 1000)));
+        return json(res, 429, { error: "too many requests" });
+      }
+    }
+    if (url.pathname.startsWith("/api/")) return await handleApi(req, res, url);
+    return await serveStatic(res, url.pathname);
+  } catch (err) {
+    const status = err.status ?? 502;
+    if (status >= 500) {
+      try {
+        issues.create({
+          source: "server",
+          severity: "high",
+          message: err.message ?? String(err),
+          details: {
+            method: req.method,
+            path: url.pathname,
+            fingerprint: err.stack?.split("\n")[1] ?? "",
+          },
+        });
+      } catch {
+        // never mask the original error
+      }
+    }
+    log(`[app] ${req.method} ${url.pathname} -> ${status} ${err.message}`);
+    json(res, status, { error: err.message ?? String(err) });
+  }
+};
+
+const secure = tlsOptions();
+const server = secure ? createHttpsServer(secure, requestHandler) : createServer(requestHandler);
+const scheme = secure ? "https" : "http";
+
+try {
+  const startupBackup = backups.maybeCreate();
+  if (startupBackup) log(`[app] backup created: ${startupBackup.dir}`);
+} catch (err) {
+  log(`[app] startup backup failed: ${err.message}`);
+}
+
+server.listen(port, hostName, () => {
+  log(`agent-im app  ${scheme}://${hostName}:${port}`);
+  log(`homeserver   ${store.homeserver}`);
+  log(`human        ${store.human.id}`);
+  log(`agents       ${store.agents.map((a) => a.name).join(", ")}`);
+  log(`rooms        ${store.rooms.length}`);
+});
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, async () => {
+    log(`\n[app] ${signal}; stopping`);
+    server.close();
+    await host.stop().catch(() => {});
+    if (typeof host.close === "function") await host.close().catch(() => {});
+    process.exit(0);
+  });
+}

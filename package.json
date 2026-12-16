@@ -1,0 +1,37 @@
+{
+  "name": "agent-im",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Local-first IM where humans and AI agents are equal room members.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"app/test/*.test.mjs\"",
+    "lint": "eslint app bench engine/src engine/test web/src web/vite.config.js scripts",
+    "format": "prettier --write \"app/**/*.mjs\" \"bench/**/*.mjs\" \"engine/**/*.mjs\" \"web/src/**/*.{js,jsx}\" \"web/vite.config.js\" \"scripts/**/*.mjs\"",
+    "check": "npm run lint && prettier --check \"app/**/*.mjs\" \"bench/**/*.mjs\" \"engine/**/*.mjs\" \"web/src/**/*.{js,jsx}\" \"web/vite.config.js\" \"scripts/**/*.mjs\"",
+    "smoke": "node scripts/smoke-auth.mjs",
+    "smoke:task-graph": "node scripts/smoke-task-graph.mjs",
+    "pilot:liquid-org": "node scripts/pilot-liquid-org.mjs",
+    "verify": "npm test && npm run check && npm --prefix web run build && npm --prefix engine test",
+    "host": "node scripts/runtime-host.mjs",
+    "restore:decrypt": "node scripts/decrypt-backup.mjs",
+    "package:server": "node scripts/package-server.mjs",
+    "package:installer": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-installer.ps1",
+    "smoke:post": "node scripts/smoke-post-restart.mjs",
+    "check:sandbox": "node scripts/check-sandbox.mjs",
+    "soak": "node scripts/soak.mjs",
+    "verify:package": "node scripts/verify-package.mjs",
+    "clean-data": "node scripts/build-clean-data.mjs",
+    "backup:drill": "node scripts/backup-drill.mjs",
+    "init-instance": "node scripts/init-instance.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.15.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^16.5.0",
+    "prettier": "^3.6.0"
+  },
+  "author": "StBaker221B (https://github.com/StBaker221B)"
+}

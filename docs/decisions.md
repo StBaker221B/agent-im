@@ -1,0 +1,69 @@
+# Architecture Decision Records（精简）
+
+记录已采纳的关键架构决策；新决策追加，不重写历史。
+
+## ADR-001 鉴权默认开启，单机可关
+
+- 决策：`AGENT_IM_AUTH` 默认开启；不内置默认管理员密码，首次通过 `scripts/init-instance.mjs` 或 `AGENT_IM_ADMIN_USER` / `AGENT_IM_ADMIN_PASSWORD` 创建管理员；浏览器只拿 HttpOnly session。
+- 理由：多人类前先建立账号/会话边界；本地单机仍可用 `AGENT_IM_AUTH=disabled` 关闭。
+- 代价：首次配置必须显式提供管理员凭据。
+
+## ADR-002 每个真人独立 Matrix 身份
+
+- 决策：真人用户注册时创建独立 Matrix 账号（MXID），token 存 secrets；服务账号（state 中的 human）只做内部/服务，不出现在成员视图。
+- 理由：消息归属、已读、离开/移除、审计都需要真实发送者；共享 Matrix token 会让多人类不可审计。
+- 代价：账号创建/迁移/删除复杂；Matrix 账号不能真正删除，只软删除。
+
+## ADR-003 C/S 分阶段，控制面唯一写 state
+
+- 决策：控制面持有 Matrix client、房间/任务/审计；gateway 单写者；runtime host 只执行 turn，不接触 Matrix token。远端 host 先走 HTTP 轮询，WSS 后置。
+- 理由：解决“员工客户端关机/agent 在员工电脑”的边界，同时避免两个 sync writer。
+- 代价：turn 审批/session/workspace 跨 host 迁移未完成。
+
+## ADR-004 数据层继续 JSON + 单写者
+
+- 决策：v1 继续 JSON 文件（state/tasks/turns/approvals/audit），控制面单进程写；不引入 SQLite/Postgres。
+- 理由：单机/内网规模足够，零依赖、可备份/可读；引入数据库会先增加运维面。
+- 代价：多进程/高并发/复杂查询前必须迁移；文件锁不是事务。
+
+## ADR-005 审批状态机 + 工具 PreToolUse 预执行门禁（opt-in）
+
+- 决策：`ApprovalStore` 持久化 pending/approved/denied/paused、超时、always-allow；Claude agent 可 opt-in `toolGate`，通过 `--settings` 注入 PreToolUse hook，高危工具执行前向控制面申请，未批准返回 deny，批准后放行（consume）；Codex 通过 `-c hooks.PreToolUse=[...]` 接同一桥接回调。
+- 限制：不是硬沙箱；hook token 在子进程环境中，获批的 shell 工具理论上可读取并伪造请求；Claude non-bare 会加载用户 settings/plugins；Hermes 需要手动 wiring；OpenClaw/DSH 无法逐工具阻断。
+- 代价：强隔离/容器沙箱尚未内置，不能宣称“绝对拦截”。
+
+## ADR-006 Context 用 handoff+restart，不假装 native compact
+
+- 决策：turn 结束达到 `autoHandoffPercent`（默认 0.9）时写 `knowledge/handoff-latest.md` 并 reset native session；可关；冷却 30 分钟。提供手动 `/session/compact` 走同一路径。
+- 理由：不同 runtime 的 compact 能力不一致；markdown 快照跨 runtime 一致、可审计。
+- 代价：不是无损 compact；handoff 文件占用 knowledge 预算。
+
+## ADR-007 源码保护用打包，不承诺绝对隐藏
+
+- 决策：server 可用 bundler 生成压缩后的分发包，不带 `app/`/`engine/` 源码目录；Windows 安装器用 Inno Setup 打包 runtime/web/dist/role-knowledge；JS 无法绝对隐藏。
+- 理由：满足“不对使用方暴露源码目录”的需求，同时保留可维护构建。
+- 代价：安装包未签名/未编译原生；升级/回滚/依赖检测需按版本更新。
+
+## ADR-008 借用外部结构，不照搬平台
+
+- 决策：吸收 mailbox/lease、join watermark、Agent Card、artifact refs、DoR/DoD 等结构；不引入 Temporal/K8s/A2A/MCP 总线。
+- 理由：当前规模需要的是清晰边界和可验证性，不是平台化。
+- 代价：部分结构优化未实现；需要时按优先级补。
+
+## ADR-009 Agent 能力共享，角色约束工具边界
+
+- 决策：agent 身份共享同一套 runtime 能力；有效边界由角色模板的 `tools.allow` + `readOnly`、工具模式与 `fullAccess` 决定。`fullAccess` 默认 true（新 agent，可在设置关闭）；`toolsMode=off` 是显式例外（intake / script peer）。Claude 使用角色工具列表；Codex 映射 `sandbox_mode`；DSH 映射 `--permission-mode`；Hermes/OpenClaw 由各自配置决定。合并/部署/删除等高危操作继续走人类审批/worktree。
+- 理由：agent 级 full 会突破 reviewer/verifier 的只读角色；统一口径避免不同 runtime 显示与实际权限不一致。
+- 代价：远端 host 尚未传角色元数据；Hermes/OpenClaw 没有应用层硬工具列表；headless Codex/DSH 没有审批弹窗。
+
+## ADR-010 Agent IM 是连接层，液态组织是上层
+
+- 决策：Agent IM 只负责 agent 互联互通的连接层——持久身份、成员/寻址、投递/唤醒、回执、审计、runtime adapter。图任务树/液态组织是上层组织引擎；任务台账继续做简单执行层，图是台账之上的 projection/compiler，不把 `tasks.mjs` 改成 BPM/DAG 引擎。
+- 理由：不同组织形态不应写死进连接层；agent 之间的任务依赖 + 产物真相 + 验证门需要稳定的连接层来跨 runtime、跨机器、跨组织。
+- 代价：需要维护两套语义（IM 原语 vs 图/组织原语）；部分图/组织能力仍在迭代。
+
+## ADR-011 进度事件与看门狗作用域
+
+- 决策：adapter 将工具/推理活动翻译为 `tool_use`/`tool_result`/`progress` 以刷新平台级 stuck-turn watchdog；watchdog 只中断目标 agent，并在触发前核对存在活跃 turn；`ack` 等终态清理 live 状态。
+- 理由：长时间只跑工具的 turn 不应被误判卡死；一个 agent 卡死不应连带中断同房间其他 agent 的 turn；ACK 回合不会发 `turn_end`，需要显式终态。
+- 代价：单个工具执行超过看门狗阈值仍可能被动中断；需要合理设置 `AGENT_IM_STUCK_MS` 或拆分长任务。

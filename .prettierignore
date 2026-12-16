@@ -1,0 +1,4 @@
+node_modules/
+web/dist/
+app/data/
+package-lock.json

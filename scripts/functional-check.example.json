@@ -1,0 +1,34 @@
+[
+  {
+    "name": "health",
+    "method": "GET",
+    "path": "/api/health",
+    "expectStatus": 200,
+    "contains": "\"ok\":true"
+  },
+  {
+    "name": "login",
+    "method": "POST",
+    "path": "/api/auth/login",
+    "body": {
+      "username": "<admin-username>",
+      "password": "<admin-password>"
+    },
+    "expectStatus": 200,
+    "contains": "\"token\":"
+  },
+  {
+    "name": "bootstrap",
+    "method": "GET",
+    "path": "/api/bootstrap",
+    "expectStatus": 200,
+    "contains": "\"agents\":"
+  },
+  {
+    "name": "search",
+    "method": "GET",
+    "path": "/api/search?q=agent&limit=5",
+    "expectStatus": 200,
+    "contains": "\"results\":"
+  }
+]

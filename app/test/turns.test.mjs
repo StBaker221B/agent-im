@@ -1,0 +1,75 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TurnStore } from "../turns.mjs";
+
+test("turn trace persists and survives a restart", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agentim-turns-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "turns.json");
+  const store = new TurnStore(path);
+  const turn = store.create({
+    roomId: "!room:test",
+    triggerEventId: "$event",
+    agentId: "@agent:test",
+  });
+  store.update(turn.id, { status: "running" });
+  store.update(turn.id, {
+    status: "sent",
+    trace: {
+      text: "收到 M2，继续验证。",
+      tools: [{ name: "Read", input: { file_path: "a.png" }, at: 1 }],
+    },
+  });
+
+  const reopened = new TurnStore(path);
+  const saved = reopened.get(turn.id);
+  assert.equal(saved.trace.text, "收到 M2，继续验证。");
+  assert.equal(saved.trace.tools[0].name, "Read");
+});
+
+test("reopen moves a failed turn back to received exactly once", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agentim-turns-retry-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new TurnStore(join(dir, "turns.json"));
+  const turn = store.create({
+    roomId: "!room:test",
+    triggerEventId: "$event",
+    agentId: "@agent:test",
+  });
+  store.update(turn.id, { status: "running" });
+  store.update(turn.id, { status: "failed", error: "boom" });
+
+  const reopened = store.reopen(turn.id, "manual");
+  assert.equal(reopened.status, "received");
+  assert.equal(reopened.error, null);
+  assert.equal(reopened.attempts, 1);
+  assert.equal(store.reopen(turn.id, "again"), null, "received turns are not reopened again");
+});
+
+test("turn store prunes oldest completed turns up to maxTurns but keeps active ones", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agentim-turns-prune-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new TurnStore(join(dir, "turns.json"), { maxTurns: 3 });
+  for (let index = 0; index < 5; index += 1) {
+    const turn = store.create({
+      roomId: "!room:test",
+      triggerEventId: `$event-${index}`,
+      agentId: "@agent:test",
+    });
+    store.update(turn.id, { status: "running" });
+    store.update(turn.id, { status: "sent" });
+  }
+  assert.equal(store.list().length, 3);
+
+  const active = store.create({
+    roomId: "!room:test",
+    triggerEventId: "$active",
+    agentId: "@agent:test",
+  });
+  store.update(active.id, { status: "running" });
+  assert.equal(store.get(active.id).status, "running");
+  assert.ok(store.list().some((turn) => turn.id === active.id));
+});

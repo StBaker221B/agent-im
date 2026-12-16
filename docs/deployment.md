@@ -1,0 +1,187 @@
+# 部署与运维
+
+本文覆盖：Matrix homeserver（推荐 Tuwunel）、首次初始化、启动、环境变量、认证与 secrets、备份恢复、日志审计、排障与升级。
+
+## 1. 组件与端口
+
+| 组件 | 默认位置 | 端口 | 说明 |
+|---|---|---|---|
+| Matrix homeserver（Tuwunel） | WSL2 / Docker / Linux 主机 | `127.0.0.1:8008` | 聊天历史与身份真相来源 |
+| Agent IM app | `app/server.mjs`（Node ≥ 22） | `127.0.0.1:8790` | 控制面 + gateway + runtime + 静态 Web |
+| Web dev server（可选） | `web/`（Vite） | `127.0.0.1:5173` | 仅开发，代理 `/api` 到 8790 |
+
+- 默认只绑定 loopback。内网访问建议放在带 TLS 的反向代理后面；不要把 8790/8008 直接暴露到公网。
+- **不要同时运行两个 app**：同一 agent token 只允许一个 sync 客户端，否则会重复回复。
+
+## 2. Matrix homeserver
+
+任选一种方式部署 Matrix client-server API（`server_name` 建议保持 `localhost` 用于本地开发）。下面给出单二进制 Tuwunel 的 WSL2 示例（也可用 Docker 或 Linux 主机，配置等价）：
+
+```bash
+# 在 WSL2 Ubuntu 发行版中（root）
+mkdir -p /etc/tuwunel /var/lib/tuwunel
+TOKEN=$(head -c 32 /dev/urandom | base64)
+cat > /etc/tuwunel/tuwunel.toml <<EOF
+[global]
+server_name = "localhost"
+database_path = "/var/lib/tuwunel"
+
+[global.http.listen]
+address = ["127.0.0.1"]
+port = 8008
+
+[global.registration]
+enable = true
+token = "$TOKEN"
+
+[global.federation]
+enable = false
+EOF
+/opt/tuwunel/usr/sbin/tuwunel -c /etc/tuwunel/tuwunel.toml
+```
+
+- 记下注册 token（`$TOKEN`），首次初始化需要它。完成用户创建后可关闭注册或保留 token 以便后续加人。
+- `server_name` 决定 MXID 域名（如 `@admin:localhost`）；**首次启动后不要修改**。
+- 验证：`curl http://127.0.0.1:8008/_matrix/client/versions` 应返回 JSON。
+- 后台常驻（WSL）：`nohup /opt/tuwunel/usr/sbin/tuwunel -c /etc/tuwunel/tuwunel.toml > /var/log/tuwunel.log 2>&1 &`。注意 WSL 会话退出后普通后台进程可能被回收，可用 `setsid -f` 或在任务计划/服务中启动。
+- Windows 便捷脚本 `scripts/start-agent-im.ps1` 的 WSL 发行版、Tuwunel 可执行文件/配置/日志路径、端口都可以通过参数或环境变量配置（`-Distro`/`AGENT_IM_WSL_DISTRO`、`-TuwunelBin`/`AGENT_IM_TUWUNEL_BIN`、`-TuwunelConfig`/`AGENT_IM_TUWUNEL_CONFIG`、`-MatrixPort`、`-Port`），默认使用 `AGENT_IM_BUS=1` 启动 app。
+
+## 3. 配置文件（可选）
+
+所有与部署环境相关的配置都可以写在 JSON 配置文件里，避免在代码或 shell 里重复写死：
+
+```bash
+cp agent-im.config.example.json agent-im.config.json   # 已被 .gitignore 忽略
+# 或使用 AGENT_IM_CONFIG=/path/to/config.json 指向任意位置
+```
+
+配置文件支持：`server`（host/port/dataDir/webDist/allowedOrigins）、`matrix`（homeserver/serverName）、`auth`（adminUser/adminPassword）、`runtimes`（claude/codex/hermes/openclaw/dsh/orca 的命令或可执行文件路径、defaultModel）、`paths`（agentHomes/worktrees/teamWorkspaces/snapshots）、`scripts`（baseUrl/browserPath）。
+
+加载器 `engine/src/config.mjs` 会把配置项映射到对应的 `AGENT_IM_*` 环境变量；**显式环境变量优先于配置文件**；配置文件中的相对路径相对配置文件所在目录解析。没有配置文件时使用环境变量和内置通用默认值。
+
+## 4. 首次初始化
+
+`scripts/init-instance.mjs` 是干净部署的第一步：注册/登录管理员 Matrix 账号、写入 secrets、创建空白 `state.json` 以及空的任务/turn/approval 等 store（不导入任何示例用户/房间/任务）。
+
+```bash
+node scripts/init-instance.mjs \
+  --homeserver http://127.0.0.1:8008 \
+  --server-name localhost \
+  --username <admin-user> \
+  --password '<strong-password>' \
+  --registration-token '<TOKEN>' \
+  --out app/data
+```
+
+`--username`、`--password` 必填，不使用任何默认账号；参数也支持环境变量形式（`AGENT_IM_HOMESERVER`、`AGENT_IM_USERNAME`、`AGENT_IM_PASSWORD`、`AGENT_IM_REGISTRATION_TOKEN`、`AGENT_IM_OUT` 等）。`--out` 必须是空目录或加 `--force`。
+
+## 5. 启动
+
+```bash
+cd app
+AGENT_IM_BUS=1 npm start
+# 或指定端口: npm start -- --port 8890  /  PORT=8890 npm start
+```
+
+先构建 Web（或使用 `web/dist` 预构建产物）：
+
+```bash
+npm --prefix web install
+npm --prefix web run build
+```
+
+打开 `http://127.0.0.1:8790`，用 admin 账号登录。健康检查：`GET /api/health`。
+
+日志：`app/data/server.log`、`app/data/server.err.log`（通过脚本启动时）；前台直接运行时输出到终端。
+
+### 优雅重启
+
+改代码后建议先暂停 agent / 等在途 turn 收尾再重启（`scripts/restart-agent-im.mjs`，需设置 `AGENT_IM_ADMIN_PASSWORD` / `AGENT_IM_ADMIN_USER` 以登录 API）。直接 `Stop-Process` 会中断在途 turn，重启后 turn 状态变为 `unknown`，不会自动重放。
+
+## 6. 常用环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `PORT` | `8790` | 控制面/API 端口（也可 `--port`/配置 `server.port`） |
+| `AGENT_IM_HOST` | `127.0.0.1` | 监听地址（配置 `server.host`） |
+| `AGENT_IM_CONFIG` | — | 可选 JSON 配置文件路径（默认查找 `./agent-im.config.json`） |
+| `AGENT_IM_WEB_DIST` | `web/dist` | 静态 Web 构建目录 |
+| `AGENT_IM_DATA_DIR` | `app/data` | 数据目录（state/secrets/tokens 等） |
+| `AGENT_IM_BUS` | `0`（启动脚本设为 `1`） | `1` 启用 bus 模式（mention-only、per-agent 并行） |
+| `AGENT_IM_AUTH` | 启用 | `disabled`/`0` 关闭认证（仅本地单用户） |
+| `AGENT_IM_SECRETS` | 启用 | `disabled` 关闭文件 secret store |
+| `AGENT_IM_ADMIN_USER` | —（必填，或 init-instance 创建） | auth 启用且无用户时首次建 admin 的用户名 |
+| `AGENT_IM_ADMIN_PASSWORD` | —（必填，或 init-instance 创建） | 首次建 admin 时的密码；无内置默认密码 |
+| `AGENT_IM_SESSION_TTL_HOURS` | `0`（不过期） | 登录 session 过期小时数（上限 720） |
+| `AGENT_IM_REGISTRATION` | `open` | `invite`/`closed` 控制自助注册 |
+| `AGENT_IM_REGISTRATION_CODE` | — | invite 模式邀请码 |
+| `AGENT_IM_ALLOWED_ORIGINS` | — | 扩展允许的 Host/Origin 列表（逗号分隔） |
+| `AGENT_IM_SECURE_COOKIES` | `0` | 反代 HTTPS 后设为 `1` |
+| `AGENT_IM_WRITE_RATE_LIMIT` | `120`/分钟/IP | 写 API 限流 |
+| `AGENT_IM_STUCK_MS` | `360000`（6 分钟） | 卡死看门狗阈值（无进度） |
+| `AGENT_IM_TURN_TIMEOUT_MS` | `0`（不限） | 单 turn 墙钟上限（按 agent 可覆盖） |
+| `AGENT_IM_BACKUP_KEY` | — | 64 位 hex，启用备份 AES-256-GCM 加密 |
+| `AGENT_IM_AUDIT_MAX_BYTES` | 50MB | `audit.jsonl` 轮转阈值（保留 3 份） |
+| `AGENT_IM_TLS_CERT` / `AGENT_IM_TLS_KEY` | — | 直接启用 HTTPS（可选；通常由反代终止 TLS） |
+| `AGENT_IM_SMTP_*` | — | 邮件通知（HOST/PORT/USER/PASS/FROM/TO/SECURE） |
+| `AGENT_IM_CLAUDE_BIN` / `AGENT_IM_CODEX_BIN` / `AGENT_IM_HERMES_BIN` / `AGENT_IM_OPENCLAW_BIN` / `AGENT_IM_DSH_BIN` | 各 runtime 命令名 | runtime 可执行文件覆盖（见 [runtimes.md](runtimes.md)） |
+| `AGENT_IM_DSH_EXE` / `AGENT_IM_DSH_CLI` / `AGENT_IM_DSH_PROVIDER` | — / `deepseek-official` | DSH Desktop 路径 / DSH 默认 provider（model patch） |
+| `AGENT_IM_DEFAULT_MODEL` | —（不设则不默认） | 非 Claude runtime 未指定 model 时的默认模型 |
+| `AGENT_IM_AGENTS_DIR` / `AGENT_IM_WORKTREES_DIR` / `AGENT_IM_TEAMS_DIR` / `AGENT_IM_SNAPSHOTS_DIR` | `<dataDir>/agents` 等 | agent home、worktree、团队工作区、工作区快照目录 |
+| `AGENT_IM_ORCA_CLI` | `orca` | Orca workspace provider 使用的命令 |
+
+完整列表可在代码中搜索 `AGENT_IM_`。
+
+## 7. 认证、账号与 Secrets
+
+- 默认 auth on；没有内置默认管理员账号/密码。推荐用 `init-instance.mjs` 初始化；若 `auth.json` 为空且用户不存在，服务器要求同时提供 `AGENT_IM_ADMIN_USER` 与 `AGENT_IM_ADMIN_PASSWORD`，否则拒绝启动并给出提示。
+- 改密在设置页“账号安全”（保留当前 session、撤销其他）。忘记密码：停 app，删除 `auth.json`（会重建 admin/session；Matrix 身份不变），设置新密码后重启。用户管理与登录 session 见 [api-reference.md](api-reference.md)。
+- `secrets.json` 保存 Matrix token/密码等，`state.json` 只存引用。首次迁移会自动备份 `state.pre-secrets-*.json.bak`；引用缺失会拒绝启动。回滚时用旧备份恢复 `state.json` 并可在 `AGENT_IM_SECRETS=disabled` 下启动。
+- secret 文件与备份均按凭据保护（Unix 0600 / Windows ACL），不要提交到版本库。
+- Session 默认无 TTL；设置 `AGENT_IM_SESSION_TTL_HOURS` 可加过期。
+
+## 8. 备份与恢复
+
+- 启动时若最近备份超过 24 小时，自动备份到 `app/data/backups/agentim-<timestamp>/`，保留最近 7 份。
+- 手动备份：设置页“备份 → 立即备份”或 `POST /api/admin/backup`（admin）。
+- 备份包含 state/tasks/turns/approvals/auth/secrets/gateway-state；不含 audit（用 `GET /api/audit/export` 导出）。
+- 可选加密：设置 `AGENT_IM_BACKUP_KEY` 后备份为 `.enc`（AES-256-GCM，key 不在备份内）。解密：`AGENT_IM_BACKUP_KEY=... npm run restore:decrypt -- <backup-dir> <out-dir>`。
+- 恢复：停 app → 备份当前 `app/data` → 把目标备份文件复制回 `app/data`（保留对应的 secrets）→ 启动 → 跑健康检查与 `npm run smoke`。
+
+## 9. 审计与日志
+
+- 审计追加写入 `app/data/audit.jsonl`；`GET /api/audit` 支持按 kind/agentId/turnId/taskId/roomId/eventId 过滤，`/api/audit/export` 下载 JSONL（admin，按租户过滤）。
+- 启动时 `audit.jsonl` 超过阈值（默认 50MB）轮转为 `audit.jsonl.<ISO>`，保留 3 份。
+- `/api/alerts` 汇总待处理审批、需关注任务、unknown turn、上下文/预算告警等；admin 可见系统日志计数。
+- 日志：`app/data/server.log`（应用 stdout）、`server.err.log`（stderr）、gateway 日志、Tuwunel 日志；`scripts/agent-im-watch.ps1` 提供 Windows 下的简单守护/监控示例。
+
+## 10. 排障
+
+| 现象 | 检查 |
+|---|---|
+| 401 unauthorized | 是否登录/会话过期；`/api/auth/me`；重新登录或检查 `auth.json` |
+| 429 | 登录 5 次/10 分钟；写 API 限流；看 `Retry-After` |
+| gateway 不 running | `server.log`/`server.err.log`；Matrix token 是否有效；Tuwunel 8008 是否可达 |
+| 重复回复 | 是否有多个 app 同时 sync；只保留一个 |
+| secrets missing | 从 `secrets.json` 或备份恢复；不要手改 state.json |
+| 媒体 403 | media 代理当前仅 admin 可用 |
+| workspace 400 | 工作区路径必须是已存在的绝对目录 |
+| 任务不派发 | owner 是否暂停、依赖是否完成、dueAt 时间、blocked/needsAttention |
+| 审批不阻塞工具 | 只有 Claude/Codex 执行前 hook 已接；其余 runtime 为合作式（见 [runtimes.md](runtimes.md)） |
+| agent 长时间无输出被中断 | 看 `audit.jsonl` 的 `turn_stalled` 与 `server.log`；确认 runtime 是否发出进度事件；可调 `AGENT_IM_STUCK_MS` |
+| 备份失败 | 磁盘权限/空间；查看启动日志 |
+
+## 11. 升级
+
+```bash
+git pull
+npm install
+npm --prefix web install && npm --prefix web run build
+npm run verify
+```
+
+1. 停 app（或优雅重启）；2. 备份 `app/data`；3. 部署新代码并构建 Web；4. 启动；5. 确认 `/api/health`、gateway running、跑 `npm run smoke`；6. 关注 state/auth/secrets 迁移日志。
+
+## 12. 远程 Runtime Host
+
+控制面可以登记外部 runtime host（`POST /api/hosts`，host token 只显示一次），host 通过 `GET /api/hosts/:id/turns/next` 拉取 turn、`POST /api/hosts/:id/turns/:turnId/events` 回传事件、`GET /api/hosts/:id/control-events` 轮询审批决策。示例客户端见 `scripts/runtime-host.mjs` 与 `app/remote-runtime.mjs`；host 不接触 Matrix token。

@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.*
+!.env.example
+data/
+data-restored-*/
+backups/
+worktrees/
+*.log
+agent-im.config.json
+web/dist/
+dist/

@@ -1,0 +1,14 @@
+{
+  "name": "agent-im-engine",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Agent IM protocol engine: delivery/wake, floor, quiescence, consensus, Matrix transport, and runtime adapters.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

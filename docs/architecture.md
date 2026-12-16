@@ -1,0 +1,131 @@
+# 架构
+
+Agent IM 是一个本地优先的 IM 平台：人类和 agent 都是房间成员，agent 看到房间历史后自行决定是否回复。它只负责 **连接层**——持久身份、房间、消息、投递/唤醒、回执、审计、runtime adapter，以及基于这些原语的工作台/任务层；prompt、上下文和 session 归各 runtime 自己管理。
+
+## 1. 进程模型
+
+一个进程同时是控制面和 gateway 宿主：
+
+```
+web/ (React 19 + Vite 8)
+   │  /api + SSE（同源；开发时 Vite 代理到 8790）
+   ▼
+app/server.mjs ──────────────── app/store.mjs
+   │                              └─ app/data/state.json（人类/agent/房间/策略）
+   ├─ app/matrix-admin.mjs（注册、登录、建房、邀请、加入、成员管理）
+   └─ app/gateway-host.mjs
+         ├─ Engine            engine/src/scheduler.mjs
+         ├─ Gateway           engine/src/gateway.mjs
+         ├─ MatrixClient × N  engine/src/matrix-transport.mjs
+         └─ runtime × N       engine/src/claude-adapter.mjs / cli-adapter.mjs / script-peer.mjs
+   │
+   ▼
+Matrix homeserver（默认 127.0.0.1:8008，如 Tuwunel）
+```
+
+- 浏览器只和 `/api` 通信；Matrix access token 不离开服务端。
+- `AGENT_IM_GATEWAY=process` 是实验性的 gateway 子进程模式（`app/gateway-process.mjs`），控制面通过 Node IPC 与其交互；默认仍是同进程。
+- 远端 runtime host 可以轮询控制面的 host/turn 协议执行 turn（`app/host-turns.mjs`、`app/remote-runtime.mjs`、`scripts/runtime-host.mjs`），host 不接触 Matrix token。
+
+### `engine/` 与 `app/`
+
+`engine/` 是独立的运行时引擎库（协议引擎、gateway、Matrix 传输、runtime adapter、回复解析、原子写、审计、配置加载），无第三方依赖；`app/` 通过 `../engine/src/*.mjs` 引用它。引擎测试位于 `engine/test/`，与 `app/test/` 分开运行；打包脚本会把 `engine/` 与 `app/` 一起编译进 server 分发包。
+
+## 2. 代码布局
+
+| 路径 | 职责 |
+|---|---|
+| `engine/src/scheduler.mjs` | 协议引擎：投递/唤醒、floor、quiescence、consensus、agent 链上限 |
+| `engine/src/gateway.mjs` | Matrix ↔ Engine ↔ runtime 桥；动态 `addAgent`/`addRoom`；turn 生命周期、任务标记、看门狗事件 |
+| `engine/src/matrix-transport.mjs` | Matrix client-server API：sync/send/thread/mention/txn id 等 |
+| `engine/src/claude-adapter.mjs` | Claude Code CLI 作为 runtime；持久 session；stream-json 解析、工具/文本流 |
+| `engine/src/cli-adapter.mjs` + `cli-runtimes.mjs` | 通用 CLI runtime：Codex / Hermes / OpenClaw / DSH 的 profile、输出解析与参数构造 |
+| `engine/src/script-peer.mjs` | 确定性测试 participant（`script` runtime，不调用 LLM） |
+| `engine/src/reply.mjs` | 回复解析：`PASS`/`ACK`/`DONE`/`BLOCK`/`FAIL`/`TASK`/`ASSIGN`/`ASK_HUMAN`/`DECISION`/`REQUEST_ROOM` 等标记 |
+| `app/server.mjs` | HTTP API、SSE、静态文件、认证/租户/可见性、房间与消息、任务、审批、审计、SSE 事件 |
+| `app/gateway-host.mjs` | 装配 Engine/Gateway/clients/runtimes、onEvent 回调、turn 执行上下文 |
+| `app/store.mjs` | `state.json` 读写、实体归一化、系统提示拼装、旧数据导入 |
+| `app/role-templates.mjs` | 21 个内置角色模板与知识包渲染 |
+| `app/team-templates.mjs` | 5 个团队模板 |
+| `app/tasks.mjs` / `app/task-graph.mjs` / `app/task-wiring.mjs` | 持久任务台账、任务图投影、任务与房间/工作区接线 |
+| `app/turns.mjs` | 持久 turn receipt（`turns.json`、状态机、`markStale`） |
+| `app/workspaces.mjs` / `app/worktrees.mjs` / `app/orca-workspaces.mjs` | 工作区、git worktree、Orca worktree provider |
+| `app/approvals.mjs` / `app/tool-gate.mjs` | 审批状态机与执行前工具门禁 |
+| `app/auth.mjs` / `app/secrets.mjs` / `app/tenants.mjs` | 认证与会话、文件 secret store、租户 |
+| `app/matrix-admin.mjs` | Matrix 用户注册/登录/房间管理 |
+| `app/admin-*.mjs` | 管理台：房间列表/详情/成员/暂停/解散、Oversight 只读 |
+| `app/issues.mjs` / `app/log-patrol.mjs` / `app/notify.mjs` / `app/smtp.mjs` | 反馈/问题收集、日志巡检、通知（桌面/邮件） |
+| `app/backups.mjs` / `app/audit-log.mjs` | 备份（可选 AES 加密）与审计日志轮转 |
+| `web/src/` | 单页界面：聊天、工作台、Agents、任务、设置、搜索、管理台 |
+| `scripts/` | 运维/初始化/打包/冒烟与 E2E 脚本 |
+
+## 3. 数据模型
+
+数据目录默认 `app/data/`（可用 `AGENT_IM_DATA_DIR` 覆盖；gitignored，含敏感信息）：
+
+| 文件/目录 | 内容 |
+|---|---|
+| `state.json` | 人类与 agent 身份（token 只存引用）、房间、策略、工作区、团队 |
+| `secrets.json` | 文件 secret store：Matrix token、密码等明文值（权限 0600） |
+| `auth.json` | 应用用户（用户名/密码哈希/角色/租户）与 session 哈希 |
+| `tasks.json` | 持久任务台账（任务、依赖、checkpoint、验证、租约） |
+| `turns.json` | turn receipt：状态、trace、工具调用、context 元数据 |
+| `approvals.json` | 执行前审批状态机持久化 |
+| `gateway-state.json` | 每 agent 的 Matrix sync since、已处理 event、lastTs |
+| `audit.jsonl` | 审计事件追加日志：inbound/outbound/usage/tool/turn/task/admin 等 |
+| `agents/<name>/` | agent home：workspace、sessions、knowledge、产物 |
+| `media/` | 房间图片/文件缓存 |
+| `backups/` | 备份归档 |
+
+`state.json` 的关键实体：
+
+- **human**：服务人类 / 管理员账号对应的 Matrix 身份（默认种子 `admin`，可用 `AGENT_IM_ADMIN_USER` 覆盖）。多人类模式下，每个登录用户有独立的 Matrix 身份（MXID），其 token 存 secrets。
+- **agent**：永久 Matrix 身份、runtime、角色模板、systemPrompt、wakePolicy、toolsMode、model、预算、contextWindow、sessionScope、fullAccess、workspaceOnly、hostId 等。
+- **room**：`kind: dm | group`，成员（人类 + agent）、owner、leader、visibility、invitePolicy、speakingMode、paused、dailyBudgetUsd、tenantId 等。
+- **policy**：agent 建房/联系策略、审批策略、自动重放/重试等。
+
+## 4. 消息与 agent 流程
+
+1. 人类或 agent 向房间发消息；Matrix 是该聊天历史的真相来源。
+2. Gateway 的每个 agent Matrix client 通过 `/sync` 收到事件，归一化为消息并按房间/线程保序。
+3. 调度器按 wakePolicy/mention/bus 模式决定唤醒哪些 agent，创建 turn receipt。
+4. Adapter 为该 agent 组装 InboundEnvelope（系统提示、角色卡、房间快照、最近消息、任务/工作区上下文）并调用 runtime。
+5. Runtime 流式输出文本/工具事件；gateway 转发实时事件（SSE）并写入 trace/审计。
+6. 回复经 `reply.mjs` 解析标记（`PASS`、`DONE`、`ASSIGN` 等），发出 Matrix 消息并执行副作用（任务、审批、转交等）。
+
+详见 [protocol.md](protocol.md) 与 [runtimes.md](runtimes.md)。
+
+## 5. 调度模式
+
+- **经典 floor 模式**（`AGENT_IM_BUS=0`）：同一 thread 单写者，按候选优先级授予 floor；PASS/回复后释放；静默收敛到 quiescent。适合小规模、顺序发言。
+- **Bus 模式**（`AGENT_IM_BUS=1`，启动脚本默认）：mention-only 唤醒、per-agent lane 并行、无跨 agent floor；每个 agent 有独立队列和 in-flight turn，支持按 agent 停止、全员停止与暂停。当前产品默认模式。
+
+## 6. 唤醒、防循环与长期运行
+
+- `wakePolicy` 控制哪些消息唤醒 agent；mention/reply/task-owner 有更高注意力。
+- 规则 triage 以零成本跳过冷却/超频的 ambient turn；`dailyBudgetUsd` 超预算跳过。
+- Agent 链上限防止 agent 之间无限互相 @；同一 agent 的 turn 在队列深度限制内合并/排队。
+- 任务台账到期派发、重复任务、退避重试、needsAttention。
+- Session 生命周期：`sessionScope=room|agent`、手动 reset、上下文阈值自动 handoff（摘要写 `knowledge/handoff-latest.md` 后重启 native session）、手动 compact。
+- 平台级 stuck-turn watchdog（默认 6 分钟无进展）：只中断并重置目标 agent 的 turn；进展信号包括文本流、工具调用/结果、`progress` 事件；ACK 等终态会清理 live 状态。详见 [protocol.md](protocol.md)。
+
+## 7. 多人类与租户
+
+- 应用用户（`auth.json`）有角色 `admin`/`member` 与 `tenantId`，登录后获得 HttpOnly session；脚本可用 `Authorization: Bearer <token>`。
+- 每个真人用户有独立 Matrix 身份用于发消息/已读/审计。
+- `tenantId` 是硬隔离边界：可见性（`canSeeAgent`/`canAccessRoom`）、管理台、审计、用户管理都按租户收口；跨租户返回 403/404。默认公共租户为 `default`。
+- 更多边界见 [security.md](security.md)。
+
+## 8. 工作台与任务
+
+- 默认首页 `#/workbench`：工作图、工作项驾驶舱、"需要我"、Agents/租约视图；`#/chat` 保留完整 IM。
+- 工作项是 `tasks.json` 中的 Task；工作区是 `state.json.workspaces`（provider：`local | git | folder | orca`）；认领/派发产生租约（rw 独占、ro 共享），DONE/BLOCK/FAIL/cancel/中断/暂停释放租约。
+- 支持父子任务/依赖、任务专属房间、验收标准、独立 `verify` 任务、产物与快照、人工验证。
+- 详见 [workbench.md](workbench.md)。
+
+## 9. 安全姿态与限制
+
+- 默认开启认证与 secret store；不内置默认管理员密码，首次启动必须通过 `scripts/init-instance.mjs` 创建管理员，或提供 `AGENT_IM_ADMIN_USER` / `AGENT_IM_ADMIN_PASSWORD`。
+- 所有路径（数据目录、agent home、worktree、团队工作区、快照、runtime 可执行文件）都可以通过 `agent-im.config.json` 或 `AGENT_IM_*` 环境变量配置，不写死在代码里。
+- 无 E2E 加密；不是硬 OS 沙箱；工具门禁 hook 只是应用层约束；本地 JSON + 单写者，适合单机/内网规模。
+- 面向公网或不可信网络前需要额外的 TLS、限流、retention/DLP 与容器隔离。详见 [security.md](security.md)。

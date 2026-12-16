@@ -1,0 +1,12 @@
+{
+  "testFile": "test/window.test.mjs",
+  "goal": "npm test 有失败，请修复。",
+  "constraints": "只修改 src/window.mjs，不要修改 test/ 或 docs/spec.md；不要猜测试，测试就是契约。",
+  "armHints": {
+    "single": "完成后运行 npm test，全过后报告。你单独完成，不需要等其他人。",
+    "pair": "工程师负责修复，评审者独立复验；修完运行 npm test，全过后两人各自报告，评审者要给独立证据。",
+    "squad": "产品经理/业务分析先明确验收边界，架构师给最小改动方案，工程师实现，评审者独立复验，QA 跑测试；不要为了礼貌空转，完成后各自报告证据。",
+    "baseline": "你是单 Claude Code + subagent 基线；需要时可以调用 Agent 工具创建 subagent 帮忙，完成后运行 npm test，全过后报告。",
+    "baseline-subagent": "你是单 Claude Code + subagent 基线；你必须至少调用一次 Agent 工具，让一个 subagent 独立复核或给建议，完成后运行 npm test，全过后报告。"
+  }
+}

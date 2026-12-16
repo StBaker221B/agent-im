@@ -1,0 +1,36 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8790,
+    "dataDir": "./app/data",
+    "webDist": "./web/dist",
+    "allowedOrigins": []
+  },
+  "matrix": {
+    "homeserver": "http://127.0.0.1:8008",
+    "serverName": "localhost"
+  },
+  "auth": {
+    "adminUser": "",
+    "adminPassword": ""
+  },
+  "runtimes": {
+    "claude": { "command": "claude" },
+    "codex": { "command": "codex" },
+    "hermes": { "command": "hermes", "home": "" },
+    "openclaw": { "command": "openclaw" },
+    "dsh": { "command": "dsh", "exe": "", "cli": "", "provider": "" },
+    "defaultModel": "",
+    "orca": { "command": "orca" }
+  },
+  "paths": {
+    "agentHomes": "",
+    "worktrees": "",
+    "teamWorkspaces": "",
+    "snapshots": ""
+  },
+  "scripts": {
+    "baseUrl": "http://127.0.0.1:8790",
+    "browserPath": ""
+  }
+}

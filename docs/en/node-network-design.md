@@ -2,7 +2,7 @@
 
 [简体中文](../node-network-design.md) | English
 
-> Status: design draft + early implementation (node workspace root, node identity/pairing/discovery, peer execution and UI implemented; two-Tuwunel LAN bidirectional federation verified); not yet implemented: automatic Matrix federation integration/certificate distribution in the installer, cross-node task/approval event streams and offline catch-up, single-installer packaging.
+> Status: design draft + early implementation (node workspace root, node identity/pairing/discovery, peer execution and UI implemented; verified with two real app instances + Tuwunel: pair → peer-hosted agent → group reply and workspace creation on the peer node; two-Tuwunel LAN bidirectional federation verified); not yet implemented: automatic Matrix federation integration/certificate distribution in the installer, cross-node task/approval event streams and offline catch-up, single-installer packaging.
 
 ## 1. Goals and Non-goals
 

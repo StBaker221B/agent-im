@@ -2,7 +2,7 @@
 
 简体中文 | [English](en/node-network-design.md)
 
-> 状态：设计草案 + 早期实现（节点 workspace root、节点身份/配对/发现、peer 执行与 UI 已实现；双 Tuwunel 局域网双向联邦已验证）；尚未实现：Matrix 联邦与节点安装的自动集成/证书分发、跨节点任务/审批事件流与离线补同步、单安装包打包。
+> 状态：设计草案 + 早期实现（节点 workspace root、节点身份/配对/发现、peer 执行与 UI 已实现；已用两个真实 app 实例 + Tuwunel 验证配对 → peer-hosted agent → 群消息回复与对方节点 workspace 创建；双 Tuwunel 局域网双向联邦已验证）；尚未实现：Matrix 联邦与节点安装的自动集成/证书分发、跨节点任务/审批事件流与离线补同步、单安装包打包。
 
 ## 1. 目标与非目标
 

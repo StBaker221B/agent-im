@@ -2036,7 +2036,7 @@ function parseRoles(body) {
   return list.filter((r) => !TEMPLATE_IDS.includes(r));
 }
 
-async function createAgent(body) {
+async function createAgent(body, actor = null) {
   const username = String(body.username ?? "")
     .trim()
     .toLowerCase();
@@ -2067,6 +2067,8 @@ async function createAgent(body) {
   const password = randomBytes(18).toString("base64url");
   const account = await admin.registerOrLogin({ username, password, displayName });
   await admin.setDisplayName(account.accessToken, account.userId, displayName);
+  const ownerId = actor?.id ?? store.human.id;
+  const tenantId = actor?.tenantId ?? store.human.tenantId ?? "default";
 
   const agent = {
     id: account.userId,
@@ -2077,8 +2079,8 @@ async function createAgent(body) {
     accessToken: account.accessToken,
     runtime,
     model: body.model ? String(body.model).trim() : undefined,
-    tenantId: store.human.tenantId ?? "default",
-    ownerId: store.human.id,
+    tenantId,
+    ownerId,
     visibility: ["private", "team", "public"].includes(body.visibility) ? body.visibility : "public",
     role: template.role,
     templateId,
@@ -2115,13 +2117,25 @@ async function createAgent(body) {
   };
   store.addAgent(agent);
   await host.attachAgent(agent);
-  log(`[app] agent created ${agent.id} template=${templateId} runtime=${runtime}`);
+  writeAudit({
+    kind: "agent_created",
+    agentId: agent.id,
+    agentName: agent.name,
+    visibility: agent.visibility,
+    ownerId: agent.ownerId,
+    by: actor?.id ?? "local",
+    tenantId,
+  });
+  log(`[app] agent created ${agent.id} template=${templateId} runtime=${runtime} by=${actor?.id ?? "local"}`);
   return {
     id: agent.id,
     name: agent.name,
     displayName: agent.displayName,
     runtime: agent.runtime,
     model: agent.model ?? null,
+    ownerId: agent.ownerId,
+    tenantId: agent.tenantId,
+    visibility: agent.visibility,
     role: agent.role,
     templateId: agent.templateId,
     templateName: template.name,
@@ -8764,9 +8778,8 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === "POST" && url.pathname === "/api/agents") {
-    requireAdminOrLocal(authUser);
     const body = await readBody(req);
-    return json(res, 200, await createAgent(body));
+    return json(res, 200, await createAgent(body, authUser));
   }
 
   if (req.method === "PATCH" && parts[1] === "agents" && parts.length === 3) {

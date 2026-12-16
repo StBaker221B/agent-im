@@ -1339,6 +1339,7 @@ export default function App() {
         ) : view === "agents" ? (
           <AgentsView
             agents={data?.agents ?? []}
+            isAdmin={!auth?.enabled || auth.user?.role === "admin"}
             onNew={() => openModal("agent")}
             onNewTeam={() => openModal("team")}
             onIntake={() => openModal("intake")}

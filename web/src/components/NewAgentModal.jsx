@@ -161,9 +161,9 @@ export default function NewAgentModal({ templates, busy, error, onClose, onCreat
             <label className="field">
               <span>可见性</span>
               <select name="visibility" value={visibility} onChange={(e) => setVisibility(e.target.value)}>
-                <option value="private">私有（仅 owner）</option>
+                <option value="private">私有（仅创建者）</option>
                 <option value="team">团队</option>
-                <option value="public">公开（本域）</option>
+                <option value="public">公开（本域所有成员可访问）</option>
               </select>
             </label>
 
@@ -190,7 +190,10 @@ export default function NewAgentModal({ templates, busy, error, onClose, onCreat
               />
             </label>
 
-            <p className="form-note">角色卡、角色知识包和私有 knowledge 会在运行时拼接；创建后自动开私聊。</p>
+            <p className="form-note">
+              角色卡、角色知识包和私有 knowledge 会在运行时拼接；创建后自动开私聊。公开 agent
+              同租户成员都能看到、私聊并邀请进房间；私有仅创建者可见。
+            </p>
             <button type="submit" className="primary wide" disabled={!canSubmit}>
               {busy ? "创建中…" : "创建并私聊"}
             </button>

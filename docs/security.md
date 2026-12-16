@@ -42,12 +42,13 @@ Agent IM 当前面向**本地单机或受信任内网**，不是公网加固产�
 - **认证**：默认开启（`AGENT_IM_AUTH=disabled` 仅用于本地单用户实验）。浏览器使用 HttpOnly session cookie；脚本使用 `Authorization: Bearer <token>`。登录失败 5 次/10 分钟限流；写 API 默认 120 次/分钟/IP。
 - **用户**：每个登录用户拥有独立 Matrix 身份（MXID）；应用用户软删除（`status=deleted`），Matrix 账号因 Matrix API 限制保留但撤销 session/离开房间。
 - **租户**：`tenantId` 硬隔离边界。`canSeeAgent`（tenant + admin/owner/visibility/grant）、`canAccessRoom`（tenant + 成员）、`canManageAgent`、`canInviteAgent`；拒绝访问写 `access_deny` 审计。
+- **Agent 创建/归属**：已登录用户（含 `member`）可创建 agent；`ownerId` 为创建者、`tenantId` 继承创建者。`public` agent 对同租户所有成员可见并可私聊/邀请/使用，`private` 仅 owner/授权可见；仅 owner、admin 或 `admin` grant 可修改/删除；跨租户不可见。
 - **房间可见性**：`public` / `team` / `private` 目录规则；私聊内容不进入普通目录搜索；管理台 Oversight 仅限 group 且含 agent 成员，且打开即写审计。
 - **媒体**：媒体代理当前仅 admin 可用（成员级 room↔mxc 映射未完成）。
 
 ## 4. 工具与执行安全
 
-- **工具模式**：`template`（按角色推荐工具）、`off`（硬拒绝工具）；`fullAccess` 默认 true（新 agent），开启时 runtime 拿到完整/危险权限并跳过工具门禁；可在 Agent 设置关闭，使 Claude/Codex/DSH 退回角色/只读约束。
+- **工具模式**：`template`（按角色推荐工具）、`off`（硬拒绝工具）；`fullAccess` 默认 true（新 agent），开启时 runtime 拿到完整/危险权限并跳过工具门禁；可在 Agent 设置关闭，使 Claude/Codex/DSH 退回角色/只读约束。普通成员创建的 agent 同样默认 `fullAccess=true`，因此 `member` 账号应只授予受信任用户；需要收紧时由 owner/admin 在 Agent 设置中关闭 `fullAccess` 或配合工具门禁。
 - **审批**：`ApprovalStore` 持久化 pending/approved/denied/paused、超时（默认 pause）、always-allow（agent+room+tool，默认 7 天 TTL）。Claude Code 通过 `--settings` PreToolUse hook、Codex 通过 `-c hooks.PreToolUse` 在工具执行前调用 `/api/agent-tools/gate`，未批准可阻断；Hermes 需手动配置 hook；OpenClaw/DSH 无逐工具回调（合作式）。
 - **工作区边界**：工作区路径必须为已存在绝对目录且在允许范围内；git worktree / snapshot / cleanup 有路径逃逸检查；租约区分 rw 独占与 ro 共享。
 - **执行边界限制**：hook token 在子进程环境中，被批准任意 shell 的 agent 理论上可读取并伪造请求；Claude non-bare 模式会加载用户 settings/plugins；不同 runtime 的隔离程度不同。生产环境如需强隔离，应在容器/VM 中运行 app 与 runtime，并配合 `AGENT_IM_REQUIRE_TOOL_GATE=1` 等策略。

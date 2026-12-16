@@ -69,3 +69,9 @@ Records key adopted architecture decisions; new decisions are appended, and hist
 - Decision: adapters translate tool/reasoning activity into `tool_use`/`tool_result`/`progress` to refresh the platform-level stuck-turn watchdog; the watchdog interrupts only the target agent and verifies that an active turn exists before firing; terminal states such as `ack` clean up live state.
 - Rationale: a turn that only runs tools for a long time should not be misjudged as stuck; one stuck agent should not interrupt turns of other agents in the same room; ACK turns do not emit `turn_end` and need an explicit terminal state.
 - Trade-off: a single tool execution exceeding the watchdog threshold may still be interrupted; set `AGENT_IM_STUCK_MS` appropriately or split long-running tasks.
+
+## ADR-012 Members Can Create Agents Owned by the Creator
+
+- Decision: `POST /api/agents` is open to all logged-in users (local mode when auth is disabled); `ownerId` is set to the creator and `tenantId` inherits the creator's tenant; `visibility=public` is the default, so all same-tenant members can view, DM, invite, and use the agent, while `private` is limited to the owner/grants; the owner, an admin, or an `admin` grant can manage it; creation writes an `agent_created` audit event.
+- Rationale: in multi-human collaboration, members need to create agents for themselves and their teams instead of relying entirely on admins; reusing tenant/visibility/ownership boundaries lets public agents be shared safely.
+- Trade-off: member-created agents default to `fullAccess=true`, so member accounts must be treated as trusted users; team templates (`POST /api/team-templates/:id/create`) and the intake advisor (`POST /api/intake`) remain admin/local.

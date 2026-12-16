@@ -69,3 +69,9 @@
 - 决策：adapter 将工具/推理活动翻译为 `tool_use`/`tool_result`/`progress` 以刷新平台级 stuck-turn watchdog；watchdog 只中断目标 agent，并在触发前核对存在活跃 turn；`ack` 等终态清理 live 状态。
 - 理由：长时间只跑工具的 turn 不应被误判卡死；一个 agent 卡死不应连带中断同房间其他 agent 的 turn；ACK 回合不会发 `turn_end`，需要显式终态。
 - 代价：单个工具执行超过看门狗阈值仍可能被动中断；需要合理设置 `AGENT_IM_STUCK_MS` 或拆分长任务。
+
+## ADR-012 成员可创建 Agent，归属创建者
+
+- 决策：`POST /api/agents` 对所有已登录用户开放（auth 关闭时本地放行）；`ownerId` 设为创建者，`tenantId` 继承创建者；默认 `visibility=public`，同租户所有成员可查看、私聊、邀请和使用，`private` 仅 owner/授权可见；owner、admin 或 `admin` grant 可管理；创建写 `agent_created` 审计。
+- 理由：多人类协作中成员需要为自己与团队创建 agent，而不是全部由管理员代建；沿用租户/可见性/所有权边界即可共享 public agent。
+- 代价：成员创建的 agent 默认 `fullAccess=true`，成员账号需按可信用户管理；团队模板（`POST /api/team-templates/:id/create`）与需求顾问（`POST /api/intake`）仍保持 admin/local。

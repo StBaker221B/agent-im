@@ -12,6 +12,7 @@ const STATUS = {
 
 export default function AgentsView({
   agents,
+  isAdmin = false,
   onNew,
   onNewTeam,
   onIntake,
@@ -55,12 +56,16 @@ export default function AgentsView({
           <p>房间里可以对话的参与者</p>
         </div>
         <div className="view-actions">
-          <button type="button" className="ghost" onClick={onIntake}>
-            评估需求
-          </button>
-          <button type="button" className="ghost" onClick={onNewTeam}>
-            创建小队
-          </button>
+          {isAdmin && (
+            <button type="button" className="ghost" onClick={onIntake}>
+              评估需求
+            </button>
+          )}
+          {isAdmin && (
+            <button type="button" className="ghost" onClick={onNewTeam}>
+              创建小队
+            </button>
+          )}
           <button type="button" className="primary" onClick={onNew}>
             <Icon name="plus" size={16} />
             新建 agent

@@ -116,6 +116,7 @@ Matrix homeserver（默认 127.0.0.1:8008，如 Tuwunel）
 - 应用用户（`auth.json`）有角色 `admin`/`member` 与 `tenantId`，登录后获得 HttpOnly session；脚本可用 `Authorization: Bearer <token>`。
 - 每个真人用户有独立 Matrix 身份用于发消息/已读/审计。
 - `tenantId` 是硬隔离边界：可见性（`canSeeAgent`/`canAccessRoom`）、管理台、审计、用户管理都按租户收口；跨租户返回 403/404。默认公共租户为 `default`。
+- 普通成员（`member`）也可以创建 agent：agent 归属创建者（`ownerId`/`tenantId`），`visibility=public` 对同租户所有成员可见并可私聊/邀请/使用；管理员仍可管理租户内全部 agent。
 - 更多边界见 [security.md](security.md)。
 
 ## 8. 工作台与任务

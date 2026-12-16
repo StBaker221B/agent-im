@@ -36,7 +36,7 @@ export class PeerRuntime {
       streaming: true,
       interrupt: false,
       resume: false,
-      approval: false,
+      approval: Boolean(this.agentConfig.toolGate && this.toolGate?.url && this.toolGate?.token),
       tools: false,
       multi_session: true,
     };

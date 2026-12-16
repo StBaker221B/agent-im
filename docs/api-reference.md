@@ -187,6 +187,7 @@
 | GET | `/api/peers` | admin/local；已配对节点列表（不返回 token） |
 | POST | `/api/peers/pair` | admin/local；`{endpoint,code}` 向对方节点发起配对，成功后保存双向凭证 |
 | DELETE | `/api/peers/:nodeId` | admin/local；移除配对节点 |
+| POST | `/api/peer/unpair` | peer 认证；对方节点移除本节点配对时撤销记录 |
 | POST | `/api/peer/ping` | peer 认证（`X-AgentIM-Node` + Bearer token）；返回节点 info |
 | POST | `/api/peer/events` | peer 认证；接收跨节点 task/approval 事件流（按 event id 幂等写入 `peer-inbox.json`），返回 `{accepted,acceptedIds,duplicates}` |
 | GET | `/api/peer/events` | admin/local；查看本节点收到的 peer 事件（最近 `limit` 条） |

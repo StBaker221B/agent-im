@@ -45,7 +45,7 @@ export async function createLocalRuntime(
   if (!config?.runtime) throw new Error("agentConfig.runtime required");
   const name = safeName(config.name);
   const fallback = join(hostData, "agents", name, "workspace");
-  mkdirSync(fallback, { recursive: true });
+  if (!workspaceRoot && !taskId) mkdirSync(fallback, { recursive: true });
   const cwd = resolveHostAgentCwd({
     agentName: name,
     workspaceRoot,

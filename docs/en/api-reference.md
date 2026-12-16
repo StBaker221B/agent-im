@@ -187,6 +187,7 @@
 | GET | `/api/peers` | admin/local; paired node list (does not return tokens) |
 | POST | `/api/peers/pair` | admin/local; `{endpoint,code}` pairs with the target node and stores bidirectional credentials |
 | DELETE | `/api/peers/:nodeId` | admin/local; remove a paired node |
+| POST | `/api/peer/unpair` | peer auth; revokes this node's record when the peer removes the pairing |
 | POST | `/api/peer/ping` | peer auth (`X-AgentIM-Node` + Bearer token); returns node info |
 | POST | `/api/peer/events` | peer auth; receives the cross-node task/approval event stream (idempotent by event id into `peer-inbox.json`), returns `{accepted,acceptedIds,duplicates}` |
 | GET | `/api/peer/events` | admin/local; list peer events received by this node (latest `limit`) |

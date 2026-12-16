@@ -69,6 +69,8 @@ Verified with two local Tuwunel 2.0.0 instances (`node-a.agentim.test` / `node-b
 
 ## 5. Ownership and Consistency Model
 
+> V1 implementation note: current code uses "shared control-plane Matrix rooms/tasks/approvals + paired-node runtime execution + peer event mirroring" (ADR-014). The entries below about per-node independent homeservers / multi-control-plane authority / room event streams are targets for a later federation extension; what V1 implements is the control-plane task ledger + peer execution + durable outbox/inbox event mirroring with offline catch-up.
+
 Ownership is not a central server; every object type has a clear home/authority node:
 
 | Object | Home/authority node | Replication |
@@ -138,12 +140,12 @@ Node-level config: `AGENT_IM_WORKSPACE_ROOT` (config `paths.workspaceRoot`). Lay
   { "hostId": "node-b", "workspaceId": "ws_123", "provider": "folder|git", "repoUrl": "https://...", "branch": "feat/x" }
   ```
   `path` is resolved only on that host and is not stored in cross-node task definitions; a shared directory must be explicitly declared and validated on each host;
-- On a remote runtime host, setting `AGENT_IM_WORKSPACE_ROOT` makes remote agent cwd use `<root>/agents/<name>/` on that node. V1 still rejects task workspace leases on remote hosts (`remote_host_unsupported`); remote `tasks/<task-id>/` and claim/lease support will follow;
-- Implemented in this prototype: local node agent default cwd, auto `tasks/<task-id>/` workspace on HTTP/TASK/ASSIGN task creation, and remote host node-level agent workspace.
+- On a remote runtime host, setting `AGENT_IM_WORKSPACE_ROOT` makes remote agent cwd use `<root>/agents/<name>/` on that node. Legacy `host_*` remote hosts still reject explicit workspace-lease tasks (`remote_host_unsupported`); peer-hosted agents use `<root>/peers/<initiatingNodeId>/agents/<name>/`, and turns carrying a `taskId` create `<root>/peers/<initiatingNodeId>/tasks/<taskId>/` on the executing node (preventing workspace collisions between multiple control planes);
+- Implemented: local node agent default cwd, auto `tasks/<task-id>/` workspaces on HTTP/TASK/ASSIGN task creation, node-level agent workspaces on remote hosts/peers, and peer task subspaces.
 
 ## 8. Suggested Phases
 
-1. **Phase 0 spike**: two-Tuwunel LAN federation validation (server_name/DNS/certificates/invites/history) — bidirectional federated messages verified (see §4.1); UDP multicast discovery prototype verified on loopback; pairing prototype pending.
+1. **Phase 0 spike**: two-Tuwunel LAN federation validation (server_name/DNS/certificates/invites/history) — bidirectional federated messages verified (see §4.1); UDP multicast discovery, node pairing/execution, and a real two-instance Tuwunel end-to-end flow are implemented and verified.
 2. **Phase 1 single installer + workspace root**: local workspace root, node identity/pairing/discovery, peer execution and agent run-location selection UI, and single-installer node packaging (`scripts/package-server.mjs` + installer, in-process gateway by default) are implemented.
 3. **Phase 2 room federation + cross-node tasks**: cross-node task/approval event mirroring (durable outbox/inbox, idempotent retry), peer toolGate, and peer task workspaces are implemented; a federation helper provides independent-homeserver configuration, with automatic cross-homeserver room replication remaining a later extension.
 4. **Phase 3 operations**: node backup/migration, reconnect, history visibility; no full CRDT yet.
@@ -154,11 +156,11 @@ Node-level config: `AGENT_IM_WORKSPACE_ROOT` (config `paths.workspaceRoot`). Lay
   1. Keep the old node as a legacy single-node instance (non-federated) and export/import history or bridge rooms;
   2. Create a new node with a unique `server_name` (e.g. `node-<id>.agentim.local`) and register users/agents anew; keep old room history as read-only archive or on the old node.
 - Persist node config: NodeId private key, TLS cert/CA, homeserver `server_name`, data directory, workspace root; backups must include node identity and TLS/CA (otherwise pairing and federation break).
-- Need a migration command/import tool for existing agents (preserve history, map old MXID → new MXID); out of scope for this spike.
+- Automatic migration/import tooling for existing agents is left as a later extension; V1 keeps the old node or re-initializes.
 
 ## 10. Open Questions
 
-- Is LAN Matrix federation setup (certs/discovery) simple enough, or is a custom room-event peer protocol a better fit? Federation works (verified), but per-node cert/domain/port management still needs productization (auto-generated/distributed private CA, node rename/reinstall).
+- Whether cross-homeserver room/task replication for independent homeservers needs later productization: two-Tuwunel federation works (verified) and `setup-node-federation.mjs` helps with cert/config generation; V1 uses shared control-plane Matrix + peer execution (ADR-014).
 - Do cross-node users need SSO, or are local node accounts + Matrix identities sufficient?
 - Cross-node approvals: peer `toolGate` for `claude`/`codex` is supported via the control-plane gate callback; remote hosts (`host_*`) still do not support `toolGate` — should they be unified?
 - Default sharing policy/quota for agents across nodes, and whether `member`-created agents are network-visible by default.

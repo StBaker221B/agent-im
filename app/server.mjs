@@ -13,7 +13,7 @@
 import "../engine/src/config.mjs";
 import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, join, resolve } from "node:path";
@@ -341,7 +341,11 @@ function authenticatePeerRequest(req) {
 }
 
 async function peerRuntimeFor(peer, agentConfig, taskId = null, toolGate = null) {
-  const key = `${peer.nodeId}:${agentConfig.id ?? agentConfig.name ?? "agent"}:${taskId ?? ""}:${toolGate ? `${toolGate.url}:${toolGate.token}` : ""}`;
+  const configHash = createHash("sha256")
+    .update(JSON.stringify({ config: agentConfig, toolGate }))
+    .digest("hex")
+    .slice(0, 16);
+  const key = `${peer.nodeId}:${agentConfig.id ?? agentConfig.name ?? "agent"}:${taskId ?? ""}:${configHash}`;
   const existing = peerRuntimes.get(key);
   if (existing && existing.type === agentConfig.runtime) return existing.runtime;
   try {
@@ -350,9 +354,11 @@ async function peerRuntimeFor(peer, agentConfig, taskId = null, toolGate = null)
     // best effort
   }
   const hostData = join(dataDir, "peer-hosts", peer.nodeId);
+  const nodeRoot = workspaceRootFromEnv();
+  const peerWorkspaceRoot = nodeRoot ? join(nodeRoot, "peers", peer.nodeId) : null;
   const runtime = await createLocalRuntime(agentConfig, {
     hostData,
-    workspaceRoot: workspaceRootFromEnv(),
+    workspaceRoot: peerWorkspaceRoot,
     taskId,
     toolGate,
     log: (...args) => log(`[peer:${peer.nodeId}]`, ...args),
@@ -6177,6 +6183,7 @@ async function deleteAgent(agentId) {
   store.save();
   await host.removeAgent(agent.id);
   log(`[app] agent removed ${agent.id}`);
+  refreshNodeDiscovery();
   return { ok: true };
 }
 
@@ -7090,9 +7097,31 @@ async function handleApi(req, res, url) {
   if (req.method === "DELETE" && parts[1] === "peers" && parts.length === 3) {
     requireAdminOrLocal(authUser);
     const nodeId = decodeURIComponent(parts[2]);
-    if (!peerStore.remove(nodeId)) return json(res, 404, { error: "peer not found" });
+    const peer = peerStore.get(nodeId);
+    if (!peer || !peerStore.remove(nodeId)) return json(res, 404, { error: "peer not found" });
+    if (peer.endpoint && peer.outboundToken) {
+      await fetch(`${peer.endpoint}/api/peer/unpair`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-AgentIM-Node": nodeIdentity.nodeId,
+          Authorization: `Bearer ${peer.outboundToken}`,
+        },
+        body: "{}",
+        signal: AbortSignal.timeout(2_000),
+      }).catch(() => {});
+    }
     writeAudit({ kind: "peer_removed", peerNodeId: nodeId, by: authUser?.id ?? "local" });
     log(`[app] peer removed ${nodeId}`);
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/peer/unpair") {
+    const peer = authenticatePeerRequest(req);
+    if (!peer) return json(res, 401, { error: "invalid peer token" });
+    peerStore.remove(peer.nodeId);
+    writeAudit({ kind: "peer_unpaired", peerNodeId: peer.nodeId, by: "peer" });
+    log(`[app] peer unpaired ${peer.nodeId}`);
     return json(res, 200, { ok: true });
   }
 

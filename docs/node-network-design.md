@@ -69,6 +69,8 @@
 
 ## 5. 归属与一致性模型
 
+> V1 实现说明：当前代码采用“共享控制面 Matrix 房间/任务/审批 + 配对节点执行 runtime + peer 事件镜像”模式（ADR-014）。下表关于每节点独立 homeserver / 多控制面权威节点 / 房间事件流的条目是后续联邦扩展目标；V1 已落地的是控制面任务台账 + peer 执行 + 持久 outbox/inbox 事件镜像与离线补发。
+
 归属不是中心服务器，而是**每类对象有明确 home/authority 节点**：
 
 | 对象 | 归属/权威节点 | 复制方式 |
@@ -138,12 +140,12 @@
   { "hostId": "node-b", "workspaceId": "ws_123", "provider": "folder|git", "repoUrl": "https://...", "branch": "feat/x" }
   ```
   `path` 字段只在该 host 本地解析，不写入跨节点任务定义；需要共享目录时显式声明并在每个 host 上校验存在；
-- 远端 runtime host 上配置 `AGENT_IM_WORKSPACE_ROOT` 后，远端 agent 的 cwd 使用该节点下的 `agents/<name>/`；当前 V1 仍不支持远端 host 的任务 workspace 租约（`remote_host_unsupported`），后续补 `tasks/<task-id>/` 与远端 claim/lease；
-- 当前原型已实现：本地节点 agent 默认 cwd、HTTP/TASK/ASSIGN 创建任务的自动 `tasks/<task-id>/` 工作区、远端 host 的节点级 agent workspace。
+- 远端 runtime host 上配置 `AGENT_IM_WORKSPACE_ROOT` 后，远端 agent 的 cwd 使用该节点下的 `agents/<name>/`；旧式 `host_*` 远端 host 仍不支持显式 workspace 租约任务（`remote_host_unsupported`）；peer-hosted agent 在执行节点使用 `<root>/peers/<发起节点nodeId>/agents/<name>/`，带 `taskId` 的 turn 创建 `<root>/peers/<发起节点nodeId>/tasks/<taskId>/`（避免多个控制面节点同名 agent 的工作区冲突）；
+- 已实现：本地节点 agent 默认 cwd、HTTP/TASK/ASSIGN 创建任务的自动 `tasks/<task-id>/` 工作区、远端 host/peer 的节点级 agent workspace、peer 任务子空间。
 
 ## 8. 分阶段落地建议
 
-1. **Phase 0 spike**：双 Tuwunel 局域网联邦验证（server_name/DNS/证书/邀请/历史）——双向联邦消息已验证（见 §4.1）；UDP 组播发现原型已验证 loopback 互通；节点配对原型待做。
+1. **Phase 0 spike**：双 Tuwunel 局域网联邦验证（server_name/DNS/证书/邀请/历史）——双向联邦消息已验证（见 §4.1）；UDP 组播发现、节点配对/执行与真实双实例 Tuwunel 端到端已实现验证。
 2. **Phase 1 单安装包与 workspace root**：本地 workspace root、节点身份/配对/发现、peer 执行与 Agent 运行位置选择 UI、单安装包节点打包（`scripts/package-server.mjs` + installer，默认 in-process gateway）均已实现。
 3. **Phase 2 房间联邦与跨节点任务**：跨节点任务/审批事件镜像（持久 outbox/inbox、幂等重试）、peer toolGate、peer 任务 workspace 已实现；独立 homeserver 联邦配置由 helper 提供，跨服房间自动复制作为后续扩展。
 4. **Phase 3 运维与恢复**：节点备份/迁移、断线重连、历史可见性策略；暂不做全量 CRDT。
@@ -154,11 +156,11 @@
   1. 保留旧节点作为 legacy 单机节点（不参与联邦），通过导出/导入历史或桥接迁移房间；
   2. 新节点使用唯一 `server_name`（如 `node-<id>.agentim.local`）重新注册用户/agent；旧房间历史作为只读归档导入或保留在旧节点。
 - 节点配置目录持久化：节点 NodeId 私钥、TLS 证书/CA、homeserver `server_name`、数据目录、workspace root；备份必须包含节点身份与 TLS/CA（否则配对和联邦关系失效）。
-- 需要为已有 agent 增加迁移命令/导入工具（保留历史、映射旧 MXID → 新 MXID），不在本 spike 范围内。
+- 已有 agent 的自动迁移/导入工具留作后续扩展；V1 通过保留旧节点或重新初始化处理。
 
 ## 10. 待定问题
 
-- Matrix 局域网联邦的证书/发现方案是否足够简单，还是自研房间事件 peer 协议更合适？已验证联邦可跑通，但每节点证书/域名/端口的管理成本仍需产品化（自动生成/分发私有 CA、节点重命名/重装）。
+- 独立 homeserver 跨服房间/任务复制是否需要后续产品化：双 Tuwunel 联邦已验证可跑通，证书/配置生成有 `setup-node-federation.mjs` 辅助；V1 采用共享控制面 Matrix + peer 执行（ADR-014）。
 - 跨节点用户身份是否需要单点登录，还是各节点本地账号 + Matrix 身份即可？
 - 跨节点审批：peer 的 `claude`/`codex` toolGate 已支持回调控制面 gate；remote host（`host_*`）仍不支持 toolGate，是否需要统一？
 - 节点间共享 agent 的默认策略与配额、以及 `member` 创建的 agent 是否默认对网络可见。

@@ -205,7 +205,7 @@ npm run verify
 1. 首次启动在 `<dataDir>/node.json` 生成持久 `nodeId`（`node_...`）与 Ed25519 密钥对；通过 `AGENT_IM_NODE_NAME` 设置显示名，多网卡时用 `AGENT_IM_NODE_ENDPOINT` 显式指定其他节点可访问的 `http://ip:port`。
 2. 节点默认通过 UDP 组播 `239.255.42.99:47890` 广播自身并发现同网段节点（`AGENT_IM_NODE_DISCOVERY=disabled` 可关闭；发现不等于信任）。防火墙需允许该 UDP 端口；跨网段或组播被阻断时使用手动配对。
 3. 管理员在 `设置 → 节点网络` 生成一次性 6 位配对码（2 分钟有效），在另一节点输入对方地址 + 配对码完成双向配对（Ed25519 proof + 每方向 token，保存在 `peers.json`）。
-4. 新建/编辑 Agent 时选择 **运行位置**（本机 / 已配对节点）：`hostId=peer:<nodeId>` 时，控制面保留 Matrix 身份、房间、任务和审计；每个 turn 通过 `POST /api/peer/turn` 在对方节点执行。对方节点按自身的 `AGENT_IM_WORKSPACE_ROOT`（未设置为 `<dataDir>/peer-hosts/<发起节点>/`）创建 `<root>/agents/<agent>/` 工作区，不接收发起方的本地绝对路径。
+4. 新建/编辑 Agent 时选择 **运行位置**（本机 / 已配对节点）：`hostId=peer:<nodeId>` 时，控制面保留 Matrix 身份、房间、任务和审计；每个 turn 通过 `POST /api/peer/turn` 在对方节点执行。对方节点按自身的 `AGENT_IM_WORKSPACE_ROOT`（未设置为 `<dataDir>/peer-hosts/<发起节点>/`）创建 `<root>/peers/<发起节点>/agents/<agent>/` 工作区，不接收发起方的本地绝对路径；带 `taskId` 的 turn 使用 `<root>/peers/<发起节点>/tasks/<taskId>/`。
 5. 限制：对方节点离线时其 agent/turn 不可用（任务保持 pending/blocked）；peer agent 支持 `claude`/`codex` 的 `toolGate`（执行节点通过控制面的 `peerUrl/api/agent-tools/gate` 回调审批，控制面地址需对执行节点可达且审批仍走控制面 UI/ApprovalStore）；显式 workspace 租约任务仍只支持本机 runtime host；native session 保存在执行节点，切换运行位置不会迁移。
 6. 跨节点任务/审批事件：与 peer-hosted agent 相关的 `task_*`/`approval_*`/`tool_gate` 审计事件会写入 `peer-outbox.json`，通过 `POST /api/peer/events` 投递到对方 `peer-inbox.json`（按 event id 幂等去重）；对方离线或重启时事件保留，peer ping 恢复/节点启动/收到对方来话时自动补发。`GET /api/peer/events` 可由管理员查看本节点收到的事件。
 

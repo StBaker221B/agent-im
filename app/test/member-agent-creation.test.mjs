@@ -530,7 +530,7 @@ test("paired nodes exchange node info, run peer turns, and host peer agents", as
   assert.ok(events.some((event) => event.type === "message" && event.text.includes("@alice")));
   assert.ok(events.some((event) => event.type === "turn_end"));
   assert.equal(
-    existsSync(join(rootB, "tasks", "task-peer-1")),
+    existsSync(join(rootB, "peers", infoA.data.node.nodeId, "tasks", "task-peer-1")),
     true,
     "peer task workspace should be created under the executing node's root",
   );
@@ -620,4 +620,16 @@ test("paired nodes exchange node info, run peer turns, and host peer agents", as
     body: { username: "bad-peer-host", runtime: "script", hostId: "peer:node_missing" },
   });
   assert.equal(badHost.status, 400);
+
+  const removedPeer = await apiJson(appA.base, `/api/peers/${encodeURIComponent(infoB.data.node.nodeId)}`, {
+    method: "DELETE",
+    token: adminA,
+  });
+  assert.equal(removedPeer.status, 200, JSON.stringify(removedPeer.data));
+  const bAfterUnpair = await apiJson(appB.base, "/api/node", { token: adminB });
+  assert.equal(
+    bAfterUnpair.data.peers.some((peer) => peer.nodeId === infoA.data.node.nodeId),
+    false,
+    "removing a peer should unpair both sides",
+  );
 });

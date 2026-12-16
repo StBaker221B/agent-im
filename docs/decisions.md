@@ -75,3 +75,15 @@
 - 决策：`POST /api/agents` 对所有已登录用户开放（auth 关闭时本地放行）；`ownerId` 设为创建者，`tenantId` 继承创建者；默认 `visibility=public`，同租户所有成员可查看、私聊、邀请和使用，`private` 仅 owner/授权可见；owner、admin 或 `admin` grant 可管理；创建写 `agent_created` 审计。
 - 理由：多人类协作中成员需要为自己与团队创建 agent，而不是全部由管理员代建；沿用租户/可见性/所有权边界即可共享 public agent。
 - 代价：成员创建的 agent 默认 `fullAccess=true`，成员账号需按可信用户管理；团队模板（`POST /api/team-templates/:id/create`）与需求顾问（`POST /api/intake`）仍保持 admin/local。
+
+## ADR-013 单安装包节点与 LAN 配对执行
+
+- 决策：每个安装包都是一个节点，持久化 `nodeId`/Ed25519 密钥（`node.json`）；通过 UDP 组播默认发现节点（可配置），用一次性 6 位配对码 + Ed25519 proof 完成双向配对并交换每方向 token；已配对节点可作为 agent 的 `hostId=peer:<nodeId>`，控制面保留 Matrix 身份/房间/任务/审计，turn 通过 `POST /api/peer/turn` 在配对节点执行，执行节点强制使用自己的 `AGENT_IM_WORKSPACE_ROOT`（`agents/<name>` 或 `tasks/<taskId>`），不接收发起方本地绝对路径；后台 ping 维护 peer 在线状态。
+- 理由：满足“只装一个、不区分 C/S”的局域网协作需求，同时复用现有 Matrix/房间/任务台账与 runtime adapter，避免把任务一致性问题一次性推给全量 P2P/CRDT；原始 Matrix 联邦可行性已经在双 Tuwunel spike 中验证。
+- 代价：peer `toolGate` 仅支持 `claude`/`codex`，且依赖控制面节点 `AGENT_IM_NODE_ENDPOINT` 对执行节点可达（审批仍在控制面）；显式 workspace 租约任务仍仅本机 runtime host；跨节点任务/审批事件流与离线补同步、单安装包节点打包与联邦配置辅助已在 ADR-014 落地；`node.json`/`peers.json` 必须与数据目录一起备份保护。
+
+## ADR-014 多节点协作 V1：共享控制面 Matrix + peer 执行与事件镜像
+
+- 决策：V1 多节点协作采用“共享控制面的 Matrix 房间/任务/审批/审计 + 配对节点执行 runtime”模式。节点通过 UDP 发现和一次性配对码组网；agent 通过 `hostId=peer:<nodeId>` 在配对节点执行，执行节点用自身 workspace root 创建 agent/task 子空间，`claude`/`codex` 的 toolGate 回调控制面 gate；peer 连接由定时 ping 维护在线状态；与 peer-hosted agent 相关的 `task_*`/`approval_*`/`tool_gate` 事件写入持久 `peer-outbox.json` 并通过 `POST /api/peer/events` 幂等镜像到对方 `peer-inbox.json`，离线/重启后自动补发。双 Tuwunel 局域网联邦能力和证书/配置生成脚本（`scripts/setup-node-federation.mjs`）作为可选辅助保留，不作为 V1 默认的房间/任务传输层。
+- 理由：完整覆盖单安装包节点、自动发现、配对、高性能机执行、节点工作区隔离、任务/审批事件同步与离线恢复；复用现有 Matrix/任务台账单写者模型，避免每节点独立 homeserver 带来的 MXID 迁移、多控制面一致性和证书/DNS 运维复杂度。
+- 代价：多节点默认共享同一控制面的 Matrix homeserver（跨 homeserver 的房间/任务自动复制不在 V1）；若部署独立 homeserver，可用联邦辅助脚本并等待后续跨服复制扩展；peer 任务 workspace 使用 task 子空间，显式 workspace 租约任务仍仅本机 runtime host。

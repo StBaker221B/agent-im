@@ -45,6 +45,7 @@
 
 工作区能力：
 
+- 节点级 workspace root：设置 `AGENT_IM_WORKSPACE_ROOT`（配置 `paths.workspaceRoot`）后，本节点 agent 默认 cwd 为 `<root>/agents/<agent>/`，HTTP/TASK/ASSIGN 创建的非重复任务自动创建 `<root>/tasks/<taskId>/` folder 工作区；显式 `agent.cwd`/任务 workspace 仍优先，`fullAccess=true` 仍可访问根目录之外（设计见 [node-network-design.md](node-network-design.md)）；
 - 注册/列表/更新（`GET/POST /api/workspaces`、`PATCH /api/workspaces/:id`），配额 `quotaBytes`（0=不限），用量统计 `GET /api/workspaces/usage`；
 - 快照 `POST /api/workspaces/:id/snapshot`：有界复制到 `workspace-snapshots/`，超限失败不留半成品，可登记为 artifact；
 - `app/workspace-cleanup.mjs` 提供清理规划（干跑、未自动接线）；`workspace-boundary.mjs` 做路径边界检查。

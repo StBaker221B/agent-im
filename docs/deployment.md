@@ -12,7 +12,8 @@
 | Agent IM app | `app/server.mjs`（Node ≥ 22） | `127.0.0.1:8790` | 控制面 + gateway + runtime + 静态 Web |
 | Web dev server（可选） | `web/`（Vite） | `127.0.0.1:5173` | 仅开发，代理 `/api` 到 8790 |
 
-- 默认只绑定 loopback。内网访问建议放在带 TLS 的反向代理后面；不要把 8790/8008 直接暴露到公网。
+- 默认只绑定 loopback（安全默认）。局域网其他主机访问：设置 `AGENT_IM_HOST=0.0.0.0`（或指定网卡 IP），并把浏览器访问地址加入 `AGENT_IM_ALLOWED_ORIGINS`（如 `http://192.168.1.12:8790`，逗号分隔）；Host 校验会同步接受这些来源。浏览器只访问 app 的 8790，Tuwunel 8008 仅需 app 本机访问，无需对外暴露。
+- 内网访问建议放在带 TLS 的反向代理后面；不要把 8790/8008 直接暴露到公网。
 - **不要同时运行两个 app**：同一 agent token 只允许一个 sync 客户端，否则会重复回复。
 
 ## 2. Matrix homeserver
@@ -109,6 +110,7 @@ npm --prefix web run build
 | `AGENT_IM_CONFIG` | — | 可选 JSON 配置文件路径（默认查找 `./agent-im.config.json`） |
 | `AGENT_IM_WEB_DIST` | `web/dist` | 静态 Web 构建目录 |
 | `AGENT_IM_DATA_DIR` | `app/data` | 数据目录（state/secrets/tokens 等） |
+| `AGENT_IM_WORKSPACE_ROOT` | —（不设则沿用原有 agentHome/workspace 行为） | 节点级 workspace 根目录（配置 `paths.workspaceRoot`）：agent 默认目录 `<root>/agents/<name>/`，非重复任务自动创建 `<root>/tasks/<taskId>/`；远端 runtime host 同样生效 |
 | `AGENT_IM_BUS` | `0`（启动脚本设为 `1`） | `1` 启用 bus 模式（mention-only、per-agent 并行） |
 | `AGENT_IM_AUTH` | 启用 | `disabled`/`0` 关闭认证（仅本地单用户） |
 | `AGENT_IM_SECRETS` | 启用 | `disabled` 关闭文件 secret store |
@@ -117,7 +119,7 @@ npm --prefix web run build
 | `AGENT_IM_SESSION_TTL_HOURS` | `0`（不过期） | 登录 session 过期小时数（上限 720） |
 | `AGENT_IM_REGISTRATION` | `open` | `invite`/`closed` 控制自助注册 |
 | `AGENT_IM_REGISTRATION_CODE` | — | invite 模式邀请码 |
-| `AGENT_IM_ALLOWED_ORIGINS` | — | 扩展允许的 Host/Origin 列表（逗号分隔） |
+| `AGENT_IM_ALLOWED_ORIGINS` | — | 扩展允许的 Origin 及对应 Host（逗号分隔，如 `http://192.168.1.12:8790`） |
 | `AGENT_IM_SECURE_COOKIES` | `0` | 反代 HTTPS 后设为 `1` |
 | `AGENT_IM_WRITE_RATE_LIMIT` | `120`/分钟/IP | 写 API 限流 |
 | `AGENT_IM_STUCK_MS` | `360000`（6 分钟） | 卡死看门狗阈值（无进度） |
@@ -131,6 +133,14 @@ npm --prefix web run build
 | `AGENT_IM_DEFAULT_MODEL` | —（不设则不默认） | 非 Claude runtime 未指定 model 时的默认模型 |
 | `AGENT_IM_AGENTS_DIR` / `AGENT_IM_WORKTREES_DIR` / `AGENT_IM_TEAMS_DIR` / `AGENT_IM_SNAPSHOTS_DIR` | `<dataDir>/agents` 等 | agent home、worktree、团队工作区、工作区快照目录 |
 | `AGENT_IM_ORCA_CLI` | `orca` | Orca workspace provider 使用的命令 |
+| `AGENT_IM_NODE_NAME` | 主机名 | 节点显示名（持久化到 `<dataDir>/node.json`，首次生成时使用） |
+| `AGENT_IM_NODE_ENDPOINT` | 自动选非虚拟网卡 IPv4 + `PORT` | 其他节点访问本节点的地址，如 `http://192.168.1.12:8790`（多网卡/隧道环境建议显式设置） |
+| `AGENT_IM_NODE_DISCOVERY` | 启用 | `disabled`/`0` 关闭 UDP 组播节点发现 |
+| `AGENT_IM_DISCOVERY_ADDRESS` | `239.255.42.99` | 节点发现组播地址 |
+| `AGENT_IM_DISCOVERY_PORT` | `47890` | 节点发现 UDP 端口（防火墙需放行） |
+| `AGENT_IM_DISCOVERY_INTERVAL_MS` | `5000` | 广播间隔 |
+| `AGENT_IM_DISCOVERY_TTL_MS` | `15000` | 无心跳视为离线的时间 |
+| `AGENT_IM_PEER_PING_MS` | `15000` | 已配对节点健康检查间隔（`0`/`disabled` 关闭）；失败会标记 peer `offline`，有来话或 ping 成功恢复 `active` |
 
 完整列表可在代码中搜索 `AGENT_IM_`。
 
@@ -146,7 +156,7 @@ npm --prefix web run build
 
 - 启动时若最近备份超过 24 小时，自动备份到 `app/data/backups/agentim-<timestamp>/`，保留最近 7 份。
 - 手动备份：设置页“备份 → 立即备份”或 `POST /api/admin/backup`（admin）。
-- 备份包含 state/tasks/turns/approvals/auth/secrets/gateway-state；不含 audit（用 `GET /api/audit/export` 导出）。
+- 备份包含 state/tasks/turns/approvals/auth/secrets/gateway-state/node/peers/peer-events；不含 audit（用 `GET /api/audit/export` 导出）。
 - 可选加密：设置 `AGENT_IM_BACKUP_KEY` 后备份为 `.enc`（AES-256-GCM，key 不在备份内）。解密：`AGENT_IM_BACKUP_KEY=... npm run restore:decrypt -- <backup-dir> <out-dir>`。
 - 恢复：停 app → 备份当前 `app/data` → 把目标备份文件复制回 `app/data`（保留对应的 secrets）→ 启动 → 跑健康检查与 `npm run smoke`。
 
@@ -187,3 +197,26 @@ npm run verify
 ## 12. 远程 Runtime Host
 
 控制面可以登记外部 runtime host（`POST /api/hosts`，host token 只显示一次），host 通过 `GET /api/hosts/:id/turns/next` 拉取 turn、`POST /api/hosts/:id/turns/:turnId/events` 回传事件、`GET /api/hosts/:id/control-events` 轮询审批决策。示例客户端见 `scripts/runtime-host.mjs` 与 `app/remote-runtime.mjs`；host 不接触 Matrix token。
+
+## 13. LAN 节点网络（同一安装包作为节点）
+
+每个安装包都可以同时作为本地控制面/UI，以及其他节点可调用的执行节点（不需要单独安装 runtime host）：
+
+1. 首次启动在 `<dataDir>/node.json` 生成持久 `nodeId`（`node_...`）与 Ed25519 密钥对；通过 `AGENT_IM_NODE_NAME` 设置显示名，多网卡时用 `AGENT_IM_NODE_ENDPOINT` 显式指定其他节点可访问的 `http://ip:port`。
+2. 节点默认通过 UDP 组播 `239.255.42.99:47890` 广播自身并发现同网段节点（`AGENT_IM_NODE_DISCOVERY=disabled` 可关闭；发现不等于信任）。防火墙需允许该 UDP 端口；跨网段或组播被阻断时使用手动配对。
+3. 管理员在 `设置 → 节点网络` 生成一次性 6 位配对码（2 分钟有效），在另一节点输入对方地址 + 配对码完成双向配对（Ed25519 proof + 每方向 token，保存在 `peers.json`）。
+4. 新建/编辑 Agent 时选择 **运行位置**（本机 / 已配对节点）：`hostId=peer:<nodeId>` 时，控制面保留 Matrix 身份、房间、任务和审计；每个 turn 通过 `POST /api/peer/turn` 在对方节点执行。对方节点按自身的 `AGENT_IM_WORKSPACE_ROOT`（未设置为 `<dataDir>/peer-hosts/<发起节点>/`）创建 `<root>/peers/<发起节点>/agents/<agent>/` 工作区，不接收发起方的本地绝对路径；带 `taskId` 的 turn 使用 `<root>/peers/<发起节点>/tasks/<taskId>/`。
+5. 限制：对方节点离线时其 agent/turn 不可用（任务保持 pending/blocked）；peer agent 支持 `claude`/`codex` 的 `toolGate`（执行节点通过控制面的 `peerUrl/api/agent-tools/gate` 回调审批，控制面地址需对执行节点可达且审批仍走控制面 UI/ApprovalStore）；显式 workspace 租约任务仍只支持本机 runtime host；native session 保存在执行节点，切换运行位置不会迁移。
+6. 跨节点任务/审批事件：与 peer-hosted agent 相关的 `task_*`/`approval_*`/`tool_gate` 审计事件会写入 `peer-outbox.json`，通过 `POST /api/peer/events` 投递到对方 `peer-inbox.json`（按 event id 幂等去重）；对方离线或重启时事件保留，peer ping 恢复/节点启动/收到对方来话时自动补发。`GET /api/peer/events` 可由管理员查看本节点收到的事件。
+
+## 14. 节点联邦配置辅助（可选）
+
+对于希望每个节点运行独立 Tuwunel homeserver 的部署，提供 `scripts/setup-node-federation.mjs` 自动生成配置包：
+
+```bash
+node scripts/setup-node-federation.mjs \\
+  --server-name node-a.agentim.local --host 192.168.1.12 \\
+  --dns-server 192.168.1.53:53 --out dist/federation-node-a
+```
+
+脚本会生成/复用私有 CA、签发带 SAN 的节点证书、写入可直接使用的 `tuwunel.toml`（`[global] server_name`/`database_path`、`[global.http.listen]` 8008+8448、`[global.tls]`、`[global.registration]`、`[global.network.dns]`、去掉 RFC1918 的 `ip_range_denylist`），并输出 `federation-plan.json`、`ca.crt`（分发给其他节点信任）与 DNS 记录；Linux 上可加 `--install-ca` 安装到系统信任库。该流程已在双 Tuwunel 局域网联邦 spike 中验证（见 [node-network-design.md](node-network-design.md) §4.1）。

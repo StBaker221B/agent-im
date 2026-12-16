@@ -50,8 +50,8 @@
 
 | Method | Path | Description |
 |---|---|---|
-| POST | `/api/agents` | Create (authenticated user/local): `{username,displayName,runtime,templateId,toolsMode,dailyBudgetUsd,cwd,roles,systemPrompt,visibility,...}`; registers a Matrix user and attaches; `ownerId` is the creator and `tenantId` inherits the creator's tenant; `visibility=public` is accessible to all same-tenant members; returns `ownerId`/`tenantId`/`visibility` |
-| PATCH | `/api/agents/:id` | owner/admin/admin-grant; supports displayName/templateId/tools/budget/context/model/sessionScope/visibility/allowPeerDm/ownerId/grants/status/triage/systemPrompt/workspaceOnly/fullAccess etc. |
+| POST | `/api/agents` | Create (authenticated user/local): `{username,displayName,runtime,templateId,toolsMode,dailyBudgetUsd,cwd,roles,systemPrompt,visibility,hostId,...}`; registers a Matrix user and attaches; `ownerId` is the creator and `tenantId` inherits the creator's tenant; `visibility=public` is accessible to all same-tenant members; `hostId` may be `local` or a paired node `peer:<nodeId>`; returns `ownerId`/`tenantId`/`visibility`/`hostId` |
+| PATCH | `/api/agents/:id` | owner/admin/admin-grant; supports displayName/templateId/tools/budget/context/model/sessionScope/visibility/hostId/allowPeerDm/ownerId/grants/status/triage/systemPrompt/workspaceOnly/fullAccess etc. |
 | DELETE | `/api/agents/:id` | Soft delete; 409 if running |
 | GET | `/api/agents/deleted` | Deleted agent list (admin) |
 | POST | `/api/agents/:id/restore` | Restore a deleted agent (must be re-invited to rooms after restore) |
@@ -176,3 +176,22 @@
 - The media proxy is currently admin-only; member-level room↔mxc mapping is incomplete.
 - Inbox auto-catch-up, undeliverable notification UI, and replay for classic floor mode are not fully implemented.
 - Some experimental/internal debug script endpoints may change between versions.
+
+## 11. Node Network (LAN discovery / pairing / remote execution)
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/node` | admin/local; returns this node's `{nodeId,name,publicKey,fingerprint,endpoint}`, paired nodes, discovered LAN nodes (UDP multicast), and `discoveryEnabled` |
+| POST | `/api/node/pairing-code` | admin/local; generates a one-time 6-digit pairing code (valid 2 minutes), returns `{code,expiresAt,ttlMs}` |
+| POST | `/api/node/pair` | public endpoint protected by pairing code + Ed25519 proof; accepts a peer pairing request and returns this node's info + reverse token/proof |
+| GET | `/api/peers` | admin/local; paired node list (does not return tokens) |
+| POST | `/api/peers/pair` | admin/local; `{endpoint,code}` pairs with the target node and stores bidirectional credentials |
+| DELETE | `/api/peers/:nodeId` | admin/local; remove a paired node |
+| POST | `/api/peer/unpair` | peer auth; revokes this node's record when the peer removes the pairing |
+| POST | `/api/peer/ping` | peer auth (`X-AgentIM-Node` + Bearer token); returns node info |
+| POST | `/api/peer/events` | peer auth; receives the cross-node task/approval event stream (idempotent by event id into `peer-inbox.json`), returns `{accepted,acceptedIds,duplicates}` |
+| GET | `/api/peer/events` | admin/local; list peer events received by this node (latest `limit`) |
+| POST | `/api/peer/turn` | peer auth; executes a remote agent turn **on this node** and returns an NDJSON event stream (`agentConfig.cwd` is always resolved against this node's workspace; supports `toolGate` for claude/codex with `toolGate:{url,token}` in the body pointing to the control-plane `/api/agent-tools/gate`) |
+
+- A paired node can be used as an agent's `hostId`: `peer:<nodeId>` (supported by `POST /api/agents` / `PATCH /api/agents/:id`);
+- `GET /api/bootstrap` returns `node` (local public info) and `nodePeers` (paired node summaries) for host selection in the UI.

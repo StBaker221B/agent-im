@@ -12,6 +12,7 @@
 //   $env:AGENT_IM_HOST_TOKEN="<token shown once at registration>"
 //   $env:AGENT_IM_HOST_AGENTS="@a:localhost,@b:localhost"
 //   $env:AGENT_IM_HOST_MODE="echo|runtime"
+//   $env:AGENT_IM_WORKSPACE_ROOT="D:\agent-im-workspaces"   # optional node workspace root
 //   node scripts/runtime-host.mjs
 
 import { mkdirSync } from "node:fs";
@@ -35,6 +36,7 @@ const mode = String(process.env.AGENT_IM_HOST_MODE ?? (echo ? "echo" : "runtime"
 const hostData = resolve(
   process.env.AGENT_IM_HOST_DATA ?? join(process.cwd(), "app", "data", "hosts", hostId),
 );
+const workspaceRoot = String(process.env.AGENT_IM_WORKSPACE_ROOT ?? "").trim();
 const runtimes = new Map();
 
 if (!hostId || !token) {
@@ -124,7 +126,7 @@ async function runtimeFor(config) {
   } catch {
     // best effort
   }
-  const runtime = await createLocalRuntime(config, { hostData });
+  const runtime = await createLocalRuntime(config, { hostData, workspaceRoot });
   runtimes.set(config.id, { type: config.runtime, runtime });
   return runtime;
 }

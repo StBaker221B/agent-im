@@ -25,6 +25,7 @@
   },
   "paths": {
     "agentHomes": "",
+    "workspaceRoot": "",
     "worktrees": "",
     "teamWorkspaces": "",
     "snapshots": ""

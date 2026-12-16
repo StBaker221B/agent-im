@@ -98,6 +98,13 @@ export function isPublicApi(method, pathname) {
   if (method === "POST" && pathname === "/api/auth/login") return true;
   if (method === "POST" && pathname === "/api/auth/register") return true;
   if (method === "POST" && pathname === "/api/feedback") return true;
+  if (method === "POST" && pathname === "/api/node/pair") return true;
+  if (
+    method === "POST" &&
+    ["/api/peer/ping", "/api/peer/turn", "/api/peer/events", "/api/peer/unpair"].includes(pathname)
+  ) {
+    return true;
+  }
   if (method === "POST" && /^\/api\/hosts\/[^/]+\/heartbeat$/.test(pathname)) return true;
   if (method === "GET" && /^\/api\/hosts\/[^/]+\/turns\/next$/.test(pathname)) return true;
   if (method === "GET" && /^\/api\/hosts\/[^/]+\/control-events$/.test(pathname)) return true;

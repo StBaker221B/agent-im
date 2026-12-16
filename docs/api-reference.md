@@ -50,8 +50,8 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/agents` | 创建（已登录用户/local）：`{username,displayName,runtime,templateId,toolsMode,dailyBudgetUsd,cwd,roles,systemPrompt,visibility,...}`；注册 Matrix 用户并 attach；`ownerId` 为创建者、`tenantId` 继承创建者；`visibility=public` 对同租户所有成员可访问；返回 `ownerId`/`tenantId`/`visibility` |
-| PATCH | `/api/agents/:id` | owner/admin/admin-grant；支持 displayName/templateId/tools/budget/context/model/sessionScope/visibility/allowPeerDm/ownerId/grants/status/triage/systemPrompt/workspaceOnly/fullAccess 等 |
+| POST | `/api/agents` | 创建（已登录用户/local）：`{username,displayName,runtime,templateId,toolsMode,dailyBudgetUsd,cwd,roles,systemPrompt,visibility,hostId,...}`；注册 Matrix 用户并 attach；`ownerId` 为创建者、`tenantId` 继承创建者；`visibility=public` 对同租户所有成员可访问；`hostId` 可为 `local` 或已配对节点 `peer:<nodeId>`；返回 `ownerId`/`tenantId`/`visibility`/`hostId` |
+| PATCH | `/api/agents/:id` | owner/admin/admin-grant；支持 displayName/templateId/tools/budget/context/model/sessionScope/visibility/hostId/allowPeerDm/ownerId/grants/status/triage/systemPrompt/workspaceOnly/fullAccess 等 |
 | DELETE | `/api/agents/:id` | 软删除；运行中 409 |
 | GET | `/api/agents/deleted` | 已删除 agent 列表（admin） |
 | POST | `/api/agents/:id/restore` | 恢复已删除 agent（恢复后需重新邀请入房间） |
@@ -176,3 +176,22 @@
 - 媒体代理目前 admin-only；成员级 room↔mxc 映射未完成。
 - 收件箱自动补课、undeliverable 通知 UI、经典 floor 模式的 replay 未完整实现。
 - 部分 experimental/内部调试脚本接口可能随版本调整。
+
+## 11. 节点网络（LAN 节点发现 / 配对 / 远端执行）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/node` | admin/local；返回本节点 `{nodeId,name,publicKey,fingerprint,endpoint}`、已配对节点、发现到的 LAN 节点（UDP 组播）、`discoveryEnabled` |
+| POST | `/api/node/pairing-code` | admin/local；生成一次性 6 位配对码（2 分钟有效），返回 `{code,expiresAt,ttlMs}` |
+| POST | `/api/node/pair` | 公开端点（配对码 + Ed25519 proof 保护）；接受对方配对请求，返回本节点 info + 反向 token/proof |
+| GET | `/api/peers` | admin/local；已配对节点列表（不返回 token） |
+| POST | `/api/peers/pair` | admin/local；`{endpoint,code}` 向对方节点发起配对，成功后保存双向凭证 |
+| DELETE | `/api/peers/:nodeId` | admin/local；移除配对节点 |
+| POST | `/api/peer/unpair` | peer 认证；对方节点移除本节点配对时撤销记录 |
+| POST | `/api/peer/ping` | peer 认证（`X-AgentIM-Node` + Bearer token）；返回节点 info |
+| POST | `/api/peer/events` | peer 认证；接收跨节点 task/approval 事件流（按 event id 幂等写入 `peer-inbox.json`），返回 `{accepted,acceptedIds,duplicates}` |
+| GET | `/api/peer/events` | admin/local；查看本节点收到的 peer 事件（最近 `limit` 条） |
+| POST | `/api/peer/turn` | peer 认证；在**本节点**执行远端 agent turn，返回 NDJSON 事件流（`agentConfig.cwd` 强制按本节点 workspace 解析；支持 claude/codex 的 `toolGate`，body 需带 `toolGate:{url,token}` 指向控制面 `/api/agent-tools/gate`） |
+
+- 已配对节点可作为 agent 的 `hostId`：`peer:<nodeId>`（`POST /api/agents` / `PATCH /api/agents/:id` 支持）；
+- `GET /api/bootstrap` 返回 `node`（本节点 public info）和 `nodePeers`（配对的节点摘要），供 UI 选择运行位置。

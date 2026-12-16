@@ -51,7 +51,7 @@ function Hint({ children }) {
   return <small className="field-hint">{children}</small>;
 }
 
-export default function AgentSettings({ agent, templates, onSave }) {
+export default function AgentSettings({ agent, templates, peers = [], onSave }) {
   const [displayName, setDisplayName] = useState(agent.displayName ?? "");
   const [templateId, setTemplateId] = useState(agent.templateId ?? "generic");
   const [roles, setRoles] = useState((agent.roles ?? []).filter((r) => r !== agent.templateId).join(", "));
@@ -70,6 +70,7 @@ export default function AgentSettings({ agent, templates, onSave }) {
   const [dshProfile, setDshProfile] = useState(agent.dshProfile ?? "");
   const [sessionScope, setSessionScope] = useState(agent.sessionScope ?? "room");
   const [visibility, setVisibility] = useState(agent.visibility ?? "public");
+  const [hostId, setHostId] = useState(agent.hostId ?? "local");
   const [teamIds, setTeamIds] = useState((agent.teamIds ?? []).join(", "));
   const [allowPeerDm, setAllowPeerDm] = useState(agent.allowPeerDm !== false);
   const [ownerId, setOwnerId] = useState(agent.ownerId ?? "");
@@ -124,6 +125,7 @@ export default function AgentSettings({ agent, templates, onSave }) {
     setDshProfile(agent.dshProfile ?? "");
     setSessionScope(agent.sessionScope ?? "room");
     setVisibility(agent.visibility ?? "public");
+    setHostId(agent.hostId ?? "local");
     setTeamIds((agent.teamIds ?? []).join(", "));
     setAllowPeerDm(agent.allowPeerDm !== false);
     setOwnerId(agent.ownerId ?? "");
@@ -163,6 +165,7 @@ export default function AgentSettings({ agent, templates, onSave }) {
         dshProfile: dshProfile || null,
         sessionScope,
         visibility,
+        hostId,
         teamIds: teamIds
           .split(",")
           .map((item) => item.trim())
@@ -445,6 +448,24 @@ export default function AgentSettings({ agent, templates, onSave }) {
             <option value="private">私有（仅 owner）</option>
             <option value="team">团队</option>
             <option value="public">公开（本域）</option>
+          </select>
+        </label>
+        <label className="field">
+          <span>运行位置</span>
+          <select name="hostId" value={hostId} onChange={(e) => setHostId(e.target.value)}>
+            <option value="local">本机</option>
+            {hostId &&
+            hostId !== "local" &&
+            !hostId.startsWith("host_") &&
+            !peers.some((peer) => `peer:${peer.nodeId}` === hostId) ? (
+              <option value={hostId}>{hostId}</option>
+            ) : null}
+            {agent.hostId?.startsWith("host_") ? <option value={agent.hostId}>{agent.hostId}</option> : null}
+            {peers.map((peer) => (
+              <option key={peer.nodeId} value={`peer:${peer.nodeId}`}>
+                节点：{peer.name} ({peer.nodeId})
+              </option>
+            ))}
           </select>
         </label>
         <label className="field">

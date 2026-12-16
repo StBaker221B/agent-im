@@ -49,6 +49,11 @@ export default function SettingsView({
   const [hostName, setHostName] = useState("");
   const [hostMessage, setHostMessage] = useState("");
   const [newHostToken, setNewHostToken] = useState("");
+  const [nodeInfo, setNodeInfo] = useState(null);
+  const [nodeMessage, setNodeMessage] = useState("");
+  const [pairingCode, setPairingCode] = useState(null);
+  const [pairEndpoint, setPairEndpoint] = useState("");
+  const [pairCode, setPairCode] = useState("");
   const [teamList, setTeamList] = useState([]);
   const [userList, setUserList] = useState([]);
   const [teamName, setTeamName] = useState("");
@@ -59,6 +64,29 @@ export default function SettingsView({
   // normalize the stored value back to the only implemented behavior.
   const updateApproval = (patch) =>
     onUpdatePolicy?.({ approval: { ...approval, ...patch, offline: "wait" } });
+  const refreshNodeInfo = () =>
+    api
+      .nodeInfo()
+      .then((res) => setNodeInfo(res))
+      .catch(() => {});
+
+  useEffect(() => {
+    if (auth?.user?.role !== "admin") return;
+    let alive = true;
+    const load = () =>
+      api
+        .nodeInfo()
+        .then((res) => {
+          if (alive) setNodeInfo(res);
+        })
+        .catch(() => {});
+    load();
+    const timer = setInterval(load, 5000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [auth?.user?.role]);
 
   useEffect(() => {
     if (auth?.user?.role !== "admin") return;
@@ -373,6 +401,155 @@ export default function SettingsView({
             </button>
           </form>
           {teamMessage ? <p className="settings-saved">{teamMessage}</p> : null}
+        </div>
+      ) : null}
+
+      {auth?.user?.role === "admin" ? (
+        <div className="settings-section">
+          <h3>节点网络</h3>
+          <p className="settings-note">
+            本节点在局域网自动广播；两台节点配对后，可在新建/编辑 Agent 时选择对方节点作为运行位置，运行时和
+            workspace 在对方节点执行/创建。
+          </p>
+          {nodeInfo?.node ? (
+            <div className="user-list">
+              <div className="user-row">
+                <div className="user-meta">
+                  <strong>
+                    {nodeInfo.node.name}
+                    <span className="badge-role">
+                      {nodeInfo.discoveryEnabled ? "discovery on" : "discovery off"}
+                    </span>
+                  </strong>
+                  <span>
+                    {nodeInfo.node.nodeId} · {nodeInfo.node.endpoint} · 指纹 {nodeInfo.node.fingerprint}
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : null}
+          <div className="row-actions">
+            <button
+              type="button"
+              className="ghost"
+              onClick={async () => {
+                setNodeMessage("");
+                try {
+                  const res = await api.createPairingCode();
+                  setPairingCode(res);
+                  setNodeMessage("配对码已生成（2 分钟内有效，只显示一次）");
+                } catch (err) {
+                  setNodeMessage(err.message);
+                }
+              }}
+            >
+              生成配对码
+            </button>
+            <button type="button" className="ghost" onClick={() => refreshNodeInfo()}>
+              刷新
+            </button>
+          </div>
+          {pairingCode ? (
+            <p className="settings-warning">
+              配对码：<code>{pairingCode.code}</code>（有效期至{" "}
+              {new Date(pairingCode.expiresAt).toLocaleTimeString()}）
+            </p>
+          ) : null}
+          <div className="user-list">
+            {(nodeInfo?.discovered ?? [])
+              .filter((item) => !(nodeInfo?.peers ?? []).some((peer) => peer.nodeId === item.nodeId))
+              .map((item) => (
+                <div className="user-row" key={item.nodeId}>
+                  <div className="user-meta">
+                    <strong>
+                      {item.name}
+                      <span className="badge-role">discovered</span>
+                    </strong>
+                    <span>
+                      {item.nodeId} · {item.endpoint}
+                    </span>
+                  </div>
+                  <div className="row-actions">
+                    <button type="button" className="ghost" onClick={() => setPairEndpoint(item.endpoint)}>
+                      填入地址
+                    </button>
+                  </div>
+                </div>
+              ))}
+          </div>
+          <div className="user-list">
+            {(nodeInfo?.peers ?? []).map((peer) => (
+              <div className="user-row" key={peer.nodeId}>
+                <div className="user-meta">
+                  <strong>
+                    {peer.name}
+                    <span className="badge-role">{peer.status}</span>
+                  </strong>
+                  <span>
+                    {peer.nodeId} · {peer.endpoint} · lastSeen {peer.lastSeen ?? "-"}
+                  </span>
+                </div>
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={async () => {
+                      if (!window.confirm(`移除节点 ${peer.name}？`)) return;
+                      try {
+                        await api.removePeer(peer.nodeId);
+                        setNodeMessage("节点已移除");
+                        await refreshNodeInfo();
+                      } catch (err) {
+                        setNodeMessage(err.message);
+                      }
+                    }}
+                  >
+                    移除
+                  </button>
+                </div>
+              </div>
+            ))}
+            {!nodeInfo?.peers?.length ? <p className="settings-note">暂无已配对节点。</p> : null}
+          </div>
+          <form
+            className="inline-form"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setNodeMessage("");
+              try {
+                const res = await api.pairPeer(pairEndpoint.trim(), pairCode.trim());
+                setPairEndpoint("");
+                setPairCode("");
+                setNodeMessage(`已配对：${res.peer?.name ?? res.peer?.nodeId ?? ""}`);
+                await refreshNodeInfo();
+              } catch (err) {
+                setNodeMessage(err.message);
+              }
+            }}
+          >
+            <label className="field compact">
+              <span>对方节点地址</span>
+              <input
+                value={pairEndpoint}
+                onChange={(e) => setPairEndpoint(e.target.value)}
+                placeholder="http://192.168.1.20:8790"
+                required
+              />
+            </label>
+            <label className="field compact">
+              <span>对方生成的配对码</span>
+              <input
+                value={pairCode}
+                onChange={(e) => setPairCode(e.target.value)}
+                placeholder="6 位数字"
+                required
+              />
+            </label>
+            <button type="submit" className="primary small">
+              配对
+            </button>
+          </form>
+          {nodeMessage ? <p className="settings-saved">{nodeMessage}</p> : null}
         </div>
       ) : null}
 

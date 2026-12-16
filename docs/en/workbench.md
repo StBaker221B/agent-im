@@ -45,6 +45,7 @@ The execution context is resolved by `app/execution-context.mjs` into `{cwd, mod
 
 Workspace capabilities:
 
+- Node-level workspace root: with `AGENT_IM_WORKSPACE_ROOT` (config `paths.workspaceRoot`), agent default cwd is `<root>/agents/<agent>/` and non-recurring tasks created via HTTP/TASK/ASSIGN auto-create a folder workspace at `<root>/tasks/<taskId>/`; explicit `agent.cwd`/task workspaces still win, and `fullAccess=true` can still access outside the root (see [node-network-design.md](node-network-design.md));
 - Register/list/update (`GET/POST /api/workspaces`, `PATCH /api/workspaces/:id`), quota `quotaBytes` (0 = unlimited), usage statistics `GET /api/workspaces/usage`;
 - Snapshot `POST /api/workspaces/:id/snapshot`: bounded copy to `workspace-snapshots/`, fails without leaving partial artifacts if over limit, and can be registered as an artifact;
 - `app/workspace-cleanup.mjs` provides cleanup planning (dry run, not wired in automatically); `workspace-boundary.mjs` performs path boundary checks.

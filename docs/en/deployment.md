@@ -12,7 +12,8 @@ This document covers: Matrix homeserver (Tuwunel recommended), first-time initia
 | Agent IM app | `app/server.mjs` (Node ≥ 22) | `127.0.0.1:8790` | Control plane + gateway + runtime + static Web |
 | Web dev server (optional) | `web/` (Vite) | `127.0.0.1:5173` | Development only, proxies `/api` to 8790 |
 
-- Binds to loopback only by default. For intranet access, put it behind a TLS-terminating reverse proxy; do not expose 8790/8008 directly to the public internet.
+- Binds to loopback only by default (a safe default). For LAN access from other hosts: set `AGENT_IM_HOST=0.0.0.0` (or a specific interface IP) and add the browser URL to `AGENT_IM_ALLOWED_ORIGINS` (e.g. `http://192.168.1.12:8790`, comma-separated); matching Host headers are allowed too. Browsers only contact the app on 8790; Tuwunel on 8008 only needs to be reachable by the app on this host and does not need to be exposed.
+- For intranet access, put it behind a TLS-terminating reverse proxy; do not expose 8790/8008 directly to the public internet.
 - **Do not run two app instances at the same time**: the same agent token allows only one sync client, otherwise replies will be duplicated.
 
 ## 2. Matrix homeserver
@@ -109,6 +110,7 @@ After changing code, prefer pausing agents / waiting for in-flight turns to fini
 | `AGENT_IM_CONFIG` | — | Optional JSON config file path (defaults to looking for `./agent-im.config.json`) |
 | `AGENT_IM_WEB_DIST` | `web/dist` | Static Web build directory |
 | `AGENT_IM_DATA_DIR` | `app/data` | Data directory (state/secrets/tokens, etc.) |
+| `AGENT_IM_WORKSPACE_ROOT` | — (unset keeps the existing agentHome/workspace behavior) | Node-level workspace root (config `paths.workspaceRoot`): agent default `<root>/agents/<name>/`, non-recurring tasks auto-create `<root>/tasks/<taskId>/`; also applies to remote runtime hosts |
 | `AGENT_IM_BUS` | `0` (startup script sets `1`) | `1` enables bus mode (mention-only, per-agent parallel) |
 | `AGENT_IM_AUTH` | enabled | `disabled`/`0` disables authentication (local single-user only) |
 | `AGENT_IM_SECRETS` | enabled | `disabled` disables the file secret store |
@@ -117,7 +119,7 @@ After changing code, prefer pausing agents / waiting for in-flight turns to fini
 | `AGENT_IM_SESSION_TTL_HOURS` | `0` (no expiry) | Login session expiry in hours (max 720) |
 | `AGENT_IM_REGISTRATION` | `open` | `invite`/`closed` controls self-registration |
 | `AGENT_IM_REGISTRATION_CODE` | — | Invitation code for invite mode |
-| `AGENT_IM_ALLOWED_ORIGINS` | — | Extends the allowed Host/Origin list (comma-separated) |
+| `AGENT_IM_ALLOWED_ORIGINS` | — | Extends allowed Origins and matching Host headers (comma-separated, e.g. `http://192.168.1.12:8790`) |
 | `AGENT_IM_SECURE_COOKIES` | `0` | Set to `1` behind an HTTPS reverse proxy |
 | `AGENT_IM_WRITE_RATE_LIMIT` | `120`/minute/IP | Write API rate limit |
 | `AGENT_IM_STUCK_MS` | `360000` (6 minutes) | Stuck watchdog threshold (no progress) |
@@ -131,6 +133,14 @@ After changing code, prefer pausing agents / waiting for in-flight turns to fini
 | `AGENT_IM_DEFAULT_MODEL` | — (no default if unset) | Default model for non-Claude runtimes when no model is specified |
 | `AGENT_IM_AGENTS_DIR` / `AGENT_IM_WORKTREES_DIR` / `AGENT_IM_TEAMS_DIR` / `AGENT_IM_SNAPSHOTS_DIR` | `<dataDir>/agents` etc. | Agent home, worktree, team workspace, and workspace snapshot directories |
 | `AGENT_IM_ORCA_CLI` | `orca` | Command used by the Orca workspace provider |
+| `AGENT_IM_NODE_NAME` | hostname | Node display name (stored in `<dataDir>/node.json` when first generated) |
+| `AGENT_IM_NODE_ENDPOINT` | first non-virtual IPv4 + `PORT` | Address other nodes use to reach this node, e.g. `http://192.168.1.12:8790` (set explicitly on multi-NIC/tunneled hosts) |
+| `AGENT_IM_NODE_DISCOVERY` | enabled | `disabled`/`0` disables UDP multicast node discovery |
+| `AGENT_IM_DISCOVERY_ADDRESS` | `239.255.42.99` | Node discovery multicast address |
+| `AGENT_IM_DISCOVERY_PORT` | `47890` | Node discovery UDP port (must be allowed by the firewall) |
+| `AGENT_IM_DISCOVERY_INTERVAL_MS` | `5000` | Beacon interval |
+| `AGENT_IM_DISCOVERY_TTL_MS` | `15000` | Time without heartbeat before a peer is considered offline |
+| `AGENT_IM_PEER_PING_MS` | `15000` | Paired-peer health check interval (`0`/`disabled` turns off); failures mark the peer `offline`, inbound calls or a successful ping restore `active` |
 
 Full list can be found by searching the code for `AGENT_IM_`.
 
@@ -146,7 +156,7 @@ Full list can be found by searching the code for `AGENT_IM_`.
 
 - On startup, if the latest backup is older than 24 hours, automatically back up to `app/data/backups/agentim-<timestamp>/`, keeping the latest 7.
 - Manual backup: settings page "Backup → Back Up Now" or `POST /api/admin/backup` (admin).
-- The backup includes state/tasks/turns/approvals/auth/secrets/gateway-state; it excludes audit (export with `GET /api/audit/export`).
+- The backup includes state/tasks/turns/approvals/auth/secrets/gateway-state/node/peers/peer-events; it excludes audit (export with `GET /api/audit/export`).
 - Optional encryption: set `AGENT_IM_BACKUP_KEY` and backups are `.enc` (AES-256-GCM, key is not in the backup). Decrypt: `AGENT_IM_BACKUP_KEY=... npm run restore:decrypt -- <backup-dir> <out-dir>`.
 - Restore: stop app → back up current `app/data` → copy the target backup files back into `app/data` (keeping the corresponding secrets) → start → run the health check and `npm run smoke`.
 
@@ -187,3 +197,26 @@ npm run verify
 ## 12. Remote Runtime Hosts
 
 The control plane can register external runtime hosts (`POST /api/hosts`, host token is shown only once); hosts pull turns via `GET /api/hosts/:id/turns/next`, report events via `POST /api/hosts/:id/turns/:turnId/events`, and poll approval decisions via `GET /api/hosts/:id/control-events`. Example clients: `scripts/runtime-host.mjs` and `app/remote-runtime.mjs`; hosts never see the Matrix token.
+
+## 13. LAN Node Network (one installer as a node)
+
+Every installer can serve as a local control plane/UI and as an execution node callable by other nodes (no separate runtime-host install needed):
+
+1. On first start, `<dataDir>/node.json` stores a persistent `nodeId` (`node_...`) and Ed25519 keypair; set `AGENT_IM_NODE_NAME` for the display name and `AGENT_IM_NODE_ENDPOINT` for the reachable `http://ip:port` on multi-NIC hosts.
+2. Nodes advertise on UDP multicast `239.255.42.99:47890` by default and discover peers in the same subnet (`AGENT_IM_NODE_DISCOVERY=disabled` disables; discovery does not imply trust). Allow that UDP port in firewalls; use manual pairing across subnets or when multicast is blocked.
+3. An admin generates a one-time 6-digit pairing code (valid 2 minutes) in Settings → Node Network, then enters the peer address + code on the other node to complete bidirectional pairing (Ed25519 proof + directional tokens stored in `peers.json`).
+4. When creating/editing an agent, choose the **run location** (local / paired node): with `hostId=peer:<nodeId>`, the control plane keeps Matrix identity, rooms, tasks, and audit; each turn executes on the peer via `POST /api/peer/turn`. The peer creates `<root>/peers/<initiator>/agents/<agent>/` using its own `AGENT_IM_WORKSPACE_ROOT` (fallback `<dataDir>/peer-hosts/<initiator>/`) and never accepts the initiator's local absolute path; turns carrying a `taskId` use `<root>/peers/<initiator>/tasks/<taskId>/`.
+5. Limits: an offline peer's agents/turns are unavailable (tasks stay pending/blocked); peer agents support `toolGate` for `claude`/`codex` (the executing node calls back the control plane's `peerUrl/api/agent-tools/gate`, so the control plane must be reachable from the peer and approvals remain in the control-plane UI/ApprovalStore); explicit workspace-lease tasks remain local runtime host only; native sessions live on the executing node and do not migrate when switching run location.
+6. Cross-node task/approval events: `task_*`/`approval_*`/`tool_gate` audit events related to peer-hosted agents are queued in `peer-outbox.json` and delivered via `POST /api/peer/events` into the peer's `peer-inbox.json` (idempotent by event id). Events stay queued while the peer is offline/restarting and flush on peer ping recovery, server startup, or inbound peer calls. Admins can inspect received events via `GET /api/peer/events`.
+
+## 14. Node Federation Provisioning Helper (optional)
+
+For deployments where each node runs its own Tuwunel homeserver, `scripts/setup-node-federation.mjs` generates a ready-to-use federation bundle:
+
+```bash
+node scripts/setup-node-federation.mjs \\
+  --server-name node-a.agentim.local --host 192.168.1.12 \\
+  --dns-server 192.168.1.53:53 --out dist/federation-node-a
+```
+
+The script creates/reuses a private CA, issues a SAN node certificate, writes a `tuwunel.toml` with `[global] server_name`/`database_path`, `[global.http.listen]` 8008+8448, `[global.tls]`, `[global.registration]`, `[global.network.dns]`, and an `ip_range_denylist` that allows RFC1918 ranges, then emits `federation-plan.json`, `ca.crt` (to distribute to peers), and the DNS record; `--install-ca` installs the CA into a Linux trust store. The flow was validated in the two-Tuwunel LAN federation spike (see [node-network-design.md](node-network-design.md) §4.1).

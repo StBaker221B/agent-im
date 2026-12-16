@@ -10,8 +10,19 @@ const STATUS = {
   offline: "离线",
 };
 
+function hostLabel(hostId, peers) {
+  const id = hostId ?? "local";
+  if (id === "local") return "本机";
+  if (id.startsWith("peer:")) {
+    const nodeId = id.slice("peer:".length);
+    return `节点 ${peers.find((peer) => peer.nodeId === nodeId)?.name ?? nodeId}`;
+  }
+  return id;
+}
+
 export default function AgentsView({
   agents,
+  peers = [],
   isAdmin = false,
   onNew,
   onNewTeam,
@@ -108,6 +119,9 @@ export default function AgentsView({
               </div>
               <div className="agent-meta">
                 <span className={`chip-runtime ${agent.runtime}`}>{runtimeLabel(agent.runtime)}</span>
+                <span className="chip-role" title="运行位置">
+                  {hostLabel(agent.hostId, peers)}
+                </span>
                 {agent.templateName && <span className="chip-role">{agent.templateName}</span>}
                 {agent.roles
                   .filter((role) => role !== agent.templateId)

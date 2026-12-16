@@ -24,7 +24,8 @@
     "verify:package": "node scripts/verify-package.mjs",
     "clean-data": "node scripts/build-clean-data.mjs",
     "backup:drill": "node scripts/backup-drill.mjs",
-    "init-instance": "node scripts/init-instance.mjs"
+    "init-instance": "node scripts/init-instance.mjs",
+    "federation:setup": "node scripts/setup-node-federation.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

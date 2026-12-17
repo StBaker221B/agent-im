@@ -2405,6 +2405,19 @@ async function createAgent(body, actor = null) {
   await admin.setDisplayName(account.accessToken, account.userId, displayName);
   const ownerId = actor?.id ?? store.human.id;
   const tenantId = actor?.tenantId ?? store.human.tenantId ?? "default";
+  let teamIds = [];
+  if (body.teamIds !== undefined) {
+    if (!Array.isArray(body.teamIds)) {
+      throw Object.assign(new Error("teamIds must be an array"), { status: 400 });
+    }
+    teamIds = [...new Set(body.teamIds.map(String))];
+    for (const teamId of teamIds) {
+      const team = store.team(teamId);
+      if (!team || team.tenantId !== tenantId) {
+        throw Object.assign(new Error(`team not found: ${teamId}`), { status: 400 });
+      }
+    }
+  }
 
   const agent = {
     id: account.userId,
@@ -2419,6 +2432,7 @@ async function createAgent(body, actor = null) {
     tenantId,
     ownerId,
     visibility: ["private", "team", "public"].includes(body.visibility) ? body.visibility : "public",
+    ...(teamIds.length ? { teamIds } : {}),
     ...(hostId !== "local" ? { hostId } : {}),
     role: template.role,
     templateId,
@@ -8400,6 +8414,15 @@ async function handleApi(req, res, url) {
           String(input[key] ?? "")
             .trim()
             .slice(0, 500) || null;
+      }
+      if (input.webhookType !== undefined) {
+        const type = String(input.webhookType ?? "")
+          .trim()
+          .toLowerCase();
+        if (!["generic", "feishu"].includes(type)) {
+          return json(res, 400, { error: "bad policy.operator.webhookType" });
+        }
+        next.webhookType = type;
       }
       patch.operator = next;
     }

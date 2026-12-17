@@ -7064,8 +7064,15 @@ async function handleApi(req, res, url) {
       url.pathname === "/api/dec/guest/challenge" ||
       url.pathname === "/api/dec/guest/login" ||
       url.pathname === "/api/dec/guest/me";
-    if (url.pathname.startsWith("/api/dec/") && authEnabled && !authUser && !guestPublic) {
-      return json(res, 401, { error: "unauthorized" });
+    if (url.pathname.startsWith("/api/dec/") && !guestPublic) {
+      if (authEnabled && !authUser) return json(res, 401, { error: "unauthorized" });
+      // The embedded org-network host API is the host master's control plane
+      // (organizations, guests, sync, backup export). Org members are already
+      // signed org identities; local non-admin users may only read bootstrap.
+      if (authEnabled && authUser && authUser.role !== "admin") {
+        const memberRead = req.method === "GET" && url.pathname === "/api/dec/bootstrap";
+        if (!memberRead) return json(res, 403, { error: "admin required" });
+      }
     }
     return await proxyOrgRequest(req, res, url);
   }

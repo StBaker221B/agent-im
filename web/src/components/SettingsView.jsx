@@ -405,7 +405,7 @@ export default function SettingsView({
         )}
       </div>
 
-      <OrgNetworkSection />
+      <OrgNetworkSection canAdmin={auth?.user?.role === "admin"} />
 
       {auth?.user?.role === "admin" ? (
         <div className="settings-section">

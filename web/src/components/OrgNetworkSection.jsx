@@ -11,7 +11,7 @@ async function decApi(path, { method = "GET", body } = {}) {
   return data;
 }
 
-export default function OrgNetworkSection() {
+export default function OrgNetworkSection({ canAdmin = true } = {}) {
   const [boot, setBoot] = useState(null);
   const [message, setMessage] = useState("");
   const [orgName, setOrgName] = useState("");
@@ -25,12 +25,14 @@ export default function OrgNetworkSection() {
       const data = await decApi("/bootstrap");
       setBoot(data);
       if (!inviteOrgId && data?.orgs?.[0]?.orgId) setInviteOrgId(data.orgs[0].orgId);
-      const guestData = await decApi("/guests").catch(() => ({ guests: [] }));
-      setGuests(guestData.guests ?? []);
+      if (canAdmin) {
+        const guestData = await decApi("/guests").catch(() => ({ guests: [] }));
+        setGuests(guestData.guests ?? []);
+      }
     } catch {
       // The org network may be disabled; keep the section quiet.
     }
-  }, [inviteOrgId]);
+  }, [inviteOrgId, canAdmin]);
 
   useEffect(() => {
     refresh();
@@ -95,26 +97,30 @@ export default function OrgNetworkSection() {
       </div>
 
       <div className="settings-subhead">创建组织</div>
-      <form
-        className="inline-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const name = orgName.trim();
-          if (!name) return;
-          act(async () => {
-            await decApi("/orgs", { method: "POST", body: { name } });
-            setOrgName("");
-          }, "组织已创建");
-        }}
-      >
-        <label className="field compact">
-          <span>组织名称</span>
-          <input value={orgName} onChange={(event) => setOrgName(event.target.value)} maxLength={80} />
-        </label>
-        <button type="submit" className="primary small">
-          创建组织
-        </button>
-      </form>
+      {canAdmin ? (
+        <form
+          className="inline-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const name = orgName.trim();
+            if (!name) return;
+            act(async () => {
+              await decApi("/orgs", { method: "POST", body: { name } });
+              setOrgName("");
+            }, "组织已创建");
+          }}
+        >
+          <label className="field compact">
+            <span>组织名称</span>
+            <input value={orgName} onChange={(event) => setOrgName(event.target.value)} maxLength={80} />
+          </label>
+          <button type="submit" className="primary small">
+            创建组织
+          </button>
+        </form>
+      ) : (
+        <p className="settings-note">仅管理员（本机 master）可以创建或管理组织网络。</p>
+      )}
 
       <div className="settings-subhead">局域网发现的主机（{discovered.length}）</div>
       <p className="settings-note">
@@ -152,7 +158,7 @@ export default function OrgNetworkSection() {
               <button
                 type="button"
                 className="primary small"
-                disabled={!targetOrgId}
+                disabled={!targetOrgId || !canAdmin}
                 onClick={() =>
                   act(
                     () =>
@@ -194,6 +200,7 @@ export default function OrgNetworkSection() {
                   <button
                     type="button"
                     className="primary small"
+                    disabled={!canAdmin}
                     onClick={() =>
                       act(
                         () =>
@@ -234,7 +241,7 @@ export default function OrgNetworkSection() {
       {orgs.map((org) => {
         const members = org.public?.members ?? [];
         const hosts = org.public?.hosts ?? [];
-        const isAdmin = org.role === "admin" && !org.public?.dissolved;
+        const isAdmin = canAdmin && org.role === "admin" && !org.public?.dissolved;
         return (
           <div className="card" key={org.orgId} style={{ marginBottom: 12 }}>
             <strong>
@@ -356,6 +363,7 @@ export default function OrgNetworkSection() {
               <button
                 type="button"
                 className="ghost small"
+                disabled={!canAdmin}
                 onClick={() =>
                   act(async () => {
                     await decApi(`/orgs/${encodeURIComponent(org.orgId)}/sync`, { method: "POST", body: {} });
@@ -364,7 +372,8 @@ export default function OrgNetworkSection() {
               >
                 同步组织节点
               </button>
-              {org.member &&
+              {canAdmin &&
+              org.member &&
               !org.public?.dissolved &&
               org.public?.hosts &&
               !org.public.hosts.some((host) => host.hostId === boot.host?.hostId) ? (
@@ -402,7 +411,7 @@ export default function OrgNetworkSection() {
                   解散组织
                 </button>
               ) : null}
-              {!org.public?.dissolved && org.member && org.role !== "admin" ? (
+              {canAdmin && !org.public?.dissolved && org.member && org.role !== "admin" ? (
                 <button
                   type="button"
                   className="danger small"
@@ -418,7 +427,7 @@ export default function OrgNetworkSection() {
                   退出组织
                 </button>
               ) : null}
-              {org.public?.dissolved || !org.member ? (
+              {canAdmin && (org.public?.dissolved || !org.member) ? (
                 <button
                   type="button"
                   className="danger small"
@@ -444,11 +453,13 @@ export default function OrgNetworkSection() {
       {!orgs.length ? (
         <p className="settings-note">还没有加入任何自组网组织；可以创建组织或接受发现主机的邀请。</p>
       ) : null}
-      <div className="settings-subhead">访客授权（Guest，{guests.length}）</div>
-      <p className="settings-note">
-        实名访客：从组织成员中选择一位，授权其 user_ 身份以挑战签名方式登录本机（无需本机账号）。访客在登录页选择
-        「实名访客登录（Guest）」，用自己身份私钥签名 nonce（可用 scripts/guest-sign.mjs 生成签名）。
-      </p>
+      {canAdmin ? (
+        <>
+          <div className="settings-subhead">访客授权（Guest，{guests.length}）</div>
+          <p className="settings-note">
+            实名访客：从组织成员中选择一位，授权其 user_ 身份以挑战签名方式登录本机（无需本机账号）。访客在登录页选择
+            「实名访客登录（Guest）」，用自己身份私钥签名 nonce（可用 scripts/guest-sign.mjs 生成签名）。
+          </p>
       <div className="user-list">
         {guests.map((guest) => (
           <div className="user-row" key={guest.userId}>
@@ -527,6 +538,8 @@ export default function OrgNetworkSection() {
       ) : (
         <p className="settings-note">加入组织并拥有成员后才能授权访客。</p>
       )}
+        </>
+      ) : null}
       {message ? <p className="settings-saved">{message}</p> : null}
     </div>
   );

@@ -50,3 +50,25 @@ Each host: Web UI + control plane (org ledger/directory/tasks/agent runtime) + e
 - Long-term production IM with full room/E2EE/multi-device capabilities: Matrix/Tuwunel as messaging substrate is stronger, accepting homeserver + DNS/TLS/overlay operations.
 - Zero-infrastructure, install-and-run personal LAN self-organizing hosts: the custom lightweight protocol is simpler, but still needs incremental sync, auth, E2EE and fault-recovery hardening.
 - Continue both branches and decide based on spike results.
+
+## 8. Can the Lite Protocol Interoperate Directly with Matrix?
+
+Not directly. Lite hosts are not Matrix homeservers or clients: identities are `user_...` Ed25519 keys, events are custom JSON DAGs and sync uses `/api/net/*`. Matrix needs `@localpart:server_name`, Matrix event formats, room DAGs and federation APIs. Bridging options (extra components) are an Application Service bridge mapping lite rooms/messages to Matrix rooms, or a lite adapter speaking Matrix Client-Server API to a homeserver; both add operational complexity and do not replace native Matrix federation/E2EE. Native Matrix capabilities require actually running Matrix.
+
+## 9. Full Target Architecture (Matrix Branch)
+
+- Per host: web UI + control plane (Agent runtime, org ledger/directory/task DAG, UDP discovery, host sync) + embedded Tuwunel with immutable server_name bound to LAN/overlay address.
+- Organization ledger, admin quorum, invite/join/leave/dissolve reused; human identities map to local Matrix users; agents run as per-host Matrix users.
+- Discovery beacons/host records carry `matrixServerName`, `matrixEndpoint`, cert fingerprint; LAN DNS/overlay resolves server names; private org CA distributes/rotates node TLS certs; IP changes only update endpoints.
+- Rooms/messages/media/E2EE use federated Matrix rooms; business metadata (room↔task, visibility) stays in control plane/custom state events.
+- Task DAG, approvals, workspace policy remain custom signed events (not dependent on room membership) using the lite ledger design.
+- Contacts: active org members from ledger + public/team agents from directory snapshots; private excluded; tenant isolation; Team UI deferred since tenant is the main boundary.
+- Migration: legacy `localhost` and lite data exported into new Matrix host; no in-place server_name rename.
+
+## 10. Milestones
+
+M0 federation scripts/spike plan; M1 embedded Tuwunel lifecycle + UI messaging; M2 dual-host discovery → trust → private CA/DNS → federated rooms + offline catch-up; M3 org/directory/task/contacts/agents integration; M4 migration, installer, upgrade/backup, stress and security review.
+
+## 11. Mainline Recommendation
+
+For production-grade company IM (multi-device, mature room semantics, E2EE, long-term maintenance), make `matrix` the mainline with shared control-plane modules; keep `lite` as zero-infrastructure fallback/trial reference. Both branches should share the org/contacts/task protocol design.

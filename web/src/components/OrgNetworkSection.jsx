@@ -454,7 +454,7 @@ export default function OrgNetworkSection() {
           <div className="user-row" key={guest.userId}>
             <div className="user-meta">
               <strong>{guest.displayName || guest.userId}</strong>
-              <span>
+              <span style={{ wordBreak: "break-all" }}>
                 {guest.userId} · 范围 {JSON.stringify(guest.scope || {})} · 到期{" "}
                 {guest.expiresAt ? new Date(guest.expiresAt).toLocaleString() : "长期"}
               </span>

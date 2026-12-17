@@ -320,6 +320,7 @@ export class CliAdapter {
       agentName: this.agentName,
       promptPath,
       approvalHook: this.approvalHook?.wire ?? null,
+      profileName: this.profileName,
       role: effectiveRole,
       execution,
       fullAccess: this.fullAccess,

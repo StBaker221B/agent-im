@@ -21,7 +21,7 @@ Agent IM does not own the prompt/context/session; it only hands the agent's turn
 
 - `claude`: calls `claude` on PATH by default; override with `AGENT_IM_CLAUDE_BIN`.
 - `codex`: calls `codex` on PATH by default; override with `AGENT_IM_CODEX_BIN`.
-- `hermes`: calls `hermes` on PATH by default; use `AGENT_IM_HERMES_BIN` to specify the executable; `HERMES_HOME` is passed in via environment variable (if unset, Hermes uses its own default location).
+- `hermes`: calls `hermes` on PATH by default; use `AGENT_IM_HERMES_BIN` to specify the executable; `HERMES_HOME` is passed in via environment variable (if unset, Hermes uses its own default location). Each Agent can bind a Hermes profile via `hermesProfile` (e.g. `consultant`; empty/`default` uses the default profile); the adapter invokes `hermes -p <profile> chat ...`. The profile must already exist on the executing node (`hermes profile create <name>`); peer execution uses the same-named profile on the peer node.
 - `openclaw`: calls `openclaw` on PATH by default; override with `AGENT_IM_OPENCLAW_BIN`.
 - `dsh`: calls `dsh` on PATH by default; override with `AGENT_IM_DSH_BIN`. For a Desktop installation, you can point `AGENT_IM_DSH_EXE` to the Electron executable and `AGENT_IM_DSH_CLI` to `@deepseek-ai/dsh-desktop-host/lib/cli.js` inside `app.asar`; the adapter launches it with `ELECTRON_RUN_AS_NODE=1` + `--expose-internals`. When setting a model, the provider written defaults to `deepseek-official`, overridable with `AGENT_IM_DSH_PROVIDER`.
 - `orca`: calls `orca` on PATH by default; override with `AGENT_IM_ORCA_CLI` (no longer assumes a fixed installation directory).

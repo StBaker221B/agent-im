@@ -173,8 +173,12 @@ export const CLI_RUNTIMES = {
           "point the hook command at the generated bridge with AGENT_IM_APPROVAL_WIRE=hermes; the adapter does not rewrite HERMES_HOME",
       },
     },
-    buildArgs({ resumeId, model }) {
-      const args = [
+    buildArgs({ resumeId, model, profileName }) {
+      // `-p/--profile` is a Hermes global flag consumed before argparse; it
+      // must precede the `chat` subcommand. Empty means Hermes' default profile.
+      const args = [];
+      if (profileName) args.push("-p", String(profileName));
+      args.push(
         "chat",
         "--query-file",
         "-",
@@ -184,7 +188,7 @@ export const CLI_RUNTIMES = {
         "--quiet",
         "--source",
         "tool",
-      ];
+      );
       if (resumeId) args.push("--resume", resumeId);
       if (model) args.push("-m", model);
       return args;

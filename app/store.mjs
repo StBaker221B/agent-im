@@ -226,6 +226,7 @@ export class Store {
       agent.hostId = agent.hostId ?? "local";
       if (!Array.isArray(agent.teamIds)) agent.teamIds = [];
       if (agent.dshProfile === undefined) agent.dshProfile = null;
+      if (agent.hermesProfile === undefined) agent.hermesProfile = null;
       if (!Array.isArray(agent.grants)) agent.grants = [];
       mkdirSync(join(agent.agentHome ?? join(this.agentRoot, agent.name), "knowledge"), {
         recursive: true,
@@ -624,6 +625,7 @@ export class Store {
         hostId: a.hostId ?? "local",
         teamIds: a.teamIds ?? [],
         dshProfile: a.dshProfile ?? null,
+        hermesProfile: a.hermesProfile ?? null,
         sessionScope: a.sessionScope ?? "room",
         role: a.role,
         templateId: a.templateId,

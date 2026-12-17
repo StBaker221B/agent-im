@@ -34,6 +34,8 @@ const HELP = {
   handoffPercent: "达到这个上下文百分比时触发自动 handoff。",
   model: "留空使用 runtime 默认模型；不同 runtime 的模型名不同。",
   dshProfile: "DSH 创造模式使用的 profile 名；只对该 runtime 生效。",
+  hermesProfile:
+    "Hermes profile 名（hermes -p <profile>），用于绑定到该节点上的某个 Hermes agent；留空使用 default。需在执行节点上已创建。",
   sessionScope:
     "room（默认）：每个房间独立 session，避免不同用户的私聊上下文混在一起；agent：跨房间共享同一份记忆。",
   visibility:
@@ -68,6 +70,7 @@ export default function AgentSettings({ agent, templates, peers = [], onSave }) 
   );
   const [model, setModel] = useState(agent.model ?? "");
   const [dshProfile, setDshProfile] = useState(agent.dshProfile ?? "");
+  const [hermesProfile, setHermesProfile] = useState(agent.hermesProfile ?? "");
   const [sessionScope, setSessionScope] = useState(agent.sessionScope ?? "room");
   const [visibility, setVisibility] = useState(agent.visibility ?? "public");
   const [hostId, setHostId] = useState(agent.hostId ?? "local");
@@ -123,6 +126,7 @@ export default function AgentSettings({ agent, templates, peers = [], onSave }) 
     setAutoHandoffPercent(Math.round(Number(agent.autoHandoffPercent ?? 0.9) * 100));
     setModel(agent.model ?? "");
     setDshProfile(agent.dshProfile ?? "");
+    setHermesProfile(agent.hermesProfile ?? "");
     setSessionScope(agent.sessionScope ?? "room");
     setVisibility(agent.visibility ?? "public");
     setHostId(agent.hostId ?? "local");
@@ -163,6 +167,7 @@ export default function AgentSettings({ agent, templates, peers = [], onSave }) 
         autoHandoffPercent: Math.min(1, Math.max(0.5, Number(autoHandoffPercent) / 100)),
         model,
         dshProfile: dshProfile || null,
+        hermesProfile: hermesProfile.trim().toLowerCase() || null,
         sessionScope,
         visibility,
         hostId,
@@ -432,6 +437,20 @@ export default function AgentSettings({ agent, templates, peers = [], onSave }) 
               onChange={(e) => setDshProfile(e.target.value)}
               placeholder="headless / 创造模式 profile 名"
             />
+          </label>
+        ) : null}
+        {agent.runtime === "hermes" ? (
+          <label className="field">
+            <span title={HELP.hermesProfile}>Hermes profile（绑定的 Hermes agent）</span>
+            <input
+              value={hermesProfile}
+              onChange={(e) => setHermesProfile(e.target.value)}
+              placeholder="default / consultant（留空用 default）"
+            />
+            <Hint>
+              对应 Hermes profile 需在执行节点上已存在（hermes profile create）；peer
+              执行时使用对方节点上的同名 profile。
+            </Hint>
           </label>
         ) : null}
         <label className="field">

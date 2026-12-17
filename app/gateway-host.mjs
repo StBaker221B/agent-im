@@ -73,6 +73,8 @@ function remoteAgentConfig(agent) {
     displayName: agent.displayName,
     runtime: agent.runtime,
     model: agent.model ?? null,
+    dshProfile: agent.dshProfile ?? null,
+    hermesProfile: agent.hermesProfile ?? null,
     cwd: agent.cwd ? resolve(agent.cwd) : null,
     sessionScope: agent.sessionScope ?? "room",
     fullAccess: Boolean(agent.fullAccess),
@@ -291,7 +293,6 @@ function createRuntime(
       cwd: agent.cwd ? resolve(agent.cwd) : join(home, "workspace"),
       agentId: agent.id,
       model: agent.model,
-      profileName: agent.dshProfile ?? undefined,
       systemPrompt: composeSystemPrompt(agent),
       turnTimeoutMs: turnTimeoutMsFor(agent),
       // Same person across rooms: one Claude session per agent, not per room.
@@ -333,6 +334,12 @@ function createRuntime(
       agentName: agent.name,
       cwd: agent.cwd ? resolve(agent.cwd) : join(home, "workspace"),
       model: agent.model,
+      profileName:
+        agent.runtime === "hermes"
+          ? (agent.hermesProfile ?? undefined)
+          : agent.runtime === "dsh"
+            ? (agent.dshProfile ?? undefined)
+            : undefined,
       systemPrompt: composeSystemPrompt(agent),
       turnTimeoutMs: turnTimeoutMsFor(agent),
       // One native session per agent, same as the Claude adapter default.

@@ -155,7 +155,7 @@ Matrix 模式的“组织”就是 tenant，先以部署级租户落地，和 li
 
 - Matrix 包保留原版完整功能：登录/多用户、Teams、Workspaces/worktree、intake、完整备份/审计、运营/审批/通知等；
 - Matrix 包新增：通讯录、组织（Tenant）管理（本节）、内置 Tuwunel + WSL2 自动导入/启动/卸载清理；
-- lite 独有：UDP 局域网自动发现、自研签名组织账本（跨主机 host/邀请加入）、lite 事件同步（即时 kick + 周期兜底）；这些属于共享控制面后续移植项。
+- 共享控制面已接入 Matrix：UDP 局域网自动发现、签名组织账本（跨主机 host/邀请加入）通过内嵌 `DecentralizedHost` 实现（见第 15 节）；lite 与 Matrix 的差异主要是：lite 用自研房间事件同步与即时 kick，Matrix 用本地 Tuwunel 房间、跨主机房间联邦仍为 M2。
 
 ## 15. Matrix 模式嵌入自组网 / 组织账本（已实现）
 

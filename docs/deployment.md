@@ -258,4 +258,8 @@ node scripts/init-instance.mjs --server-name node-a.agentim.lan \
 - 两台 host 都启动后：管理员在任一节点的「设置 → 自组网」创建组织并邀请发现的另一台 host，对方界面确认加入；两端 CA bundle
   与 DNS 记录自动更新，随后通讯录即可跨主机私聊、建群、@ 远程 Agent；把远端 Agent 设为任务 owner 后任务派发/完成也会经联邦同步。
 - 已知限制：`server_name` 首次启动后不可更改（旧 `localhost` 实例需重新初始化）；组织管理的高级操作（团队/admin 多数签名/policy/移除成员）
-  由 `/api/dec/orgs/:id/*` 提供，Matrix UI 暂只暴露创建/邀请/同步/解散/退出；guest 与多 host 同 master 绑定尚未接入 Matrix UI。
+  由 `/api/dec/orgs/:id/*` 提供，Matrix UI 在设置页暴露成员设为管理员/成员、移除成员、移除 Host、绑定本机 Host；guest 登录与授权在
+  设置页「访客授权（Guest）」及登录页「实名访客登录（Guest）」中提供（签名可用 `scripts/guest-sign.mjs` 生成）。
+- 配套脚本：`scripts/clone-master-identity.mjs`（同一 master 绑定多台 host：复制 master 身份与组织账本，不复制 host 密钥，
+  目标 host 启动后点击「绑定本机 Host」）、`scripts/migrate-to-federation.mjs`（旧 `localhost` 实例导出归档并生成新联邦资产）、
+  `scripts/install-linux-service.mjs`（生成/安装 systemd 单元，`--install` 写入 `/etc/systemd/system`）。

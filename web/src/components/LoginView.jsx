@@ -127,7 +127,7 @@ export default function LoginView({ onSuccess }) {
                     <div className="user-meta">
                       <strong>{guestSession.displayName || guestSession.userId}</strong>
                       <span>{guestSession.userId}</span>
-                      <span>
+                      <span style={{ wordBreak: "break-all" }}>
                         权限范围：{JSON.stringify(guestSession.scope || {})} · 到期：
                         {guestSession.expiresAt ? new Date(guestSession.expiresAt).toLocaleString() : "—"}
                       </span>

@@ -6,6 +6,7 @@
 
 import { EventEmitter } from "node:events";
 import dgram from "node:dgram";
+import { networkInterfaces } from "node:os";
 
 export const DEFAULT_DISCOVERY_ADDRESS = "239.255.42.99";
 export const DEFAULT_DISCOVERY_PORT = 47890;
@@ -18,15 +19,20 @@ export function encodeBeacon({
   version = "1",
   fingerprint = "",
   agents = [],
+  endpoints = [],
   ts = Date.now(),
 } = {}) {
   if (!nodeId || !endpoint) throw new Error("nodeId and endpoint are required");
+  const endpointList = [
+    ...new Set([endpoint, ...(Array.isArray(endpoints) ? endpoints : [])].map(String).filter(Boolean)),
+  ].slice(0, 16);
   return Buffer.from(
     JSON.stringify({
       v: 1,
       nodeId: String(nodeId),
       name: String(name),
       endpoint: String(endpoint),
+      endpoints: endpointList,
       version: String(version),
       fingerprint: String(fingerprint),
       agents: Array.isArray(agents) ? agents.map(String).slice(0, 50) : [],
@@ -57,6 +63,9 @@ export function decodeBeacon(buffer, { now = Date.now } = {}) {
     nodeId: data.nodeId.slice(0, 128),
     name: typeof data.name === "string" ? data.name.slice(0, 120) : "",
     endpoint: data.endpoint.slice(0, 300),
+    endpoints: Array.isArray(data.endpoints)
+      ? data.endpoints.map(String).filter(Boolean).slice(0, 16)
+      : [data.endpoint.slice(0, 300)],
     version: typeof data.version === "string" ? data.version.slice(0, 40) : "",
     fingerprint: typeof data.fingerprint === "string" ? data.fingerprint.slice(0, 200) : "",
     agents: Array.isArray(data.agents) ? data.agents.map(String).slice(0, 50) : [],
@@ -74,10 +83,12 @@ export class NodeDiscovery extends EventEmitter {
     intervalMs = 5000,
     ttlMs = 15000,
     agents = [],
+    endpoints = [],
     version = "1",
     fingerprint = "",
     multicastLoopback = true,
     maxPeers = 256,
+    interfaces = null,
     now = Date.now,
   } = {}) {
     super();
@@ -91,9 +102,12 @@ export class NodeDiscovery extends EventEmitter {
     this.ttlMs = Math.max(500, Number(ttlMs) || 15000);
     this.maxPeers = Math.max(16, Number(maxPeers) || 256);
     this.agents = Array.isArray(agents) ? agents.map(String).slice(0, 50) : [];
+    this.endpoints = Array.isArray(endpoints) ? endpoints.map(String).filter(Boolean).slice(0, 16) : [];
     this.version = String(version);
     this.fingerprint = String(fingerprint);
     this.multicastLoopback = Boolean(multicastLoopback);
+    this.interfaces = Array.isArray(interfaces) ? interfaces.map(String).filter(Boolean) : null;
+    this.joinedInterfaces = [];
     this.now = now;
     this.socket = null;
     this.timer = null;
@@ -119,7 +133,28 @@ export class NodeDiscovery extends EventEmitter {
         try {
           socket.setMulticastLoopback(this.multicastLoopback);
           socket.setMulticastTTL(1);
-          socket.addMembership(this.address);
+          const ifaces =
+            this.interfaces ??
+            Object.values(networkInterfaces())
+              .flat()
+              .filter(
+                (info) =>
+                  info && info.family === "IPv4" && !info.internal && !/^169\.254\./.test(info.address),
+              )
+              .map((info) => info.address);
+          const tried = [];
+          for (const address of [...new Set(ifaces)]) {
+            try {
+              socket.addMembership(this.address, address);
+              tried.push(address);
+            } catch {
+              // Interface may not support multicast; try the next one.
+            }
+          }
+          if (!tried.length) {
+            socket.addMembership(this.address);
+          }
+          this.joinedInterfaces = tried;
         } catch (err) {
           socket.close();
           this.socket = null;
@@ -144,13 +179,24 @@ export class NodeDiscovery extends EventEmitter {
     const socket = this.socket;
     this.socket = null;
     if (socket) {
-      try {
-        socket.dropMembership(this.address);
-      } catch {
-        // socket may already be closed
+      if (this.joinedInterfaces.length) {
+        for (const iface of this.joinedInterfaces) {
+          try {
+            socket.dropMembership(this.address, iface);
+          } catch {
+            // socket may already be closed
+          }
+        }
+      } else {
+        try {
+          socket.dropMembership(this.address);
+        } catch {
+          // socket may already be closed
+        }
       }
       socket.close();
     }
+    this.joinedInterfaces = [];
   }
 
   #prunePeers() {
@@ -176,11 +222,20 @@ export class NodeDiscovery extends EventEmitter {
       version: this.version,
       fingerprint: this.fingerprint,
       agents: this.agents,
+      endpoints: this.endpoints ?? [],
       ts: this.now(),
     });
-    socket.send(beacon, 0, beacon.length, this.port, this.address, (err) => {
-      if (err) this.emit("warning", err);
-    });
+    const targets = this.joinedInterfaces.length ? this.joinedInterfaces : [null];
+    for (const iface of targets) {
+      try {
+        if (iface) socket.setMulticastInterface(iface);
+      } catch {
+        // fall through to default interface send
+      }
+      socket.send(beacon, 0, beacon.length, this.port, this.address, (err) => {
+        if (err) this.emit("warning", err);
+      });
+    }
   }
 
   peers() {

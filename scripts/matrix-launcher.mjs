@@ -136,8 +136,7 @@ function loadOrCreateRuntime() {
   }
   runtime.matrixPort = Number(runtime.matrixPort || process.env.AGENT_IM_MATRIX_PORT || 18008);
   runtime.serverName = String(runtime.serverName || "localhost");
-  runtime.registrationToken =
-    runtime.registrationToken || randomBytes(32).toString("base64");
+  runtime.registrationToken = runtime.registrationToken || randomBytes(32).toString("base64");
   writeFileSync(path, `${JSON.stringify(runtime, null, 2)}\n`);
   return runtime;
 }
@@ -237,8 +236,7 @@ function ensureData(runtime) {
     return;
   }
   const username = String(process.env.AGENT_IM_ADMIN_USER || "admin").trim() || "admin";
-  const password =
-    String(process.env.AGENT_IM_ADMIN_PASSWORD || "") || randomBytes(12).toString("base64url");
+  const password = String(process.env.AGENT_IM_ADMIN_PASSWORD || "") || randomBytes(12).toString("base64url");
   const initScript = join(root, "app", "init-instance.mjs");
   if (!existsSync(initScript)) fail(`缺少初始化脚本: ${initScript}`);
   log("首次运行：创建 Matrix 管理员与初始数据…");
@@ -301,7 +299,7 @@ async function main() {
     env: {
       ...process.env,
       PORT: String(appPort),
-      AGENT_IM_HOST: process.env.AGENT_IM_HOST || "127.0.0.1",
+      AGENT_IM_HOST: process.env.AGENT_IM_HOST || "0.0.0.0",
       AGENT_IM_DATA_DIR: dataDir,
       AGENT_IM_AUTH: "enabled",
       AGENT_IM_GATEWAY: "inprocess",
@@ -312,7 +310,11 @@ async function main() {
   if (process.env.AGENT_IM_OPEN_BROWSER !== "0") {
     setTimeout(() => {
       try {
-        spawn("cmd.exe", ["/c", "start", "", url], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+        spawn("cmd.exe", ["/c", "start", "", url], {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        }).unref();
       } catch {
         // Browser launch is best-effort.
       }

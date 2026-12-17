@@ -7,6 +7,7 @@
 import { createHash, generateKeyPairSync, randomBytes, sign, verify } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { writeFileAtomic } from "../engine/src/atomic-write.mjs";
 
@@ -114,17 +115,69 @@ export function normalizeNodeEndpoint(raw) {
 }
 
 const VIRTUAL_INTERFACE = /vEthernet|Loopback|Virtual|WSL|Docker|Hyper-V|VMware|VirtualBox/i;
+const LINK_LOCAL = /^169\.254\./;
 
-export function defaultNodeEndpoint({ port, env = process.env } = {}) {
-  const configured = String(env.AGENT_IM_NODE_ENDPOINT ?? "").trim();
-  if (configured) return normalizeNodeEndpoint(configured);
-  const candidates = [];
+const WINDOWS_VIRTUAL_DESCRIPTION =
+  /VirtualBox Host-Only|Hyper-V|WSL|Loopback|Virtual|VMware|Docker|Bluetooth|TAP-Windows|VPN/i;
+
+function windowsVirtualAdapterNames() {
+  if (process.platform !== "win32") return new Set();
+  try {
+    const out = execFileSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-Command",
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-NetAdapter | Select-Object Name,InterfaceDescription | ConvertTo-Json -Compress",
+      ],
+      { encoding: "utf8", timeout: 6000, windowsHide: true },
+    );
+    const parsed = JSON.parse(out || "[]");
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    return new Set(
+      list
+        .filter((item) => WINDOWS_VIRTUAL_DESCRIPTION.test(String(item?.InterfaceDescription ?? "")))
+        .map((item) => String(item?.Name ?? "")),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+/** All physical IPv4 addresses that look like LAN interfaces (no virtual/link-local). */
+export function lanInterfaces() {
+  const out = [];
+  const virtualNames = windowsVirtualAdapterNames();
   for (const [name, entries] of Object.entries(networkInterfaces())) {
+    if (VIRTUAL_INTERFACE.test(name) || virtualNames.has(name)) continue;
     for (const info of entries ?? []) {
       if (info.family !== "IPv4" || info.internal) continue;
-      candidates.push({ name, address: info.address });
+      if (LINK_LOCAL.test(info.address)) continue;
+      out.push({ name, address: info.address });
     }
   }
-  const preferred = candidates.find((entry) => !VIRTUAL_INTERFACE.test(entry.name)) ?? candidates[0];
-  return preferred ? `http://${preferred.address}:${port}` : `http://127.0.0.1:${port}`;
+  return out;
+}
+
+/**
+ * Endpoints this host should advertise on every LAN interface. A host with
+ * multiple physical NICs (e.g. 192.168.1.0/24 and 172.19.16.0/24) is reachable
+ * from peers on either segment.
+ */
+export function lanEndpoints({ port, env = process.env } = {}) {
+  const configuredList = String(env.AGENT_IM_NODE_ENDPOINTS ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (configuredList.length) {
+    return [...new Set(configuredList.map((item) => normalizeNodeEndpoint(item)))];
+  }
+  const configured = String(env.AGENT_IM_NODE_ENDPOINT ?? "").trim();
+  if (configured) return [normalizeNodeEndpoint(configured)];
+  const list = lanInterfaces().map((entry) => `http://${entry.address}:${port}`);
+  return list.length ? list : [`http://127.0.0.1:${port}`];
+}
+
+export function defaultNodeEndpoint({ port, env = process.env } = {}) {
+  return lanEndpoints({ port, env })[0];
 }

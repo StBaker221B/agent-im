@@ -8,15 +8,7 @@
 //   node scripts/package-matrix.mjs --out dist/matrix-node \
 //     --rootfs dist/matrix-build/tuwunel-rootfs.tar.gz
 
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -130,7 +122,7 @@ writeFileSync(
     "@echo off",
     "setlocal",
     "echo Requesting administrator permission to install WSL2 runtime...",
-    'powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process powershell -Verb RunAs -Wait -ArgumentList \'-NoProfile\',\'-ExecutionPolicy\',\'Bypass\',\'-File\',\'%~dp0enable-wsl.ps1\'"',
+    "powershell -NoProfile -ExecutionPolicy Bypass -Command \"Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','%~dp0enable-wsl.ps1'\"",
     "echo.",
     "echo If the window closed, check whether Windows asked for a reboot, then run start.cmd.",
     "pause",
@@ -139,7 +131,13 @@ writeFileSync(
 );
 writeFileSync(
   join(out, "stop-tuwunel.cmd"),
-  ["@echo off", "wsl.exe --terminate AgentIM-Tuwunel", "echo Bundled Tuwunel WSL environment stopped.", "pause", ""].join("\r\n"),
+  [
+    "@echo off",
+    "wsl.exe --terminate AgentIM-Tuwunel",
+    "echo Bundled Tuwunel WSL environment stopped.",
+    "pause",
+    "",
+  ].join("\r\n"),
 );
 writeFileSync(
   join(out, "README.txt"),
@@ -160,7 +158,8 @@ writeFileSync(
     "  - 如 start.cmd 提示 WSL 不可用：运行 enable-wsl.cmd（请求管理员权限执行 wsl --install --no-distribution；优先 GitHub 下载），重启后重试；",
     "  - 虚拟机内安装 WSL 很慢时：可在宿主机下载官方 wsl.<版本>.x64.msi（github.com/microsoft/WSL/releases）拷进虚拟机安装；",
     "    并确认虚拟机已开启嵌套虚拟化/VT-x、内存≥4GB、磁盘≥15GB；也可以直接使用 lite 便携包（不需要 WSL）。",
-    "  - 防火墙无需为 Tuwunel 开放端口（仅监听 WSL 内部 127.0.0.1，经 WSL localhost 转发给 Windows）。",
+    "  - 内置 Tuwunel 只监听 WSL 内 127.0.0.1（经 WSL localhost 转发）；Agent IM 默认监听 0.0.0.0:8790，局域网自组网需放行 TCP 8790 与 UDP 47890；",
+    "  - 自组网：在 设置 -> 自组网 / 组织账本 创建组织、发现局域网主机并邀请，对方通知确认后加入；Matrix 房间联邦仍为单机模式。",
     "",
     "常用环境变量：",
     "  PORT=8790                     Web/API 端口",

@@ -156,3 +156,15 @@ Matrix 模式的“组织”就是 tenant，先以部署级租户落地，和 li
 - Matrix 包保留原版完整功能：登录/多用户、Teams、Workspaces/worktree、intake、完整备份/审计、运营/审批/通知等；
 - Matrix 包新增：通讯录、组织（Tenant）管理（本节）、内置 Tuwunel + WSL2 自动导入/启动/卸载清理；
 - lite 独有：UDP 局域网自动发现、自研签名组织账本（跨主机 host/邀请加入）、lite 事件同步（即时 kick + 周期兜底）；这些属于共享控制面后续移植项。
+
+## 15. Matrix 模式嵌入自组网 / 组织账本（已实现）
+
+为补齐 Matrix 版本缺少的“组织 + 自组网”，Matrix 服务端进程内嵌了共享的 `DecentralizedHost`（与 lite 相同的签名组织账本与主机网络实现，不使用其中的房间/任务同步作为 Matrix 会话）：
+
+- **身份**：Matrix 部署首次启动时生成独立的 host/master Ed25519 身份，保存在 `<dataDir>/org-network/decentralized/`；master 显示名/用户名同步自 Matrix 管理员账号；
+- **发现**：使用 UDP 47890 组播，在所有物理网卡上宣告 endpoint（默认 `http://<LAN-IP>:8790`）；Matrix 旧节点发现让位，避免重复信标；
+- **协议**：`/api/net/*`（签名 host 请求的 info/join/events/sync/blobs/invitations）与 `/api/dec/*`（本地产品 API）由 Matrix 服务端代理到内嵌 host；`/api/dec/*` 要求 Matrix 登录会话，`/api/net/*` 保持 host 签名校验；
+- **组织功能**：创建签名组织、发现局域网其他 Agent IM 主机、一键邀请、对方界面弹出通知并确认后自动加入、组织成员/Hosts 列表、同步、解散/退出/从本机移除；与组织账本成员/admins 一致；
+- **UI**：设置页新增「自组网 / 组织账本（Matrix 主机）」区块；全局邀请确认通知条；原「组织（Tenant）」卡片保留用于 Matrix 账号租户；
+- **与 Matrix 房间的关系**：当前仍是一个 host 运行本地 Tuwunel（`localhost`，federation 关闭），组织账本负责跨 host 组织/成员/Hosts 自组网；跨 host Matrix 房间消息联邦仍需 M2 的 DNS/私有 CA/overlay/Tuwunel 联邦配置；
+- **数据位置**：`app/data/org-network/` + Matrix 原有 `app/data` + WSL 内 Tuwunel 数据库；组织账本数据独立备份。

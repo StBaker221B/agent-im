@@ -11,7 +11,7 @@
 // proxy /api to this server.
 
 import "../engine/src/config.mjs";
-import { createServer } from "node:http";
+import httpModule, { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
@@ -176,7 +176,8 @@ import {
   workspaceRootFromEnv,
 } from "./node-workspaces.mjs";
 import { NodeDiscovery } from "../engine/src/node-discovery.mjs";
-import { defaultNodeEndpoint, loadOrCreateNodeIdentity, publicNodeInfo } from "./node-identity.mjs";
+import { defaultNodeEndpoint, lanEndpoints, loadOrCreateNodeIdentity, publicNodeInfo } from "./node-identity.mjs";
+import { DecentralizedHost } from "./decentralized/host.mjs";
 import { PairingCodeStore, PeerStore, acceptPairingRequest, pairWithPeer } from "./peers.mjs";
 import { PeerInbox, PeerOutbox } from "./peer-events.mjs";
 import { createLocalRuntime } from "../scripts/host-adapters.mjs";
@@ -236,7 +237,10 @@ const pairingCodes = new PairingCodeStore();
 const nodeEndpoint = defaultNodeEndpoint({ port });
 const peerRuntimes = new Map();
 let nodeDiscovery = null;
-const discoveryDisabled = /^(0|false|off|disabled)$/i.test(
+const orgNetworkEnabled = !/^(0|false|off|disabled)$/i.test(
+  String(process.env.AGENT_IM_ORG_NETWORK ?? "1").trim(),
+);
+const discoveryDisabled = orgNetworkEnabled || /^(0|false|off|disabled)$/i.test(
   String(process.env.AGENT_IM_NODE_DISCOVERY ?? "").trim(),
 );
 const peerPingRaw = process.env.AGENT_IM_PEER_PING_MS;
@@ -6631,6 +6635,41 @@ function turnVisible(user, turn) {
   return Boolean(room && canAccessRoom(user, room));
 }
 
+let orgHost = null;
+let orgInternalUrl = null;
+
+function proxyOrgRequest(req, res, url) {
+  return new Promise((resolveProxy, rejectProxy) => {
+    if (!orgInternalUrl) {
+      json(res, 503, { error: "org network is not initialized" });
+      resolveProxy();
+      return;
+    }
+    const target = new URL(url.pathname + url.search, orgInternalUrl);
+    const proxyReq = httpModule.request(
+      target,
+      { method: req.method, headers: { ...req.headers, host: target.host } },
+      (proxyRes) => {
+        res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+        proxyRes.pipe(res);
+        proxyRes.on("end", resolveProxy);
+      },
+    );
+    proxyReq.on("error", (err) => {
+      if (!res.headersSent) json(res, 502, { error: err.message || "org network proxy failed" });
+      else res.end();
+      rejectProxy(err);
+    });
+    req.pipe(proxyReq);
+  }).catch((err) => {
+    try {
+      log(`[org-network] proxy error: ${err.message}`);
+    } catch {
+      // ignore
+    }
+  });
+}
+
 async function handleApi(req, res, url) {
   const parts = url.pathname.split("/").filter(Boolean); // ["api", ...]
   const sessionToken = authEnabled ? tokenFromHeaders(req.headers) : null;
@@ -6641,6 +6680,13 @@ async function handleApi(req, res, url) {
       .map((team) => team.id);
   }
   req.authUser = authUser;
+  if (url.pathname.startsWith("/api/net/") || url.pathname.startsWith("/api/dec/")) {
+    if (url.pathname.startsWith("/api/dec/") && authEnabled && !authUser) {
+      return json(res, 401, { error: "unauthorized" });
+    }
+    return await proxyOrgRequest(req, res, url);
+  }
+
   if (authEnabled && !authUser && !isPublicApi(req.method, url.pathname)) {
     if (sessionToken) auditDeny(req, "unauthorized");
     return json(res, 401, { error: "unauthorized" });
@@ -9658,6 +9704,52 @@ try {
 } catch (err) {
   log(`[app] startup backup failed: ${err.message}`);
 }
+
+async function initOrgNetwork() {
+  if (!orgNetworkEnabled) return;
+  try {
+    const endpoints = lanEndpoints({ port, env: process.env });
+    const endpoint = endpoints[0];
+    orgHost = new DecentralizedHost({
+      dataDir: join(dataDir, "org-network"),
+      name: String(process.env.AGENT_IM_ORG_HOST_NAME || nodeIdentity.name || "agent-im-host"),
+      endpoint,
+      endpoints,
+    });
+    try {
+      orgHost.updateMasterProfile({
+        displayName: store.human.displayName || store.human.name || "管理员",
+        username: store.human.username || store.human.name || "admin",
+      });
+    } catch {
+      // Keep persisted org master profile if Matrix username cannot be mapped.
+    }
+    await orgHost.listen({
+      port: 0,
+      bind: "127.0.0.1",
+      advertisedEndpoint: endpoint,
+      advertisedEndpoints: endpoints,
+    });
+    const internalAddress = orgHost.server?.address?.();
+    orgInternalUrl = `http://127.0.0.1:${internalAddress?.port ?? 0}`;
+    const syncMs = Number(process.env.AGENT_IM_ORG_SYNC_MS ?? process.env.AGENT_IM_SYNC_MS ?? 2000);
+    if (Number.isFinite(syncMs) && syncMs > 0) orgHost.startSyncLoop({ intervalMs: syncMs });
+    if (process.env.AGENT_IM_ORG_DISCOVERY !== "0") {
+      orgHost.enableDiscovery({
+        port: Number(process.env.AGENT_IM_DISCOVERY_PORT || 47890),
+        intervalMs: 2000,
+        ttlMs: 15000,
+      });
+    }
+    log(`[org-network] host=${orgHost.hostId} master=${orgHost.masterId} endpoints=${endpoints.join(",")}`);
+  } catch (err) {
+    orgHost = null;
+    orgInternalUrl = null;
+    log(`[org-network] disabled: ${err.message}`);
+  }
+}
+
+await initOrgNetwork();
 
 server.listen(port, hostName, () => {
   log(`agent-im app  ${scheme}://${hostName}:${port}`);

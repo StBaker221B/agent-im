@@ -4,6 +4,7 @@
 // signed decentralized events.
 
 import { createIdentity } from "../../engine/src/decentralized/crypto.mjs";
+import { publicOrgState } from "../../engine/src/decentralized/org-ledger.mjs";
 import { TEMPLATE_LIST, getTemplate, publicTemplate } from "../role-templates.mjs";
 import { TEAM_LIST, publicTeam } from "../team-templates.mjs";
 import { runtimeSecurity } from "../runtime-security.mjs";
@@ -351,16 +352,19 @@ function messagesPayload(host, roomId, map) {
 }
 
 function resolveMember(host, orgId, memberId) {
-  const state = orgId ? host.orgState(orgId) : null;
-  if (orgId && state?.members?.[memberId]?.status === "active") {
-    const member = state.members[memberId];
-    return {
-      id: member.id,
-      kind: "human",
-      publicKey: member.publicKey,
-      displayName: member.displayName,
-      homeHost: null,
-    };
+  const orgIds = [...new Set([orgId, ...host.listOrgs().map((org) => org.orgId)].filter(Boolean))];
+  for (const id of orgIds) {
+    const state = host.orgState(id);
+    if (state?.members?.[memberId]?.status === "active") {
+      const member = state.members[memberId];
+      return {
+        id: member.id,
+        kind: "human",
+        publicKey: member.publicKey,
+        displayName: member.displayName,
+        homeHost: null,
+      };
+    }
   }
   const localAgent = host.agents?.get?.(memberId);
   if (localAgent) {
@@ -385,6 +389,49 @@ function resolveMember(host, orgId, memberId) {
     }
   }
   throw Object.assign(new Error(`member not found: ${memberId}`), { status: 404 });
+}
+
+function orgDirectory(host) {
+  const orgs = [];
+  const humans = new Map();
+  for (const org of host.listOrgs()) {
+    const state = host.orgState(org.orgId);
+    const pub = publicOrgState(state);
+    if (!pub) continue;
+    orgs.push({ ...org, public: pub });
+    const adminIds = new Set((pub.admins ?? []).map((admin) => admin.id));
+    for (const member of pub.members ?? []) {
+      if (member.id === host.masterId) continue;
+      const fallback = member.id.replace(/^user_/, "").slice(0, 8);
+      const entry = humans.get(member.id) ?? {
+        id: member.id,
+        kind: "human",
+        name: member.name || member.displayName || fallback,
+        username: member.name || member.displayName || fallback,
+        displayName: member.displayName || member.name || fallback,
+        role: "member",
+        isAdmin: false,
+        orgIds: [],
+        orgNames: [],
+        hosts: [],
+        hostNames: [],
+      };
+      if (adminIds.has(member.id)) entry.isAdmin = true;
+      entry.role = entry.isAdmin ? "admin" : "member";
+      if (!entry.orgIds.includes(org.orgId)) {
+        entry.orgIds.push(org.orgId);
+        entry.orgNames.push(org.name);
+      }
+      for (const hostId of member.hosts ?? []) {
+        if (!entry.hosts.includes(hostId)) entry.hosts.push(hostId);
+        const hostInfo = (pub.hosts ?? []).find((item) => item.hostId === hostId);
+        const hostName = hostInfo?.name || hostId;
+        if (!entry.hostNames.includes(hostName)) entry.hostNames.push(hostName);
+      }
+      humans.set(member.id, entry);
+    }
+  }
+  return { orgs, humans: [...humans.values()] };
 }
 
 function mentionIds(host, text, map) {
@@ -551,6 +598,7 @@ export async function handleLegacyApi(host, req, res, url) {
       const map = fullNameMap(host);
       const rooms = allRooms(host, map);
       const agents = allAgentViews(host);
+      const directory = orgDirectory(host);
       const nodePeers = [];
       for (const orgId of host.orgEvents.keys()) {
         const state = host.orgState(orgId);
@@ -575,7 +623,8 @@ export async function handleLegacyApi(host, req, res, url) {
             role: "admin",
           };
         })(),
-        humans: [],
+        humans: directory.humans,
+        orgs: directory.orgs,
         homeserver: host.endpoint,
         serverName: host.name,
         agents,
@@ -1672,7 +1721,7 @@ export async function handleLegacyApi(host, req, res, url) {
           tasks: roomTasks,
           activity: { events: [] },
           candidates: {
-            humans: [],
+            humans: orgDirectory(host).humans.filter((human) => !room.memberIds.includes(human.id)),
             agents: allAgentViews(host).filter((agent) => !room.memberIds.includes(agent.id)),
           },
           messages: [],

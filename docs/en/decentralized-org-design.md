@@ -148,3 +148,16 @@ The large change remains uncommitted and unpushed in the `feat/decentralized-org
 - Explicit "migrate workspaces" flow (deferred): requires no active turns/leases; write handoff summaries first; copy/move old agents/tasks directories with verification; update recorded roots; reset native sessions of migrated agents (context cannot be guaranteed across cwd changes in Claude/Hermes/etc.); keep old-directory backup and support rollback.
 - Local draft UI/API changes exist in the working tree and should be adjusted to this safe design after confirmation.
 
+
+## 15. Contacts Directory (Automatic Within a Tenant) and Deferred Teams
+
+Within the same organization/tenant the contacts directory is derived automatically, with no manual friend requests:
+
+- **Humans**: projected from active members in the organization ledger (displayName, username/name, member ID, hosts, admin flag); private data is excluded and tenants are isolated;
+- **Agents**: projected from host-signed directory snapshots; only visible `public`/`team` agents appear, `private` agents are excluded;
+- **Isolation**: grouped by organization; multi-org users see organization labels; users without an org see an empty state guiding them to create/join one;
+- **Actions**: DM a member or agent directly (reuse/create a DM room whose events sync to member hosts); organization members also appear in the new-chat picker;
+- **Sync**: membership follows the org ledger, agents follow directory snapshots; removed members / private agents disappear automatically;
+- **Presence**: V1 shows hosts/endpoints; online presence via discovery/heartbeat is a later enhancement.
+
+Implementation: `publicOrgState.members` includes `name`; `/api/bootstrap` returns `humans` and `orgs`; DM member resolution searches all joined orgs; new `ContactsView` with All/Members/Agents tabs, search and DM actions. Team/group UI is hidden in decentralized mode for V1 (organizations already provide the tenant boundary); backend event types remain reserved.

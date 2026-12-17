@@ -744,6 +744,7 @@ export function publicOrgState(state) {
       .filter((member) => member.status === "active")
       .map((member) => ({
         id: member.id,
+        name: member.name ?? "",
         displayName: member.displayName,
         publicKey: member.publicKey,
         hosts: [...(member.hosts ?? [])],

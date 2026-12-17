@@ -217,3 +217,27 @@
 - 显式「迁移工作区」高级流程（待实现）：要求无 active turn、无活跃任务 lease；先做 handoff 摘要；复制/移动旧 agents/tasks 子目录并校验；更新记录的 root；重置迁移 Agent 的 native session（换 cwd 后 Claude/Hermes 等上下文不能保证连续）；保留旧目录备份；失败可回滚。
 - 相关界面/API 草稿已在本地工作区，待确认后按上述安全设计调整。
 
+
+## 15. 通讯录（同一 tenant 内自动可联系人）与 Team 暂缓
+
+### 15.1 设计目标
+
+同一组织（tenant）内，通讯录应自动生成，无需手动添加好友：
+
+- **人类成员**：来自组织账本中所有 active 成员的公开资料（displayName、username/name、成员 ID、所属 host、是否组织管理员）；不含私有资料，不跨 tenant；
+- **Agent**：来自各成员 host 发布的目录快照，只展示对当前用户可见的 `public` / `team` Agent；`private` Agent 不进入通讯录；
+- **范围隔离**：默认按组织隔离；用户加入多个组织时显示所属组织标签；未加入组织时通讯录为空并引导创建/加入组织；
+- **操作**：点击成员或 Agent 可直接「私聊」，自动复用或创建 DM 房间（房间事件按成员 host 同步）；也可在新建会话弹窗中选择组织成员；
+- **同步**：成员名单随组织账本自动同步，Agent 目录随目录快照同步；成员退出/被移除或 Agent 取消公开后自动从通讯录消失；
+- **在线状态**：V1 先展示所属 host 与 endpoint；后续可结合发现/心跳增加在线状态，不在通讯录中暴露敏感网络信息。
+
+### 15.2 实现映射
+
+- 组织账本 `publicOrgState.members` 增加 `name`（username）字段；
+- 兼容层 `/api/bootstrap` 返回 `humans`（组织成员投影）与 `orgs`（组织详情+公开成员/hosts），`/api/rooms` DM 支持跨已加入组织解析成员；
+- 前端新增「通讯录」视图：全部/成员/Agents 分类、搜索、私聊按钮；
+- 原版 Teams 用户组与去中心化 Team 管理暂不在 V1 UI 暴露；后端事件类型保留，后续如果出现“同 tenant 内再分组”的明确需求再启用。
+
+### 15.3 Team 暂缓说明
+
+同一 tenant 已提供主要隔离边界：跨 tenant 不可见、不可调用；`public` Agent 对所有 tenant 成员可见，`private` 仅 owner/授权。Team（tenant 内再分组）目前不是必需，组织管理页与旧 UI 的 Teams 入口在去中心化模式隐藏；`visibility=team` / `teamIds` 数据结构保留兼容。

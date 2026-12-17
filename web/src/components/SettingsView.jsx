@@ -363,7 +363,7 @@ export default function SettingsView({
         </div>
       ) : null}
 
-      {auth?.user?.role === "admin" ? (
+      {auth?.user?.role === "admin" && !data?.node?.decentralized ? (
         <div className="settings-section">
           <h3>Teams（用户组）</h3>
           <p className="settings-note">
@@ -846,7 +846,6 @@ export default function SettingsView({
               const members = org.public?.members ?? [];
               const admins = new Set((org.public?.admins ?? []).map((item) => item.id));
               const hosts = org.public?.hosts ?? [];
-              const teams = org.public?.teams ?? [];
               const memberName = (id) => members.find((item) => item.id === id)?.displayName || id;
               const hostName = (id) => hosts.find((item) => item.hostId === id)?.name || id;
               const isAdmin = org.role === "admin" && !org.public?.dissolved;
@@ -964,130 +963,7 @@ export default function SettingsView({
                     {!hosts.length ? <p className="settings-note">暂无 host</p> : null}
                   </div>
 
-                  <div className="settings-subhead">Teams（组织内人类成员分组）</div>
-                  <p className="settings-note">
-                    Team 是组织内的成员分组，用于限制 visibility=team 的 Agent 或 team
-                    访问策略；不是聊天群，也不是 Agent 小队。
-                  </p>
-                  <div className="user-list">
-                    {teams.map((team) => {
-                      const candidates = members.filter(
-                        (member) => !(team.members ?? []).includes(member.id),
-                      );
-                      return (
-                        <div className="user-row" key={team.id}>
-                          <div className="user-meta">
-                            <strong>
-                              {team.name}
-                              <span className="badge-role">{team.id}</span>
-                            </strong>
-                            <span>
-                              成员：
-                              {(team.members ?? []).map(memberName).join("、") || "暂无"}
-                            </span>
-                            {isAdmin ? (
-                              <div className="row-actions" style={{ marginTop: 4 }}>
-                                {candidates.length ? (
-                                  <select
-                                    defaultValue=""
-                                    onChange={async (e) => {
-                                      if (!e.target.value) return;
-                                      try {
-                                        await decApi(
-                                          `/orgs/${encodeURIComponent(org.orgId)}/teams/${encodeURIComponent(team.id)}/members`,
-                                          { method: "POST", body: { memberId: e.target.value } },
-                                        );
-                                        setDecMessage("已加入 Team");
-                                        await refreshDec();
-                                      } catch (err) {
-                                        setDecMessage(err.message);
-                                      }
-                                    }}
-                                  >
-                                    <option value="">添加成员…</option>
-                                    {candidates.map((member) => (
-                                      <option key={member.id} value={member.id}>
-                                        {member.displayName || member.id}
-                                      </option>
-                                    ))}
-                                  </select>
-                                ) : null}
-                                {(team.members ?? []).map((memberId) => (
-                                  <button
-                                    key={memberId}
-                                    type="button"
-                                    className="ghost small"
-                                    onClick={async () => {
-                                      try {
-                                        await decApi(
-                                          `/orgs/${encodeURIComponent(org.orgId)}/teams/${encodeURIComponent(team.id)}/members/${encodeURIComponent(memberId)}`,
-                                          { method: "DELETE" },
-                                        );
-                                        setDecMessage("已移出 Team");
-                                        await refreshDec();
-                                      } catch (err) {
-                                        setDecMessage(err.message);
-                                      }
-                                    }}
-                                  >
-                                    移除 {memberName(memberId)}
-                                  </button>
-                                ))}
-                              </div>
-                            ) : null}
-                          </div>
-                          {isAdmin ? (
-                            <div className="row-actions">
-                              <button
-                                type="button"
-                                className="danger small"
-                                onClick={async () => {
-                                  if (!window.confirm(`删除 Team「${team.name}」？不会删除成员或 Agent。`))
-                                    return;
-                                  try {
-                                    await decApi(
-                                      `/orgs/${encodeURIComponent(org.orgId)}/teams/${encodeURIComponent(team.id)}`,
-                                      { method: "DELETE" },
-                                    );
-                                    setDecMessage("Team 已删除");
-                                    await refreshDec();
-                                  } catch (err) {
-                                    setDecMessage(err.message);
-                                  }
-                                }}
-                              >
-                                删除 Team
-                              </button>
-                            </div>
-                          ) : null}
-                        </div>
-                      );
-                    })}
-                    {!teams.length ? <p className="settings-note">还没有 Team</p> : null}
-                  </div>
-
                   <div className="row-actions">
-                    <button
-                      type="button"
-                      className="ghost"
-                      onClick={async () => {
-                        const teamId = window.prompt("新建 Team ID（小写字母/数字）");
-                        if (!teamId) return;
-                        const name = window.prompt("Team 名称", teamId) || teamId;
-                        try {
-                          await decApi(`/orgs/${encodeURIComponent(org.orgId)}/teams`, {
-                            method: "POST",
-                            body: { teamId, name },
-                          });
-                          setDecMessage("Team 已创建");
-                          await refreshDec();
-                        } catch (err) {
-                          setDecMessage(err.message);
-                        }
-                      }}
-                    >
-                      新建 Team
-                    </button>
                     <button
                       type="button"
                       className="ghost"

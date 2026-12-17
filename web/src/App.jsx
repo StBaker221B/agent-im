@@ -4,6 +4,7 @@ import Sidebar from "./components/Sidebar";
 import ChatView from "./components/ChatView";
 import ThreadPanel from "./components/ThreadPanel";
 import AgentsView from "./components/AgentsView";
+import ContactsView from "./components/ContactsView";
 import AgentSettingsView from "./components/AgentSettingsView";
 import ActivityView from "./components/ActivityView";
 import AdminRoomsView from "./components/AdminRoomsView";
@@ -528,6 +529,9 @@ export default function App() {
         setMobilePane("chat");
       } else if (path === "/agents") {
         setView("agents");
+        setMobilePane("chat");
+      } else if (path === "/contacts") {
+        setView("contacts");
         setMobilePane("chat");
       } else if (path === "/settings") {
         setView("settings");
@@ -1372,6 +1376,11 @@ export default function App() {
           setMobilePane("chat");
           setHash("#/agents");
         }}
+        onContacts={() => {
+          setView("contacts");
+          setMobilePane("chat");
+          setHash("#/contacts");
+        }}
         onSettings={openSettings}
         onAdmin={!auth?.enabled || auth.user?.role === "admin" ? openAdminRooms : null}
         onTasks={openTasks}
@@ -1463,6 +1472,8 @@ export default function App() {
             onProfile={openProfile}
             onBack={() => setMobilePane("list")}
           />
+        ) : view === "contacts" ? (
+          <ContactsView data={data} onDm={handleCreateDm} onBack={() => setMobilePane("list")} />
         ) : view === "search" ? (
           <SearchView
             query={searchQuery}

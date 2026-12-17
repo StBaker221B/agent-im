@@ -14,7 +14,8 @@ import "../engine/src/config.mjs";
 import httpModule, { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import net from "node:net";
 import { existsSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, join, resolve } from "node:path";
@@ -6822,6 +6823,8 @@ let federationDns = null;
 let federationRefreshTimer = null;
 let humanInviteSince = null;
 let roomDiscoveryBusy = false;
+let federationProxy = null;
+let federationProxyWslIp = null;
 
 function proxyOrgRequest(req, res, url) {
   return new Promise((resolveProxy, rejectProxy) => {
@@ -10113,6 +10116,72 @@ function triggerTuwunelRestart() {
   }
 }
 
+function federationLanAddresses(endpoints = []) {
+  const out = [];
+  for (const endpoint of endpoints) {
+    try {
+      const host = new URL(endpoint).hostname;
+      if (/^\d+\.\d+\.\d+\.\d+$/.test(host) && !out.includes(host)) out.push(host);
+    } catch {
+      // ignore malformed endpoint
+    }
+  }
+  return out;
+}
+
+function resolveWslIp(distro) {
+  try {
+    const out = execFileSync("wsl.exe", ["-d", distro, "--", "hostname", "-I"], {
+      encoding: "utf8",
+      timeout: 8000,
+      windowsHide: true,
+    });
+    return (
+      String(out)
+        .split(/\s+/)
+        .map((item) => item.trim())
+        .find((item) => /^\d+\.\d+\.\d+\.\d+$/.test(item)) || ""
+    );
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Windows/WSL hosts: Tuwunel listens inside the WSL VM, so LAN peers cannot
+ * reach its federation port directly. Forward <lan-ip>:<port> to the WSL
+ * VM's Tuwunel (TLS is end-to-end; this is a plain TCP relay).
+ */
+function startWslFederationProxy({ addresses, port, distro }) {
+  if (process.platform !== "win32" || !addresses.length) return;
+  federationProxyWslIp = resolveWslIp(distro);
+  if (!federationProxyWslIp) {
+    log(`[federation] WSL IP lookup failed (distro=${distro}); federation ingress proxy not started`);
+    return;
+  }
+  const server = net.createServer((client) => {
+    const connectUpstream = (ip) => {
+      const upstream = net.createConnection({ host: ip, port });
+      upstream.once("error", () => {
+        client.destroy();
+        federationProxyWslIp = resolveWslIp(distro) || federationProxyWslIp;
+      });
+      client.once("error", () => upstream.destroy());
+      upstream.once("connect", () => {
+        client.pipe(upstream).pipe(client);
+      });
+    };
+    connectUpstream(federationProxyWslIp);
+  });
+  server.on("error", (err) => log(`[federation] ingress proxy error: ${err.message}`));
+  for (const address of addresses) {
+    server.listen(port, address, () => {
+      log(`[federation] ingress proxy ${address}:${port} -> WSL ${federationProxyWslIp}:${port}`);
+    });
+  }
+  federationProxy = server;
+}
+
 function refreshFederationCaBundle() {
   if (!federationState) return false;
   const hosts = currentFederationHosts();
@@ -10121,17 +10190,29 @@ function refreshFederationCaBundle() {
     peerCaCerts: peerCaCertsFromHosts(hosts, { ownHostId: orgHost?.hostId ?? "" }),
   });
   const changed = writeCaBundle(federationState.assets.caBundlePath, bundle);
+  let dnsChanged = false;
   try {
     mkdirSync(dirname(federationState.dnsHostsPath), { recursive: true });
-    writeDnsHosts(federationState.dnsHostsPath, federationDnsRecords());
+    dnsChanged = writeDnsHosts(federationState.dnsHostsPath, federationDnsRecords());
   } catch (err) {
     log(`[federation] dns hosts update failed: ${err.message}`);
+  }
+  if (dnsChanged) {
+    const reloadCmd = String(process.env.AGENT_IM_FEDERATION_DNS_RELOAD_CMD ?? "").trim();
+    if (reloadCmd) {
+      try {
+        const child = spawn(reloadCmd, { shell: true, stdio: "ignore", detached: true, windowsHide: true });
+        child.unref?.();
+      } catch (err) {
+        log(`[federation] DNS reload failed: ${err.message}`);
+      }
+    }
   }
   if (changed) {
     log(`[federation] CA bundle updated (${hosts.length} host(s) in org)`);
     triggerTuwunelRestart();
   }
-  return changed;
+  return changed || dnsChanged;
 }
 
 async function startFederation(prep, endpoints) {
@@ -10181,17 +10262,28 @@ async function startFederation(prep, endpoints) {
       masterMatrixId: store.human.matrixId ?? store.human.id,
     });
     refreshFederationCaBundle();
-    federationDns = new FederationDnsServer({
-      port: prep.dnsPort,
-      records: () => federationDnsRecords(),
-      localSuffix: prep.serverName.split(".").slice(1).join(".") || "agentim.lan",
-      log,
-    });
-    try {
-      await federationDns.start();
-    } catch (err) {
-      federationDns = null;
-      log(`[federation] DNS responder unavailable: ${err.message}`);
+    const dnsBind = String(process.env.AGENT_IM_FEDERATION_DNS_BIND ?? "").trim();
+    if (dnsBind.toLowerCase() !== "off") {
+      federationDns = new FederationDnsServer({
+        host: dnsBind || "127.0.0.1",
+        port: prep.dnsPort,
+        records: () => federationDnsRecords(),
+        localSuffix: prep.serverName.split(".").slice(1).join(".") || "agentim.lan",
+        log,
+      });
+      try {
+        await federationDns.start();
+      } catch (err) {
+        federationDns = null;
+        log(`[federation] DNS responder unavailable: ${err.message}`);
+      }
+    }
+    if (wsl) {
+      startWslFederationProxy({
+        addresses: federationLanAddresses(endpoints),
+        port: prep.port,
+        distro: String(process.env.AGENT_IM_FEDERATION_WSL_DISTRO || "agentim"),
+      });
     }
     log(
       `[federation] server_name=${prep.serverName} endpoint=https://${federationState.address || "?"}:${prep.port} ` +

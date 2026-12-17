@@ -1616,11 +1616,16 @@ async function readBody(req, limit = 256 * 1024) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > limit) throw new Error("request body too large");
+    if (size > limit) throw Object.assign(new Error("request body too large"), { status: 413 });
     chunks.push(chunk);
   }
   const raw = Buffer.concat(chunks).toString("utf8");
-  return raw ? JSON.parse(raw) : {};
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw Object.assign(new Error("invalid JSON body"), { status: 400 });
+  }
 }
 
 const nameOf = new Map([store.human.id, ...store.agents.map((a) => a.id)].map((id) => [id, localpart(id)]));

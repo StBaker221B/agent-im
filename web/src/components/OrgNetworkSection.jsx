@@ -43,8 +43,9 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
   async function act(action, okMessage) {
     setMessage("");
     try {
-      await action();
-      if (okMessage) setMessage(okMessage);
+      const result = await action();
+      const resolved = typeof okMessage === "function" ? okMessage(result) : okMessage;
+      if (resolved) setMessage(resolved);
       await refresh();
     } catch (err) {
       setMessage(err.message);
@@ -252,6 +253,72 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
               {org.public?.dissolved ? <span className="badge-role">已解散</span> : null}
             </strong>
             <p className="settings-note">组织 ID：{org.orgId}</p>
+            {(() => {
+              const pending = (boot.pendingAdminChanges ?? []).filter(
+                (change) => change.orgId === org.orgId,
+              );
+              if (!pending.length) return null;
+              return (
+                <div className="card" style={{ marginBottom: 10 }}>
+                  <div className="settings-subhead">待批准的管理员变更（{pending.length}）</div>
+                  {pending.map((change) => (
+                    <div className="user-row" key={change.requestId}>
+                      <div className="user-meta">
+                        <strong>
+                          提议管理员：
+                          {(change.admins ?? []).map((admin) => admin.name || admin.id).join("、")}
+                        </strong>
+                        <span>
+                          原因：{change.reason || "—"} · 签名 {change.signatures?.length ?? 0}/
+                          {change.required} · 发起主机 {change.fromHostId}
+                        </span>
+                      </div>
+                      {change.canApprove ? (
+                        <div className="row-actions">
+                          <button
+                            type="button"
+                            className="primary small"
+                            onClick={() =>
+                              act(
+                                () =>
+                                  decApi(
+                                    `/orgs/${encodeURIComponent(org.orgId)}/admin-change/${encodeURIComponent(change.requestId)}/approve`,
+                                    { method: "POST", body: {} },
+                                  ),
+                                (res) =>
+                                  res?.finalized
+                                    ? "已批准并提交管理员变更"
+                                    : "已签名并发送给发起管理员",
+                              )
+                            }
+                          >
+                            批准
+                          </button>
+                          <button
+                            type="button"
+                            className="danger small"
+                            onClick={() =>
+                              act(
+                                () =>
+                                  decApi(
+                                    `/orgs/${encodeURIComponent(org.orgId)}/admin-change/${encodeURIComponent(change.requestId)}/reject`,
+                                    { method: "POST", body: {} },
+                                  ),
+                                "已拒绝管理员变更",
+                              )
+                            }
+                          >
+                            拒绝
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="badge-role">等待其他管理员批准</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
             <div className="settings-subhead">成员（{members.length}）</div>
             <div className="user-list">
               {members.map((member) => (
@@ -289,7 +356,12 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
                                 method: "POST",
                                 body: { admins: nextAdmins, reason: "ui" },
                               }),
-                            isMemberAdmin ? "已设为普通成员" : "已设为组织管理员",
+                            (res) =>
+                              res?.pending
+                                ? `已发起管理员变更，等待其他管理员批准（签名 ${res.request?.signatures?.length ?? 1}/${res.threshold ?? res.request?.required ?? 1}）`
+                                : isMemberAdmin
+                                  ? "已设为普通成员"
+                                  : "已设为组织管理员",
                           );
                         }}
                       >

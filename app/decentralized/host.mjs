@@ -1021,6 +1021,7 @@ export class DecentralizedHost {
       text: String(text ?? "").slice(0, 160),
     });
     this.#save();
+    this.#kickSync();
     return event;
   }
 
@@ -1032,6 +1033,7 @@ export class DecentralizedHost {
     if (result.rejected.length) throw new Error(result.rejected[0].error);
     this.#audit("message_edited", { roomId, agentId: actor?.id ?? null, eventId: messageId });
     this.#save();
+    this.#kickSync();
     return event;
   }
 
@@ -1043,6 +1045,7 @@ export class DecentralizedHost {
     if (result.rejected.length) throw new Error(result.rejected[0].error);
     this.#audit("message_redacted", { roomId, agentId: actor?.id ?? null, eventId: messageId });
     this.#save();
+    this.#kickSync();
     return event;
   }
 
@@ -1053,6 +1056,7 @@ export class DecentralizedHost {
     const result = this.#mergeRoomEvent(event);
     if (result.rejected.length) throw new Error(result.rejected[0].error);
     this.#save();
+    this.#kickSync();
     return event;
   }
 
@@ -1074,6 +1078,7 @@ export class DecentralizedHost {
     if (result.rejected.length) throw new Error(result.rejected[0].error);
     this.#audit("room_dissolved", { roomId, agentId: actor?.id ?? null });
     this.#save();
+    this.#kickSync();
     return event;
   }
 
@@ -1446,6 +1451,13 @@ export class DecentralizedHost {
       }
     }
     this.#save();
+    const changedRooms = new Set();
+    for (const event of roomResult.accepted ?? []) {
+      if (event?.roomId) changedRooms.add(event.roomId);
+    }
+    for (const roomId of changedRooms) {
+      this.events?.emit?.("live", { type: "room_update", roomId });
+    }
     return {
       org: orgResult,
       rooms: roomResult,
@@ -1562,6 +1574,32 @@ export class DecentralizedHost {
     return [...targets];
   }
 
+  #kickSync() {
+    if (!this.syncTimer) return;
+    if (this.syncKickTimer) return;
+    this.syncKickTimer = setTimeout(async () => {
+      this.syncKickTimer = null;
+      if (this.syncInFlight) {
+        this.syncPending = true;
+        return;
+      }
+      this.syncInFlight = true;
+      try {
+        await this.syncNow();
+        if (this.agents?.size) await this.processAgents();
+      } catch {
+        // Background push is best-effort; the periodic sync loop is the fallback.
+      } finally {
+        this.syncInFlight = false;
+        if (this.syncPending) {
+          this.syncPending = false;
+          this.#kickSync();
+        }
+      }
+    }, 15);
+    this.syncKickTimer.unref?.();
+  }
+
   async syncNow() {
     const results = [];
     for (const target of this.syncTargets()) {
@@ -1586,6 +1624,10 @@ export class DecentralizedHost {
         if (this.agents?.size) await this.processAgents();
       } finally {
         this.syncInFlight = false;
+        if (this.syncPending) {
+          this.syncPending = false;
+          this.#kickSync();
+        }
       }
     };
     this.syncTimer = setInterval(

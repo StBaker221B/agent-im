@@ -91,6 +91,7 @@ export default function App() {
   const [uploading, setUploading] = useState(false);
   const [modalError, setModalError] = useState("");
   const [toast, setToast] = useState("");
+  const [roomVersion, setRoomVersion] = useState(0);
   const [orgInvites, setOrgInvites] = useState([]);
   const [mobilePane, setMobilePane] = useState("list");
   const [alertCount, setAlertCount] = useState(0);
@@ -258,6 +259,11 @@ export default function App() {
       } catch {
         return;
       }
+      if (event?.type === "room_update" && event.roomId) {
+        setRoomVersion((value) => value + 1);
+        loadBootstrap();
+        return;
+      }
       if (!event?.agentId || !event?.roomId) return;
       const key = `${event.roomId}:${event.agentId}`;
       setLive((prev) => {
@@ -307,7 +313,25 @@ export default function App() {
       });
     };
     return () => source.close();
-  }, [authenticated]);
+  }, [authenticated, loadBootstrap]);
+
+  useEffect(() => {
+    if (!activeRoomId || !roomVersion) return undefined;
+    let alive = true;
+    api
+      .messages(activeRoomId)
+      .then((res) => {
+        if (!alive) return;
+        setMessages((prev) => mergeMessages(prev, res.messages));
+        setReactions((prev) => ({ ...prev, ...(res.reactions ?? {}) }));
+        setThreadCounts((prev) => ({ ...prev, ...(res.threadCounts ?? {}) }));
+        setThreadUnread((prev) => ({ ...prev, ...(res.threadUnread ?? {}) }));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [roomVersion, activeRoomId]);
 
   useEffect(() => {
     const timer = setInterval(() => {

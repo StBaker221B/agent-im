@@ -201,11 +201,13 @@ test("CliAdapter runs a stdin profile and persists the native session id", async
     });`,
     "utf8",
   );
+  let buildInput = null;
   const profile = {
     name: "fake",
     command: process.execPath,
     promptMode: "stdin",
-    buildArgs() {
+    buildArgs(input) {
+      buildInput = input;
       return [script];
     },
     parseLine(line) {
@@ -230,6 +232,7 @@ test("CliAdapter runs a stdin profile and persists the native session id", async
     agentId: "@fake:localhost",
     agentName: "fake",
     cwd: dir,
+    profileName: "consultant",
     sessionScope: "agent",
     sessionStorePath: storePath,
     promptDir: dir,
@@ -258,6 +261,7 @@ test("CliAdapter runs a stdin profile and persists the native session id", async
     ["text_delta", "usage", "turn_end"],
   );
   assert.equal(events[2].text, "hello world");
+  assert.equal(buildInput.profileName, "consultant");
   const saved = JSON.parse(readFileSync(storePath, "utf8"));
   assert.equal(saved.sessions["agent:@fake:localhost"], "fake-1");
 });
@@ -267,6 +271,15 @@ test("dsh profile name is passed through buildArgs", () => {
   assert.equal(args[args.indexOf("--profile") + 1], "creation");
   const fallback = CLI_RUNTIMES.dsh.buildArgs({});
   assert.equal(fallback[fallback.indexOf("--profile") + 1], "headless");
+});
+
+test("hermes profile name is passed as a global -p flag before chat", () => {
+  const args = CLI_RUNTIMES.hermes.buildArgs({ profileName: "consultant", model: "deepseek-flash" });
+  assert.deepEqual(args.slice(0, 3), ["-p", "consultant", "chat"]);
+  assert.equal(args[args.indexOf("-m") + 1], "deepseek-flash");
+  const fallback = CLI_RUNTIMES.hermes.buildArgs({});
+  assert.equal(fallback[0], "chat");
+  assert.equal(fallback.includes("-p"), false);
 });
 
 test("cli runtimes declare real pre-execution approval capabilities", () => {

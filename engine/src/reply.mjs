@@ -397,17 +397,19 @@ export function parseReply(text) {
 }
 
 /**
- * All line-leading marker actions in message order (at most 5), or a single
- * prose/DECISION fallback when the message has no markers. `dropped` counts
- * marker lines beyond the cap so the gateway can audit/receipt them.
+ * All line-leading marker actions in message order, or a single
+ * prose/DECISION fallback when the message has no markers. No cap is applied
+ * by default; an explicit positive `limit` is opt-in and `dropped` counts
+ * marker lines beyond it so the gateway can audit/receipt them.
  */
-export function parseReplyAllDetailed(text, { limit = 5 } = {}) {
+export function parseReplyAllDetailed(text, { limit } = {}) {
   const t = String(text ?? "").trim();
   const structured = parseStructuredReply(t);
   if (structured) return { actions: [structured], dropped: 0 };
-  const cap = Math.max(1, Math.min(5, Number(limit) || 5));
   const markers = collectMarkerActions(t);
   if (!markers.length) return { actions: [parseFallback(t)], dropped: 0 };
+  const requested = Number(limit);
+  const cap = Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : markers.length;
   const dropped = Math.max(0, markers.length - cap);
   const actions = markers.slice(0, cap);
   // A trailing DECISION line survives alongside markers: it is appended as an

@@ -295,6 +295,34 @@ test("member can create a public agent owned by themselves and same-tenant membe
     "private agent stays hidden from other members",
   );
 
+  const hermes = await apiJson(app.base, "/api/agents", {
+    method: "POST",
+    token: aliceToken,
+    body: {
+      username: "hermes-helper",
+      runtime: "hermes",
+      templateId: "generic",
+      hermesProfile: "Consultant",
+    },
+  });
+  assert.equal(hermes.status, 200, JSON.stringify(hermes.data));
+  assert.equal(hermes.data.hermesProfile, "consultant");
+  const badHermesProfile = await apiJson(app.base, `/api/agents/${encodeURIComponent(hermes.data.id)}`, {
+    method: "PATCH",
+    token: aliceToken,
+    body: { hermesProfile: "bad profile!" },
+  });
+  assert.equal(badHermesProfile.status, 400);
+  const patchedHermesProfile = await apiJson(app.base, `/api/agents/${encodeURIComponent(hermes.data.id)}`, {
+    method: "PATCH",
+    token: aliceToken,
+    body: { hermesProfile: "default" },
+  });
+  assert.equal(patchedHermesProfile.status, 200, JSON.stringify(patchedHermesProfile.data));
+  assert.equal(patchedHermesProfile.data.hermesProfile, "default");
+  const hermesBoot = await apiJson(app.base, "/api/bootstrap", { token: aliceToken });
+  assert.equal(hermesBoot.data.agents.find((agent) => agent.id === hermes.data.id)?.hermesProfile, "default");
+
   const stored = JSON.parse(readFileSync(join(app.dataDir, "state.json"), "utf8"));
   const storedAgent = stored.agents.find((agent) => agent.id === "@shared-helper:localhost");
   assert.equal(storedAgent.ownerId, app.alice.id);

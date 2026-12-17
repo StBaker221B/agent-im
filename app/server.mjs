@@ -2211,6 +2211,21 @@ function toolsModeOf(body, fallback = "template") {
   return fallback;
 }
 
+function normalizeHermesProfile(raw) {
+  const value = String(raw ?? "")
+    .trim()
+    .toLowerCase();
+  if (!value) return null;
+  // Hermes profile ids: lowercase alnum plus _/-, max 64 chars; "default" is
+  // the built-in profile alias. Named profiles are selected via `hermes -p`.
+  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(value)) {
+    throw Object.assign(new Error("hermesProfile 只能是小写字母、数字、_、-，长度 1–64"), {
+      status: 400,
+    });
+  }
+  return value;
+}
+
 function parseRoles(body) {
   const list = Array.isArray(body.roles)
     ? body.roles.map(String).filter(Boolean)
@@ -2259,6 +2274,7 @@ async function createAgent(body, actor = null) {
   }
 
   const password = randomBytes(18).toString("base64url");
+  const hermesProfile = normalizeHermesProfile(body.hermesProfile);
   const account = await admin.registerOrLogin({ username, password, displayName });
   await admin.setDisplayName(account.accessToken, account.userId, displayName);
   const ownerId = actor?.id ?? store.human.id;
@@ -2273,6 +2289,7 @@ async function createAgent(body, actor = null) {
     accessToken: account.accessToken,
     runtime,
     model: body.model ? String(body.model).trim() : undefined,
+    hermesProfile,
     tenantId,
     ownerId,
     visibility: ["private", "team", "public"].includes(body.visibility) ? body.visibility : "public",
@@ -2329,6 +2346,7 @@ async function createAgent(body, actor = null) {
     displayName: agent.displayName,
     runtime: agent.runtime,
     model: agent.model ?? null,
+    hermesProfile: agent.hermesProfile ?? null,
     ownerId: agent.ownerId,
     tenantId: agent.tenantId,
     visibility: agent.visibility,
@@ -2549,12 +2567,17 @@ async function updateAgent(agentId, body) {
   let modelChanged = false;
   if (body.dshProfile !== undefined) {
     const next = String(body.dshProfile ?? "").trim() || null;
-    modelChanged = next !== (agent.dshProfile ?? null);
+    if (next !== (agent.dshProfile ?? null)) modelChanged = true;
     patch.dshProfile = next;
+  }
+  if (body.hermesProfile !== undefined) {
+    const next = normalizeHermesProfile(body.hermesProfile);
+    if (next !== (agent.hermesProfile ?? null)) modelChanged = true;
+    patch.hermesProfile = next;
   }
   if (body.model !== undefined) {
     const next = String(body.model ?? "").trim() || null;
-    modelChanged = next !== (agent.model ?? null);
+    if (next !== (agent.model ?? null)) modelChanged = true;
     patch.model = next;
   }
   let sessionScopeChanged = false;
@@ -2623,6 +2646,7 @@ async function updateAgent(agentId, body) {
     displayName: agent.displayName,
     runtime: agent.runtime,
     model: agent.model ?? null,
+    hermesProfile: agent.hermesProfile ?? null,
     hostId: agent.hostId ?? "local",
     role: agent.role,
     templateId: agent.templateId,

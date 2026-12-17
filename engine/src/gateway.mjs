@@ -2309,7 +2309,7 @@ export class Gateway {
     const droppedNotes = [];
     if (dropped > 0) {
       this.audit.write({ kind: "reply_markers_truncated", agentId, dropped });
-      droppedNotes.push(`另有 ${dropped} 个标记因单条消息上限未处理`);
+      droppedNotes.push(`另有 ${dropped} 个标记超出单条回复动作标记上限未处理`);
     }
     if (droppedTerminals.length) {
       const labels = droppedTerminals.map((item) => (item.decision ? "DECISION" : item.type.toUpperCase()));

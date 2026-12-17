@@ -10,6 +10,7 @@ export default function NewAgentModal({ templates, peers = [], busy, error, onCl
   const [roles, setRoles] = useState("");
   const [runtime, setRuntime] = useState("claude");
   const [model, setModel] = useState("");
+  const [hermesProfile, setHermesProfile] = useState("");
   const [visibility, setVisibility] = useState("public");
   const [hostId, setHostId] = useState("local");
   const [toolsMode, setToolsMode] = useState("template");
@@ -56,6 +57,7 @@ export default function NewAgentModal({ templates, peers = [], busy, error, onCl
                   roles,
                   runtime,
                   model,
+                  hermesProfile: runtime === "hermes" ? hermesProfile.trim() || null : null,
                   visibility,
                   hostId,
                   toolsMode,
@@ -159,6 +161,20 @@ export default function NewAgentModal({ templates, peers = [], busy, error, onCl
                 placeholder="例如 deepseek-flash / gpt-5 / claude-sonnet-5-5"
               />
             </label>
+
+            {runtime === "hermes" ? (
+              <label className="field">
+                <span>Hermes profile（可选）</span>
+                <input
+                  name="hermesProfile"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={hermesProfile}
+                  onChange={(e) => setHermesProfile(e.target.value)}
+                  placeholder="default / consultant（执行节点上已创建的 profile）"
+                />
+              </label>
+            ) : null}
 
             <label className="field">
               <span>可见性</span>

@@ -125,6 +125,12 @@ export async function createLocalRuntime(
       agentName: name,
       cwd,
       model: config.model ?? undefined,
+      profileName:
+        config.runtime === "hermes"
+          ? (config.hermesProfile ?? undefined)
+          : config.runtime === "dsh"
+            ? (config.dshProfile ?? undefined)
+            : undefined,
       systemPrompt: config.systemPrompt,
       turnTimeoutMs: 300_000,
       sessionScope: config.sessionScope ?? "agent",

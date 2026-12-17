@@ -21,7 +21,7 @@ Agent IM 不拥有 prompt/上下文/session，只通过薄 adapter 把 agent 的
 
 - `claude`：默认调用 PATH 上的 `claude`；可用 `AGENT_IM_CLAUDE_BIN` 覆盖。
 - `codex`：默认调用 PATH 上的 `codex`；可用 `AGENT_IM_CODEX_BIN` 覆盖。
-- `hermes`：默认调用 PATH 上的 `hermes`；可用 `AGENT_IM_HERMES_BIN` 指定可执行文件；`HERMES_HOME` 由环境变量传入（不设置时由 Hermes 使用自身默认位置）。
+- `hermes`：默认调用 PATH 上的 `hermes`；可用 `AGENT_IM_HERMES_BIN` 指定可执行文件；`HERMES_HOME` 由环境变量传入（不设置时由 Hermes 使用自身默认位置）。每个 Agent 可通过 `hermesProfile` 绑定一个 Hermes profile（如 `consultant`；留空/`default` 使用默认 profile），适配器以 `hermes -p <profile> chat ...` 调用；该 profile 需在执行节点上已创建（`hermes profile create <name>`），peer 执行时使用对方节点上的同名 profile。
 - `openclaw`：默认调用 PATH 上的 `openclaw`；可用 `AGENT_IM_OPENCLAW_BIN` 覆盖。
 - `dsh`：默认调用 PATH 上的 `dsh`；可用 `AGENT_IM_DSH_BIN` 覆盖。Desktop 安装可以把 `AGENT_IM_DSH_EXE` 指向 Electron 可执行文件，并把 `AGENT_IM_DSH_CLI` 指向 `app.asar` 内的 `@deepseek-ai/dsh-desktop-host/lib/cli.js`；适配器会以 `ELECTRON_RUN_AS_NODE=1` + `--expose-internals` 方式启动。设置模型时写入的 provider 默认 `deepseek-official`，可用 `AGENT_IM_DSH_PROVIDER` 覆盖。
 - `orca`：默认调用 PATH 上的 `orca`；可用 `AGENT_IM_ORCA_CLI` 覆盖（不再假设固定的安装目录）。

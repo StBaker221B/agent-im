@@ -87,7 +87,7 @@ In Matrix mode the organization is the tenant, implemented at deployment scope c
 
 ## 13. Feature Parity (Matrix package vs lite)
 
-Matrix keeps full original features (multi-user auth, Teams, Workspaces/worktree, intake, backups/audit, operations/approvals); adds Contacts, Organization management and bundled Tuwunel via WSL2; lite-only items (UDP LAN discovery, signed cross-host org ledger/invites, lite event sync) remain shared-control-plane follow-up work.
+Matrix keeps full original features (multi-user auth, Teams, Workspaces/worktree, intake, backups/audit, operations/approvals); adds Contacts, Organization management, bundled Tuwunel via WSL2, and the shared decentralized control plane (UDP LAN discovery, signed org ledger, cross-host host invites via embedded DecentralizedHost — see section 14); the remaining difference is room transport: lite uses its own room event sync with immediate kick, while Matrix uses local Tuwunel and cross-host Matrix room federation is M2.
 
 ## 14. Embedded Self-Organizing Org Network in Matrix Mode (Implemented)
 

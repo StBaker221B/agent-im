@@ -508,6 +508,7 @@ export default function App() {
       const path = decodeURIComponent(location.hash.replace(/^#/, ""));
       const match = path.match(/^\/room\/([^/]+)(?:\/message\/(.+))?$/);
       if (match) {
+        setThreadRoot(null);
         setActiveRoomId(match[1]);
         setFocusMessageId(match[2] ?? null);
         setView("chat");

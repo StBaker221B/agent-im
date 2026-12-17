@@ -6198,7 +6198,18 @@ async function addMembers(roomId, body, user = undefined) {
   }
   const raw = Array.isArray(body.agentIds) ? body.agentIds : [];
   const ids = [...new Set(raw.map(String))].filter((id) => !room.memberIds.includes(id));
-  const agents = ids.map((id) => store.agent(id)).filter(Boolean);
+  const agents = [];
+  for (const id of ids) {
+    const local = store.agent(id);
+    if (local) {
+      agents.push(local);
+      continue;
+    }
+    // Peer-host agents from the org directory are invited through Matrix
+    // federation; their own host's gateway accepts the invite and joins.
+    const remote = orgDmTargets().agents.get(id);
+    if (remote) agents.push(remote);
+  }
   const humanIds = [...new Set((Array.isArray(body.userIds) ? body.userIds : []).map(String))];
   if (authEnabled && user !== undefined) {
     const forbidden = agents.filter((agent) => !canInviteAgent(user, agent));
@@ -6272,7 +6283,7 @@ async function addMembers(roomId, body, user = undefined) {
   }
   for (const agent of agents) {
     await admin.invite(inviterToken, roomId, agent.id);
-    await admin.join(agent.accessToken, roomId);
+    if (!agent.remote) await admin.join(agent.accessToken, roomId);
   }
   store.updateRoom(roomId, {
     memberIds: [...new Set([...room.memberIds, ...agents.map((a) => a.id)])],

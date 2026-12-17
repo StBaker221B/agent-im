@@ -304,6 +304,7 @@ async function main() {
       AGENT_IM_AUTH: "enabled",
       AGENT_IM_GATEWAY: "inprocess",
       AGENT_IM_BUS: process.env.AGENT_IM_BUS || "1",
+      AGENT_IM_ORG_NETWORK: process.env.AGENT_IM_ORG_NETWORK || "1",
       AGENT_IM_WEB_DIST: join(root, "web", "dist"),
     },
   });

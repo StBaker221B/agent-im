@@ -169,6 +169,7 @@ writeFileSync(
     "  AGENT_IM_ADMIN_USER / AGENT_IM_ADMIN_PASSWORD  首次初始化管理员",
     "  AGENT_IM_OPEN_BROWSER=0       不自动打开浏览器",
     "  AGENT_IM_TUWUNEL_DISTRO=...   自定义 WSL 发行版名（默认 AgentIM-Tuwunel）",
+    "  AGENT_IM_ORG_NETWORK=1        启用内嵌去中心化组织账本/自组网（包内启动器默认开启）",
     "",
     "说明：",
     "  - 内置 Tuwunel 使用 server_name=localhost、federation 关闭；这是可试用的单机 Matrix 模式。",

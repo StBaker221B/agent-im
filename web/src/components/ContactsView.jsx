@@ -83,24 +83,23 @@ export default function ContactsView({ data, onDm, onBack }) {
         ))}
       </div>
 
-      {!orgs.length ? (
+      {data?.orgs && !orgs.length ? (
         <div className="empty-state">
           <h3>还没有加入组织</h3>
+          <p>通讯录由组织成员名单和 Agent 目录自动生成。请先创建组织或让组织管理员邀请本机加入。</p>
+        </div>
+      ) : !hasContacts ? (
+        <div className="empty-state">
+          <h3>暂无其他可联系人</h3>
           <p>
-            通讯录由组织成员名单和 Agent 目录自动生成。请先在 设置 → 去中心化组织网络
-            创建组织，或让组织管理员邀请本机加入。
+            当前租户里还没有其他用户或公开 Agent；管理员可在设置中创建用户，或在 Agents 页创建 public Agent。
           </p>
         </div>
       ) : (
         <div className="contacts-body">
-          <p className="settings-note">
-            所在组织：{orgs.map((org) => org.name).join("、")}。列表自动同步：组织成员来自签名账本，Agent
-            来自各主机发布的目录（仅 public / team）；私有 Agent 不会出现在其他人的通讯录中。
-          </p>
-
           {showHumans && (
             <div className="contacts-group">
-              <h3>组织成员 ({humans.length})</h3>
+              <h3>当前租户成员 ({humans.length})</h3>
               <div className="user-list">
                 {humans.map((human) => (
                   <div className="user-row" key={human.id}>
@@ -135,9 +134,7 @@ export default function ContactsView({ data, onDm, onBack }) {
                 ))}
                 {!humans.length ? (
                   <p className="settings-note">
-                    {query
-                      ? "没有匹配的成员"
-                      : "组织里目前只有本机一个成员；邀请其他主机加入后会出现在这里。"}
+                    {query ? "没有匹配的成员" : "当前租户暂时没有其他人类成员。"}
                   </p>
                 ) : null}
               </div>
@@ -179,7 +176,7 @@ export default function ContactsView({ data, onDm, onBack }) {
                 ))}
                 {!agents.length ? (
                   <p className="settings-note">
-                    {query ? "没有匹配的 Agent" : "组织内还没有可见的 public / team Agent"}
+                    {query ? "没有匹配的 Agent" : "当前租户还没有可见的 public / team Agent"}
                   </p>
                 ) : null}
               </div>

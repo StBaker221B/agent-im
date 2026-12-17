@@ -75,7 +75,8 @@ export async function createLocalRuntime(
                   hooks: [
                     {
                       type: "command",
-                      command: `"${process.execPath}" "${TOOL_GATE_HOOK}"`,
+                      command: process.execPath,
+                      args: [TOOL_GATE_HOOK],
                       timeout: 10_000,
                     },
                   ],

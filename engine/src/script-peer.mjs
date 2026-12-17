@@ -19,7 +19,7 @@ export const scripts = {
   worker: (envelope) => {
     const taskId = envelope.message?.taskId;
     if (taskId) return `DONE: 已完成 ${taskId}`;
-    return `ACK: ${envelope.message.text}`;
+    return `收到：${envelope.message.text}`;
   },
 };
 

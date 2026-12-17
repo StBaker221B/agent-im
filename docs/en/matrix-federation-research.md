@@ -72,3 +72,19 @@ M0 federation scripts/spike plan; M1 embedded Tuwunel lifecycle + UI messaging; 
 ## 11. Mainline Recommendation
 
 For production-grade company IM (multi-device, mature room semantics, E2EE, long-term maintenance), make `matrix` the mainline with shared control-plane modules; keep `lite` as zero-infrastructure fallback/trial reference. Both branches should share the org/contacts/task protocol design.
+
+## 12. Organization (Tenant) in Matrix Mode (V1 Implemented)
+
+In Matrix mode the organization is the tenant, implemented at deployment scope consistently with lite semantics:
+
+- **Model**: organization record in `state.tenants` (`id` = org ID/tenantId; single organization per deployment, internal default id `default`; `name` editable); `kind` and `registrationPolicy` kept.
+- **Members**: auth users whose `tenantId` matches; active/disabled; roles `admin` (org admin) or `member`.
+- **Permissions**: admins can rename the org, create/disable/reset members via User Management, and toggle member roles; the last active admin cannot be demoted.
+- **Isolation**: rooms, agents, user lists, audit/usage and contacts filter by tenantId.
+- **Contacts**: active org members + visible public/team agents generated automatically via bootstrap humans/agents and the Contacts view; private agents excluded.
+- **API/UI**: `GET /api/org`, `PATCH /api/org` (rename, admin), `PATCH /api/users/:id` supports `role`, `status`, `password`; Settings adds an Organization (Tenant) card showing org info/members/public agents with rename and role actions.
+- **Relation to signed org ledger**: Matrix V1 uses local tenant registry + account roles for single-deployment org management; multi-host org/host federation still follows the signed org ledger design (host certs, server_name, endpoints mapped to ledger records; Matrix rooms federate across org members). Multi-tenant federation is out of V1 scope.
+
+## 13. Feature Parity (Matrix package vs lite)
+
+Matrix keeps full original features (multi-user auth, Teams, Workspaces/worktree, intake, backups/audit, operations/approvals); adds Contacts, Organization management and bundled Tuwunel via WSL2; lite-only items (UDP LAN discovery, signed cross-host org ledger/invites, lite event sync) remain shared-control-plane follow-up work.

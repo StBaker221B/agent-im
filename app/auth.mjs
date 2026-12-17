@@ -390,6 +390,25 @@ export class AuthStore {
     return true;
   }
 
+  setUserRole(userId, role) {
+    if (!["admin", "member"].includes(role)) {
+      throw new Error("role must be admin or member");
+    }
+    const user = this.#userById(userId);
+    if (!user) return false;
+    if (
+      role === "member" &&
+      user.role === "admin" &&
+      (user.status ?? "active") === "active" &&
+      this.#activeAdminCount() <= 1
+    ) {
+      throw new Error("cannot demote the last active admin");
+    }
+    user.role = role;
+    this.#save();
+    return true;
+  }
+
   deleteUser(userId) {
     return this.setUserStatus(userId, "deleted");
   }

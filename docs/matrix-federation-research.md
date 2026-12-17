@@ -62,3 +62,72 @@
 - 如果目标是**长期生产级 IM + 完整房间能力/E2EE/多端**：Matrix/Tuwunel 作为消息底座更好，但必须接受每台 host 运行 homeserver 与 DNS/TLS/overlay 运维复杂度；适合通过 VPN/overlay 或统一内网 DNS 解决可达性。
 - 如果目标是**零基础设施、员工电脑即装即用、局域网自组网优先**：自研轻量协议更轻、安装包无需 homeserver，但需要继续补齐增量同步、认证、E2EE、故障恢复等能力。
 - 两条分支并行做对比验证后再定主线。
+
+## 8. 轻量协议（lite）能否直接对接 Matrix？
+
+不能“直接”互通。lite 的 host 不是 Matrix homeserver，也不是 Matrix client：身份是 `user_...` Ed25519、事件是自研 JSON DAG、同步走 `/api/net/*`；Matrix 需要 `@localpart:server_name`、Matrix 事件格式、room DAG 与 federation API。
+
+可选桥接方式（都需要额外组件，不是原生互通）：
+1. **Matrix Application Service/桥接器**：在组织内某个 host（带 Tuwunel）上运行 bridge，把 lite room/message 与 Matrix room/message 双向映射；需要维护 ghost 用户、房间映射、消息幂等与附件映射；桥接器故障会造成断链。
+2. **lite 实现 Matrix Client-Server API 适配器**：把 lite 房间映射成远端 homeserver 上的 Matrix room，由 Matrix 负责其他主机房间同步；仍依赖 homeserver，并失去纯 P2P。
+3. **双栈**：lite 节点内部同时维护 lite 事件和 Matrix 事件，成本最高，不建议。
+
+结论：lite 可以“通过桥接/适配器与 Matrix 互通”，但原生 Matrix 联邦、E2EE、多端能力必须真正运行 Matrix 协议栈才能获得；不要把“桥接”当作主线方案。
+
+## 9. 完整目标架构（Matrix 分支）
+
+### 9.1 每台 host 的角色
+- `host` 进程：本地控制面（原 Web UI、Agent 运行时、组织账本/目录/任务 DAG、UDP 发现、host 网络同步）；
+- 内嵌 Tuwunel：只服务本机，使用固定 `server_name`（首次启动生成，不以 `localhost`/IP 作为身份）；绑定 LAN/overlay 地址；
+- 旧单控制面模式继续保留，用于已有数据与回退。
+
+### 9.2 组织与账号
+- 组织账本、admin 多数签名、邀请/加入/退出/解散沿用已验证的签名事件模型；
+- 人类身份仍以 `user_` 为主键；加入矩阵层时映射到本机 Tuwunel 的 Matrix 用户（本地 part 可由 user id 派生）；是否把主身份迁移为 Matrix 账号是单独迁移决策；
+- Agent 由 host 登录本机 Tuwunel 的专用 Matrix 用户，加入 Matrix 房间后由原 Agent runtime 处理消息；
+- guest 保持 org/host 侧授权，不自动成为 Matrix 联邦成员。
+
+### 9.3 发现、DNS、TLS
+- UDP 发现保留，用于“有哪些 host + 组织邀请/加入”；beacon 增加 `matrixServerName`、`matrixEndpoint`、证书指纹；
+- 组织账本 host 记录增加 `matrixServerName` / `matrixEndpoint` / 证书指纹；
+- LAN DNS 方案二选一：
+  - 每台 host 提供轻量 DNS/解析表（不权威，只解析组织成员 `server_name`），Tuwunel 配置自定义 resolver 指向它；
+  - 或组织内 overlay（WireGuard/Tailscale 等）提供稳定 IP + 私有 DNS；
+- 私有 CA：组织创建时生成或由 host 生成 CA 证书，经组织账本分发/轮换；节点 TLS 证书由 CA 签发；新 host 加入时验证 CA 链；
+- `server_name` 绑定进 host 身份证书/组织 host 记录，发现后自动解析联邦地址；IP 变化只更新账本 endpoint，不改 server_name。
+
+### 9.4 房间与消息
+- 人类群聊/私聊、Agent 房间使用 Matrix room；创建时 `m.federate=true`；成员邀请由本地 host 以用户身份发起；
+- 组织内 public Agent 可被邀请进任意成员房间；跨 host Agent 由其 home host 上 Tuwunel 用户加入房间；
+- 消息/编辑/撤回/reaction/已读/附件优先用 Matrix 原生事件与媒体仓库；
+- 房间元数据（room id ↔ 业务房间、任务绑定、visibility）存本地控制面，并可用自定义 room state event 同步给成员 host；
+- 离线同步依赖 Matrix sync token；各 host Tuwunel 负责重试投递。
+
+### 9.5 任务/审批/工作区
+- 任务 DAG、authority host、claim/lease、审批策略、workspace root 仍走 lite 已验证的签名事件层（可复用 `engine/src/decentralized/task-ledger.mjs` 与 host 同步接口），不用 Matrix 事件表达以避免受房间成员边界限制；
+- 任务与 Matrix room 通过 roomId 关联；Agent 在房间收到消息后可创建/认领任务。
+
+### 9.6 通讯录与组织管理
+- 人类通讯录：组织账本 active 成员投影；同一 tenant 内自动可联系，不跨租户；
+- Agent 通讯录：host 签名目录快照，仅 public（以及按需 team）；private 不发布；
+- Matrix 模式下账号联系人可额外显示 Matrix 用户 id/在线状态，但权威成员名单仍以组织账本为准；
+- Team 暂缓：tenant 已提供主要隔离边界；Team 事件结构保留但 UI 默认隐藏；
+- 组织管理页：成员名单、Hosts、邀请/加入通知、同步、解散/退出/本机移除与 lite 共用 UI 设计，数据来自组织账本而非 Matrix room。
+
+## 10. 迁移与兼容
+
+- 旧 `localhost` 实例：保留只读旧库；提供导出脚本，把用户/房间/消息/任务导入新 host 的 Matrix/Tuwunel 数据库和事件库（新 `server_name`）；不原地重命名旧库；
+- lite 分支数据：若最终切到 Matrix，需要把 lite room/message 映射为 Matrix room/event 的一次性迁移工具；
+- 双模式回退：保留 lite host 与 Matrix host 两种启动配置，按组织切换前先做兼容验证。
+
+## 11. 里程碑与验收
+
+- **M0（已完成文档/spike 规划）**：双 Tuwunel 局域网联邦连通性验证脚本 `scripts/setup-node-federation.mjs`；
+- **M1**：单 host 内嵌 Tuwunel 生命周期管理 + Web UI 经 Matrix 收发消息；
+- **M2**：组织内双 host 发现 → host 信任 → 私有 CA/DNS → 联邦房间双向消息/离线补同步；验收：两台个人电脑、无需手工改 hosts，重启后自动恢复；
+- **M3**：组织账本/目录/任务/审批/通讯录接入 Matrix 房间与 Agent；
+- **M4**：旧数据迁移、安装包、升级/备份、资源与故障测试、安全审计。
+
+## 12. 主线建议
+
+若目标是正式的公司 IM（多端、完整房间能力、E2EE、长期维护），建议以 `matrix` 分支为主线：Matrix 负责房间/消息/联邦/加密，组织账本、目录、任务和 Agent 策略作为共享控制面复用。`lite` 分支保留为无基础设施的轻量/试用方案与回归参考；两分支共享组织/通讯录/任务协议设计，避免 UI 与数据模型分裂。

@@ -94,7 +94,7 @@ writeFileSync(
     'cd /d "%~dp0"',
     '"%~dp0runtime\\node.exe" "%~dp0app\\matrix-launcher.mjs"',
     "echo.",
-    "echo Agent IM Matrix 已停止。",
+    "echo Agent IM Matrix stopped.",
     "pause",
     "",
   ].join("\r\n"),
@@ -112,18 +112,34 @@ writeFileSync(
   ].join("\r\n"),
 );
 writeFileSync(
+  join(out, "enable-wsl.ps1"),
+  [
+    "$ErrorActionPreference = 'Continue'",
+    "Write-Host 'Installing WSL2 runtime (no Linux distro)...'",
+    "wsl --install --no-distribution --web-download",
+    "if ($LASTEXITCODE -ne 0) { wsl --install --no-distribution }",
+    "Write-Host ''",
+    "Write-Host 'Done. Please reboot Windows if requested, then run start.cmd again.'",
+    "Read-Host 'Press Enter to close'",
+    "",
+  ].join("\r\n"),
+);
+writeFileSync(
   join(out, "enable-wsl.cmd"),
   [
     "@echo off",
-    "echo 正在请求管理员权限启用 WSL2（仅安装 WSL 运行时）...",
-    'powershell -NoProfile -Command "Start-Process powershell -Verb RunAs -ArgumentList \'-NoProfile\',\'Command\',\'wsl --install --no-distribution; Write-Host \\"完成，请重启 Windows 后重新运行 start.cmd\\"; Read-Host \\"按回车退出\\"\'"',
+    "setlocal",
+    "echo Requesting administrator permission to install WSL2 runtime...",
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process powershell -Verb RunAs -Wait -ArgumentList \'-NoProfile\',\'-ExecutionPolicy\',\'Bypass\',\'-File\',\'%~dp0enable-wsl.ps1\'"',
+    "echo.",
+    "echo If the window closed, check whether Windows asked for a reboot, then run start.cmd.",
     "pause",
     "",
   ].join("\r\n"),
 );
 writeFileSync(
   join(out, "stop-tuwunel.cmd"),
-  ["@echo off", 'wsl.exe --terminate AgentIM-Tuwunel', "echo 已停止内置 Tuwunel WSL 环境。", "pause", ""].join("\r\n"),
+  ["@echo off", "wsl.exe --terminate AgentIM-Tuwunel", "echo Bundled Tuwunel WSL environment stopped.", "pause", ""].join("\r\n"),
 );
 writeFileSync(
   join(out, "README.txt"),
@@ -141,7 +157,9 @@ writeFileSync(
     "基础要求：",
     "  - Windows 10 2004+ / Windows 11 x64；",
     "  - 已安装并启用 WSL2（需 BIOS 虚拟化）；不需要 Docker Desktop，也不需要现有 Linux 发行版；",
-    "  - 如 start.cmd 提示 WSL 不可用：运行 enable-wsl.cmd（请求管理员权限执行 wsl --install --no-distribution），重启后重试；",
+    "  - 如 start.cmd 提示 WSL 不可用：运行 enable-wsl.cmd（请求管理员权限执行 wsl --install --no-distribution；优先 GitHub 下载），重启后重试；",
+    "  - 虚拟机内安装 WSL 很慢时：可在宿主机下载官方 wsl.<版本>.x64.msi（github.com/microsoft/WSL/releases）拷进虚拟机安装；",
+    "    并确认虚拟机已开启嵌套虚拟化/VT-x、内存≥4GB、磁盘≥15GB；也可以直接使用 lite 便携包（不需要 WSL）。",
     "  - 防火墙无需为 Tuwunel 开放端口（仅监听 WSL 内部 127.0.0.1，经 WSL localhost 转发给 Windows）。",
     "",
     "常用环境变量：",

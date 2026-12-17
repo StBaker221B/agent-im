@@ -421,6 +421,27 @@ export class MatrixClient {
     }
     if (!ev || ev.type !== "m.room.message") return null;
     const content = ev.content ?? {};
+    if (ev.unsigned?.redacted_because) {
+      // Redacted events lose content.msgtype; keep a placeholder so clients can
+      // still render a "message recalled" tombstone.
+      return {
+        id: ev.event_id,
+        roomId,
+        threadId: "main",
+        sender: ev.sender,
+        senderKind: this.kinds.get(ev.sender) ?? "human",
+        msgtype: "m.text",
+        text: "",
+        redacted: true,
+        url: null,
+        fileInfo: null,
+        intent: "chat",
+        mentions: [],
+        replyTo: undefined,
+        createdAt: ev.origin_server_ts ?? Date.now(),
+        raw: ev,
+      };
+    }
     const allowed = new Set(["m.text", "m.notice", "m.image", "m.file"]);
     if (!allowed.has(content.msgtype)) return null;
     const rel = content["m.relates_to"];

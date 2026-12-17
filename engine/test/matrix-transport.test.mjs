@@ -286,3 +286,50 @@ test("setPresence writes the Matrix presence status", async () => {
     server.close();
   }
 });
+
+test("sync keeps a redacted message as a tombstone even without content.msgtype", async () => {
+  const responses = [
+    {
+      next_batch: "s1",
+      rooms: {
+        join: {
+          "!r:test": {
+            timeline: {
+              events: [
+                {
+                  type: "m.room.message",
+                  event_id: "$gone",
+                  sender: "@admin:test",
+                  origin_server_ts: 1700000000000,
+                  content: {},
+                  unsigned: { redacted_because: { type: "m.room.redaction", event_id: "$red" } },
+                },
+                {
+                  type: "m.room.redaction",
+                  event_id: "$red",
+                  sender: "@admin:test",
+                  redacts: "$gone",
+                  origin_server_ts: 1700000000100,
+                  content: { reason: "recalled" },
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  ];
+  const client = new MatrixClient({
+    homeserver: "http://127.0.0.1:1",
+    userId: "@claude-dev:test",
+    accessToken: "tok",
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => JSON.stringify(responses.shift()) }),
+  });
+  const { events } = await client.sync(undefined, { timeoutMs: 10 });
+  const gone = events.find((ev) => ev.id === "$gone");
+  assert.ok(gone, "redacted message is kept");
+  assert.equal(gone.redacted, true);
+  assert.equal(gone.text, "");
+  assert.equal(gone.msgtype, "m.text");
+  assert.ok(events.some((ev) => ev.kind === "redaction" && ev.targetId === "$gone"));
+});

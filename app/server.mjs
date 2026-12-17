@@ -176,7 +176,13 @@ import {
   workspaceRootFromEnv,
 } from "./node-workspaces.mjs";
 import { NodeDiscovery } from "../engine/src/node-discovery.mjs";
-import { defaultNodeEndpoint, lanEndpoints, loadOrCreateNodeIdentity, publicNodeInfo } from "./node-identity.mjs";
+import {
+  defaultNodeEndpoint,
+  lanEndpoints,
+  loadOrCreateNodeIdentity,
+  publicNodeInfo,
+} from "./node-identity.mjs";
+import { buildMatrixAgentCards, buildOrgView, normalizeOrgName } from "./matrix-org.mjs";
 import { DecentralizedHost } from "./decentralized/host.mjs";
 import { PairingCodeStore, PeerStore, acceptPairingRequest, pairWithPeer } from "./peers.mjs";
 import { PeerInbox, PeerOutbox } from "./peer-events.mjs";
@@ -237,10 +243,10 @@ const pairingCodes = new PairingCodeStore();
 const nodeEndpoint = defaultNodeEndpoint({ port });
 const peerRuntimes = new Map();
 let nodeDiscovery = null;
-const orgNetworkEnabled = !/^(0|false|off|disabled)$/i.test(
-  String(process.env.AGENT_IM_ORG_NETWORK ?? "1").trim(),
+const orgNetworkEnabled = /^(1|true|on|enabled)$/i.test(
+  String(process.env.AGENT_IM_ORG_NETWORK ?? "0").trim(),
 );
-const discoveryDisabled = orgNetworkEnabled || /^(0|false|off|disabled)$/i.test(
+const discoveryDisabled = /^(0|false|off|disabled)$/i.test(
   String(process.env.AGENT_IM_NODE_DISCOVERY ?? "").trim(),
 );
 const peerPingRaw = process.env.AGENT_IM_PEER_PING_MS;
@@ -1951,39 +1957,7 @@ function adminRoomView(room, viewer = null) {
 }
 
 function orgView(user = null) {
-  const tenantId = user?.tenantId ?? store.human.tenantId ?? "default";
-  const tenant = store.tenant(tenantId) ?? {
-    id: tenantId,
-    name: tenantId,
-    kind: "public",
-    registrationPolicy: "open",
-    createdAt: null,
-  };
-  const members = auth
-    .listUsers()
-    .filter((item) => (item.tenantId ?? "default") === tenantId && item.status !== "deleted")
-    .map((item) => ({
-      id: item.id,
-      matrixId: item.matrixId ?? null,
-      username: item.username,
-      displayName: item.displayName || item.username,
-      role: item.role ?? "member",
-      status: item.status ?? "active",
-      createdAt: item.createdAt ?? null,
-    }));
-  return {
-    org: {
-      id: tenant.id,
-      name: tenant.name || tenant.id,
-      kind: tenant.kind ?? "public",
-      registrationPolicy: tenant.registrationPolicy ?? "open",
-      createdAt: tenant.createdAt ?? null,
-      members,
-      admins: members
-        .filter((member) => member.role === "admin" && member.status === "active")
-        .map((member) => member.id),
-    },
-  };
+  return buildOrgView({ auth, store, user });
 }
 
 async function bootstrap(user = null) {
@@ -8103,9 +8077,7 @@ async function handleApi(req, res, url) {
   if (req.method === "PATCH" && url.pathname === "/api/org") {
     requireAdmin(authUser);
     const body = await readBody(req);
-    const name = String(body?.name ?? "")
-      .trim()
-      .slice(0, 80);
+    const name = normalizeOrgName(body?.name);
     if (!name) return json(res, 400, { error: "organization name is required" });
     const tenantId = authUser?.tenantId ?? store.human.tenantId ?? "default";
     const tenant = store.tenant(tenantId);
@@ -9705,6 +9677,25 @@ try {
   log(`[app] startup backup failed: ${err.message}`);
 }
 
+let lastOrgDirectorySnapshotKey = "";
+
+function syncOrgDirectory() {
+  if (!orgHost) return;
+  const orgs = orgHost.listOrgs().filter((org) => org.hostJoined && !org.public?.dissolved);
+  if (!orgs.length) return;
+  const cards = buildMatrixAgentCards(store);
+  const key = JSON.stringify({ orgs: orgs.map((org) => org.orgId), cards });
+  if (key === lastOrgDirectorySnapshotKey) return;
+  for (const org of orgs) {
+    try {
+      orgHost.publishDirectory(org.orgId, cards);
+    } catch (err) {
+      log(`[org-network] directory publish failed for ${org.orgId}: ${err.message}`);
+    }
+  }
+  lastOrgDirectorySnapshotKey = key;
+}
+
 async function initOrgNetwork() {
   if (!orgNetworkEnabled) return;
   try {
@@ -9742,6 +9733,9 @@ async function initOrgNetwork() {
       });
     }
     log(`[org-network] host=${orgHost.hostId} master=${orgHost.masterId} endpoints=${endpoints.join(",")}`);
+    syncOrgDirectory();
+    const directoryTimer = setInterval(syncOrgDirectory, 5000);
+    directoryTimer.unref?.();
   } catch (err) {
     orgHost = null;
     orgInternalUrl = null;

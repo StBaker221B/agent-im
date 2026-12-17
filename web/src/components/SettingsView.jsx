@@ -64,6 +64,7 @@ export default function SettingsView({
   const [teamMembers, setTeamMembers] = useState([]);
   const [teamMessage, setTeamMessage] = useState("");
   const approval = data?.policy?.approval ?? {};
+  const humanId = data?.human?.id;
   // offline=deny is rejected by the API (no presence tracking); always
   // normalize the stored value back to the only implemented behavior.
   const updateApproval = (patch) =>
@@ -86,7 +87,7 @@ export default function SettingsView({
       .catch(() => {});
 
   useEffect(() => {
-    if (!data) return undefined;
+    if (!humanId) return undefined;
     let alive = true;
     const load = () =>
       fetch("/api/org")
@@ -103,7 +104,7 @@ export default function SettingsView({
       alive = false;
       clearInterval(timer);
     };
-  }, [data?.human?.id]);
+  }, [humanId]);
 
   useEffect(() => {
     if (auth?.user?.role !== "admin") return;

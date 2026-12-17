@@ -19,3 +19,5 @@
 | [decisions.md](decisions.md) | 架构决策记录（ADR） |
 | [references.md](references.md) | 外部调研与参考链接 |
 | [node-network-design.md](node-network-design.md) | 节点网络设计草案：单安装包节点、局域网发现、Matrix 联邦、任务归属与节点 workspace root |
+| [decentralized-org-design.md](decentralized-org-design.md) | 去中心化个人主机组织网络设计：组织账本、自组网、目录、房间/任务、Matrix 落地映射 |
+| [matrix-federation-research.md](matrix-federation-research.md) | Matrix/Tuwunel 路线研究与里程碑 |

@@ -6896,7 +6896,13 @@ async function handleApi(req, res, url) {
   }
   req.authUser = authUser;
   if (url.pathname.startsWith("/api/net/") || url.pathname.startsWith("/api/dec/")) {
-    if (url.pathname.startsWith("/api/dec/") && authEnabled && !authUser) {
+    // Guest challenge/login are intentionally reachable without a Matrix
+    // session: the guest proves possession of the authorized user_ key.
+    const guestPublic =
+      url.pathname === "/api/dec/guest/challenge" ||
+      url.pathname === "/api/dec/guest/login" ||
+      url.pathname === "/api/dec/guest/me";
+    if (url.pathname.startsWith("/api/dec/") && authEnabled && !authUser && !guestPublic) {
       return json(res, 401, { error: "unauthorized" });
     }
     return await proxyOrgRequest(req, res, url);

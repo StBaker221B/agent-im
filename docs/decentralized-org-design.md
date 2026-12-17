@@ -285,10 +285,17 @@
 - **身份与命名**：Matrix 显示名修改回写组织账本（`org.member.update`）；同一 tenant 显示名唯一；@ 提及解析改为
   冲突安全：`@username` 永远唯一优先，重名显示名/角色别名不再「先到先得」误 @。
 
-仍待后续里程碑：
+已补齐：
 
-- Matrix UI 的 guest 授权/挑战登录界面与多端会话（产品 API 的 guests 路由已随内嵌 host 可用）；
-- 同一 master 身份绑定多台 host 的导入/绑定流程；
-- 组织管理页暴露团队/策略/admin 多数签名/移除成员与 host 等完整管理操作（`/api/dec/orgs/:id/*` API 已支持）；
-- 旧 `localhost` 数据到新 `server_name` 的迁移工具（目前为重新初始化流程）与 Linux 安装包；
-- E2EE / 推送通知（可选）。
+- **组织管理 UI**：设置页自组网区块支持成员设为管理员/普通成员（admin 多数签名事件）、移除成员、移除 Host、团队/策略等由
+  `/api/dec/orgs/:id/*` 提供；解散/退出/从本机移除/同步/绑定本机 Host；
+- **实名 guest**：设置页「访客授权（Guest）」按组织成员授权/撤销 `user_` 身份（范围与有效期）；登录页「实名访客登录（Guest）」
+  提供挑战获取/签名/登录/会话刷新，`/api/dec/guest/{challenge,login,me}` 对未登录访客开放，签名可由
+  `scripts/guest-sign.mjs` 用身份私钥生成；
+- **同一 master 多台 host**：`scripts/clone-master-identity.mjs` 复制 master 身份与组织账本（不复制 host 密钥），目标 host
+  启动后在设置页点击「绑定本机 Host」或调用 `POST /api/dec/orgs/:id/hosts/bind`；
+- **旧数据迁移与 Linux 服务化**：`scripts/migrate-to-federation.mjs` 导出旧 `localhost` 实例的房间历史/用户/Agent 元数据、
+  归档旧数据与 Tuwunel 库并生成新 `server_name` 的联邦资产；`scripts/install-linux-service.mjs` 生成/安装 systemd 单元。
+
+仍属可选/后续：E2EE 与推送通知；旧 `localhost` 实例的 Matrix 账号/房间历史无法原地改名，迁移工具导出 JSON 归档后需在新
+`server_name` 上重建（密码需重置）。

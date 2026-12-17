@@ -309,6 +309,13 @@ export async function handleProductApi(host, req, res, url) {
       send(res, 200, { event, state: publicOrgState(host.orgState(orgId)) });
       return;
     }
+    if (method === "POST" && rest[2] === "hosts" && rest[3] === "bind") {
+      const body = await readJson(req).catch(() => ({}));
+      const endpoint = String(body.endpoint ?? host.endpoint ?? "").trim() || host.endpoint;
+      const event = host.addHostToOrg(orgId, endpoint);
+      send(res, 200, { event, state: publicOrgState(host.orgState(orgId)), bootstrap: bootstrap(host) });
+      return;
+    }
   }
 
   // --- directory / agents ----------------------------------------------------

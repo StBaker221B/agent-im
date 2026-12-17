@@ -148,9 +148,12 @@ function turnTimeoutMsFor(agent) {
 
 function envMemberRefreshMs() {
   const raw = process.env.AGENT_IM_MEMBER_REFRESH_MS;
-  if (raw === undefined || raw === "") return 300_000;
+  // New agents are joined right after room creation, so the gateway's room
+  // membership snapshot can be a few seconds stale; refresh frequently enough
+  // that newly added agents are woken by mentions without a long delay.
+  if (raw === undefined || raw === "") return 4000;
   const value = Number(raw);
-  return Number.isFinite(value) && value >= 0 ? value : 300_000;
+  return Number.isFinite(value) && value >= 0 ? value : 4000;
 }
 
 /**

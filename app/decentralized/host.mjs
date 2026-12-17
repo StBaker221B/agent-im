@@ -31,6 +31,7 @@ import {
   createInviteEvent,
   createJoinEvent,
   createLeaveEvent,
+  createMemberUpdateEvent,
   createOrgEvent,
   createOrgGenesis,
   createPolicyEvent,
@@ -196,12 +197,22 @@ export class DecentralizedHost {
     webDir = null,
     identityPassphrase = process.env.AGENT_IM_KEY_PASSPHRASE || null,
     tls = null,
+    matrix = null,
     now = Date.now,
     fetchImpl = globalThis.fetch,
   } = {}) {
     this.dataDir = dataDir;
     this.dir = dataDir ? join(dataDir, "decentralized") : null;
     this.name = String(name || host?.name || "agent-im-host");
+    const matrixInput = matrix && typeof matrix === "object" ? matrix : {};
+    this.matrix = {
+      serverName: String(matrixInput.serverName ?? "")
+        .trim()
+        .toLowerCase(),
+      port: Number(matrixInput.port) || 0,
+      caCert: String(matrixInput.caCert ?? "").trim(),
+      masterMatrixId: String(matrixInput.masterMatrixId ?? "").trim(),
+    };
     this.endpoint = String(endpoint ?? "").replace(/\/+$/, "");
     this.endpoints =
       Array.isArray(endpoints) && endpoints.length
@@ -331,6 +342,7 @@ export class DecentralizedHost {
       if (this.dir) writeIdentityFile(join(this.dir, "master.json"), this.master, this.identityPassphrase);
     }
     this.#save();
+    this.publishProfileToOrgs();
     return this.publicProfile();
   }
 
@@ -391,6 +403,7 @@ export class DecentralizedHost {
       masterId: this.master.id,
       endpoint: this.endpoint,
       endpoints: [...this.endpoints],
+      ...this.#matrixFields(),
       master: {
         id: this.masterId,
         username: this.profile.username,
@@ -400,6 +413,58 @@ export class DecentralizedHost {
       hostCert: this.hostCert,
       orgs: this.listOrgs(),
     };
+  }
+
+  #matrixFields() {
+    const m = this.matrix ?? {};
+    return {
+      ...(m.serverName ? { matrixServerName: m.serverName } : {}),
+      ...(Number(m.port) > 0 ? { matrixPort: Number(m.port) } : {}),
+      ...(m.caCert ? { matrixCaCert: m.caCert } : {}),
+      ...(m.masterMatrixId ? { masterMatrixId: m.masterMatrixId } : {}),
+    };
+  }
+
+  /** Update the Matrix federation details advertised in public info and org events. */
+  setMatrixInfo(matrix = {}) {
+    const prev = this.matrix;
+    this.matrix = {
+      serverName: String(matrix.serverName ?? prev.serverName ?? "")
+        .trim()
+        .toLowerCase(),
+      port: Number(matrix.port ?? prev.port) || 0,
+      caCert: String(matrix.caCert ?? prev.caCert ?? "").trim(),
+      masterMatrixId: String(matrix.masterMatrixId ?? prev.masterMatrixId ?? "").trim(),
+    };
+    return { ...this.matrix };
+  }
+
+  /** Push local master profile changes into every joined org ledger. */
+  publishProfileToOrgs() {
+    let published = 0;
+    for (const orgId of [...this.orgEvents.keys()]) {
+      const state = this.#orgState(orgId);
+      if (!state || state.dissolved) continue;
+      const member = state.members?.[this.master.id];
+      if (!member || member.status !== "active") continue;
+      if (member.displayName === this.profile.displayName && member.name === this.profile.username) continue;
+      try {
+        const event = createMemberUpdateEvent(this.master, state, {
+          displayName: this.profile.displayName,
+          name: this.profile.username,
+          ts: this.now(),
+        });
+        const result = this.#mergeOrgEvent([], event);
+        if (!result.rejected?.length) published += 1;
+      } catch {
+        // A profile update must never block the local profile change.
+      }
+    }
+    if (published) {
+      this.#audit("org_profile_updated", { displayName: this.profile.displayName, orgs: published });
+      this.#save();
+    }
+    return published;
   }
 
   #loadState(data) {
@@ -587,6 +652,7 @@ export class DecentralizedHost {
       endpoints: this.endpoints,
       hostName: this.name,
       ts: this.now(),
+      ...this.#matrixFields(),
     });
     const result = this.#mergeOrgEvent([], bind);
     if (result.rejected.length) throw new Error(result.rejected[0].error);
@@ -646,7 +712,12 @@ export class DecentralizedHost {
         inviteId,
         code,
         invitee: publicIdentity(this.master),
-        host: { ...publicIdentity(this.host), endpoint: this.endpoint, name: this.name },
+        host: {
+          ...publicIdentity(this.host),
+          endpoint: this.endpoint,
+          name: this.name,
+          ...this.#matrixFields(),
+        },
       }),
     });
     const data = await res.json().catch(() => null);
@@ -662,6 +733,7 @@ export class DecentralizedHost {
       hostName: this.name,
       code,
       ts: this.now(),
+      ...this.#matrixFields(),
     });
     const posted = await this.postOrgEvents(peer, orgId, [join]);
     if (posted.rejected?.length) throw new Error(`join rejected: ${posted.rejected[0].error}`);
@@ -685,6 +757,7 @@ export class DecentralizedHost {
       endpoints: this.endpoints,
       hostName: this.name,
       ts: this.now(),
+      ...this.#matrixFields(),
     });
     const result = this.#mergeOrgEvent([], event);
     if (result.rejected.length) throw new Error(result.rejected[0].error);

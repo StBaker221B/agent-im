@@ -111,6 +111,20 @@ export class MatrixClient {
     return Object.keys(res.joined ?? {});
   }
 
+  async joinedRooms() {
+    const res = await this.#request("GET", "/joined_rooms");
+    return Array.isArray(res.joined_rooms) ? res.joined_rooms : [];
+  }
+
+  async roomName(roomId) {
+    try {
+      const res = await this.#request("GET", `/rooms/${encodeURIComponent(roomId)}/state/m.room.name`);
+      return typeof res?.name === "string" && res.name.trim() ? res.name.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+
   async sync(since, { timeoutMs = 30_000 } = {}) {
     const query = {
       timeout: timeoutMs,
@@ -127,6 +141,17 @@ export class MatrixClient {
         if (norm) events.push(norm);
       }
     }
+    const invites = [];
+    for (const [roomId, data] of Object.entries(res.rooms?.invite ?? {})) {
+      const events = data.invite_state?.events ?? [];
+      const member = events.find(
+        (ev) =>
+          ev.type === "m.room.member" &&
+          ev.content?.membership === "invite" &&
+          (ev.state_key === this.userId || !ev.state_key),
+      );
+      invites.push({ roomId, sender: member?.sender ?? null });
+    }
     const presence = (res.presence?.events ?? [])
       .filter((ev) => ev.type === "m.presence" && ev.sender)
       .map((ev) => ({
@@ -137,7 +162,7 @@ export class MatrixClient {
         currentlyActive: Boolean(ev.content?.currently_active),
         updatedAt: Date.now(),
       }));
-    return { events, nextToken: res.next_batch, rooms, presence };
+    return { events, nextToken: res.next_batch, rooms, presence, invites };
   }
 
   async getMessagesPage(roomId, { limit = 50, from } = {}) {

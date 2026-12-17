@@ -25,7 +25,10 @@
     "clean-data": "node scripts/build-clean-data.mjs",
     "backup:drill": "node scripts/backup-drill.mjs",
     "init-instance": "node scripts/init-instance.mjs",
-    "federation:setup": "node scripts/setup-node-federation.mjs"
+    "federation:setup": "node scripts/setup-node-federation.mjs",
+    "decentralized:node": "node scripts/decentralized-node.mjs",
+    "package:decentralized": "node scripts/package-decentralized.mjs",
+    "package:decentralized-installer": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-decentralized-installer.ps1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

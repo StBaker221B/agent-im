@@ -19,3 +19,4 @@ Public documentation for users and contributors. Chinese versions are in [docs/]
 | [decisions.md](decisions.md) | Architecture Decision Records (ADRs) |
 | [references.md](references.md) | External research and reference links |
 | [node-network-design.md](node-network-design.md) | Draft node network design: single-installer nodes, LAN discovery, Matrix federation, task ownership, node workspace root |
+| [decentralized-org-design.md](decentralized-org-design.md) | Decentralized personal-host organization network: identity/multi-host master, org ledger, room DAG, liquid-org task DAG, public agent policy and version roadmap |

@@ -26,7 +26,6 @@ export default function AgentsView({
   isAdmin = false,
   onNew,
   onNewTeam,
-  onIntake,
   onDm,
   onConfigure,
   onTogglePause,
@@ -67,11 +66,6 @@ export default function AgentsView({
           <p>房间里可以对话的参与者</p>
         </div>
         <div className="view-actions">
-          {isAdmin && (
-            <button type="button" className="ghost" onClick={onIntake}>
-              评估需求
-            </button>
-          )}
           {isAdmin && (
             <button type="button" className="ghost" onClick={onNewTeam}>
               创建小队

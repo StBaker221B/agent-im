@@ -19,3 +19,4 @@
 | [decisions.md](decisions.md) | 架构决策记录（ADR） |
 | [references.md](references.md) | 外部调研与参考链接 |
 | [node-network-design.md](node-network-design.md) | 节点网络设计草案：单安装包节点、局域网发现、Matrix 联邦、任务归属与节点 workspace root |
+| [decentralized-org-design.md](decentralized-org-design.md) | 去中心化个人主机组织网络设计：身份/Master 多 host、组织账本、房间 DAG、液态组织任务 DAG、public 策略与版本路线 |

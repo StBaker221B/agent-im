@@ -409,7 +409,7 @@ export default function AdminRoomDetailModal({ roomId, onClose, onOpenRoom, onCh
                   {settings.leaderId || "—"}
                 </p>
                 <p className="task-meta">
-                  tenant：{settings.tenantId} · 创建：{timeOf(settings.createdAt)} ·{" "}
+                  组织：{settings.tenantId || "本机"} · 创建：{timeOf(settings.createdAt)} ·{" "}
                   {settings.paused ? `已暂停（${settings.pausedReason || "manual"}）` : "运行中"}
                 </p>
               </section>

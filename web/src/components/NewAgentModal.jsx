@@ -198,13 +198,13 @@ export default function NewAgentModal({ templates, peers = [], busy, error, onCl
             </label>
 
             <label className="field">
-              <span>标签（逗号分隔，仅展示）</span>
+              <span>标签 / 别名（逗号分隔）</span>
               <input
                 name="roles"
                 autoComplete="off"
                 value={roles}
                 onChange={(e) => setRoles(e.target.value)}
-                placeholder="例如：auth, frontend"
+                placeholder="例如：auth, frontend（可作 @ 别名，不是权限）"
               />
             </label>
 

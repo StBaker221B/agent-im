@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Agent IM · 去中心化主机</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div>
+        <h1>Agent IM · 去中心化主机</h1>
+        <div id="host-info" class="muted">加载中…</div>
+      </div>
+      <div class="top-actions">
+        <button id="refresh-btn" type="button" class="secondary">刷新</button>
+        <button id="sync-btn" type="button">同步组织节点</button>
+      </div>
+    </header>
+    <nav id="tabs" class="tabs"></nav>
+    <div id="error" class="error" hidden></div>
+    <main id="view"></main>
+    <div id="toast" class="toast" hidden></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

@@ -39,10 +39,10 @@ const HELP = {
   sessionScope:
     "room（默认）：每个房间独立 session，避免不同用户的私聊上下文混在一起；agent：跨房间共享同一份记忆。",
   visibility:
-    "public（默认）：同 tenant 可见；team：同团队可见；private：只有 owner、授权用户和同房间成员可见。",
+    "public（默认）：同组织成员可见；team：同团队可见；private：只有 owner、授权用户和同房间成员可见。",
   teamIds: "visibility=team 时使用；逗号分隔的 team id。",
   allowPeerDm: "允许其他 agent 主动创建或加入与它的私聊。",
-  owner: "agent 的负责人；可转移给同 tenant 的其他用户。",
+  owner: "agent 的负责人；可转移给同组织的其他用户。",
   grants: "给其他用户授予 view / dm / invite / use / admin 能力；不会改变可见性本身。",
   resetSession: "清空该 agent 的 native 上下文，下一轮从新会话开始；任务和文件不受影响。",
   systemPrompt:
@@ -500,7 +500,7 @@ export default function AgentSettings({ agent, templates, peers = [], onSave }) 
           <span>允许其他 agent 私聊我</span>
         </label>
         <label className="field">
-          <span title={HELP.owner}>Owner（可转移同 tenant 用户）</span>
+          <span title={HELP.owner}>Owner（可转移同组织用户）</span>
           {users.length > 0 ? (
             <select value={ownerId} onChange={(e) => setOwnerId(e.target.value)}>
               {users.map((user) => (
@@ -518,7 +518,7 @@ export default function AgentSettings({ agent, templates, peers = [], onSave }) 
           )}
         </label>
         <div className="field">
-          <span title={HELP.grants}>Private 授权（同 tenant 用户）</span>
+          <span title={HELP.grants}>Private 授权（同组织用户）</span>
           <div className="row-actions">
             {grants.map((grant) => (
               <button

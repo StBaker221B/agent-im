@@ -5,6 +5,23 @@ import SecuritySettings from "./SecuritySettings";
 
 const USD = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "USD", maximumFractionDigits: 4 });
 const money = (value, estimated = false) => `${estimated ? "~" : ""}${USD.format(value)}`;
+async function decApi(path, { method = "GET", body } = {}) {
+  const res = await fetch(`/api/dec${path}`, {
+    method,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let data;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = null;
+  }
+  if (!res.ok) throw new Error(data?.error || `${res.status} ${res.statusText}`);
+  return data;
+}
+
 const bytes = (value) => {
   const n = Math.max(0, Number(value) || 0);
   if (n < 1024) return `${n} B`;
@@ -51,6 +68,18 @@ export default function SettingsView({
   const [newHostToken, setNewHostToken] = useState("");
   const [nodeInfo, setNodeInfo] = useState(null);
   const [nodeMessage, setNodeMessage] = useState("");
+  const [decData, setDecData] = useState(null);
+  const [decMessage, setDecMessage] = useState("");
+  const [decOrgName, setDecOrgName] = useState("");
+  const [decInviteOrg, setDecInviteOrg] = useState("");
+  const [decInviteKey, setDecInviteKey] = useState("");
+  const [decInviteName, setDecInviteName] = useState("");
+  const [decInviteCode, setDecInviteCode] = useState("");
+  const [decInviteResult, setDecInviteResult] = useState(null);
+  const [decJoin, setDecJoin] = useState({ orgId: "", inviteId: "", code: "", endpoint: "" });
+  const [decWorkspaceRoot, setDecWorkspaceRoot] = useState("");
+  const [decWorkspaceDirty, setDecWorkspaceDirty] = useState(false);
+  const [decWorkspaceMsg, setDecWorkspaceMsg] = useState("");
   const [pairingCode, setPairingCode] = useState(null);
   const [pairEndpoint, setPairEndpoint] = useState("");
   const [pairCode, setPairCode] = useState("");
@@ -69,6 +98,19 @@ export default function SettingsView({
       .nodeInfo()
       .then((res) => setNodeInfo(res))
       .catch(() => {});
+  const refreshDec = () =>
+    decApi("/bootstrap")
+      .then((res) => setDecData(res))
+      .catch(() => {});
+  useEffect(() => {
+    if (auth?.user?.role !== "admin") return undefined;
+    refreshDec();
+    const timer = setInterval(refreshDec, 5000);
+    return () => clearInterval(timer);
+  }, [auth?.user?.role]);
+  useEffect(() => {
+    if (!decWorkspaceDirty) setDecWorkspaceRoot(decData?.settings?.workspaceRoot ?? "");
+  }, [decData?.settings?.workspaceRoot, decWorkspaceDirty]);
 
   useEffect(() => {
     if (auth?.user?.role !== "admin") return;
@@ -405,6 +447,754 @@ export default function SettingsView({
       ) : null}
 
       {auth?.user?.role === "admin" ? (
+        <div className="settings-section">
+          <h3>去中心化组织网络</h3>
+          <p className="settings-note">
+            每台安装 Agent IM 的主机都是一个节点（host）；不创建组织也可以先在本机使用会话、Agents 和任务。
+            创建或加入组织后，主机之间会在局域网自动发现并同步组织账本、目录、房间消息和任务。
+          </p>
+          {decData?.host ? (
+            <div className="user-list">
+              <div className="user-row">
+                <div className="user-meta">
+                  <strong>
+                    {decData.host.name}
+                    <span className="badge-role">
+                      {decData.orgs?.length ? `${decData.orgs.length} org` : "本地模式"}
+                    </span>
+                  </strong>
+                  <span>
+                    {decData.host.hostId} · master {decData.master?.id} · 指纹 {decData.host.fingerprint}
+                  </span>
+                  <span>
+                    endpoints：
+                    {(decData.host.endpoints?.length ? decData.host.endpoints : [decData.host.endpoint]).join(
+                      " / ",
+                    )}
+                  </span>
+                </div>
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={async () => {
+                      setDecMessage("");
+                      try {
+                        await decApi("/sync", { method: "POST", body: {} });
+                        setDecMessage("已同步组织节点");
+                        await refreshDec();
+                      } catch (err) {
+                        setDecMessage(err.message);
+                      }
+                    }}
+                  >
+                    同步全部节点
+                  </button>
+                  <button type="button" className="ghost" onClick={() => refreshDec()}>
+                    刷新
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {decData?.master?.publicKey ? (
+            <div style={{ marginTop: 12 }}>
+              <h4 className="settings-subhead">我的 master 公钥</h4>
+              <p className="settings-note">
+                邀请其他同事加入组织时，把这段公钥 PEM
+                发给对方组织的管理员；加入别人组织时，把它发给邀请你的人。
+              </p>
+              <textarea
+                readOnly
+                value={decData.master.publicKey}
+                rows={3}
+                style={{ width: "100%", fontFamily: "monospace", fontSize: 12 }}
+                onFocus={(e) => e.target.select()}
+              />
+              <div className="row-actions">
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={async () => {
+                    setDecMessage("");
+                    try {
+                      await navigator.clipboard.writeText(decData.master.publicKey);
+                      setDecMessage("已复制我的 master 公钥");
+                    } catch {
+                      setDecMessage("复制失败，请手动选中文本框内容复制");
+                    }
+                  }}
+                >
+                  复制我的公钥
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          <div style={{ marginTop: 12 }}>
+            <h4 className="settings-subhead">局域网发现的主机</h4>
+            <p className="settings-note">
+              自动发现同一局域网内运行 Agent IM 的主机（UDP
+              47890）。请先创建组织，再选择主机发起邀请；对方界面会弹出通知，确认后自动加入组织并同步。
+            </p>
+            <div className="user-list">
+              {(decData?.discovered ?? []).map((item) => (
+                <div className="user-row" key={item.hostId}>
+                  <div className="user-meta">
+                    <strong>
+                      {item.name}
+                      <span className="badge-role">{item.hostId}</span>
+                    </strong>
+                    <span>
+                      {(item.endpoints?.length ? item.endpoints : [item.endpoint])
+                        .filter(Boolean)
+                        .join(" / ") || "—"}{" "}
+                      · 指纹 {item.fingerprint || "—"}
+                    </span>
+                  </div>
+                  <div className="row-actions">
+                    <button
+                      type="button"
+                      className="primary small"
+                      disabled={!decData?.orgs?.length}
+                      onClick={async () => {
+                        setDecMessage("");
+                        const orgId = decInviteOrg || decData.orgs[0]?.orgId;
+                        try {
+                          await decApi(`/orgs/${encodeURIComponent(orgId)}/invite-host`, {
+                            method: "POST",
+                            body: { hostId: item.hostId },
+                          });
+                          setDecMessage(`已向 ${item.name} 发送邀请，等待对方确认`);
+                          await refreshDec();
+                        } catch (err) {
+                          setDecMessage(err.message);
+                        }
+                      }}
+                    >
+                      邀请加入组织
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {!decData?.discovered?.length ? (
+                <p className="settings-note">
+                  暂未发现同局域网的其他主机：请确认对方已启动、防火墙允许 UDP 47890 组播，并处于同一广播域。
+                </p>
+              ) : null}
+            </div>
+            {decData?.orgs?.length ? (
+              <p className="settings-note">
+                当前使用组织：
+                <select
+                  value={decInviteOrg || decData.orgs[0]?.orgId || ""}
+                  onChange={(e) => setDecInviteOrg(e.target.value)}
+                >
+                  {decData.orgs.map((org) => (
+                    <option key={org.orgId} value={org.orgId}>
+                      {org.name}
+                    </option>
+                  ))}
+                </select>
+              </p>
+            ) : (
+              <p className="settings-note">还没有组织：先在上方创建组织，才能邀请其他主机。</p>
+            )}
+          </div>
+
+          {decData?.settings ? (
+            <div style={{ marginTop: 12 }}>
+              <h4 className="settings-subhead">工作空间根目录</h4>
+              <p className="settings-note">
+                当前生效：
+                <code>{decData.settings.workspaceRoot || "默认（数据目录下 decentralized）"}</code>
+                <br />
+                Agent 目录：<code>{decData.settings.agentsBase || "—"}/&lt;agent-name&gt;/</code>
+                <br />
+                任务目录：<code>{decData.settings.tasksBase || "—"}/&lt;taskId&gt;/</code>
+                <br />
+                修改后新 turn 生效，已有工作区文件不会自动搬迁；有 Agent 正在执行时不能修改。
+              </p>
+              <form
+                className="inline-form"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setDecWorkspaceMsg("");
+                  try {
+                    const res = await decApi("/settings", {
+                      method: "PATCH",
+                      body: { workspaceRoot: decWorkspaceRoot.trim() || null },
+                    });
+                    setDecWorkspaceDirty(false);
+                    setDecWorkspaceRoot(res.settings?.workspaceRoot ?? "");
+                    setDecWorkspaceMsg("已保存，新的 turn 会使用新的工作空间根目录");
+                    await refreshDec();
+                  } catch (err) {
+                    setDecWorkspaceMsg(err.message);
+                  }
+                }}
+              >
+                <label className="field compact" style={{ minWidth: 340 }}>
+                  <span>根目录（留空恢复默认）</span>
+                  <input
+                    value={decWorkspaceRoot}
+                    onChange={(e) => {
+                      setDecWorkspaceRoot(e.target.value);
+                      setDecWorkspaceDirty(true);
+                      setDecWorkspaceMsg("");
+                    }}
+                    placeholder={
+                      decData.settings.workspaceRootDefault || decData.settings.dataDir || "留空使用默认目录"
+                    }
+                    spellCheck={false}
+                  />
+                </label>
+                <button type="submit" className="primary small">
+                  保存
+                </button>
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={async () => {
+                    setDecWorkspaceMsg("");
+                    try {
+                      const res = await decApi("/settings", {
+                        method: "PATCH",
+                        body: { workspaceRoot: null },
+                      });
+                      setDecWorkspaceDirty(false);
+                      setDecWorkspaceRoot(res.settings?.workspaceRoot ?? "");
+                      setDecWorkspaceMsg("已恢复默认工作空间根目录");
+                      await refreshDec();
+                    } catch (err) {
+                      setDecWorkspaceMsg(err.message);
+                    }
+                  }}
+                >
+                  恢复默认
+                </button>
+              </form>
+              {decWorkspaceMsg ? <p className="settings-saved">{decWorkspaceMsg}</p> : null}
+            </div>
+          ) : null}
+
+          <div
+            className="grid"
+            style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit,minmax(280px,1fr))" }}
+          >
+            <form
+              className="inline-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setDecMessage("");
+                try {
+                  await decApi("/orgs", { method: "POST", body: { name: decOrgName.trim() } });
+                  setDecOrgName("");
+                  setDecMessage("组织已创建");
+                  await refreshDec();
+                } catch (err) {
+                  setDecMessage(err.message);
+                }
+              }}
+            >
+              <label className="field compact">
+                <span>创建组织</span>
+                <input
+                  value={decOrgName}
+                  onChange={(e) => setDecOrgName(e.target.value)}
+                  placeholder="公司/团队名称"
+                  required
+                />
+              </label>
+              <button type="submit" className="primary small">
+                创建组织
+              </button>
+            </form>
+
+            <form
+              className="inline-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setDecMessage("");
+                try {
+                  const res = await decApi("/orgs/join", {
+                    method: "POST",
+                    body: {
+                      orgId: decJoin.orgId.trim(),
+                      inviteId: decJoin.inviteId.trim(),
+                      code: decJoin.code.trim() || null,
+                      endpoint: decJoin.endpoint.trim(),
+                    },
+                  });
+                  setDecMessage(`已加入组织：${res.state?.name ?? decJoin.orgId}`);
+                  await refreshDec();
+                } catch (err) {
+                  setDecMessage(err.message);
+                }
+              }}
+            >
+              <label className="field compact">
+                <span>加入组织 · orgId</span>
+                <input
+                  value={decJoin.orgId}
+                  onChange={(e) => setDecJoin({ ...decJoin, orgId: e.target.value })}
+                  required
+                />
+              </label>
+              <label className="field compact">
+                <span>inviteId</span>
+                <input
+                  value={decJoin.inviteId}
+                  onChange={(e) => setDecJoin({ ...decJoin, inviteId: e.target.value })}
+                  required
+                />
+              </label>
+              <label className="field compact">
+                <span>配对码</span>
+                <input
+                  value={decJoin.code}
+                  onChange={(e) => setDecJoin({ ...decJoin, code: e.target.value })}
+                />
+              </label>
+              <label className="field compact">
+                <span>邀请方 endpoint</span>
+                <input
+                  value={decJoin.endpoint}
+                  onChange={(e) => setDecJoin({ ...decJoin, endpoint: e.target.value })}
+                  placeholder="http://192.168.1.20:8790"
+                  required
+                />
+              </label>
+              <button type="submit" className="primary small">
+                加入组织
+              </button>
+            </form>
+          </div>
+
+          {decData?.orgs?.length ? (
+            <form
+              className="inline-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setDecMessage("");
+                try {
+                  const res = await decApi(
+                    `/orgs/${encodeURIComponent(decInviteOrg || decData.orgs[0].orgId)}/invite`,
+                    {
+                      method: "POST",
+                      body: {
+                        inviteePublicKey: decInviteKey.trim(),
+                        name: decInviteName.trim(),
+                        code: decInviteCode.trim() || null,
+                      },
+                    },
+                  );
+                  setDecInviteResult(res.invite);
+                  setDecMessage("邀请已生成：把 orgId / inviteId / 配对码 / endpoint 发给对方 master");
+                  await refreshDec();
+                } catch (err) {
+                  setDecMessage(err.message);
+                }
+              }}
+            >
+              <label className="field compact">
+                <span>邀请加入的组织</span>
+                <select
+                  value={decInviteOrg || decData.orgs[0]?.orgId || ""}
+                  onChange={(e) => setDecInviteOrg(e.target.value)}
+                >
+                  {decData.orgs.map((org) => (
+                    <option key={org.orgId} value={org.orgId}>
+                      {org.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field compact" style={{ minWidth: 280 }}>
+                <span>对方 master 公钥 PEM</span>
+                <textarea
+                  value={decInviteKey}
+                  onChange={(e) => setDecInviteKey(e.target.value)}
+                  rows={2}
+                  placeholder="-----BEGIN PUBLIC KEY-----"
+                  required
+                />
+              </label>
+              <label className="field compact">
+                <span>对方显示名</span>
+                <input value={decInviteName} onChange={(e) => setDecInviteName(e.target.value)} />
+              </label>
+              <label className="field compact">
+                <span>一次性配对码</span>
+                <input value={decInviteCode} onChange={(e) => setDecInviteCode(e.target.value)} />
+              </label>
+              <button type="submit" className="primary small">
+                生成邀请
+              </button>
+            </form>
+          ) : null}
+          {decInviteResult ? (
+            <pre className="settings-note" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
+              {JSON.stringify(decInviteResult, null, 2)}
+            </pre>
+          ) : null}
+          {decMessage ? <p className="settings-saved">{decMessage}</p> : null}
+
+          <div className="user-list">
+            {(decData?.orgs ?? []).map((org) => {
+              const members = org.public?.members ?? [];
+              const admins = new Set((org.public?.admins ?? []).map((item) => item.id));
+              const hosts = org.public?.hosts ?? [];
+              const teams = org.public?.teams ?? [];
+              const memberName = (id) => members.find((item) => item.id === id)?.displayName || id;
+              const hostName = (id) => hosts.find((item) => item.hostId === id)?.name || id;
+              const isAdmin = org.role === "admin" && !org.public?.dissolved;
+              return (
+                <div className="card" key={org.orgId} style={{ marginBottom: 12 }}>
+                  <h4 className="settings-subhead" style={{ marginTop: 0 }}>
+                    {org.name}
+                    <span className="badge-role">
+                      {org.role === "admin" ? "组织管理员" : org.role === "member" ? "成员" : "观察者"}
+                    </span>
+                    {org.public?.dissolved ? <span className="badge-role">已解散</span> : null}
+                  </h4>
+                  <p className="settings-note">
+                    组织 ID：<code>{org.orgId}</code> · 我的身份：
+                    {org.role === "admin" ? "组织管理员" : org.member ? "成员" : "未加入"}
+                  </p>
+
+                  <div className="settings-subhead">成员名单（{members.length}）</div>
+                  <div className="user-list">
+                    {members.map((member) => (
+                      <div className="user-row" key={member.id}>
+                        <div className="user-meta">
+                          <strong>
+                            {member.displayName || member.id}
+                            {admins.has(member.id) ? (
+                              <span className="badge-role">组织管理员</span>
+                            ) : (
+                              <span className="badge-role">成员</span>
+                            )}
+                            {member.id === decData.master?.id ? (
+                              <span className="badge-role">本机</span>
+                            ) : null}
+                          </strong>
+                          <span>
+                            {member.id} · hosts：
+                            {(member.hosts ?? []).map(hostName).join("、") || "—"}
+                          </span>
+                        </div>
+                        {isAdmin && member.id !== decData.master?.id && !admins.has(member.id) ? (
+                          <div className="row-actions">
+                            <button
+                              type="button"
+                              className="ghost small"
+                              onClick={async () => {
+                                if (
+                                  !window.confirm(
+                                    `将 ${member.displayName || member.id} 移出组织？其 host 将停止同步。`,
+                                  )
+                                )
+                                  return;
+                                try {
+                                  await decApi(
+                                    `/orgs/${encodeURIComponent(org.orgId)}/members/${encodeURIComponent(member.id)}`,
+                                    { method: "DELETE" },
+                                  );
+                                  setDecMessage("成员已移除");
+                                  await refreshDec();
+                                } catch (err) {
+                                  setDecMessage(err.message);
+                                }
+                              }}
+                            >
+                              移除成员
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    ))}
+                    {!members.length ? <p className="settings-note">暂无成员</p> : null}
+                  </div>
+
+                  <div className="settings-subhead">已加入的 Hosts（{hosts.length}）</div>
+                  <div className="user-list">
+                    {hosts.map((host) => (
+                      <div className="user-row" key={host.hostId}>
+                        <div className="user-meta">
+                          <strong>
+                            {host.name || host.hostId}
+                            {host.hostId === decData.host?.hostId ? (
+                              <span className="badge-role">本机</span>
+                            ) : null}
+                          </strong>
+                          <span>
+                            {host.hostId} · 机主：{memberName(host.masterId)} · endpoints：
+                            {(host.endpoints?.length ? host.endpoints : [host.endpoint])
+                              .filter(Boolean)
+                              .join(" / ") || "—"}
+                          </span>
+                        </div>
+                        {isAdmin && host.hostId !== decData.host?.hostId ? (
+                          <div className="row-actions">
+                            <button
+                              type="button"
+                              className="ghost small"
+                              onClick={async () => {
+                                if (!window.confirm(`移除 host ${host.name || host.hostId}？`)) return;
+                                try {
+                                  await decApi(
+                                    `/orgs/${encodeURIComponent(org.orgId)}/hosts/${encodeURIComponent(host.hostId)}`,
+                                    { method: "DELETE" },
+                                  );
+                                  setDecMessage("Host 已移除");
+                                  await refreshDec();
+                                } catch (err) {
+                                  setDecMessage(err.message);
+                                }
+                              }}
+                            >
+                              移除 host
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    ))}
+                    {!hosts.length ? <p className="settings-note">暂无 host</p> : null}
+                  </div>
+
+                  <div className="settings-subhead">Teams（组织内人类成员分组）</div>
+                  <p className="settings-note">
+                    Team 是组织内的成员分组，用于限制 visibility=team 的 Agent 或 team
+                    访问策略；不是聊天群，也不是 Agent 小队。
+                  </p>
+                  <div className="user-list">
+                    {teams.map((team) => {
+                      const candidates = members.filter(
+                        (member) => !(team.members ?? []).includes(member.id),
+                      );
+                      return (
+                        <div className="user-row" key={team.id}>
+                          <div className="user-meta">
+                            <strong>
+                              {team.name}
+                              <span className="badge-role">{team.id}</span>
+                            </strong>
+                            <span>
+                              成员：
+                              {(team.members ?? []).map(memberName).join("、") || "暂无"}
+                            </span>
+                            {isAdmin ? (
+                              <div className="row-actions" style={{ marginTop: 4 }}>
+                                {candidates.length ? (
+                                  <select
+                                    defaultValue=""
+                                    onChange={async (e) => {
+                                      if (!e.target.value) return;
+                                      try {
+                                        await decApi(
+                                          `/orgs/${encodeURIComponent(org.orgId)}/teams/${encodeURIComponent(team.id)}/members`,
+                                          { method: "POST", body: { memberId: e.target.value } },
+                                        );
+                                        setDecMessage("已加入 Team");
+                                        await refreshDec();
+                                      } catch (err) {
+                                        setDecMessage(err.message);
+                                      }
+                                    }}
+                                  >
+                                    <option value="">添加成员…</option>
+                                    {candidates.map((member) => (
+                                      <option key={member.id} value={member.id}>
+                                        {member.displayName || member.id}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : null}
+                                {(team.members ?? []).map((memberId) => (
+                                  <button
+                                    key={memberId}
+                                    type="button"
+                                    className="ghost small"
+                                    onClick={async () => {
+                                      try {
+                                        await decApi(
+                                          `/orgs/${encodeURIComponent(org.orgId)}/teams/${encodeURIComponent(team.id)}/members/${encodeURIComponent(memberId)}`,
+                                          { method: "DELETE" },
+                                        );
+                                        setDecMessage("已移出 Team");
+                                        await refreshDec();
+                                      } catch (err) {
+                                        setDecMessage(err.message);
+                                      }
+                                    }}
+                                  >
+                                    移除 {memberName(memberId)}
+                                  </button>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                          {isAdmin ? (
+                            <div className="row-actions">
+                              <button
+                                type="button"
+                                className="danger small"
+                                onClick={async () => {
+                                  if (!window.confirm(`删除 Team「${team.name}」？不会删除成员或 Agent。`))
+                                    return;
+                                  try {
+                                    await decApi(
+                                      `/orgs/${encodeURIComponent(org.orgId)}/teams/${encodeURIComponent(team.id)}`,
+                                      { method: "DELETE" },
+                                    );
+                                    setDecMessage("Team 已删除");
+                                    await refreshDec();
+                                  } catch (err) {
+                                    setDecMessage(err.message);
+                                  }
+                                }}
+                              >
+                                删除 Team
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                    {!teams.length ? <p className="settings-note">还没有 Team</p> : null}
+                  </div>
+
+                  <div className="row-actions">
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={async () => {
+                        const teamId = window.prompt("新建 Team ID（小写字母/数字）");
+                        if (!teamId) return;
+                        const name = window.prompt("Team 名称", teamId) || teamId;
+                        try {
+                          await decApi(`/orgs/${encodeURIComponent(org.orgId)}/teams`, {
+                            method: "POST",
+                            body: { teamId, name },
+                          });
+                          setDecMessage("Team 已创建");
+                          await refreshDec();
+                        } catch (err) {
+                          setDecMessage(err.message);
+                        }
+                      }}
+                    >
+                      新建 Team
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={async () => {
+                        try {
+                          await decApi(`/orgs/${encodeURIComponent(org.orgId)}/sync`, {
+                            method: "POST",
+                            body: {},
+                          });
+                          setDecMessage("已同步组织成员主机");
+                          await refreshDec();
+                        } catch (err) {
+                          setDecMessage(err.message);
+                        }
+                      }}
+                    >
+                      同步组织节点
+                    </button>
+                    {isAdmin ? (
+                      <button
+                        type="button"
+                        className="danger"
+                        onClick={async () => {
+                          if (
+                            !window.confirm(
+                              `解散组织「${org.name}」？该操作会同步到所有成员主机，且不可恢复。`,
+                            )
+                          )
+                            return;
+                          const reason = window.prompt("解散原因（可选）", "") ?? "";
+                          try {
+                            await decApi(`/orgs/${encodeURIComponent(org.orgId)}/dissolve`, {
+                              method: "POST",
+                              body: { reason },
+                            });
+                            setDecMessage("组织已解散，将同步到其他成员主机");
+                            await refreshDec();
+                          } catch (err) {
+                            setDecMessage(err.message);
+                          }
+                        }}
+                      >
+                        解散组织
+                      </button>
+                    ) : null}
+                    {!org.public?.dissolved && org.member && org.role !== "admin" ? (
+                      <button
+                        type="button"
+                        className="danger"
+                        onClick={async () => {
+                          if (!window.confirm(`退出组织「${org.name}」？退出后本机将停止同步该组织的数据。`))
+                            return;
+                          try {
+                            await decApi(`/orgs/${encodeURIComponent(org.orgId)}/leave`, {
+                              method: "POST",
+                              body: {},
+                            });
+                            setDecMessage("已退出组织，可从本机移除");
+                            await refreshDec();
+                          } catch (err) {
+                            setDecMessage(err.message);
+                          }
+                        }}
+                      >
+                        退出组织
+                      </button>
+                    ) : null}
+                    {org.public?.dissolved || !org.member ? (
+                      <button
+                        type="button"
+                        className="danger"
+                        onClick={async () => {
+                          if (
+                            !window.confirm(
+                              `从本机删除组织「${org.name}」的数据？将删除本机该组织的账本、目录和关联房间/任务（不影响其他主机）。`,
+                            )
+                          )
+                            return;
+                          try {
+                            await decApi(`/orgs/${encodeURIComponent(org.orgId)}/remove-local`, {
+                              method: "POST",
+                              body: {},
+                            });
+                            setDecMessage("已从本机删除该组织");
+                            await refreshDec();
+                          } catch (err) {
+                            setDecMessage(err.message);
+                          }
+                        }}
+                      >
+                        从本机删除
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+            {!decData?.orgs?.length ? (
+              <p className="settings-note">
+                还没有组织：可以在上方创建或加入；不加入组织也可以直接使用会话和本地 Agent。
+              </p>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {auth?.user?.role === "admin" && nodeInfo && !nodeInfo?.decentralized ? (
         <div className="settings-section">
           <h3>节点网络</h3>
           <p className="settings-note">

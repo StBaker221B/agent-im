@@ -18,6 +18,15 @@ All notable changes to Agent IM are documented in this file.
   - node-managed workspace root (`AGENT_IM_WORKSPACE_ROOT`) with `<root>/agents/<name>/`, `<root>/tasks/<taskId>/`, and peer-namespaced paths;
   - single-installer node package (`scripts/package-server.mjs`, in-process gateway default) and federation config/certificate helper (`scripts/setup-node-federation.mjs`).
 
+- Decentralized personal-host organization network (design + V1/V2 core on `feat/decentralized-org`, uncommitted):
+  - Ed25519 host/master/agent identities, host ownership certificates, multi-host per master;
+  - signed organization ledger with invite pairing-code proof, join, host binding, teams/policy, strict-majority admin-set certificates and deterministic DAG reduction;
+  - tenant-scoped signed directory snapshots (public/team agents only, private filtered out, access policy with approval `none` default for public agents);
+  - decentralized room event DAG with members/invites/join/remove/owner transfer/settings/messages/edit/redact/reactions/receipts/dissolve and offline catch-up, stored only on member hosts;
+  - liquid-organization task DAG with authority-host-signed events, decomposition/dependencies/claim leases/verification/cross-host authority transfer;
+  - host HTTP sync API with signed host requests and org-scoped snapshot filtering, auto-sync loop, UDP LAN discovery wrapper, persistence, and local agent worker using existing runtime adapters (script/CLI) with workspace root.
+  - Decentralized product mode: `npm run decentralized:node` serves `/api/dec/*` and the `web/decentralized/` UI (orgs/rooms/tasks/agents/approvals/guests/audit/backup), approvals (none/first/always), per-minute rate limits, content-addressed blob sync, signed audit summaries, identity encryption at rest, optional HTTPS, HTTP request rate limiting, and `scripts/decentralized-restore.mjs`.
+
 ### Fixed
 
 - Remote-host configuration, agent-created workspace and `AGENT_IM_ALLOWED_ORIGINS` Host validation issues.

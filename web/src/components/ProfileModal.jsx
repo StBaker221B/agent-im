@@ -49,6 +49,7 @@ export default function ProfileModal({
   const dialogRef = useDialogFocus(onClose);
   const [card, setCard] = useState(null);
   const [nameDraft, setNameDraft] = useState("");
+  const [usernameDraft, setUsernameDraft] = useState("");
   const [savingName, setSavingName] = useState(false);
   const [nameMessage, setNameMessage] = useState("");
   const [nameError, setNameError] = useState("");
@@ -70,9 +71,10 @@ export default function ProfileModal({
 
   useEffect(() => {
     setNameDraft(profile?.displayName || profile?.name || "");
+    setUsernameDraft(profile?.username || profile?.name || "");
     setNameMessage("");
     setNameError("");
-  }, [profile?.id, profile?.displayName, profile?.name]);
+  }, [profile?.id, profile?.displayName, profile?.name, profile?.username]);
 
   if (!profile) return null;
   const isAgent = profile.kind === "agent";
@@ -93,8 +95,12 @@ export default function ProfileModal({
     setNameMessage("");
     setNameError("");
     try {
-      const updated = await onUpdateProfile(clean);
+      const payload = { displayName: clean };
+      const cleanUsername = usernameDraft.trim().replace(/^@/, "").toLowerCase();
+      if (cleanUsername) payload.username = cleanUsername;
+      const updated = await onUpdateProfile(payload);
       setNameDraft(updated?.displayName ?? clean);
+      if (updated?.username) setUsernameDraft(updated.username);
       setNameMessage("已保存");
     } catch (err) {
       setNameError(err.message);
@@ -125,8 +131,10 @@ export default function ProfileModal({
             <Avatar name={title || user.name} size={64} />
             <h3>{title}</h3>
             <p className="profile-handle">@{user.username || user.name}</p>
-            {isSelf && auth?.enabled && user.role ? (
-              <span className={`badge-role badge-${user.role}`}>{ROLE[user.role] ?? user.role}</span>
+            {isSelf && user.role ? (
+              <span className={`badge-role badge-${user.role}`}>
+                {!auth?.enabled ? "本机机主" : (ROLE[user.role] ?? user.role)}
+              </span>
             ) : null}
           </div>
 
@@ -245,7 +253,7 @@ export default function ProfileModal({
             </>
           ) : (
             <>
-              {isSelf && auth?.enabled && onUpdateProfile ? (
+              {isSelf && onUpdateProfile ? (
                 <form className="profile-section" onSubmit={saveName}>
                   <h4>显示名</h4>
                   <div className="profile-inline-edit">
@@ -260,10 +268,27 @@ export default function ProfileModal({
                       aria-label="显示名"
                       required
                     />
+                  </div>
+                  <h4 style={{ marginTop: 12 }}>用户名</h4>
+                  <div className="profile-inline-edit">
+                    <input
+                      value={usernameDraft}
+                      onChange={(event) => {
+                        setUsernameDraft(event.target.value);
+                        setNameMessage("");
+                        setNameError("");
+                      }}
+                      maxLength={32}
+                      pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"
+                      title="小写字母、数字和 . _ -，长度 1–32"
+                      aria-label="用户名"
+                      required
+                    />
                     <button type="submit" className="primary small" disabled={savingName}>
                       {savingName ? "保存中…" : "保存"}
                     </button>
                   </div>
+                  <p className="form-note">头像由显示名自动生成；修改后会话里 @ 你使用新的用户名。</p>
                   {nameMessage ? <p className="settings-saved profile-saved">{nameMessage}</p> : null}
                   {nameError ? <p className="form-error">{nameError}</p> : null}
                 </form>
@@ -283,11 +308,11 @@ export default function ProfileModal({
                   {user.role ? (
                     <div>
                       <dt>角色</dt>
-                      <dd>{ROLE[user.role] ?? user.role}</dd>
+                      <dd>{!auth?.enabled && isSelf ? "本机机主" : (ROLE[user.role] ?? user.role)}</dd>
                     </div>
                   ) : null}
                   <div>
-                    <dt>Matrix ID</dt>
+                    <dt>身份 ID</dt>
                     <dd>{user.matrixId || user.id}</dd>
                   </div>
                   {user.createdAt ? (

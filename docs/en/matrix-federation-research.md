@@ -1,0 +1,52 @@
+# Matrix/Tuwunel Decentralized Route Research
+
+[简体中文](../matrix-federation-research.md) | English
+
+> Branch: `research/matrix-federation` (cut from `main`). Evaluated in parallel with the custom signed-event sync route on `feat/decentralized-org`; no merge yet.
+
+## 1. Goal
+
+Evaluate embedding/connecting Tuwunel per personal host, using Matrix federation for rooms/messages, with custom organization ledger/task/agent policy layers, and compare against the lightweight custom protocol.
+
+## 2. What Matrix/Tuwunel Provides
+
+- Mature room event DAG, membership/permissions, history sync, reconnect, receipts, media (mxc), E2EE (Megolm);
+- Native homeserver federation: events replicate only to homeservers of room members;
+- Standard client/server APIs with lower long-term room/sync maintenance cost;
+- `scripts/setup-node-federation.mjs` already generates config/cert plans; two-node LAN federation was validated.
+
+## 3. Still Custom Layers
+
+- Organization/tenant ledger, admin quorum signatures, invite/join/leave/dissolve;
+- UDP host discovery, host auth, member directory, public/team agent directory and visibility/grants;
+- Liquid-org task DAG, authority, claim/lease, approvals, workspace root;
+- Guest grants, host sovereignty boundaries, audit/usage summaries.
+
+## 4. Key Engineering Issues
+
+1. **Immutable `server_name`**: existing single-node instances use `localhost` stored in DB; new nodes must choose a stable server_name from first boot.
+2. **LAN DNS**: Tuwunel has its own resolver and ignores `/etc/hosts`; requires controllable DNS (local DNS/overlay DNS).
+3. **TLS/certs**: federation requires HTTPS/8448 (or configured port) with a private CA distributed/rotated through the org.
+4. **Discovery to federation address**: map host/node server_name to routable IP/port; handle multiple NICs (192/172/bridged VM) and DHCP changes.
+5. **Offline/sleeping hosts**: laptop homeservers are unreachable while offline; personal-host reliability differs from servers.
+6. **Resource/ops**: each employee PC runs a homeserver (CPU/RAM/disk/upgrade/backup/firewall/certs); public deployment needs VPN/overlay/relay.
+7. **Legacy migration**: old `localhost` rooms/accounts cannot be renamed in place; need export/import or bridge/dual identity transition.
+
+## 5. Candidate Architecture
+
+Each host: Web UI + control plane (org ledger/directory/tasks/agent runtime) + embedded Tuwunel (stable server_name on overlay/LAN) + custom host network (UDP discovery, org ledger, task/event sync). Rooms/messages/media use local Tuwunel + Matrix federation; org/tenant/task/agent directory keep custom sync.
+
+## 6. First Spike Checklist
+
+- [ ] Generate independent server_name, private CA and TLS config for two hosts via `scripts/setup-node-federation.mjs`;
+- [ ] Validate discovery → host cert trust → federated room invite/two-way messages/offline catch-up;
+- [ ] Validate DNS mapping and firewall under multi-NIC / bridged VM;
+- [ ] Measure idle RAM/disk/startup and certificate rotation;
+- [ ] Validate export from legacy `localhost` instance to new host;
+- [ ] Define interface boundary with custom org ledger/task DAG.
+
+## 7. Current Leaning (pending spike data)
+
+- Long-term production IM with full room/E2EE/multi-device capabilities: Matrix/Tuwunel as messaging substrate is stronger, accepting homeserver + DNS/TLS/overlay operations.
+- Zero-infrastructure, install-and-run personal LAN self-organizing hosts: the custom lightweight protocol is simpler, but still needs incremental sync, auth, E2EE and fault-recovery hardening.
+- Continue both branches and decide based on spike results.

@@ -263,14 +263,37 @@ export class AuthStore {
     return true;
   }
 
+  #assertDisplayNameAvailable(tenantId, displayName, exceptUserId = null) {
+    const wanted = String(displayName ?? "")
+      .trim()
+      .toLowerCase();
+    if (!wanted) return;
+    for (const user of this.data.users) {
+      if (!user || user.id === exceptUserId || user.status === "deleted") continue;
+      if ((user.tenantId ?? "default") !== (tenantId ?? "default")) continue;
+      const otherUsername = String(user.username ?? "")
+        .trim()
+        .toLowerCase();
+      const otherDisplay = String(user.displayName ?? "")
+        .trim()
+        .toLowerCase();
+      if (wanted === otherUsername || wanted === otherDisplay) {
+        throw new Error("display name is already in use by another member");
+      }
+    }
+  }
+
   createUser({ username, password, displayName, role = "member", tenantId = "default" }) {
     const cleanUsername = validateUsername(username);
     validatePassword(password);
     if (this.#userByUsername(cleanUsername)) throw new Error(`user already exists: ${cleanUsername}`);
+    const cleanDisplayName = String(displayName ?? "").trim() || cleanUsername;
+    if (cleanDisplayName.length > 64) throw new Error("display name must be at most 64 characters");
+    this.#assertDisplayNameAvailable(tenantId, cleanDisplayName, null);
     const user = {
       id: `usr_${randomBytes(12).toString("hex")}`,
       username: cleanUsername,
-      displayName: String(displayName ?? "").trim() || cleanUsername,
+      displayName: cleanDisplayName,
       passwordHash: hashPassword(password),
       role: ["admin", "member"].includes(role) ? role : "member",
       tenantId: tenantId || "default",
@@ -368,6 +391,7 @@ export class AuthStore {
       .trim();
     if (!clean) throw new Error("display name is required");
     if (clean.length > 64) throw new Error("display name must be at most 64 characters");
+    this.#assertDisplayNameAvailable(user.tenantId ?? "default", clean, userId);
     user.displayName = clean;
     this.#save();
     return clean;

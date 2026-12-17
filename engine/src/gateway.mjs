@@ -15,6 +15,7 @@ import { writeFileAtomic } from "./atomic-write.mjs";
 import { dirname, join } from "node:path";
 import { AuditLog } from "./audit.mjs";
 import { parseReplyAllDetailed } from "./reply.mjs";
+import { parseMentionIds } from "./mentions.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -105,6 +106,8 @@ export class Gateway {
     onTaskRelease = null,
     onRoomRequest = null,
     onRoomInvite = null,
+    onInviteReceived = null,
+    autoAcceptInvites = false,
     onTurnError = null,
     onArtifact = null,
     executionProvider = null,
@@ -183,6 +186,8 @@ export class Gateway {
     this.onTaskRelease = onTaskRelease;
     this.onRoomRequest = onRoomRequest;
     this.onRoomInvite = onRoomInvite;
+    this.onInviteReceived = onInviteReceived;
+    this.autoAcceptInvites = Boolean(autoAcceptInvites);
     this.onTurnError = onTurnError;
     this.onArtifact = onArtifact;
     this.executionProvider = executionProvider;
@@ -852,11 +857,14 @@ export class Gateway {
     while (this.running && generation === this.runGeneration) {
       try {
         const since = this.since.get(agentId);
-        const { events, nextToken, presence } = await client.sync(since, {
+        const { events, nextToken, presence, invites } = await client.sync(since, {
           timeoutMs: this.syncTimeoutMs,
         });
         if (!this.running || generation !== this.runGeneration || !this.clients.has(agentId)) break;
         for (const item of presence ?? []) this.onEvent?.(item);
+        for (const invite of invites ?? []) {
+          await this.#enqueue(() => this.#handleInvite(agentId, client, invite));
+        }
         for (const ev of events) {
           await this.waitForQueueSlot();
           await this.#enqueue(() => this.#ingest(ev, client));
@@ -870,6 +878,42 @@ export class Gateway {
         this.log(`[sync:${agentId}] ${err.message}`);
         await sleep(1000);
       }
+    }
+  }
+
+  /**
+   * A remote homeserver (another org host) invited this agent to a room.
+   * Ask the control plane whether the sender is trusted (e.g. same org) and
+   * join so federated events start flowing through the normal sync loop.
+   */
+  async #handleInvite(agentId, client, invite) {
+    const roomId = invite?.roomId;
+    if (!roomId || this.engine.rooms.has(roomId)) return;
+    let allowed = this.autoAcceptInvites;
+    if (this.onInviteReceived) {
+      try {
+        allowed = Boolean(await this.onInviteReceived({ agentId, roomId, sender: invite.sender ?? null }));
+      } catch {
+        allowed = false;
+      }
+    }
+    if (!allowed) {
+      this.audit.write({ kind: "room_invite_ignored", agentId, roomId, sender: invite.sender ?? null });
+      return;
+    }
+    try {
+      await client.joinRoom(roomId);
+      await this.#ensureRoom(roomId, { client });
+      this.audit.write({ kind: "room_invite_accepted", agentId, roomId, sender: invite.sender ?? null });
+      this.log(`[gateway] ${agentId} joined invited room ${roomId}`);
+    } catch (err) {
+      this.audit.write({
+        kind: "room_invite_error",
+        agentId,
+        roomId,
+        error: String(err?.message ?? err),
+      });
+      this.log(`[gateway] ${agentId} join ${roomId} failed: ${err.message}`);
     }
   }
 
@@ -2746,40 +2790,15 @@ export class Gateway {
   }
 
   #resolveMentions(text, selfId) {
-    const byLocalpart = new Map();
-    const roleCounts = new Map();
-    for (const [, agent] of this.engine.agents) {
-      const aliases = [agent.role, ...(agent.roles ?? [])].filter(Boolean);
-      for (const alias of aliases) roleCounts.set(alias, (roleCounts.get(alias) ?? 0) + 1);
-    }
-    for (const [id, agent] of this.engine.agents) {
-      byLocalpart.set(String(id).replace(/^@/, "").split(":")[0], id);
-      if (agent.displayName && !byLocalpart.has(agent.displayName)) byLocalpart.set(agent.displayName, id);
-      // @reviewer / @coder resolves only when that role is unique.
-      const aliases = [agent.role, ...(agent.roles ?? [])].filter(Boolean);
-      for (const alias of aliases) {
-        if (roleCounts.get(alias) === 1 && !byLocalpart.has(alias)) byLocalpart.set(alias, id);
-      }
-    }
-    const out = new Set();
-    const raw = String(text ?? "");
-    const aliases = [...byLocalpart.keys()]
-      .filter(Boolean)
-      .sort((a, b) => b.length - a.length)
-      .map((alias) => alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    if (aliases.length) {
-      const re = new RegExp(`@(${aliases.join("|")})(?![\\p{L}\\p{N}._=-])`, "giu");
-      for (const m of raw.matchAll(re)) {
-        const id = byLocalpart.get(m[1]) ?? byLocalpart.get(m[1].toLowerCase());
-        if (id && id !== selfId) out.add(id);
-      }
-    }
-    // Explicit Matrix IDs remain accepted.
-    for (const m of raw.matchAll(/@([\p{L}\p{N}._=-]+):([A-Za-z0-9.-]+)/gu)) {
-      const id = `@${m[1]}:${m[2]}`;
-      if (this.engine.agents.has(id) && id !== selfId) out.add(id);
-    }
-    return [...out];
+    return parseMentionIds(text, [...this.engine.agents.keys()], {
+      excludeId: selfId,
+      localpartOf: (id) =>
+        String(id)
+          .replace(/^@/, "")
+          .split(":")[0],
+      displayNameOf: (id) => this.engine.agents.get(id)?.displayName ?? "",
+      agentOf: (id) => this.engine.agents.get(id),
+    });
   }
 
   /**

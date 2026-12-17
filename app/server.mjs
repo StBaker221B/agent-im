@@ -14,7 +14,8 @@ import "../engine/src/config.mjs";
 import httpModule, { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -168,6 +169,7 @@ import { createGatewayClient } from "./gateway-client.mjs";
 import { gatewayModeFromEnv } from "./gateway-config.mjs";
 import { MatrixClient } from "../engine/src/matrix-transport.mjs";
 import { CLI_RUNTIME_NAMES } from "../engine/src/cli-runtimes.mjs";
+import { parseMentionIds } from "../engine/src/mentions.mjs";
 import { buildOriginPolicy, extraAllowedOrigins } from "./origin-policy.mjs";
 import {
   agentWorkspacePath,
@@ -185,6 +187,19 @@ import {
 import { buildMatrixAgentCards, buildOrgView, normalizeOrgName } from "./matrix-org.mjs";
 import { DecentralizedHost } from "./decentralized/host.mjs";
 import { publicOrgState } from "../engine/src/decentralized/org-ledger.mjs";
+import {
+  activeOrgHosts,
+  buildCaBundle,
+  buildHostFederationConfig,
+  dnsRecordsFromHosts,
+  ensureFederationAssets,
+  isFederationServerName,
+  pathForTuwunel,
+  peerCaCertsFromHosts,
+  writeCaBundle,
+  writeDnsHosts,
+} from "./federation.mjs";
+import { FederationDnsServer } from "./federation-dns.mjs";
 import { PairingCodeStore, PeerStore, acceptPairingRequest, pairWithPeer } from "./peers.mjs";
 import { PeerInbox, PeerOutbox } from "./peer-events.mjs";
 import { createLocalRuntime } from "../scripts/host-adapters.mjs";
@@ -1186,6 +1201,7 @@ const host =
         dataDir,
         kinds,
         ...hostHandlers,
+        onInviteReceived: ({ sender }) => federatedInviterAllowed(sender),
         executionProvider: hostExecutionProvider,
         onLeaseRenew: renewTaskLease,
         onLeaseRelease: releaseTaskLease,
@@ -1603,52 +1619,22 @@ function displayOf(id) {
   return user ? user.displayName || user.username : localpart(id);
 }
 
+function mentionDisplayName(id) {
+  if (orgHost) {
+    const { humans, agents } = orgDmTargets();
+    const remote = humans.get(id) ?? agents.get(id);
+    if (remote) return remote.displayName || remote.name || id;
+  }
+  return displayOf(id);
+}
+
 function mentionIdsIn(text, room) {
-  const members = new Set(room.memberIds ?? []);
-  const byName = new Map();
-  const roleCounts = new Map();
-  for (const id of members) {
-    const agent = store.agent(id);
-    for (const alias of [agent?.role, ...(agent?.roles ?? [])].filter(Boolean)) {
-      roleCounts.set(alias, (roleCounts.get(alias) ?? 0) + 1);
-    }
-  }
-  for (const id of members) {
-    byName.set(localpart(id), id);
-    const display = displayOf(id);
-    if (display && !byName.has(display)) byName.set(display, id);
-    const agent = store.agent(id);
-    for (const alias of [agent?.role, ...(agent?.roles ?? [])].filter(Boolean)) {
-      if (roleCounts.get(alias) === 1 && !byName.has(alias)) byName.set(alias, id);
-    }
-  }
-  const out = [];
-  const raw = String(text ?? "");
-  if (/@all\b/i.test(raw)) {
-    for (const id of members) {
-      const agent = store.agent(id);
-      if ((!agent || agent.status !== "deleted") && !out.includes(id)) out.push(id);
-    }
-  }
-  // Match the longest alias first so "@Pilot Verifier" is not truncated to
-  // "@Pilot"; display names may contain spaces.
-  const aliases = [...byName.keys()]
-    .filter(Boolean)
-    .sort((a, b) => b.length - a.length)
-    .map((alias) => alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  if (aliases.length) {
-    const re = new RegExp(`@(${aliases.join("|")})(?![\\p{L}\\p{N}._=-])`, "giu");
-    for (const m of raw.matchAll(re)) {
-      const id = byName.get(m[1]) ?? byName.get(m[1].toLowerCase());
-      if (id && members.has(id) && !out.includes(id)) out.push(id);
-    }
-  }
-  // Keep explicit Matrix IDs working even if their alias was not indexed.
-  for (const m of raw.matchAll(/@([\p{L}\p{N}._=-]+):([A-Za-z0-9.-]+)/gu)) {
-    const id = `@${m[1]}:${m[2]}`;
-    if (members.has(id) && !out.includes(id)) out.push(id);
-  }
-  return out;
+  return parseMentionIds(text, room.memberIds ?? [], {
+    includeAll: true,
+    localpartOf: localpart,
+    displayNameOf: mentionDisplayName,
+    agentOf: (id) => store.agent(id),
+  });
 }
 
 async function roomMessagesPage(
@@ -2022,6 +2008,9 @@ async function bootstrap(user = null) {
       });
       const adminIds = new Set((pub.admins ?? []).map((admin) => admin.id));
       const hostNames = new Map((pub.hosts ?? []).map((host) => [host.hostId, host.name || host.hostId]));
+      const hostMatrixIds = new Map(
+        (pub.hosts ?? []).map((host) => [host.hostId, host.masterMatrixId || ""]),
+      );
       for (const member of pub.members ?? []) {
         if (!member?.id || member.id === orgHost.masterId) continue;
         let entry = humanById.get(member.id);
@@ -2053,6 +2042,8 @@ async function bootstrap(user = null) {
           if (!entry.hosts.includes(hostId)) entry.hosts.push(hostId);
           const hostName = hostNames.get(hostId) || hostId;
           if (!entry.hostNames.includes(hostName)) entry.hostNames.push(hostName);
+          const matrixId = hostMatrixIds.get(hostId);
+          if (matrixId && !entry.matrixId) entry.matrixId = matrixId;
         }
       }
       for (const card of orgHost.directoryAgents(org.orgId)) {
@@ -2061,6 +2052,7 @@ async function bootstrap(user = null) {
         orgAgents.push({
           id: card.agentId,
           kind: "agent",
+          matrixId: card.agentId,
           name: card.name || card.agentId,
           displayName: card.displayName || card.name || card.agentId,
           visibility: card.visibility ?? "public",
@@ -5582,25 +5574,132 @@ async function createHumanDm(target, user) {
   return { room: await roomSummary(room, user), existing: false };
 }
 
+/**
+ * Humans and public agents published by joined organizations on peer hosts.
+ * Keyed by org member id / Matrix ID so callers can pass either form.
+ */
+function orgDmTargets() {
+  const humans = new Map();
+  const agents = new Map();
+  if (!orgHost) return { humans, agents };
+  for (const org of orgHost.listOrgs()) {
+    if (!org.member) continue;
+    const pub = publicOrgState(orgHost.orgState(org.orgId));
+    if (!pub || pub.dissolved) continue;
+    const hostById = new Map((pub.hosts ?? []).map((item) => [item.hostId, item]));
+    for (const member of pub.members ?? []) {
+      if (!member?.id || member.id === orgHost.masterId) continue;
+      const matrixId =
+        (member.hosts ?? [])
+          .map((hostId) => hostById.get(hostId)?.masterMatrixId)
+          .find(Boolean) || "";
+      if (!matrixId) continue;
+      const target = {
+        id: member.id,
+        username: member.name || member.displayName || member.id,
+        displayName: member.displayName || member.name || member.id,
+        matrixId,
+        remote: true,
+      };
+      humans.set(member.id, target);
+      humans.set(matrixId, target);
+    }
+    for (const card of orgHost.directoryAgents(org.orgId)) {
+      if (!card?.agentId || agents.has(card.agentId)) continue;
+      agents.set(card.agentId, {
+        id: card.agentId,
+        name: card.name || card.agentId,
+        displayName: card.displayName || card.name || card.agentId,
+        visibility: card.visibility ?? "public",
+        remote: true,
+      });
+    }
+  }
+  return { humans, agents };
+}
+
+/** Create a DM room whose peer lives on a peer homeserver; federation delivers the invite. */
+async function createRemoteDm({ kind, target, name, peerId = null, peerHumanId = null }, user = null) {
+  const creatorId = user?.matrixId ?? store.human.id;
+  const ownerId = user?.id ?? store.human.id;
+  const existing = store.rooms.find(
+    (room) =>
+      room.kind === "dm" && room.memberIds?.includes(creatorId) && room.memberIds?.includes(target.matrixId),
+  );
+  if (existing) return { room: await roomSummary(existing, user), existing: true };
+  const creatorClient = await clientForUser(user);
+  const roomId = await admin.createRoom(creatorClient.accessToken ?? store.human.accessToken, {
+    name,
+    invite: [target.matrixId],
+    isDirect: true,
+  });
+  const memberIds = [...new Set([creatorId, target.matrixId])];
+  const room = store.addRoom({
+    id: roomId,
+    kind: "dm",
+    mode: "brief",
+    name,
+    peerId,
+    ...(peerHumanId ? { peerHumanId, humanMemberIds: memberIds } : {}),
+    memberIds,
+    ownerId,
+    invitePolicy: "owner",
+    tenantId: user?.tenantId ?? store.human.tenantId,
+    createdAt: new Date().toISOString(),
+    lastReadTs: Date.now(),
+  });
+  await host.attachRoom(roomId, "brief", room);
+  await host.syncRoomMeta?.(room);
+  log(`[app] remote ${kind} dm created ${room.id} with ${target.matrixId}`);
+  return { room: await roomSummary(room, user), existing: false };
+}
+
 async function createDm(body, user = null) {
   if (body.humanId) {
-    const target = auth
-      .listUsers()
-      .find((item) => item.id === String(body.humanId) || item.matrixId === String(body.humanId));
-    if (!target || target.status === "deleted" || !target.matrixId) {
-      throw Object.assign(new Error("user not found"), { status: 404 });
+    const wanted = String(body.humanId);
+    const target = auth.listUsers().find((item) => item.id === wanted || item.matrixId === wanted);
+    if (target && target.status !== "deleted" && target.matrixId) {
+      if ((target.tenantId ?? "default") !== (user?.tenantId ?? store.human.tenantId ?? "default")) {
+        throw Object.assign(new Error("user not found"), { status: 404 });
+      }
+      if (target.matrixId === (user?.matrixId ?? store.human.id)) {
+        throw Object.assign(new Error("cannot DM yourself"), { status: 400 });
+      }
+      return createHumanDm(target, user);
     }
-    if ((target.tenantId ?? "default") !== (user?.tenantId ?? store.human.tenantId ?? "default")) {
-      throw Object.assign(new Error("user not found"), { status: 404 });
-    }
-    if (target.matrixId === (user?.matrixId ?? store.human.id)) {
+    const remote = orgDmTargets().humans.get(wanted);
+    if (!remote) throw Object.assign(new Error("user not found"), { status: 404 });
+    if (remote.matrixId === (user?.matrixId ?? store.human.id)) {
       throw Object.assign(new Error("cannot DM yourself"), { status: 400 });
     }
-    return createHumanDm(target, user);
+    return createRemoteDm(
+      {
+        kind: "human",
+        target: remote,
+        name: remote.displayName || remote.username,
+        peerHumanId: remote.matrixId,
+      },
+      user,
+    );
   }
-  const agent = store.agent(String(body.agentId ?? ""));
-  if (!agent || agent.status === "deleted")
-    throw Object.assign(new Error("agent not found"), { status: 404 });
+  const wantedAgent = String(body.agentId ?? "");
+  const agent = store.agent(wantedAgent);
+  if (!agent || agent.status === "deleted") {
+    const remoteAgent = orgDmTargets().agents.get(wantedAgent);
+    if (!remoteAgent) throw Object.assign(new Error("agent not found"), { status: 404 });
+    if (!["public", "team"].includes(remoteAgent.visibility ?? "public")) {
+      throw Object.assign(new Error("没有私聊这个 agent 的权限"), { status: 403 });
+    }
+    return createRemoteDm(
+      {
+        kind: "agent",
+        target: { ...remoteAgent, matrixId: remoteAgent.id },
+        name: remoteAgent.displayName,
+        peerId: remoteAgent.id,
+      },
+      user,
+    );
+  }
   if (authEnabled && user && !canDmAgent(user, agent)) {
     throw Object.assign(new Error("没有私聊这个 agent 的权限"), { status: 403 });
   }
@@ -5644,8 +5743,22 @@ async function createGroup(body, user = null) {
   if (!ids.length && !rawHumans.length) {
     throw Object.assign(new Error("至少选择一个人或 agent"), { status: 400 });
   }
-  const agents = ids.map((id) => store.agent(id)).filter((a) => a && a.status !== "deleted");
-  if (agents.length !== ids.length) throw Object.assign(new Error("有 agent 不存在"), { status: 404 });
+  const { humans: remoteHumans, agents: remoteAgents } = orgDmTargets();
+  const agents = [];
+  const remoteAgentCards = [];
+  for (const id of ids) {
+    const local = store.agent(id);
+    if (local && local.status !== "deleted") {
+      agents.push(local);
+      continue;
+    }
+    const card = remoteAgents.get(id);
+    if (card && ["public", "team"].includes(card.visibility ?? "public")) {
+      remoteAgentCards.push(card);
+      continue;
+    }
+    throw Object.assign(new Error("有 agent 不存在"), { status: 404 });
+  }
   if (authEnabled && user) {
     const forbidden = agents.filter((agent) => !canInviteAgent(user, agent));
     if (forbidden.length) {
@@ -5657,16 +5770,30 @@ async function createGroup(body, user = null) {
     .filter((id) => id !== creatorId)
     .map((id) => {
       const target = auth.listUsers().find((item) => item.id === id || item.matrixId === id);
-      if (!target || target.status === "deleted" || !target.matrixId) {
-        throw Object.assign(new Error(`user not found: ${id}`), { status: 404 });
+      if (target && target.status !== "deleted" && target.matrixId) {
+        if ((target.tenantId ?? "default") !== (user?.tenantId ?? store.human.tenantId ?? "default")) {
+          throw Object.assign(new Error(`user not found: ${id}`), { status: 404 });
+        }
+        return target;
       }
-      if ((target.tenantId ?? "default") !== (user?.tenantId ?? store.human.tenantId ?? "default")) {
-        throw Object.assign(new Error(`user not found: ${id}`), { status: 404 });
+      const remote = remoteHumans.get(id);
+      if (remote) {
+        return {
+          matrixId: remote.matrixId,
+          username: remote.username,
+          displayName: remote.displayName,
+          remote: true,
+        };
       }
-      return target;
+      throw Object.assign(new Error(`user not found: ${id}`), { status: 404 });
     });
   const ownerId = user?.id ?? store.human.id;
-  const memberIds = [creatorId, ...agents.map((a) => a.id), ...humans.map((h) => h.matrixId)];
+  const inviteIds = [
+    ...agents.map((a) => a.id),
+    ...remoteAgentCards.map((c) => c.id),
+    ...humans.map((h) => h.matrixId),
+  ];
+  const memberIds = [creatorId, ...inviteIds];
   const memberSet = new Set(memberIds);
   const existing = store.rooms.find(
     (room) =>
@@ -5680,10 +5807,11 @@ async function createGroup(body, user = null) {
   const creatorClient = await clientForUser(user);
   const roomId = await admin.createRoom(creatorClient.accessToken ?? store.human.accessToken, {
     name,
-    invite: [...agents.map((a) => a.id), ...humans.map((h) => h.matrixId)],
+    invite: inviteIds,
   });
   for (const agent of agents) await admin.join(agent.accessToken, roomId);
   for (const humanUser of humans) {
+    if (humanUser.remote) continue;
     const token = await matrixTokenFor(humanUser);
     if (!token)
       throw Object.assign(new Error(`cannot get Matrix token for ${humanUser.username}`), { status: 502 });
@@ -6689,6 +6817,11 @@ function turnVisible(user, turn) {
 
 let orgHost = null;
 let orgInternalUrl = null;
+let federationState = null;
+let federationDns = null;
+let federationRefreshTimer = null;
+let humanInviteSince = null;
+let roomDiscoveryBusy = false;
 
 function proxyOrgRequest(req, res, url) {
   return new Promise((resolveProxy, rejectProxy) => {
@@ -6762,6 +6895,11 @@ async function handleApi(req, res, url) {
     if (!displayName) return json(res, 404, { error: "user not found" });
     if (authUser.id === store.human.id || authUser.matrixId === store.human.id) {
       store.updateHuman({ displayName });
+      try {
+        orgHost?.updateMasterProfile({ displayName: store.human.displayName || displayName });
+      } catch (err) {
+        log(`[org-network] master profile sync failed: ${err.message}`);
+      }
     }
     const token = await matrixTokenFor(authUser).catch(() => null);
     if (token && authUser.matrixId) {
@@ -9774,16 +9912,323 @@ function syncOrgDirectory() {
   lastOrgDirectorySnapshotKey = key;
 }
 
+/** Whether a Matrix sender is a known member of this host's org network. */
+function federatedInviterAllowed(sender) {
+  if (!sender) return false;
+  if (sender === store.human.id || sender === store.human.matrixId) return true;
+  if (store.agent(sender)) return true;
+  if (auth.listUsers().some((user) => user.matrixId === sender || user.id === sender)) return true;
+  const { humans, agents } = orgDmTargets();
+  return humans.has(sender) || agents.has(sender);
+}
+
+function displayNameForMatrixId(id) {
+  const { humans, agents } = orgDmTargets();
+  const remote = humans.get(id) ?? agents.get(id);
+  if (remote) return remote.displayName || remote.name;
+  return displayOf(id);
+}
+
+/** Reconcile newly joined (federated) Matrix rooms into the control-plane store. */
+async function discoverJoinedRooms() {
+  if (roomDiscoveryBusy) return;
+  roomDiscoveryBusy = true;
+  try {
+    const joined = await human.joinedRooms();
+    const selfIds = new Set([store.human.id, store.human.matrixId].filter(Boolean));
+    for (const roomId of joined) {
+      const existing = store.room(roomId);
+      if (existing) {
+        try {
+          const members = await admin.members(human.accessToken, roomId);
+          if (members.length && members.join("\u0000") !== (existing.memberIds ?? []).join("\u0000")) {
+            const others = members.filter((m) => !selfIds.has(m));
+            const patch = { memberIds: members };
+            if (existing.kind === "dm" && others.length === 1) patch.peerId ??= null;
+            store.updateRoom(roomId, patch);
+          }
+        } catch {
+          // room may have been left; keep stored metadata
+        }
+        continue;
+      }
+      let members;
+      try {
+        members = await admin.members(human.accessToken, roomId);
+      } catch {
+        continue;
+      }
+      if (!members?.length) continue;
+      const others = members.filter((m) => !selfIds.has(m));
+      const kind = members.length === 2 ? "dm" : "group";
+      const peerAgent = others.find((m) => store.agent(m)) ?? null;
+      const name =
+        (await human.roomName(roomId).catch(() => null)) ||
+        (kind === "dm" && others[0] ? displayNameForMatrixId(others[0]) : "群聊");
+      const room = store.addRoom({
+        id: roomId,
+        kind,
+        mode: "brief",
+        name,
+        peerId: peerAgent,
+        ...(kind === "dm" && others[0] ? { peerHumanId: peerAgent ? null : others[0] } : {}),
+        memberIds: members,
+        ownerId: store.human.id,
+        invitePolicy: kind === "dm" ? "owner" : "members",
+        tenantId: store.human.tenantId,
+        createdAt: new Date().toISOString(),
+        lastReadTs: 0,
+      });
+      try {
+        await host.attachRoom(roomId, "brief", room);
+        await host.syncRoomMeta?.(room);
+      } catch (err) {
+        log(`[rooms] attach discovered room ${roomId} failed: ${err.message}`);
+      }
+      log(`[rooms] discovered joined room ${roomId} (${kind}) members=${members.length}`);
+    }
+  } catch (err) {
+    log(`[rooms] discovery failed: ${err.message}`);
+  } finally {
+    roomDiscoveryBusy = false;
+  }
+}
+
+/** Accept federated invites addressed to the local human account(s). */
+async function acceptHumanInvites() {
+  try {
+    const result = await human.sync(humanInviteSince, { timeoutMs: 0 });
+    if (result?.nextToken) humanInviteSince = result.nextToken;
+    let joinedAny = false;
+    for (const invite of result?.invites ?? []) {
+      if (!federatedInviterAllowed(invite.sender)) {
+        log(`[federation] ignored invite to ${invite.roomId} from unknown sender ${invite.sender ?? "?"}`);
+        continue;
+      }
+      try {
+        await human.joinRoom(invite.roomId);
+        joinedAny = true;
+        log(`[federation] joined room ${invite.roomId} invited by ${invite.sender}`);
+      } catch (err) {
+        log(`[federation] join ${invite.roomId} failed: ${err.message}`);
+      }
+    }
+    if (joinedAny) await discoverJoinedRooms();
+  } catch (err) {
+    if (!/Abort|timeout/i.test(err.message)) log(`[federation] invite poll failed: ${err.message}`);
+  }
+}
+
+function federationServerName() {
+  const raw = String(process.env.AGENT_IM_FEDERATION ?? "")
+    .trim()
+    .toLowerCase();
+  const serverName = String(store.serverName ?? "");
+  if (["0", "false", "off", "disabled"].includes(raw)) return { enabled: false, reason: "AGENT_IM_FEDERATION disabled" };
+  if (!isFederationServerName(serverName)) {
+    return { enabled: false, reason: `server_name "${serverName}" is not federation-capable` };
+  }
+  return { enabled: true, serverName: normalizeServerNameSafe(serverName) };
+}
+
+function normalizeServerNameSafe(name) {
+  return String(name ?? "")
+    .trim()
+    .toLowerCase();
+}
+
+function prepareFederation() {
+  const settings = federationServerName();
+  if (!settings.enabled) return { enabled: false, reason: settings.reason };
+  try {
+    const federationDir = join(dataDir, "federation");
+    const assets = ensureFederationAssets({ dir: federationDir, serverName: settings.serverName });
+    const homeserverUrl = new URL(store.homeserver);
+    const clientPort = Number(homeserverUrl.port || (homeserverUrl.protocol === "https:" ? 443 : 80)) || 8008;
+    const portFed = Number(process.env.AGENT_IM_FEDERATION_PORT || 8448);
+    const dnsPort = Number(process.env.AGENT_IM_FEDERATION_DNS_PORT || 5353);
+    const databasePath = process.env.AGENT_IM_TUWUNEL_DATABASE_PATH || "/var/lib/tuwunel";
+    const registrationToken = store.registrationToken || secretStore?.get?.("matrix.registrationToken") || "";
+    return {
+      enabled: true,
+      dir: federationDir,
+      assets,
+      serverName: settings.serverName,
+      port: portFed,
+      clientPort,
+      dnsPort,
+      databasePath,
+      registrationToken,
+      configPath: join(federationDir, "tuwunel.toml"),
+    };
+  } catch (err) {
+    return { enabled: false, reason: err.message };
+  }
+}
+
+function currentFederationHosts() {
+  if (!orgHost) return [];
+  const states = orgHost
+    .listOrgs()
+    .map((org) => orgHost.orgState(org.orgId))
+    .filter((state) => state && !state.dissolved);
+  return activeOrgHosts(states);
+}
+
+function ownFederationAddress(federationEndpoints = []) {
+  for (const endpoint of federationEndpoints) {
+    try {
+      const host = new URL(endpoint).hostname;
+      if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return host;
+    } catch {
+      // ignore malformed endpoint
+    }
+  }
+  return "";
+}
+
+function federationDnsRecords() {
+  const records = {};
+  if (!federationState) return records;
+  const hosts = currentFederationHosts();
+  Object.assign(records, dnsRecordsFromHosts(hosts));
+  if (!records[federationState.serverName] && federationState.address) {
+    records[federationState.serverName] = federationState.address;
+  }
+  return records;
+}
+
+function triggerTuwunelRestart() {
+  const cmd = String(process.env.AGENT_IM_TUWUNEL_RESTART_CMD ?? "").trim();
+  if (!cmd) {
+    log("[federation] CA bundle changed; restart Tuwunel to load the new trust bundle");
+    return;
+  }
+  try {
+    const child = spawn(cmd, { shell: true, stdio: "ignore", detached: true, windowsHide: true });
+    child.unref?.();
+    log(`[federation] restarting Tuwunel: ${cmd}`);
+  } catch (err) {
+    log(`[federation] restart failed: ${err.message}`);
+  }
+}
+
+function refreshFederationCaBundle() {
+  if (!federationState) return false;
+  const hosts = currentFederationHosts();
+  const bundle = buildCaBundle({
+    ownCaCertPem: federationState.assets.caCertPem,
+    peerCaCerts: peerCaCertsFromHosts(hosts, { ownHostId: orgHost?.hostId ?? "" }),
+  });
+  const changed = writeCaBundle(federationState.assets.caBundlePath, bundle);
+  try {
+    mkdirSync(dirname(federationState.dnsHostsPath), { recursive: true });
+    writeDnsHosts(federationState.dnsHostsPath, federationDnsRecords());
+  } catch (err) {
+    log(`[federation] dns hosts update failed: ${err.message}`);
+  }
+  if (changed) {
+    log(`[federation] CA bundle updated (${hosts.length} host(s) in org)`);
+    triggerTuwunelRestart();
+  }
+  return changed;
+}
+
+async function startFederation(prep, endpoints) {
+  if (!prep?.enabled) return null;
+  try {
+    const wsl = /^(1|true|yes)$/i.test(String(process.env.AGENT_IM_FEDERATION_WSL ?? "").trim());
+    const config = buildHostFederationConfig({
+      serverName: prep.serverName,
+      databasePath: prep.databasePath,
+      listenHost: process.env.AGENT_IM_FEDERATION_LISTEN || "0.0.0.0",
+      httpPort: prep.clientPort,
+      federationPort: prep.port,
+      certPath: pathForTuwunel(prep.assets.fullchain, { wsl }),
+      keyPath: pathForTuwunel(prep.assets.nodeKey, { wsl }),
+      registrationToken: prep.registrationToken,
+      dnsServers: [`127.0.0.1:${prep.dnsPort}`],
+      allowLoopback: false,
+      extraDeny: [],
+    });
+    const changed = !existsSync(prep.configPath) || readFileSync(prep.configPath, "utf8") !== config;
+    if (changed) {
+      writeFileSync(prep.configPath, config, "utf8");
+      try {
+        chmodSync(prep.configPath, 0o600);
+      } catch {
+        // Windows may not support POSIX modes
+      }
+    }
+    federationState = {
+      enabled: true,
+      serverName: prep.serverName,
+      port: prep.port,
+      clientPort: prep.clientPort,
+      dnsPort: prep.dnsPort,
+      dir: prep.dir,
+      dnsHostsPath: join(prep.dir, "dns-hosts", "agentim.hosts"),
+      assets: prep.assets,
+      configPath: prep.configPath,
+      configChanged: changed,
+      address: ownFederationAddress(endpoints),
+      endpoints,
+    };
+    orgHost?.setMatrixInfo({
+      serverName: prep.serverName,
+      port: prep.port,
+      caCert: prep.assets.caCertPem,
+      masterMatrixId: store.human.matrixId ?? store.human.id,
+    });
+    refreshFederationCaBundle();
+    federationDns = new FederationDnsServer({
+      port: prep.dnsPort,
+      records: () => federationDnsRecords(),
+      localSuffix: prep.serverName.split(".").slice(1).join(".") || "agentim.lan",
+      log,
+    });
+    try {
+      await federationDns.start();
+    } catch (err) {
+      federationDns = null;
+      log(`[federation] DNS responder unavailable: ${err.message}`);
+    }
+    log(
+      `[federation] server_name=${prep.serverName} endpoint=https://${federationState.address || "?"}:${prep.port} ` +
+        `dns=127.0.0.1:${prep.dnsPort} ca=${prep.assets.caFingerprint.slice(0, 16)} config=${prep.configPath}${changed ? " (written)" : ""}`,
+    );
+    federationRefreshTimer = setInterval(() => refreshFederationCaBundle(), 4000);
+    federationRefreshTimer.unref?.();
+    return federationState;
+  } catch (err) {
+    log(`[federation] disabled: ${err.message}`);
+    federationState = null;
+    return null;
+  }
+}
+
 async function initOrgNetwork() {
   if (!orgNetworkEnabled) return;
   try {
     const endpoints = lanEndpoints({ port, env: process.env });
     const endpoint = endpoints[0];
+    const fedPrep = prepareFederation();
+    if (!fedPrep.enabled) log(`[federation] off: ${fedPrep.reason}`);
     orgHost = new DecentralizedHost({
       dataDir: join(dataDir, "org-network"),
       name: String(process.env.AGENT_IM_ORG_HOST_NAME || nodeIdentity.name || "agent-im-host"),
       endpoint,
       endpoints,
+      ...(fedPrep.enabled
+        ? {
+            matrix: {
+              serverName: fedPrep.serverName,
+              port: fedPrep.port,
+              caCert: fedPrep.assets.caCertPem,
+              masterMatrixId: store.human.matrixId ?? store.human.id,
+            },
+          }
+        : {}),
     });
     try {
       orgHost.updateMasterProfile({
@@ -9814,6 +10259,7 @@ async function initOrgNetwork() {
     syncOrgDirectory();
     const directoryTimer = setInterval(syncOrgDirectory, 5000);
     directoryTimer.unref?.();
+    await startFederation(fedPrep, endpoints);
   } catch (err) {
     orgHost = null;
     orgInternalUrl = null;
@@ -9822,6 +10268,14 @@ async function initOrgNetwork() {
 }
 
 await initOrgNetwork();
+{
+  setInterval(() => {
+    acceptHumanInvites();
+  }, 2000).unref?.();
+  setInterval(() => {
+    discoverJoinedRooms();
+  }, 5000).unref?.();
+}
 
 server.listen(port, hostName, () => {
   log(`agent-im app  ${scheme}://${hostName}:${port}`);
@@ -9830,6 +10284,9 @@ server.listen(port, hostName, () => {
   log(`human        ${store.human.id}`);
   log(`agents       ${store.agents.map((a) => a.name).join(", ")}`);
   log(`rooms        ${store.rooms.length}`);
+  if (federationState) {
+    log(`federation   server_name=${federationState.serverName} ca=${federationState.assets.caFingerprint.slice(0, 16)}`);
+  }
   startPeerPings();
   for (const nodeId of peerOutbox.peersWithPending()) schedulePeerOutboxFlush(nodeId);
   if (!discoveryDisabled) {

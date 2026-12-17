@@ -153,10 +153,41 @@ function endpointList(endpoint, endpoints) {
   ].slice(0, 16);
 }
 
+function matrixHostFields(source = {}) {
+  const serverName = String(source?.matrixServerName ?? "")
+    .trim()
+    .toLowerCase();
+  const caCert = String(source?.matrixCaCert ?? "").trim();
+  const masterMatrixId = String(source?.masterMatrixId ?? "").trim();
+  const port = Number(source?.matrixPort);
+  return {
+    ...(serverName && /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/.test(serverName)
+      ? { matrixServerName: serverName }
+      : {}),
+    ...(Number.isInteger(port) && port > 0 && port <= 65535 ? { matrixPort: port } : {}),
+    ...(/-----BEGIN CERTIFICATE-----[\s\S]*-----END CERTIFICATE-----/.test(caCert)
+      ? { matrixCaCert: caCert }
+      : {}),
+    ...(/^@[^:]+:[^:]+$/.test(masterMatrixId) ? { masterMatrixId } : {}),
+  };
+}
+
 export function createJoinEvent(
   master,
   state,
-  { inviteId, host, endpoint = "", endpoints = [], hostName = "", ts, code } = {},
+  {
+    inviteId,
+    host,
+    endpoint = "",
+    endpoints = [],
+    hostName = "",
+    ts,
+    code,
+    matrixServerName = "",
+    matrixPort = 0,
+    matrixCaCert = "",
+    masterMatrixId = "",
+  } = {},
 ) {
   if (!state?.orgId) throw new Error("org state required");
   if (!verifyIdentityKey(master) || !master.id.startsWith("user_"))
@@ -190,6 +221,7 @@ export function createJoinEvent(
           endpoint: String(endpoint ?? ""),
           endpoints: endpointList(endpoint, endpoints),
           name: String(hostName ?? ""),
+          ...matrixHostFields({ matrixServerName, matrixPort, matrixCaCert, masterMatrixId }),
         },
         hostCert,
       },
@@ -202,7 +234,16 @@ export function createBindHostEvent(
   master,
   state,
   host,
-  { endpoint = "", endpoints = [], hostName = "", ts } = {},
+  {
+    endpoint = "",
+    endpoints = [],
+    hostName = "",
+    ts,
+    matrixServerName = "",
+    matrixPort = 0,
+    matrixCaCert = "",
+    masterMatrixId = "",
+  } = {},
 ) {
   const member = state?.members?.[master.id];
   if (!member || member.status !== "active") throw new Error("active member required");
@@ -220,11 +261,25 @@ export function createBindHostEvent(
         endpoint: String(endpoint ?? ""),
         endpoints: endpointList(endpoint, endpoints),
         name: String(hostName ?? ""),
+        ...matrixHostFields({ matrixServerName, matrixPort, matrixCaCert, masterMatrixId }),
       },
       hostCert,
     },
     { ts },
   );
+}
+
+/** Update the acting member's public profile (displayName / username) in the ledger. */
+export function createMemberUpdateEvent(master, state, { displayName, name, ts } = {}) {
+  const member = state?.members?.[master.id];
+  if (!member || member.status !== "active") throw new Error("active member required");
+  const data = { memberId: master.id };
+  if (displayName !== undefined) data.displayName = String(displayName ?? "").trim().slice(0, 120);
+  if (name !== undefined) data.name = String(name ?? "").trim().slice(0, 64);
+  if (data.displayName === undefined && data.name === undefined) {
+    throw new Error("displayName or name required");
+  }
+  return createOrgEvent(master, state, "org.member.update", data, { ts });
 }
 
 export function createLeaveEvent(master, state, { ts } = {}) {
@@ -558,6 +613,7 @@ function applyEvent(state, event) {
         endpoints: endpointList(host.endpoint, host.endpoints),
         status: "active",
         joinedAt: event.ts ?? 0,
+        ...matrixHostFields(host),
       };
       invite.used = true;
       invite.usedBy = event.actor;
@@ -585,8 +641,24 @@ function applyEvent(state, event) {
         endpoints: endpointList(host.endpoint, host.endpoints),
         status: "active",
         joinedAt: event.ts ?? 0,
+        ...matrixHostFields(host),
       };
       member.hosts = [...new Set([...(member.hosts ?? []), host.hostId])];
+      break;
+    }
+    case "org.member.update": {
+      const memberId = String(event.data?.memberId ?? event.actor);
+      if (memberId !== event.actor) throw new Error("can only update your own profile");
+      const target = state.members[memberId];
+      if (!target || target.status !== "active") throw new Error("member not active");
+      if (event.data?.displayName !== undefined) {
+        target.displayName = String(event.data.displayName ?? "").trim().slice(0, 120);
+      }
+      if (event.data?.name !== undefined) {
+        target.name = String(event.data.name ?? "").trim().slice(0, 64);
+      }
+      const adminRecord = state.admins[memberId];
+      if (adminRecord) adminRecord.displayName = target.displayName;
       break;
     }
     case "org.host.remove": {

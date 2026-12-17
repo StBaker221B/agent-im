@@ -69,6 +69,9 @@ export function buildTuwunelFederationConfig({
   dnsServers = [],
   allowLoopback = false,
   extraDeny = [],
+  enableFederation = true,
+  dualProtocol = true,
+  trustedServers = [],
 } = {}) {
   const name = String(serverName ?? "").trim();
   if (!/^[A-Za-z0-9.-]{1,253}$/.test(name) || name.startsWith("-") || name.endsWith("-")) {
@@ -91,6 +94,9 @@ export function buildTuwunelFederationConfig({
   const deny = federationDenylist({ allowLoopback, extraDeny });
   const ports = [...new Set([http, federation])];
   const token = String(registrationToken ?? "").trim();
+  const trusted = (Array.isArray(trustedServers) ? trustedServers : [])
+    .map((value) => String(value ?? "").trim())
+    .filter(Boolean);
   return [
     "[global]",
     `server_name = "${tomlString(name)}"`,
@@ -103,6 +109,13 @@ export function buildTuwunelFederationConfig({
     "[global.tls]",
     `certs = "${tomlString(certPath)}"`,
     `key = "${tomlString(keyPath)}"`,
+    `dual_protocol = ${dualProtocol ? "true" : "false"}`,
+    "",
+    "[global.federation]",
+    `enable = ${enableFederation ? "true" : "false"}`,
+    "",
+    "[global.federation.keys]",
+    `trusted_servers = [${trusted.map((server) => `"${tomlString(server)}"`).join(", ")}]`,
     "",
     "[global.registration]",
     `enable = ${token ? "true" : "false"}`,

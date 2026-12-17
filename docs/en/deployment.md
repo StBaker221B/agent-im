@@ -220,3 +220,25 @@ node scripts/setup-node-federation.mjs \\
 ```
 
 The script creates/reuses a private CA, issues a SAN node certificate, writes a `tuwunel.toml` with `[global] server_name`/`database_path`, `[global.http.listen]` 8008+8448, `[global.tls]`, `[global.registration]`, `[global.network.dns]`, and an `ip_range_denylist` that allows RFC1918 ranges, then emits `federation-plan.json`, `ca.crt` (to distribute to peers), and the DNS record; `--install-ca` installs the CA into a Linux trust store. The flow was validated in the two-Tuwunel LAN federation spike (see [node-network-design.md](node-network-design.md) §4.1).
+
+## 15. LAN Matrix federation (org-network, managed by the app)
+
+With `AGENT_IM_ORG_NETWORK=1` and a non-`localhost` `server_name` (e.g. `node-a.agentim.lan`), the app enables Matrix federation automatically: it creates/reuses a private CA + node certificate, publishes `matrixServerName`/`matrixCaCert` through the org ledger, refreshes `federation/ca-bundle.pem` (restarting Tuwunel when it changes), and serves the LAN DNS (built-in responder on Linux, or dnsmasq hosts file for Windows/WSL).
+
+```bash
+# 1) federation assets + Tuwunel config (stable, unique server_name)
+node scripts/federation-setup.mjs --data-dir /srv/agent-im/data \
+  --server-name node-a.agentim.lan \
+  --registration-token "$REG_TOKEN" --http-port 8008 --federation-port 8448 --dns-port 5353
+# 2) Tuwunel unit: Environment=SSL_CERT_FILE=.../federation/ca-bundle.pem
+#    ExecStart=.../tuwunel -c .../federation/tuwunel.toml
+# 3) init-instance --server-name node-a.agentim.lan ... --out /srv/agent-im/data
+# 4) app env: AGENT_IM_ORG_NETWORK=1, AGENT_IM_ALLOWED_ORIGINS=http://<host>:8790,
+#    AGENT_IM_TUWUNEL_RESTART_CMD="sudo -n systemctl restart tuwunel" (NOPASSWD)
+```
+
+- Ports: UDP `47890` (LAN discovery), TCP `8448` (Matrix federation, TLS), and the app port (e.g. `8790`).
+- If `avahi-daemon` occupies UDP `5353` on a desktop host, stop it or change `AGENT_IM_FEDERATION_DNS_PORT`.
+- Windows + WSL2: set `AGENT_IM_FEDERATION_WSL=1` (cert paths become `/mnt/<drive>/...`; the app relays `<lan-ip>:8448` to WSL), run dnsmasq inside WSL with `hostsdir=` on `data/federation/dns-hosts`, and set `AGENT_IM_FEDERATION_DNS_BIND=off` + `AGENT_IM_FEDERATION_DNS_RELOAD_CMD` (SIGHUP dnsmasq).
+- After both hosts run: create an org on one host, invite the discovered peer and accept on the other. CA bundle + DNS update automatically; contacts then allow federated DMs, group rooms, @mentions of remote agents, and tasks owned by remote agents (done/failed/blocked replies are mirrored back to the owning host's task ledger; tool approvals stay on the agent's home host).
+- Limits: `server_name` is fixed after first start (`localhost` instances must be re-initialized); guest login and binding multiple hosts to one master are not exposed in the Matrix UI yet; admin/team/policy APIs exist under `/api/dec/orgs/:id/*`.

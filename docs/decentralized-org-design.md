@@ -268,8 +268,27 @@
 - **通讯录**：左侧「通讯录」自动列出同 tenant 成员和 public/team Agent，可直接私聊；
 - **测试**：`app/test/matrix-org.test.mjs`（组织投影/角色 guard/目录卡片/签名目录快照）以及 `app/test/decentralized-*.test.mjs` 共享协议/多 host/API 测试在 Matrix 分支运行。
 
-### 16.3 下一步（M2+）
+### 16.3 Matrix 房间联邦（M2）与跨主机业务接入（M3）进展
 
-- Matrix 房间联邦：每 host 稳定 `server_name`、局域网 DNS/私有 CA/TLS、Tuwunel federation 配置与证书分发（见 `matrix-federation-research.md` M2）；
-- 组织账本成员与 Matrix 账号联邦映射、跨 host DM/房间、远程 Agent 调用与任务执行；
-- 多租户/多组织隔离与旧数据迁移。
+已实现（见 `docs/deployment.md`「Matrix 局域网联邦」与 `scripts/federation-setup.mjs`）：
+
+- **每 host 稳定 `server_name` + 私有 CA/证书**：`federation.mjs` 生成 CA 与带 SAN 的节点证书，并生成启用
+  federation/TLS（`dual_protocol` 保留本机 HTTP 客户端）/自定义 DNS/内网放行的 `tuwunel.toml`；
+  org 账本 host 记录携带 `matrixServerName`/`matrixPort`/`matrixCaCert`/`masterMatrixId` 并自动同步；
+- **局域网 DNS + 证书分发**：Linux 上由 app 内置 UDP DNS 响应器应答 org 内 host 的 `server_name`（其余转发上游）；
+  Windows/WSL 宿主由 WSL 内 dnsmasq 读取 app 写入的 hosts 文件；CA bundle 随组织成员变化自动重建并触发 Tuwunel 重启；
+- **跨主机 DM/群聊**：组织成员与公开 Agent 的 `matrixId` 进入通讯录；`createDm`/`createGroup` 解析远端成员/Agent 的
+  Matrix ID 并通过联邦邀请建房；本机人类自动接受可信组织成员的邀请，网关自动加入远端发来的 Agent 邀请（带退避重试，
+  处理邀请先于房间就绪的竞态），新加入房间自动发现进控制面；
+- **跨主机任务**：远端组织目录 Agent 可作为任务 owner，派发通过联邦房间消息完成；远端 Agent 的
+  `done/failed/blocked` 意图按房间消息回写到本机任务台账（工具审批仍留在 Agent 所属 host，符合 host 主权边界）；
+- **身份与命名**：Matrix 显示名修改回写组织账本（`org.member.update`）；同一 tenant 显示名唯一；@ 提及解析改为
+  冲突安全：`@username` 永远唯一优先，重名显示名/角色别名不再「先到先得」误 @。
+
+仍待后续里程碑：
+
+- Matrix UI 的 guest 授权/挑战登录界面与多端会话（产品 API 的 guests 路由已随内嵌 host 可用）；
+- 同一 master 身份绑定多台 host 的导入/绑定流程；
+- 组织管理页暴露团队/策略/admin 多数签名/移除成员与 host 等完整管理操作（`/api/dec/orgs/:id/*` API 已支持）；
+- 旧 `localhost` 数据到新 `server_name` 的迁移工具（目前为重新初始化流程）与 Linux 安装包；
+- E2EE / 推送通知（可选）。

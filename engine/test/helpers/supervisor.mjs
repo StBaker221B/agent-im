@@ -168,6 +168,8 @@ export async function createGatewayFromConfig(config, deps = {}) {
     onLeaseRelease: deps.onLeaseRelease ?? null,
     leaseRenewMs: deps.leaseRenewMs ?? config.leaseRenewMs ?? 300_000,
     roomMetaProvider: deps.roomMetaProvider ?? null,
+    onInviteReceived: deps.onInviteReceived ?? null,
+    autoAcceptInvites: deps.autoAcceptInvites ?? false,
     busMode: deps.busMode ?? false,
     now,
     log,

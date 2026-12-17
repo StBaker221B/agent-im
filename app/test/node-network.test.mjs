@@ -251,5 +251,7 @@ test("host runtime wires peer tool gate settings for claude", async (t) => {
   assert.equal(runtime.env.AGENT_IM_TOOL_GATE_AGENT, "@gate:localhost");
   const settingsPath = runtime.extraArgs[runtime.extraArgs.indexOf("--settings") + 1];
   const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
-  assert.match(settings.hooks.PreToolUse[0].hooks[0].command, /claude-tool-gate\.mjs/);
+  const hook = settings.hooks.PreToolUse[0].hooks[0];
+  assert.equal(hook.command, process.execPath);
+  assert.match((hook.args ?? []).join(" "), /claude-tool-gate\.mjs/);
 });

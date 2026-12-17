@@ -278,7 +278,8 @@ function createRuntime(
                   hooks: [
                     {
                       type: "command",
-                      command: `"${process.execPath}" "${hookPath}"`,
+                      command: process.execPath,
+                      args: [hookPath],
                       timeout: 10_000,
                     },
                   ],

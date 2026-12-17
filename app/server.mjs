@@ -6966,7 +6966,8 @@ let orgInternalUrl = null;
 let federationState = null;
 let federationDns = null;
 let federationRefreshTimer = null;
-let humanInviteSince = null;
+let userInviteSince = new Map();
+let humanInviteWatchBusy = false;
 let roomDiscoveryBusy = false;
 let federationProxy = null;
 let federationProxyWslIp = null;
@@ -10113,64 +10114,113 @@ function displayNameForMatrixId(id) {
 }
 
 /** Reconcile newly joined (federated) Matrix rooms into the control-plane store. */
+function localHumanViewers() {
+  const main = {
+    key: store.human.id,
+    id: store.human.id,
+    matrixId: store.human.matrixId ?? store.human.id,
+    tenantId: store.human.tenantId ?? "default",
+    client: human,
+  };
+  const viewers = [main];
+  for (const user of auth.listUsers()) {
+    if (!user || user.status !== "active" || !user.matrixId) continue;
+    if (user.matrixId === main.matrixId) continue;
+    viewers.push({
+      key: user.id,
+      id: user.id,
+      matrixId: user.matrixId,
+      tenantId: user.tenantId ?? "default",
+      user,
+    });
+  }
+  return viewers;
+}
+
+async function viewerClient(viewer) {
+  if (viewer.client) return viewer.client;
+  try {
+    return await clientForUser(viewer.user);
+  } catch {
+    return null;
+  }
+}
+
+async function discoverJoinedRoomsFor(viewer) {
+  const client = await viewerClient(viewer);
+  if (!client) return;
+  let joined;
+  try {
+    joined = await client.joinedRooms();
+  } catch {
+    return;
+  }
+  const selfIds = new Set([viewer.id, viewer.matrixId].filter(Boolean));
+  for (const roomId of joined) {
+    const existing = store.room(roomId);
+    if (existing) {
+      try {
+        const members = await client.members(roomId);
+        if (members.length && members.join("\u0000") !== (existing.memberIds ?? []).join("\u0000")) {
+          const others = members.filter((m) => !selfIds.has(m));
+          const patch = { memberIds: members };
+          if (existing.kind === "dm" && others.length === 1) patch.peerId ??= null;
+          store.updateRoom(roomId, patch);
+        }
+      } catch {
+        // room may have been left; keep stored metadata
+      }
+      continue;
+    }
+    let members;
+    try {
+      members = await client.members(roomId);
+    } catch {
+      continue;
+    }
+    if (!members?.length) continue;
+    const others = members.filter((m) => !selfIds.has(m));
+    // Skip the homeserver's own service/admin room (Tuwunel's @conduit bot).
+    if (others.every((id) => /^@(conduit|server):/i.test(id))) continue;
+    const kind = members.length === 2 ? "dm" : "group";
+    const peerAgent = others.find((m) => store.agent(m)) ?? null;
+    const name =
+      (await client.roomName(roomId).catch(() => null)) ||
+      (kind === "dm" && others[0] ? displayNameForMatrixId(others[0]) : "群聊");
+    const room = store.addRoom({
+      id: roomId,
+      kind,
+      mode: "brief",
+      name,
+      peerId: peerAgent,
+      ...(kind === "dm" && others[0] ? { peerHumanId: peerAgent ? null : others[0] } : {}),
+      memberIds: members,
+      ownerId: viewer.matrixId ?? viewer.id,
+      invitePolicy: kind === "dm" ? "owner" : "members",
+      tenantId: viewer.tenantId,
+      createdAt: new Date().toISOString(),
+      lastReadTs: 0,
+    });
+    try {
+      await host.attachRoom(roomId, "brief", room);
+      await host.syncRoomMeta?.(room);
+    } catch (err) {
+      log(`[rooms] attach discovered room ${roomId} failed: ${err.message}`);
+    }
+    log(`[rooms] discovered joined room ${roomId} (${kind}) for ${viewer.matrixId} members=${members.length}`);
+  }
+}
+
 async function discoverJoinedRooms() {
   if (roomDiscoveryBusy) return;
   roomDiscoveryBusy = true;
   try {
-    const joined = await human.joinedRooms();
-    const selfIds = new Set([store.human.id, store.human.matrixId].filter(Boolean));
-    for (const roomId of joined) {
-      const existing = store.room(roomId);
-      if (existing) {
-        try {
-          const members = await admin.members(human.accessToken, roomId);
-          if (members.length && members.join("\u0000") !== (existing.memberIds ?? []).join("\u0000")) {
-            const others = members.filter((m) => !selfIds.has(m));
-            const patch = { memberIds: members };
-            if (existing.kind === "dm" && others.length === 1) patch.peerId ??= null;
-            store.updateRoom(roomId, patch);
-          }
-        } catch {
-          // room may have been left; keep stored metadata
-        }
-        continue;
-      }
-      let members;
+    for (const viewer of localHumanViewers()) {
       try {
-        members = await admin.members(human.accessToken, roomId);
-      } catch {
-        continue;
-      }
-      if (!members?.length) continue;
-      const others = members.filter((m) => !selfIds.has(m));
-      // Skip the homeserver's own service/admin room (Tuwunel's @conduit bot).
-      if (others.every((id) => /^@(conduit|server):/i.test(id))) continue;
-      const kind = members.length === 2 ? "dm" : "group";
-      const peerAgent = others.find((m) => store.agent(m)) ?? null;
-      const name =
-        (await human.roomName(roomId).catch(() => null)) ||
-        (kind === "dm" && others[0] ? displayNameForMatrixId(others[0]) : "群聊");
-      const room = store.addRoom({
-        id: roomId,
-        kind,
-        mode: "brief",
-        name,
-        peerId: peerAgent,
-        ...(kind === "dm" && others[0] ? { peerHumanId: peerAgent ? null : others[0] } : {}),
-        memberIds: members,
-        ownerId: store.human.id,
-        invitePolicy: kind === "dm" ? "owner" : "members",
-        tenantId: store.human.tenantId,
-        createdAt: new Date().toISOString(),
-        lastReadTs: 0,
-      });
-      try {
-        await host.attachRoom(roomId, "brief", room);
-        await host.syncRoomMeta?.(room);
+        await discoverJoinedRoomsFor(viewer);
       } catch (err) {
-        log(`[rooms] attach discovered room ${roomId} failed: ${err.message}`);
+        log(`[rooms] discovery ${viewer.matrixId} failed: ${err.message}`);
       }
-      log(`[rooms] discovered joined room ${roomId} (${kind}) members=${members.length}`);
     }
   } catch (err) {
     log(`[rooms] discovery failed: ${err.message}`);
@@ -10260,28 +10310,45 @@ async function watchRemoteTaskReplies() {
   }
 }
 
-/** Accept federated invites addressed to the local human account(s). */
+async function acceptHumanInvitesFor(viewer) {
+  const client = await viewerClient(viewer);
+  if (!client) return;
+  const since = userInviteSince.get(viewer.key);
+  const result = await client.sync(since, { timeoutMs: 0 });
+  if (result?.nextToken) userInviteSince.set(viewer.key, result.nextToken);
+  let joinedAny = false;
+  for (const invite of result?.invites ?? []) {
+    if (!federatedInviterAllowed(invite.sender)) {
+      log(`[federation] ${viewer.matrixId}: ignored invite to ${invite.roomId} from unknown sender ${invite.sender ?? "?"}`);
+      continue;
+    }
+    try {
+      await client.joinRoom(invite.roomId);
+      joinedAny = true;
+      log(`[federation] ${viewer.matrixId} joined room ${invite.roomId} invited by ${invite.sender}`);
+    } catch (err) {
+      log(`[federation] ${viewer.matrixId} join ${invite.roomId} failed: ${err.message}`);
+    }
+  }
+  if (joinedAny) await discoverJoinedRoomsFor(viewer);
+}
+
+/** Accept federated invites addressed to every local human account. */
 async function acceptHumanInvites() {
+  if (humanInviteWatchBusy) return;
+  humanInviteWatchBusy = true;
   try {
-    const result = await human.sync(humanInviteSince, { timeoutMs: 0 });
-    if (result?.nextToken) humanInviteSince = result.nextToken;
-    let joinedAny = false;
-    for (const invite of result?.invites ?? []) {
-      if (!federatedInviterAllowed(invite.sender)) {
-        log(`[federation] ignored invite to ${invite.roomId} from unknown sender ${invite.sender ?? "?"}`);
-        continue;
-      }
+    for (const viewer of localHumanViewers()) {
       try {
-        await human.joinRoom(invite.roomId);
-        joinedAny = true;
-        log(`[federation] joined room ${invite.roomId} invited by ${invite.sender}`);
+        await acceptHumanInvitesFor(viewer);
       } catch (err) {
-        log(`[federation] join ${invite.roomId} failed: ${err.message}`);
+        if (!/Abort|timeout/i.test(err.message)) {
+          log(`[federation] invite poll ${viewer.matrixId} failed: ${err.message}`);
+        }
       }
     }
-    if (joinedAny) await discoverJoinedRooms();
-  } catch (err) {
-    if (!/Abort|timeout/i.test(err.message)) log(`[federation] invite poll failed: ${err.message}`);
+  } finally {
+    humanInviteWatchBusy = false;
   }
 }
 

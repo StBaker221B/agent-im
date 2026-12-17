@@ -141,6 +141,7 @@ export class Gateway {
     // Turn ids interrupted by a human. #runTurn checks this after the runtime
     // returns so a late/hung CLI result cannot be committed.
     this.interruptedTurns = new Set();
+    this.pendingInvites = new Map();
     this.delivery = new Map();
     this.deliveryOrder = [];
     // Durable per-agent inbox. A woken message is recorded before the turn is
@@ -303,6 +304,7 @@ export class Gateway {
     if (!this.running) return;
     this.running = false;
     this.runGeneration += 1;
+    for (const key of [...this.pendingInvites.keys()]) this.#clearPendingInvite(key);
     if (this.tickTimer) clearInterval(this.tickTimer);
     this.tickTimer = null;
     if (this.saveTimer) {
@@ -889,32 +891,78 @@ export class Gateway {
   async #handleInvite(agentId, client, invite) {
     const roomId = invite?.roomId;
     if (!roomId || this.engine.rooms.has(roomId)) return;
-    let allowed = this.autoAcceptInvites;
-    if (this.onInviteReceived) {
-      try {
-        allowed = Boolean(await this.onInviteReceived({ agentId, roomId, sender: invite.sender ?? null }));
-      } catch {
-        allowed = false;
+    const key = `${agentId}|${roomId}`;
+    let pending = this.pendingInvites.get(key) ?? null;
+    // A pending invite stays visible in sync while we wait to retry; ignore
+    // duplicates while an attempt is in flight or a backoff timer is armed.
+    if (pending && (pending.inFlight || pending.timer)) return;
+    if (!pending) {
+      let allowed = this.autoAcceptInvites;
+      if (this.onInviteReceived) {
+        try {
+          allowed = Boolean(await this.onInviteReceived({ agentId, roomId, sender: invite.sender ?? null }));
+        } catch {
+          allowed = false;
+        }
       }
+      if (!allowed) {
+        this.audit.write({ kind: "room_invite_ignored", agentId, roomId, sender: invite.sender ?? null });
+        return;
+      }
+      pending = { agentId, roomId, sender: invite.sender ?? null, attempts: 0, timer: null, inFlight: false };
+      this.pendingInvites.set(key, pending);
     }
-    if (!allowed) {
-      this.audit.write({ kind: "room_invite_ignored", agentId, roomId, sender: invite.sender ?? null });
-      return;
-    }
+    pending.attempts += 1;
+    pending.inFlight = true;
     try {
       await client.joinRoom(roomId);
+      this.#clearPendingInvite(key);
       await this.#ensureRoom(roomId, { client });
-      this.audit.write({ kind: "room_invite_accepted", agentId, roomId, sender: invite.sender ?? null });
+      this.audit.write({ kind: "room_invite_accepted", agentId, roomId, sender: pending.sender });
       this.log(`[gateway] ${agentId} joined invited room ${roomId}`);
     } catch (err) {
-      this.audit.write({
-        kind: "room_invite_error",
-        agentId,
-        roomId,
-        error: String(err?.message ?? err),
-      });
-      this.log(`[gateway] ${agentId} join ${roomId} failed: ${err.message}`);
+      pending.inFlight = false;
+      // A federated room may not be joinable the instant its invite arrives
+      // (the inviting server can still be finalizing room creation). Retry
+      // with backoff instead of dropping the invite.
+      const maxAttempts = 8;
+      if (pending.attempts >= maxAttempts) {
+        this.#clearPendingInvite(key);
+        this.audit.write({
+          kind: "room_invite_error",
+          agentId,
+          roomId,
+          attempts: pending.attempts,
+          error: String(err?.message ?? err),
+        });
+        this.log(`[gateway] ${agentId} join ${roomId} failed after ${pending.attempts} attempts: ${err.message}`);
+        return;
+      }
+      if (pending.attempts === 1) {
+        this.audit.write({
+          kind: "room_invite_retry",
+          agentId,
+          roomId,
+          error: String(err?.message ?? err),
+        });
+      }
+      this.log(`[gateway] ${agentId} join ${roomId} failed (attempt ${pending.attempts}); retrying: ${err.message}`);
+      const delay = Math.min(5000, 400 * 2 ** (pending.attempts - 1));
+      pending.timer = setTimeout(() => {
+        pending.timer = null;
+        if (!this.running || !this.clients.has(agentId)) return;
+        void this.#enqueue(() =>
+          this.#handleInvite(agentId, client, { roomId, sender: pending.sender }),
+        );
+      }, delay);
+      pending.timer.unref?.();
     }
+  }
+
+  #clearPendingInvite(key) {
+    const pending = this.pendingInvites.get(key);
+    if (pending?.timer) clearTimeout(pending.timer);
+    this.pendingInvites.delete(key);
   }
 
   #enqueue(task) {

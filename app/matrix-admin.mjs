@@ -85,7 +85,7 @@ export function createMatrixAdmin({ homeserver, registrationToken = "" }) {
     });
   }
 
-  async function createRoom(token, { name, invite = [], isDirect = false, topic } = {}) {
+  async function createRoom(token, { name, invite = [], isDirect = false, topic, federate = true } = {}) {
     const res = await request("POST", "/_matrix/client/v3/createRoom", {
       token,
       body: {
@@ -94,7 +94,10 @@ export function createMatrixAdmin({ homeserver, registrationToken = "" }) {
         preset: "private_chat",
         invite,
         ...(isDirect ? { is_direct: true } : {}),
-        creation_content: { "m.federate": false },
+        // The homeserver forces m.federate=false on non-federated deployments
+        // (e.g. server_name=localhost); on federation hosts this lets invites
+        // reach users/agents on peer homeservers.
+        creation_content: { "m.federate": federate },
       },
     });
     if (!res.ok) throw new Error(`createRoom failed: ${res.status} ${JSON.stringify(res.body)}`);

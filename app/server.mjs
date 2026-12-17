@@ -9963,6 +9963,8 @@ async function discoverJoinedRooms() {
       }
       if (!members?.length) continue;
       const others = members.filter((m) => !selfIds.has(m));
+      // Skip the homeserver's own service/admin room (Tuwunel's @conduit bot).
+      if (others.every((id) => /^@(conduit|server):/i.test(id))) continue;
       const kind = members.length === 2 ? "dm" : "group";
       const peerAgent = others.find((m) => store.agent(m)) ?? null;
       const name =

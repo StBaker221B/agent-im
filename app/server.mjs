@@ -646,11 +646,26 @@ async function ensureHumanSession() {
 const human = await ensureHumanSession();
 
 async function reconcileRooms() {
+  const mainId = store.human.matrixId ?? store.human.id;
   for (const room of store.rooms) {
     try {
-      const members = await admin.members(human.accessToken, room.id);
+      let client = human;
+      const memberSet = new Set(room.memberIds ?? []);
+      if (!memberSet.has(mainId)) {
+        const localMember = auth
+          .listUsers()
+          .find((user) => user.status === "active" && user.matrixId && memberSet.has(user.matrixId));
+        if (!localMember) continue;
+        try {
+          client = await clientForUser(localMember);
+        } catch {
+          continue;
+        }
+      }
+      const members = await client.members(room.id);
       if (!members.length) continue;
-      const others = members.filter((m) => m !== store.human.id);
+      const viewerId = client.userId ?? mainId;
+      const others = members.filter((member) => member !== viewerId && member !== mainId);
       // Keep the stored kind: a group with one agent still has two members.
       const patch = { memberIds: members };
       if (room.kind === "dm" && others.length === 1) patch.peerId = others[0];
@@ -1659,9 +1674,17 @@ async function roomMessagesPage(
       .filter((event) => event.kind === "edit" && event.targetId)
       .map((event) => [event.targetId, event]),
   );
+  const redactions = new Map(
+    page.messages
+      .filter((event) => event.kind === "redaction" && event.targetId)
+      .map((event) => [event.targetId, event]),
+  );
   const messages = page.messages
-    .filter((event) => event.kind !== "edit")
+    .filter((event) => event.kind !== "edit" && event.kind !== "redaction")
     .map((event) => {
+      if (redactions.has(event.id)) {
+        return { ...event, text: "", mentions: [], redacted: true, redactedAt: redactions.get(event.id).createdAt };
+      }
       const edit = edits.get(event.id);
       return edit
         ? {

@@ -126,6 +126,8 @@
 
 `app/test/decentralized-core.test.mjs`, `app/test/decentralized-network.test.mjs` and `app/test/decentralized-product.test.mjs` cover signed events/multi-sig/tamper detection; org genesis/invite with code hash/join/multi-host/admin quorum/rejections; room lifecycle, out-of-order pending events, invite/join/remove/dissolve; task DAG decomposition/claims/cross-host authority/verification; directory visibility; real HTTP multi-host flows; persistence across restart; auto-sync loop; UDP LAN discovery; public agent worker replies and cross-host task execution; product API/UI static serving; approvals (none/first/always + denial); rate limiting; blob replication; guest challenge login/revocation; signed audit summary; backup export/import; private-key encryption at rest.
 
+Multi-admin `org.admin.set` changes are co-signed across peer admin hosts (`app/test/org-admin-cosign.test.mjs`): a local admin proposal is delivered over signed host requests (`/api/net/orgs/:id/admin-change/{request,cosign,reject}`), the peer admin approves or rejects it from the settings UI, and signatures are combined into the strict-majority ledger event on both hosts.
+
 ## 13. Version Roadmap
 
 | Version | Scope | Status |

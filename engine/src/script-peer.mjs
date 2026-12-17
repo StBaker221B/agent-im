@@ -14,6 +14,13 @@ export const scripts = {
       ? `收到，${at(envelope.message.sender)}。我看过了，暂时没有异议。`
       : "PASS",
   echo: (envelope) => `ACK: ${envelope.message.text}`,
+  // Deterministic task worker: acknowledges plain chat and completes dispatched
+  // tasks (the envelope carries the task id for task-bound messages).
+  worker: (envelope) => {
+    const taskId = envelope.message?.taskId;
+    if (taskId) return `DONE: 已完成 ${taskId}`;
+    return `ACK: ${envelope.message.text}`;
+  },
 };
 
 export class ScriptPeer {

@@ -171,6 +171,7 @@ import { gatewayModeFromEnv } from "./gateway-config.mjs";
 import { MatrixClient } from "../engine/src/matrix-transport.mjs";
 import { CLI_RUNTIME_NAMES } from "../engine/src/cli-runtimes.mjs";
 import { parseMentionIds } from "../engine/src/mentions.mjs";
+import { scripts as builtinScripts } from "../engine/src/script-peer.mjs";
 import { buildOriginPolicy, extraAllowedOrigins } from "./origin-policy.mjs";
 import {
   agentWorkspacePath,
@@ -2381,7 +2382,7 @@ async function createAgent(body, actor = null) {
     ...(hostId !== "local" ? { hostId } : {}),
     role: template.role,
     templateId,
-    script: runtime === "script" ? "reviewer" : undefined,
+    script: runtime === "script" ? (builtinScripts[String(body.script ?? "")] ? String(body.script) : "reviewer") : undefined,
     roles,
     domains: [],
     systemPrompt:
@@ -3265,6 +3266,7 @@ async function auditEvents(searchParams, user = null) {
 
 function taskView(task) {
   const owner = task.owner ? store.agent(task.owner) : null;
+  const remoteOwner = !owner && task.owner ? orgDmTargets().agents.get(task.owner) : null;
   const room = task.roomId ? store.room(task.roomId) : null;
   const view = { ...task };
   // Internal idempotency bookkeeping; hidden child ids must not leak through a
@@ -3272,7 +3274,7 @@ function taskView(task) {
   delete view.decompositionKeys;
   return {
     ...view,
-    ownerName: owner?.displayName ?? null,
+    ownerName: owner?.displayName ?? remoteOwner?.displayName ?? null,
     roomName: room?.name ?? null,
     roomExists: Boolean(room),
     roomState: roomStateForTask(task, room),
@@ -3282,9 +3284,29 @@ function taskView(task) {
 function taskAgent(agentId) {
   if (!agentId) return null;
   const agent = store.agent(agentId);
-  if (!agent || agent.status === "deleted")
-    throw Object.assign(new Error("agent not found"), { status: 404 });
-  return agent;
+  if (agent && agent.status !== "deleted") return agent;
+  if (!agent) {
+    // Remote agents published in the org directory can own federated tasks;
+    // the task stays on this host and is dispatched to the agent via Matrix.
+    const remote = orgDmTargets().agents.get(String(agentId));
+    if (remote) {
+      return {
+        id: remote.id,
+        name: remote.name,
+        displayName: remote.displayName,
+        runtime: remote.runtime ?? "script",
+        templateId: "generic",
+        role: "agent",
+        roles: [],
+        visibility: remote.visibility ?? "public",
+        tenantId: "default",
+        status: "active",
+        ownerId: remote.ownerId ?? null,
+        remote: true,
+      };
+    }
+  }
+  throw Object.assign(new Error("agent not found"), { status: 404 });
 }
 
 function taskRoom(roomId) {
@@ -4639,7 +4661,8 @@ async function dispatchTask(task, by = "human") {
   }
   const room = taskRoom(task.roomId);
   const owner = taskAgent(task.owner);
-  if (owner?.hostId && owner.hostId !== "local") {
+  const remoteOwner = Boolean(owner?.remote);
+  if (!remoteOwner && owner?.hostId && owner.hostId !== "local") {
     if (String(owner.hostId).startsWith("peer:")) {
       const peer = peerStore.get(String(owner.hostId).slice("peer:".length));
       if (!peer || peer.status !== "active") {
@@ -4656,14 +4679,16 @@ async function dispatchTask(task, by = "human") {
       }
     }
   }
-  if (owner?.status === "paused") {
+  if (!remoteOwner && owner?.status === "paused") {
     blockTaskForOwner(task, "owner paused");
     applyAncestorRollup(task.id);
     throw Object.assign(new Error("owner 已暂停，先恢复再派发"), { status: 409 });
   }
   const runtimeStatus =
-    owner && (!owner.hostId || owner.hostId === "local") ? host.agentStatus?.(owner.id) : null;
-  if (runtimeStatus === "offline" || runtimeStatus === "paused") {
+    !remoteOwner && owner && (!owner.hostId || owner.hostId === "local")
+      ? host.agentStatus?.(owner.id)
+      : null;
+  if (!remoteOwner && (runtimeStatus === "offline" || runtimeStatus === "paused")) {
     blockTaskForOwner(task, `owner ${runtimeStatus}`);
     throw Object.assign(new Error(`owner ${runtimeStatus}`), { status: 409 });
   }
@@ -6825,6 +6850,8 @@ let humanInviteSince = null;
 let roomDiscoveryBusy = false;
 let federationProxy = null;
 let federationProxyWslIp = null;
+let remoteTaskWatchBusy = false;
+const remoteTaskSeen = new Map();
 
 function proxyOrgRequest(req, res, url) {
   return new Promise((resolveProxy, rejectProxy) => {
@@ -9999,6 +10026,87 @@ async function discoverJoinedRooms() {
   }
 }
 
+/**
+ * Federated tasks owned by remote org agents: watch the task room for replies
+ * from the remote owner and apply the same intents a local agent would emit
+ * (done/failed/blocked) to this host's task ledger. Tool approvals stay on the
+ * agent's home host (host sovereignty), so nothing else crosses the boundary.
+ */
+async function watchRemoteTaskReplies() {
+  if (remoteTaskWatchBusy || !orgHost) return;
+  remoteTaskWatchBusy = true;
+  try {
+    const remoteAgents = orgDmTargets().agents;
+    const candidates = tasks
+      .list()
+      .filter(
+        (task) =>
+          task.roomId &&
+          task.owner &&
+          String(task.owner).startsWith("@") &&
+          !store.agent(task.owner) &&
+          remoteAgents.has(task.owner) &&
+          !["done", "cancelled"].includes(task.status),
+      );
+    for (const task of candidates) {
+      let last = remoteTaskSeen.get(task.id);
+      if (last === undefined) last = Date.parse(task.createdAt ?? 0) || 0;
+      let messages;
+      try {
+        messages = await human.getMessages(task.roomId, { limit: 50 });
+      } catch {
+        continue;
+      }
+      const fresh = messages
+        .filter(
+          (m) =>
+            m.sender === task.owner &&
+            m.kind !== "edit" &&
+            m.kind !== "redaction" &&
+            (m.createdAt ?? 0) > last,
+        )
+        .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+      for (const m of fresh) {
+        last = Math.max(last, m.createdAt ?? 0);
+        const intent = m.intent ?? "chat";
+        if (intent === "done") {
+          await taskDoneByAgent({ taskId: task.id, agentId: task.owner, summary: m.text ?? "" });
+        } else if (intent === "failed") {
+          await setTaskStatusByAgent({
+            taskId: task.id,
+            agentId: task.owner,
+            summary: m.text ?? "",
+            status: "failed",
+          });
+        } else if (intent === "blocked") {
+          await setTaskStatusByAgent({
+            taskId: task.id,
+            agentId: task.owner,
+            summary: m.text ?? "",
+            status: "blocked",
+          });
+        } else {
+          tasks.addCheckpoint(task.id, `远程 agent 回复: ${String(m.text ?? "").slice(0, 200)}`, task.owner);
+        }
+        writeAudit({
+          kind: "remote_task_reply",
+          taskId: task.id,
+          agentId: task.owner,
+          roomId: task.roomId,
+          intent,
+          eventId: m.id,
+        });
+        log(`[federation] remote task ${task.id} reply from ${task.owner} intent=${intent}`);
+      }
+      remoteTaskSeen.set(task.id, last);
+    }
+  } catch (err) {
+    log(`[federation] remote task watch failed: ${err.message}`);
+  } finally {
+    remoteTaskWatchBusy = false;
+  }
+}
+
 /** Accept federated invites addressed to the local human account(s). */
 async function acceptHumanInvites() {
   try {
@@ -10369,6 +10477,9 @@ await initOrgNetwork();
   setInterval(() => {
     discoverJoinedRooms();
   }, 5000).unref?.();
+  setInterval(() => {
+    watchRemoteTaskReplies();
+  }, 3000).unref?.();
 }
 
 server.listen(port, hostName, () => {

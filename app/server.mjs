@@ -6232,22 +6232,42 @@ async function addMembers(roomId, body, user = undefined) {
       const target = auth
         .listUsers()
         .find((item) => (item.id === humanId || item.matrixId === humanId) && item.status === "active");
-      if (!target) throw Object.assign(new Error(`user not found: ${humanId}`), { status: 404 });
-      if (!target.matrixId) {
-        throw Object.assign(new Error(`user has no Matrix identity: ${target.username}`), { status: 400 });
+      if (target) {
+        if (!target.matrixId) {
+          throw Object.assign(new Error(`user has no Matrix identity: ${target.username}`), { status: 400 });
+        }
+        if ((target.tenantId ?? "default") !== (room.tenantId ?? "default")) {
+          throw Object.assign(new Error(`user is in another tenant: ${target.username}`), { status: 400 });
+        }
+        if (room.memberIds.includes(target.matrixId)) continue;
+        await admin.invite(inviterToken, roomId, target.matrixId);
+        const token = await matrixTokenFor(target);
+        if (!token)
+          throw Object.assign(new Error(`cannot get Matrix token for ${target.username}`), { status: 502 });
+        await admin.join(token, roomId);
+        room.memberIds = [...new Set([...room.memberIds, target.matrixId])];
+        addedHumans.push(target.matrixId);
+        log(`[app] room ${roomId} invited human ${target.matrixId}`);
+        continue;
       }
-      if ((target.tenantId ?? "default") !== (room.tenantId ?? "default")) {
-        throw Object.assign(new Error(`user is in another tenant: ${target.username}`), { status: 400 });
+      // Remote organization members (peer host users) are invited through
+      // Matrix federation; their own host's invite watcher joins the room.
+      let remote = orgDmTargets().humans.get(humanId);
+      if (!remote) {
+        const directory = await remoteOrgUsers().catch(() => []);
+        const found = directory.find(
+          (item) => item.matrixId === humanId || item.id === humanId || localpart(item.matrixId) === humanId,
+        );
+        if (found) {
+          remote = { id: found.id, matrixId: found.matrixId, displayName: found.displayName };
+        }
       }
-      if (room.memberIds.includes(target.matrixId)) continue;
-      await admin.invite(inviterToken, roomId, target.matrixId);
-      const token = await matrixTokenFor(target);
-      if (!token)
-        throw Object.assign(new Error(`cannot get Matrix token for ${target.username}`), { status: 502 });
-      await admin.join(token, roomId);
-      room.memberIds = [...new Set([...room.memberIds, target.matrixId])];
-      addedHumans.push(target.matrixId);
-      log(`[app] room ${roomId} invited human ${target.matrixId}`);
+      if (!remote?.matrixId) throw Object.assign(new Error(`user not found: ${humanId}`), { status: 404 });
+      if (room.memberIds.includes(remote.matrixId)) continue;
+      await admin.invite(inviterToken, roomId, remote.matrixId);
+      room.memberIds = [...new Set([...room.memberIds, remote.matrixId])];
+      addedHumans.push(remote.matrixId);
+      log(`[app] room ${roomId} invited remote human ${remote.matrixId}`);
     }
   }
   for (const agent of agents) {

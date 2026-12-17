@@ -78,6 +78,10 @@ export default function App() {
   const [settingsAgentId, setSettingsAgentId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [threadRoot, setThreadRoot] = useState(null);
+  // Switching rooms closes any thread panel opened in the previous room.
+  useEffect(() => {
+    setThreadRoot(null);
+  }, [activeRoomId]);
   const [threadCounts, setThreadCounts] = useState({});
   const [threadUnread, setThreadUnread] = useState({});
   const [reactions, setReactions] = useState({});

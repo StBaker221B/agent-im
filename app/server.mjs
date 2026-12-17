@@ -2798,14 +2798,16 @@ async function approveTool(agentId, body) {
   if (!room) throw Object.assign(new Error("room not found"), { status: 404 });
   const tool = String(body.tool ?? "").trim() || "工具";
   const template = getTemplate(agent.templateId);
+  const before = new Set(agent.approvedTools ?? []);
   agent.approvedTools = normalizeApprovedTools([...(agent.approvedTools ?? []), tool]);
+  const addedTool = agent.approvedTools.find((item) => !before.has(item)) ?? tool;
   agent.extraArgs = toolArgsFor(template, agent.toolsMode, agent.runtime, agent.approvedTools);
   store.save();
   await host.updateAgent(agent);
   store.markRead(room.id, Date.now());
   const sent = await sendAsRoom(room.id, {
     threadId: "main",
-    text: `已批准使用 ${tool}，请继续完成刚才的任务。`,
+    text: `已批准使用 ${addedTool}，请继续完成刚才的任务。`,
     mentions: [agent.id],
   });
   log(`[app] tool approved ${agent.id} ${tool}`);

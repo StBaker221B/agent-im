@@ -220,3 +220,42 @@ node scripts/setup-node-federation.mjs \\
 ```
 
 脚本会生成/复用私有 CA、签发带 SAN 的节点证书、写入可直接使用的 `tuwunel.toml`（`[global] server_name`/`database_path`、`[global.http.listen]` 8008+8448、`[global.tls]`、`[global.registration]`、`[global.network.dns]`、去掉 RFC1918 的 `ip_range_denylist`），并输出 `federation-plan.json`、`ca.crt`（分发给其他节点信任）与 DNS 记录；Linux 上可加 `--install-ca` 安装到系统信任库。该流程已在双 Tuwunel 局域网联邦 spike 中验证（见 [node-network-design.md](node-network-design.md) §4.1）。
+
+## 15. Matrix 局域网联邦（org-network 自组网，应用内自动管理）
+
+`AGENT_IM_ORG_NETWORK=1` 的 host 若使用非 `localhost` 的 `server_name`（例如 `node-a.agentim.lan`），应用启动时会自动启用 Matrix 联邦：生成/复用私有 CA 与节点证书、按组织账本同步各 host 的 `matrixServerName`/`matrixCaCert`、更新 `federation/ca-bundle.pem` 并在变化时重启 Tuwunel，同时提供本机 DNS 应答（Linux）或写入 dnsmasq hosts 文件（Windows/WSL）。
+
+**首次部署（两台 Linux 主机示例）**
+
+```bash
+# 1) 初始化联邦资产与 Tuwunel 配置（每个 host 唯一且固定的 server_name）
+node scripts/federation-setup.mjs --data-dir /srv/agent-im/data \
+  --server-name node-a.agentim.lan \
+  --registration-token "$REG_TOKEN" --http-port 8008 --federation-port 8448 --dns-port 5353
+
+# 2) Tuwunel 使用生成的配置与 CA bundle（systemd 单元片段）
+#    Environment=SSL_CERT_FILE=/srv/agent-im/data/federation/ca-bundle.pem
+#    ExecStart=/opt/tuwunel/usr/sbin/tuwunel -c /srv/agent-im/data/federation/tuwunel.toml
+
+# 3) 用同一个 server_name 初始化实例并启动应用
+node scripts/init-instance.mjs --server-name node-a.agentim.lan \
+  --homeserver http://127.0.0.1:8008 --username admin --password '<password>' \
+  --registration-token "$REG_TOKEN" --out /srv/agent-im/data
+
+# 4) 应用环境变量（federation 自动启用）
+#    AGENT_IM_ORG_NETWORK=1
+#    AGENT_IM_ALLOWED_ORIGINS=http://node-a.agentim.lan:8790   # 或使用 IP/可访问地址
+#    AGENT_IM_TUWUNEL_RESTART_CMD="sudo -n /usr/bin/systemctl restart tuwunel"  # 需给运行用户 NOPASSWD 授权
+```
+
+- 需要放行的端口：UDP `47890`（自组网发现）、TCP `8448`（Matrix 联邦，TLS）与应用端口（如 `8790`，可配 `AGENT_IM_NODE_ENDPOINTS` 只宣告实际可达地址）。
+- Ubuntu 桌面若启用 `avahi-daemon` 会占用 UDP `5353`，可停用 `avahi-daemon`/`avahi-daemon.socket` 或设置 `AGENT_IM_FEDERATION_DNS_PORT` 并同步到 `AGENT_IM_FEDERATION_*` 配置。
+- OpenSSL 不在 PATH 时可用 `AGENT_IM_OPENSSL_BIN` 指定；`AGENT_IM_FEDERATION=0` 可关闭自动联邦。
+- **Windows + WSL2 部署**：Tuwunel 运行在 WSL 中时设置 `AGENT_IM_FEDERATION_WSL=1`（配置内证书路径按 `/mnt/<盘符>/...` 生成），
+  app 会在宿主 LAN IP 上为联邦端口启动 TCP 透传代理；WSL 内用 dnsmasq 读取
+  `data/federation/dns-hosts/agentim.hosts`（如 `port=5353`、`listen-address=127.0.0.1`、`hostsdir=/mnt/<盘符>/<data>/federation/dns-hosts`），并设置
+  `AGENT_IM_FEDERATION_DNS_BIND=off`、`AGENT_IM_FEDERATION_DNS_RELOAD_CMD` 在 hosts 变化时执行 `kill -HUP`。
+- 两台 host 都启动后：管理员在任一节点的「设置 → 自组网」创建组织并邀请发现的另一台 host，对方界面确认加入；两端 CA bundle
+  与 DNS 记录自动更新，随后通讯录即可跨主机私聊、建群、@ 远程 Agent；把远端 Agent 设为任务 owner 后任务派发/完成也会经联邦同步。
+- 已知限制：`server_name` 首次启动后不可更改（旧 `localhost` 实例需重新初始化）；组织管理的高级操作（团队/admin 多数签名/policy/移除成员）
+  由 `/api/dec/orgs/:id/*` 提供，Matrix UI 暂只暴露创建/邀请/同步/解散/退出；guest 与多 host 同 master 绑定尚未接入 Matrix UI。

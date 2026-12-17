@@ -123,10 +123,10 @@
 ## 11. 里程碑与验收
 
 - **M0（已完成文档/spike 规划）**：双 Tuwunel 局域网联邦连通性验证脚本 `scripts/setup-node-federation.mjs`；
-- **M1**：单 host 内嵌 Tuwunel 生命周期管理 + Web UI 经 Matrix 收发消息；
-- **M2**：组织内双 host 发现 → host 信任 → 私有 CA/DNS → 联邦房间双向消息/离线补同步；验收：两台个人电脑、无需手工改 hosts，重启后自动恢复；
-- **M3**：组织账本/目录/任务/审批/通讯录接入 Matrix 房间与 Agent；
-- **M4**：旧数据迁移、安装包、升级/备份、资源与故障测试、安全审计。
+- **M1（已完成）**：单 host 内嵌 Tuwunel 生命周期管理 + Web UI 经 Matrix 收发消息；
+- **M2（已完成，见 `docs/deployment.md` §15）**：每个 host 唯一稳定 `server_name` + 自签 CA/证书、org 账本分发 `matrixServerName`/`matrixCaCert`、内置局域网 DNS（Linux）/dnsmasq hosts（WSL）、Tuwunel federation 配置自动生成与 CA bundle 变化自动重启、WSL 联邦端口透传代理；双 host 发现 → 邀请加入 → 联邦房间双向消息已实测通过；
+- **M3（核心已实现）**：组织成员/公开 Agent 的 Matrix ID 进入通讯录；跨主机人类 DM、Agent DM、群聊（含远端人类 + 远端 Agent）与 @ 远程 Agent；人类/Agent 自动接受组织成员邀请（含加入竞态重试）；跨主机任务 owner 与 done/failed/blocked 回写；Matrix 显示名改动回写组织账本；同一 tenant 显示名唯一与冲突安全的 @ 解析。仍缺：guest 登录界面、多 host 同 master 绑定、组织管理完整 UI（API 已支持）、审批仅保留在 Agent 所属 host（host 主权设计）；
+- **M4（部分）**：现有 `docs/deployment.md` 提供 Linux systemd/迁移到新 `server_name` 的重新初始化流程；旧 `localhost` 数据自动迁移工具、Linux 安装包、升级/备份自动化、资源与安全审计仍待完成。
 
 ## 12. 主线建议
 

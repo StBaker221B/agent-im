@@ -1,0 +1,196 @@
+// Build a self-contained Matrix/Tuwunel package for Windows.
+//
+// Includes:
+//   - bundled Node runtime, bundled Agent IM Matrix server (rolldown) + web UI
+//   - bundled minimal WSL2 rootfs containing Tuwunel
+//   - launcher that imports/uses a private WSL distro (AgentIM-Tuwunel)
+//
+//   node scripts/package-matrix.mjs --out dist/matrix-node \
+//     --rootfs dist/matrix-build/tuwunel-rootfs.tar.gz
+
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createHash } from "node:crypto";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, "..");
+const args = process.argv.slice(2);
+const value = (name, fallback = null) => {
+  const index = args.indexOf(`--${name}`);
+  return index >= 0 ? args[index + 1] : fallback;
+};
+const out = resolve(root, value("out", "dist/matrix-node"));
+const rootfs = resolve(root, value("rootfs", "dist/matrix-build/tuwunel-rootfs.tar.gz"));
+if (out === root) {
+  console.error("refusing to package into the source root; pass --out dist/matrix-node");
+  process.exit(1);
+}
+if (!existsSync(rootfs)) {
+  console.error(`Tuwunel rootfs not found: ${rootfs}`);
+  console.error("Build it first (see README / docs/matrix-federation-research.md).");
+  process.exit(1);
+}
+
+const rolldown = join(
+  root,
+  "web",
+  "node_modules",
+  ".bin",
+  process.platform === "win32" ? "rolldown.cmd" : "rolldown",
+);
+if (!existsSync(rolldown)) {
+  console.error("rolldown not found; run: cd web && npm install");
+  process.exit(1);
+}
+if (!existsSync(join(root, "web", "dist", "index.html"))) {
+  console.error("web/dist missing; build the web UI first");
+  process.exit(1);
+}
+
+const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+rmSync(join(out, "app"), { recursive: true, force: true });
+rmSync(join(out, "web"), { recursive: true, force: true });
+rmSync(join(out, "scripts"), { recursive: true, force: true });
+rmSync(join(out, "runtime"), { recursive: true, force: true });
+rmSync(join(out, "wsl"), { recursive: true, force: true });
+for (const dir of ["app", "web", "scripts", "runtime"]) mkdirSync(join(out, dir), { recursive: true });
+
+function bundle(entry, target) {
+  const result = spawnSync(`"${rolldown}" "${join(root, entry)}" -f esm -p node -o "${target}"`, {
+    shell: true,
+    stdio: "inherit",
+  });
+  if (result.status !== 0) process.exit(result.status ?? 1);
+}
+
+bundle("app/server.mjs", join(out, "app", "server.mjs"));
+bundle("app/gateway-process.mjs", join(out, "app", "gateway-process.mjs"));
+bundle("scripts/init-instance.mjs", join(out, "app", "init-instance.mjs"));
+
+cpSync(join(root, "app", "role-knowledge"), join(out, "app", "role-knowledge"), { recursive: true });
+cpSync(join(root, "web", "dist"), join(out, "web", "dist"), { recursive: true });
+cpSync(join(root, "scripts", "claude-tool-gate.mjs"), join(out, "scripts", "claude-tool-gate.mjs"));
+cpSync(join(root, "scripts", "matrix-launcher.mjs"), join(out, "app", "matrix-launcher.mjs"));
+cpSync(rootfs, join(out, "runtime", "tuwunel-rootfs.tar.gz"));
+const nodeName = process.platform === "win32" ? "node.exe" : "node";
+cpSync(process.execPath, join(out, "runtime", nodeName));
+mkdirSync(join(out, "app", "data"), { recursive: true });
+
+writeFileSync(
+  join(out, "start.cmd"),
+  [
+    "@echo off",
+    "setlocal",
+    'cd /d "%~dp0"',
+    '"%~dp0runtime\\node.exe" "%~dp0app\\matrix-launcher.mjs"',
+    "echo.",
+    "echo Agent IM Matrix 已停止。",
+    "pause",
+    "",
+  ].join("\r\n"),
+);
+writeFileSync(
+  join(out, "start-no-browser.cmd"),
+  [
+    "@echo off",
+    "setlocal",
+    'cd /d "%~dp0"',
+    'set "AGENT_IM_OPEN_BROWSER=0"',
+    '"%~dp0runtime\\node.exe" "%~dp0app\\matrix-launcher.mjs"',
+    "pause",
+    "",
+  ].join("\r\n"),
+);
+writeFileSync(
+  join(out, "enable-wsl.cmd"),
+  [
+    "@echo off",
+    "echo 正在请求管理员权限启用 WSL2（仅安装 WSL 运行时）...",
+    'powershell -NoProfile -Command "Start-Process powershell -Verb RunAs -ArgumentList \'-NoProfile\',\'Command\',\'wsl --install --no-distribution; Write-Host \\"完成，请重启 Windows 后重新运行 start.cmd\\"; Read-Host \\"按回车退出\\"\'"',
+    "pause",
+    "",
+  ].join("\r\n"),
+);
+writeFileSync(
+  join(out, "stop-tuwunel.cmd"),
+  ["@echo off", 'wsl.exe --terminate AgentIM-Tuwunel', "echo 已停止内置 Tuwunel WSL 环境。", "pause", ""].join("\r\n"),
+);
+writeFileSync(
+  join(out, "README.txt"),
+  [
+    `Agent IM Matrix (Tuwunel) ${version}`,
+    "",
+    "这是完整 Matrix 模式包：内含 Node、Agent IM Matrix 服务端、Web UI，以及内置 Tuwunel homeserver 的最小 WSL2 镜像。",
+    "",
+    "首次启动：",
+    "  1. 双击 start.cmd（会自动打开 http://127.0.0.1:8790）。",
+    "  2. 首次会导入私有 WSL2 发行版 AgentIM-Tuwunel（数据在安装目录 wsl\\ext4.vhdx）。",
+    "  3. 自动启动内置 Tuwunel、注册管理员并初始化数据；",
+    "     管理员密码保存在 app\\data\\admin-password.txt。",
+    "",
+    "基础要求：",
+    "  - Windows 10 2004+ / Windows 11 x64；",
+    "  - 已安装并启用 WSL2（需 BIOS 虚拟化）；不需要 Docker Desktop，也不需要现有 Linux 发行版；",
+    "  - 如 start.cmd 提示 WSL 不可用：运行 enable-wsl.cmd（请求管理员权限执行 wsl --install --no-distribution），重启后重试；",
+    "  - 防火墙无需为 Tuwunel 开放端口（仅监听 WSL 内部 127.0.0.1，经 WSL localhost 转发给 Windows）。",
+    "",
+    "常用环境变量：",
+    "  PORT=8790                     Web/API 端口",
+    "  AGENT_IM_HOST=127.0.0.1       监听地址（局域网访问可设 0.0.0.0 并自行配置安全策略）",
+    "  AGENT_IM_MATRIX_PORT=18008    内置 Tuwunel 端口（仅 WSL 内部/本机转发）",
+    "  AGENT_IM_DATA_DIR=...         数据目录（默认 app\\data）",
+    "  AGENT_IM_ADMIN_USER / AGENT_IM_ADMIN_PASSWORD  首次初始化管理员",
+    "  AGENT_IM_OPEN_BROWSER=0       不自动打开浏览器",
+    "  AGENT_IM_TUWUNEL_DISTRO=...   自定义 WSL 发行版名（默认 AgentIM-Tuwunel）",
+    "",
+    "说明：",
+    "  - 内置 Tuwunel 使用 server_name=localhost、federation 关闭；这是可试用的单机 Matrix 模式。",
+    "    多机 Matrix 联邦需要 DNS/证书/overlay 方案（见 docs/matrix-federation-research.md），本包暂不包含。",
+    "  - 数据：app\\data 保存 Agent IM 状态/账号/Agent；WSL 发行版内部 /var/lib/tuwunel 保存 Matrix 数据库。",
+    "  - 备份请打包整个安装目录（包括 app\\data 和 wsl）。",
+    "  - 卸载脚本会注销 AgentIM-Tuwunel 并删除 wsl 目录，保留 app\\data；如需彻底清理请手动删除安装目录。",
+    "  - 内置 Tuwunel 为 Linux x86_64 二进制（v2.0.0），需通过 WSL2 运行；不能直接在原生 Windows 运行。",
+    "",
+    "不包含：Claude/Codex/Hermes/OpenClaw/DSH CLI、旧 Matrix 数据（迁移需单独导出）。",
+  ].join("\r\n"),
+);
+
+const manifest = {
+  version,
+  mode: "matrix",
+  builtAt: new Date().toISOString(),
+  node: process.version,
+  includesTuwunelRootfs: true,
+  tuwunel: "2.0.0 (bundled WSL2 rootfs)",
+};
+writeFileSync(join(out, "package-manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+
+function walk(dir, files = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) walk(path, files);
+    else if (entry.isFile()) files.push(path);
+  }
+  return files;
+}
+const checksumLines = walk(out)
+  .map((path) => ({ path, rel: relative(out, path).split(sep).join("/") }))
+  .filter((item) => !["checksums.sha256", "package-manifest.json"].includes(item.rel))
+  .sort((a, b) => a.rel.localeCompare(b.rel))
+  .map((item) => {
+    const hash = createHash("sha256").update(readFileSync(item.path)).digest("hex");
+    return `${hash}  ${item.rel}`;
+  });
+writeFileSync(join(out, "checksums.sha256"), `${checksumLines.join("\n")}\n`);
+console.log(`checksums: ${checksumLines.length} files`);
+console.log(`matrix package: ${out}`);

@@ -19,6 +19,7 @@ export default function Sidebar({
   onNew,
   onWorkbench,
   onAgents,
+  onContacts,
   onSettings,
   onAdmin,
   onTasks,
@@ -262,6 +263,14 @@ export default function Sidebar({
           <Icon name="agent" size={17} />
           <span>Agents</span>
           <span className="foot-count">{agents.length}</span>
+        </button>
+        <button
+          type="button"
+          className={`foot-item${view === "contacts" ? " active" : ""}`}
+          onClick={onContacts}
+        >
+          <Icon name="users" size={17} />
+          <span>通讯录</span>
         </button>
         <button type="button" className={`foot-item${view === "tasks" ? " active" : ""}`} onClick={onTasks}>
           <Icon name="tasks" size={17} />

@@ -92,7 +92,17 @@ export function canSeeTask(user, task, { agent, room } = {}) {
   if (!user || !task) return false;
   if (room && !canAccessRoom(user, room)) return false;
   if (agent) return canSeeAgent(user, agent);
-  return task.owner === user.id;
+  // Federated tasks can be owned by an agent on a peer homeserver, which is
+  // not in the local agent registry. Fall back to tenant + admin/room/owner
+  // visibility instead of treating a missing local agent as owner-only.
+  const taskTenant = task.tenantId ?? room?.tenantId ?? null;
+  if (taskTenant && taskTenant !== (user.tenantId ?? "default")) return false;
+  if (user.role === "admin") return true;
+  const identity = user.matrixId ?? user.id;
+  if (task.owner && task.owner === identity) return true;
+  if (task.owner && task.owner === user.id) return true;
+  if (room && Array.isArray(room.memberIds) && room.memberIds.includes(identity)) return true;
+  return false;
 }
 
 /**

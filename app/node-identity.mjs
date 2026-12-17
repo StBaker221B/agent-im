@@ -169,6 +169,10 @@ export function lanInterfaces() {
  * from peers on either segment.
  */
 export function lanEndpoints({ port, env = process.env } = {}) {
+  // A single explicit endpoint wins over the list; tests/child processes often
+  // override AGENT_IM_NODE_ENDPOINT while inheriting AGENT_IM_NODE_ENDPOINTS.
+  const configured = String(env.AGENT_IM_NODE_ENDPOINT ?? "").trim();
+  if (configured) return [normalizeNodeEndpoint(configured)];
   const configuredList = String(env.AGENT_IM_NODE_ENDPOINTS ?? "")
     .split(",")
     .map((item) => item.trim())
@@ -176,8 +180,6 @@ export function lanEndpoints({ port, env = process.env } = {}) {
   if (configuredList.length) {
     return [...new Set(configuredList.map((item) => normalizeNodeEndpoint(item)))];
   }
-  const configured = String(env.AGENT_IM_NODE_ENDPOINT ?? "").trim();
-  if (configured) return [normalizeNodeEndpoint(configured)];
   const list = lanInterfaces().map((entry) => `http://${entry.address}:${port}`);
   return list.length ? list : [`http://127.0.0.1:${port}`];
 }

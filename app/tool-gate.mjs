@@ -37,6 +37,23 @@ const READONLY_PS_CMDLETS = new Set([
 ]);
 const PS_SAFE_ARG = /^[A-Za-z0-9_.\\/:*?,"'-]+$/;
 
+const READONLY_BASH_CMDS = new Set([
+  "ls", "cat", "head", "tail", "pwd", "find", "grep", "rg", "wc", "stat", "file", "echo", "which", "uname", "date",
+]);
+
+/** Read-only templates may run simple read-only POSIX shell commands only. */
+export function isReadOnlyBash(input) {
+  const command = String(input?.command ?? "").trim();
+  if (!command) return false;
+  const [cmd, ...args] = command.split(/[ \t]+/);
+  if (!READONLY_BASH_CMDS.has(cmd)) return false;
+  return args.every((arg) => PS_SAFE_ARG.test(arg));
+}
+
+export function isReadOnlyShell(tool, input) {
+  return tool === "PowerShell" ? isReadOnlyPowerShell(input) : isReadOnlyBash(input);
+}
+
 /** Read-only templates may use simple read-only PowerShell commands only. */
 export function isReadOnlyPowerShell(input) {
   const command = String(input?.command ?? "").trim();
@@ -94,13 +111,13 @@ export function decideToolGate({
   if (SAFE_TOOLS.has(tool)) return { allow: true, reason: "safe_tool" };
   const toolsMode = agent.toolsMode ?? (agent.toolsEnabled ? "template" : "off");
   // A read-only role is a default, not a hard cap: full mode explicitly
-  // unlocks write-capable PowerShell for it.
-  if (template?.readOnly && tool === "PowerShell" && toolsMode !== "full") {
-    if (isReadOnlyPowerShell(toolInput)) return { allow: true, reason: "readonly_shell" };
+  // unlocks write-capable shell tools for it.
+  if (template?.readOnly && ["Bash", "PowerShell", "Shell"].includes(tool) && toolsMode !== "full") {
+    if (isReadOnlyShell(tool, toolInput)) return { allow: true, reason: "readonly_shell" };
     return {
       allow: false,
       reason: "readonly_shell_denied",
-      message: "只读角色只允许简单只读 PowerShell 命令",
+      message: "只读角色只允许简单只读 shell 命令",
     };
   }
   if (agent.approvedTools?.includes(tool)) return { allow: true, reason: "tool_allowlisted" };

@@ -2,7 +2,8 @@
 // runtimes. One process hosts every agent worker.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import "../engine/src/config.mjs";
 import { Engine } from "../engine/src/scheduler.mjs";
 import { ClaudeAdapter } from "../engine/src/claude-adapter.mjs";
@@ -259,7 +260,12 @@ function createRuntime(
     let gateArgs = [];
     const gateEnv = {};
     if (agent.toolGate && !fullAccess && toolGate?.url && toolGate?.token) {
-      const hookPath = resolve(dataDir, "..", "..", "scripts", "claude-tool-gate.mjs").replaceAll("\\", "/");
+      const hookPath = resolve(
+        dirname(fileURLToPath(import.meta.url)),
+        "..",
+        "scripts",
+        "claude-tool-gate.mjs",
+      ).replaceAll("\\", "/");
       const settingsPath = join(home, "tool-gate-settings.json");
       writeFileSync(
         settingsPath,

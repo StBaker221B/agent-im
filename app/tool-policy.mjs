@@ -10,6 +10,17 @@ const TOOL_FLAGS = new Set(["--permission-mode", "--allowedTools", "--tools"]);
 
 const READ_ONLY_TOOLS = ["Read", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite"];
 
+/** Claude CLI exposes PowerShell on Windows and Bash elsewhere. */
+export function platformShellTool() {
+  return process.platform === "win32" ? "PowerShell" : "Bash";
+}
+
+export function platformToolName(name) {
+  const value = String(name ?? "").trim();
+  if (value === "Bash" || value === "PowerShell" || value === "Shell") return platformShellTool();
+  return value;
+}
+
 /** Force a Claude turn to a read-only tool set for a ro workspace lease. */
 export function readOnlyToolArgs(runtime) {
   if (runtime !== "claude") return [];
@@ -21,11 +32,12 @@ export function allowedToolsFor(template, mode, approvedTools = [], fullAccess =
   // fullAccess is the explicit operator override: every tool, including
   // Edit/Write for reviewer roles. Without it, the role remains the boundary.
   if (mode === "off") return [];
-  if (fullAccess) return [...FULL_TOOL_LIST];
-  const roleTools = template?.tools?.allow ?? [];
-  const approved = template?.readOnly
+  if (fullAccess) return [...new Set(FULL_TOOL_LIST.map(platformToolName))];
+  const roleTools = (template?.tools?.allow ?? []).map(platformToolName);
+  const approved = (template?.readOnly
     ? approvedTools.filter((tool) => !["Edit", "Write"].includes(tool))
-    : approvedTools;
+    : approvedTools
+  ).map(platformToolName);
   return [...new Set([...roleTools, ...approved])];
 }
 
@@ -38,7 +50,13 @@ export function toolArgsFor(template, mode, runtime, approvedTools = [], fullAcc
 
 export function normalizeApprovedTools(input) {
   if (!Array.isArray(input)) return [];
-  return [...new Set(input.map(String).filter((tool) => FULL_TOOL_LIST.includes(tool)))];
+  return [
+    ...new Set(
+      input
+        .map(platformToolName)
+        .filter((tool) => FULL_TOOL_LIST.includes(tool)),
+    ),
+  ];
 }
 
 /** Keep non-tool extra args, but always apply the current tool policy. */

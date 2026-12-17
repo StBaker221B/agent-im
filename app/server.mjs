@@ -1946,6 +1946,42 @@ function adminRoomView(room, viewer = null) {
   };
 }
 
+function orgView(user = null) {
+  const tenantId = user?.tenantId ?? store.human.tenantId ?? "default";
+  const tenant = store.tenant(tenantId) ?? {
+    id: tenantId,
+    name: tenantId,
+    kind: "public",
+    registrationPolicy: "open",
+    createdAt: null,
+  };
+  const members = auth
+    .listUsers()
+    .filter((item) => (item.tenantId ?? "default") === tenantId && item.status !== "deleted")
+    .map((item) => ({
+      id: item.id,
+      matrixId: item.matrixId ?? null,
+      username: item.username,
+      displayName: item.displayName || item.username,
+      role: item.role ?? "member",
+      status: item.status ?? "active",
+      createdAt: item.createdAt ?? null,
+    }));
+  return {
+    org: {
+      id: tenant.id,
+      name: tenant.name || tenant.id,
+      kind: tenant.kind ?? "public",
+      registrationPolicy: tenant.registrationPolicy ?? "open",
+      createdAt: tenant.createdAt ?? null,
+      members,
+      admins: members
+        .filter((member) => member.role === "admin" && member.status === "active")
+        .map((member) => member.id),
+    },
+  };
+}
+
 async function bootstrap(user = null) {
   const rooms = await Promise.all(
     store.rooms
@@ -6905,6 +6941,9 @@ async function handleApi(req, res, url) {
           res.setHeader("Set-Cookie", clearSessionCookie({ secure: secureCookies }));
         }
       }
+      if (body?.role !== undefined) {
+        changed = auth.setUserRole(targetId, String(body.role)) || changed;
+      }
       if (body?.status !== undefined) {
         if (targetId === store.human.id && body.status !== "active") {
           return json(res, 400, { error: "cannot disable the bound human" });
@@ -8008,6 +8047,26 @@ async function handleApi(req, res, url) {
       ? store.tenants.filter((tenant) => tenant.id === (authUser.tenantId ?? "default"))
       : store.tenants;
     return json(res, 200, { tenants });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/org") {
+    if (authEnabled && !authUser) return json(res, 401, { error: "login required" });
+    return json(res, 200, orgView(authUser ?? store.human));
+  }
+
+  if (req.method === "PATCH" && url.pathname === "/api/org") {
+    requireAdmin(authUser);
+    const body = await readBody(req);
+    const name = String(body?.name ?? "")
+      .trim()
+      .slice(0, 80);
+    if (!name) return json(res, 400, { error: "organization name is required" });
+    const tenantId = authUser?.tenantId ?? store.human.tenantId ?? "default";
+    const tenant = store.tenant(tenantId);
+    if (!tenant) return json(res, 404, { error: "organization not found" });
+    tenant.name = name;
+    store.save();
+    return json(res, 200, orgView(authUser));
   }
 
   if (req.method === "GET" && url.pathname === "/api/admin/rooms") {

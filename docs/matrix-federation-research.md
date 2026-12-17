@@ -131,3 +131,28 @@
 ## 12. 主线建议
 
 若目标是正式的公司 IM（多端、完整房间能力、E2EE、长期维护），建议以 `matrix` 分支为主线：Matrix 负责房间/消息/联邦/加密，组织账本、目录、任务和 Agent 策略作为共享控制面复用。`lite` 分支保留为无基础设施的轻量/试用方案与回归参考；两分支共享组织/通讯录/任务协议设计，避免 UI 与数据模型分裂。
+
+## 13. 组织（Tenant）在 Matrix 模式的落地（已实现 V1）
+
+Matrix 模式的“组织”就是 tenant，先以部署级租户落地，和 lite 的组织语义对齐：
+
+- **数据模型**：组织记录在 `state.tenants`（`id` = 组织 ID/tenantId，当前单部署一个组织，默认内部 id 为 `default`；`name` 可在界面修改）；`kind`（public/company）、`registrationPolicy` 保留。
+- **成员**：`auth` 中 `tenantId` 等于该组织的账号；成员状态 active/disabled；角色为 `admin`（组织管理员）或 `member`。
+- **权限**：组织管理员可重命名组织、在「用户管理」创建/禁用/重置成员密码、调整成员角色；成员可查看同组织成员名单。禁止把最后一个 active 管理员降级。
+- **隔离**：房间、Agent、用户列表、审计/用量、通讯录都按 tenantId 过滤，跨组织不可见。
+- **通讯录**：同组织 active 成员 + 该组织可见 public/team Agent 自动生成（`/api/bootstrap` 的 humans/agents 与左侧「通讯录」），private 不出现。
+- **接口/UI**：
+  - `GET /api/org` 返回组织信息 + 成员名单 + admin 列表；
+  - `PATCH /api/org`（admin）修改组织名称；
+  - `PATCH /api/users/:id`（admin）支持 `role`（设/取消组织管理员）、`status`、`password`；
+  - 设置页新增「组织（Tenant）」区块：展示组织名/ID/成员/公开 Agent，支持管理员改名与成员角色切换，并提示用户管理和通讯录入口。
+- **与 lite 签名组织账本的关系**：
+  - Matrix V1 使用本地租户记录 + 账号角色，满足单部署的组织名单/管理/隔离与通讯录；
+  - 跨主机多组织、host 加入/邀请/审计多数签名仍按本文档前文的自研组织账本设计实现：后续把 Matrix host 记录映射到组织账本（host 证书、server_name、endpoints），由账本驱动组织成员/host 同步，Matrix 房间按组织成员进行联邦；
+  - 不在本文档 V1 范围内做 Matrix 内多 tenant homeserver 联邦隔离，仍是一个部署一个组织。
+
+## 14. 功能对照（Matrix 包 vs lite）
+
+- Matrix 包保留原版完整功能：登录/多用户、Teams、Workspaces/worktree、intake、完整备份/审计、运营/审批/通知等；
+- Matrix 包新增：通讯录、组织（Tenant）管理（本节）、内置 Tuwunel + WSL2 自动导入/启动/卸载清理；
+- lite 独有：UDP 局域网自动发现、自研签名组织账本（跨主机 host/邀请加入）、lite 事件同步（即时 kick + 周期兜底）；这些属于共享控制面后续移植项。

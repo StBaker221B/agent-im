@@ -56,6 +56,9 @@ export default function SettingsView({
   const [pairCode, setPairCode] = useState("");
   const [teamList, setTeamList] = useState([]);
   const [userList, setUserList] = useState([]);
+  const [orgInfo, setOrgInfo] = useState(null);
+  const [orgName, setOrgName] = useState("");
+  const [orgMessage, setOrgMessage] = useState("");
   const [teamName, setTeamName] = useState("");
   const [teamMembers, setTeamMembers] = useState([]);
   const [teamMessage, setTeamMessage] = useState("");
@@ -69,6 +72,37 @@ export default function SettingsView({
       .nodeInfo()
       .then((res) => setNodeInfo(res))
       .catch(() => {});
+
+  const loadOrg = () =>
+    fetch("/api/org")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => {
+        if (body?.org) {
+          setOrgInfo(body);
+          setOrgName((current) => current || body.org.name || "");
+        }
+      })
+      .catch(() => {});
+
+  useEffect(() => {
+    if (!data) return undefined;
+    let alive = true;
+    const load = () =>
+      fetch("/api/org")
+        .then((res) => (res.ok ? res.json() : null))
+        .then((body) => {
+          if (!alive || !body?.org) return;
+          setOrgInfo(body);
+          setOrgName((current) => current || body.org.name || "");
+        })
+        .catch(() => {});
+    load();
+    const timer = setInterval(load, 5000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [data?.human?.id]);
 
   useEffect(() => {
     if (auth?.user?.role !== "admin") return;
@@ -243,6 +277,130 @@ export default function SettingsView({
             </dd>
           </div>
         </dl>
+      </div>
+
+      <div className="settings-section">
+        <h3>组织（Tenant）</h3>
+        {orgInfo?.org ? (
+          <>
+            <dl className="settings-facts">
+              <div>
+                <dt>组织名称</dt>
+                <dd>{orgInfo.org.name}</dd>
+              </div>
+              <div>
+                <dt>组织 ID</dt>
+                <dd>{orgInfo.org.id}</dd>
+              </div>
+              <div>
+                <dt>成员 / 公开 Agent</dt>
+                <dd>
+                  {orgInfo.org.members.length} /{" "}
+                  {
+                    (data?.agents ?? []).filter((agent) => (agent.visibility ?? "public") !== "private")
+                      .length
+                  }
+                </dd>
+              </div>
+            </dl>
+            <div className="settings-subhead">成员名单（{orgInfo.org.members.length}）</div>
+            <div className="user-list">
+              {orgInfo.org.members.map((member) => (
+                <div className="user-row" key={member.id}>
+                  <div className="user-meta">
+                    <strong>
+                      {member.displayName || member.username}
+                      <span className="badge-role">{member.role === "admin" ? "组织管理员" : "成员"}</span>
+                      {member.id === auth?.user?.id ? <span className="badge-role">本机</span> : null}
+                      {member.status !== "active" ? (
+                        <span className="badge-role">{member.status}</span>
+                      ) : null}
+                    </strong>
+                    <span>
+                      @{member.username} · {member.id}
+                      {member.matrixId ? ` · ${member.matrixId}` : ""}
+                    </span>
+                  </div>
+                  {auth?.user?.role === "admin" && member.status === "active" ? (
+                    <div className="row-actions">
+                      <button
+                        type="button"
+                        className="ghost small"
+                        onClick={async () => {
+                          const nextRole = member.role === "admin" ? "member" : "admin";
+                          try {
+                            const res = await fetch(`/api/users/${encodeURIComponent(member.id)}`, {
+                              method: "PATCH",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ role: nextRole }),
+                            });
+                            const body = await res.json().catch(() => null);
+                            if (!res.ok) throw new Error(body?.error || "修改角色失败");
+                            setOrgMessage(nextRole === "admin" ? "已设为组织管理员" : "已设为普通成员");
+                            await loadOrg();
+                            await onRefresh?.();
+                          } catch (err) {
+                            setOrgMessage(err.message);
+                          }
+                        }}
+                      >
+                        {member.role === "admin" ? "设为成员" : "设为管理员"}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+            {auth?.user?.role === "admin" ? (
+              <form
+                className="inline-form"
+                onSubmit={async (event) => {
+                  event.preventDefault();
+                  setOrgMessage("");
+                  const name = orgName.trim();
+                  if (!name) {
+                    setOrgMessage("组织名称不能为空");
+                    return;
+                  }
+                  try {
+                    const res = await fetch("/api/org", {
+                      method: "PATCH",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ name }),
+                    });
+                    const body = await res.json().catch(() => null);
+                    if (!res.ok) throw new Error(body?.error || "保存失败");
+                    setOrgInfo(body);
+                    setOrgMessage("组织名称已保存");
+                    await onRefresh?.();
+                  } catch (err) {
+                    setOrgMessage(err.message);
+                  }
+                }}
+              >
+                <label className="field compact">
+                  <span>修改组织名称</span>
+                  <input
+                    value={orgName}
+                    onChange={(event) => setOrgName(event.target.value)}
+                    maxLength={80}
+                  />
+                </label>
+                <button type="submit" className="primary small">
+                  保存
+                </button>
+              </form>
+            ) : null}
+            {orgMessage ? <p className="settings-saved">{orgMessage}</p> : null}
+            <p className="settings-note">
+              组织即当前 Matrix 部署的
+              tenant；Agent、房间和账号按组织隔离。新增成员/禁用账号/重置密码在下方「用户管理」；同组织可联系人与
+              public Agent 在左侧「通讯录」自动生成。
+            </p>
+          </>
+        ) : (
+          <p className="settings-note">正在加载组织信息…</p>
+        )}
       </div>
 
       {auth?.user?.role === "admin" ? (

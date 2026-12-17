@@ -117,8 +117,12 @@ export function normalizeNodeEndpoint(raw) {
 const VIRTUAL_INTERFACE = /vEthernet|Loopback|Virtual|WSL|Docker|Hyper-V|VMware|VirtualBox/i;
 const LINK_LOCAL = /^169\.254\./;
 
+// VirtualBox Host-Only is intentionally NOT treated as virtual here: UDP
+// multicast from a VirtualBox guest is only delivered to the Windows host over
+// the host-only link, so discovery must join that adapter to see VM peers.
+// (Do not use a bare "Virtual" token: it would also match "VirtualBox".)
 const WINDOWS_VIRTUAL_DESCRIPTION =
-  /VirtualBox Host-Only|Hyper-V|WSL|Loopback|Virtual|VMware|Docker|Bluetooth|TAP-Windows|VPN/i;
+  /Hyper-V|WSL|Loopback|VMware|Docker|Bluetooth|TAP-Windows|VPN/i;
 
 function windowsVirtualAdapterNames() {
   if (process.platform !== "win32") return new Set();

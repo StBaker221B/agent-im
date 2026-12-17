@@ -184,6 +184,7 @@ import {
 } from "./node-identity.mjs";
 import { buildMatrixAgentCards, buildOrgView, normalizeOrgName } from "./matrix-org.mjs";
 import { DecentralizedHost } from "./decentralized/host.mjs";
+import { publicOrgState } from "../engine/src/decentralized/org-ledger.mjs";
 import { PairingCodeStore, PeerStore, acceptPairingRequest, pairWithPeer } from "./peers.mjs";
 import { PeerInbox, PeerOutbox } from "./peer-events.mjs";
 import { createLocalRuntime } from "../scripts/host-adapters.mjs";
@@ -2001,6 +2002,82 @@ async function bootstrap(user = null) {
           kind: "human",
         }))
     : [];
+  // Contacts directory: merge humans/public agents from joined organizations
+  // (the embedded decentralized org ledger) into the Matrix bootstrap payload.
+  const orgs = [];
+  const orgAgents = [];
+  if (orgHost) {
+    const humanById = new Map(humans.map((human) => [human.id, human]));
+    const seenAgents = new Set(agents.map((agent) => agent.id));
+    for (const org of orgHost.listOrgs()) {
+      if (!org.member) continue;
+      const pub = publicOrgState(orgHost.orgState(org.orgId));
+      if (!pub || pub.dissolved) continue;
+      orgs.push({
+        orgId: org.orgId,
+        name: pub.name || org.name,
+        role: org.role,
+        member: true,
+        hostJoined: Boolean(org.hostJoined),
+      });
+      const adminIds = new Set((pub.admins ?? []).map((admin) => admin.id));
+      const hostNames = new Map((pub.hosts ?? []).map((host) => [host.hostId, host.name || host.hostId]));
+      for (const member of pub.members ?? []) {
+        if (!member?.id || member.id === orgHost.masterId) continue;
+        let entry = humanById.get(member.id);
+        if (!entry) {
+          const fallback = String(member.id).replace(/^user_/, "").slice(0, 8);
+          entry = {
+            id: member.id,
+            kind: "human",
+            name: member.name || member.displayName || fallback,
+            username: member.name || member.displayName || fallback,
+            displayName: member.displayName || member.name || fallback,
+            role: "member",
+            isAdmin: false,
+            orgIds: [],
+            orgNames: [],
+            hosts: [],
+            hostNames: [],
+          };
+          humanById.set(member.id, entry);
+          humans.push(entry);
+        }
+        if (adminIds.has(member.id)) entry.isAdmin = true;
+        entry.role = entry.isAdmin ? "admin" : "member";
+        if (!entry.orgIds.includes(org.orgId)) {
+          entry.orgIds.push(org.orgId);
+          entry.orgNames.push(pub.name || org.name);
+        }
+        for (const hostId of member.hosts ?? []) {
+          if (!entry.hosts.includes(hostId)) entry.hosts.push(hostId);
+          const hostName = hostNames.get(hostId) || hostId;
+          if (!entry.hostNames.includes(hostName)) entry.hostNames.push(hostName);
+        }
+      }
+      for (const card of orgHost.directoryAgents(org.orgId)) {
+        if (!card?.agentId || seenAgents.has(card.agentId)) continue;
+        seenAgents.add(card.agentId);
+        orgAgents.push({
+          id: card.agentId,
+          kind: "agent",
+          name: card.name || card.agentId,
+          displayName: card.displayName || card.name || card.agentId,
+          visibility: card.visibility ?? "public",
+          runtime: card.runtime ?? "script",
+          model: card.model ?? null,
+          ownerId: card.ownerId ?? null,
+          ownerName: humanById.get(card.ownerId)?.displayName ?? null,
+          role: "agent",
+          templateId: "generic",
+          roles: [],
+          mission: "",
+          remote: true,
+          readOnly: true,
+        });
+      }
+    }
+  }
   return {
     human: {
       id: viewerId,
@@ -2009,9 +2086,10 @@ async function bootstrap(user = null) {
       role: viewer.role ?? null,
     },
     humans,
+    orgs,
     homeserver: store.homeserver,
     serverName: store.serverName,
-    agents,
+    agents: [...agents, ...orgAgents],
     presence: presenceFor(viewer),
     rooms,
     policy: store.policy,

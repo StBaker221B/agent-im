@@ -16,12 +16,17 @@ export default function OrgNetworkSection() {
   const [message, setMessage] = useState("");
   const [orgName, setOrgName] = useState("");
   const [inviteOrgId, setInviteOrgId] = useState("");
+  const [guests, setGuests] = useState([]);
+  const [guestMemberId, setGuestMemberId] = useState("");
+  const [guestHours, setGuestHours] = useState("24");
 
   const refresh = useCallback(async () => {
     try {
       const data = await decApi("/bootstrap");
       setBoot(data);
       if (!inviteOrgId && data?.orgs?.[0]?.orgId) setInviteOrgId(data.orgs[0].orgId);
+      const guestData = await decApi("/guests").catch(() => ({ guests: [] }));
+      setGuests(guestData.guests ?? []);
     } catch {
       // The org network may be disabled; keep the section quiet.
     }
@@ -57,13 +62,21 @@ export default function OrgNetworkSection() {
   const discovered = boot.discovered ?? [];
   const invitations = boot.incomingInvitations ?? boot.invitations ?? [];
   const targetOrgId = inviteOrgId || orgs[0]?.orgId || "";
+  const orgMembers = [];
+  for (const org of orgs) {
+    if (!org.member || org.public?.dissolved) continue;
+    for (const member of org.public?.members ?? []) {
+      if (!orgMembers.some((item) => item.id === member.id)) orgMembers.push(member);
+    }
+  }
+  const selectedGuestMember = orgMembers.find((member) => member.id === guestMemberId) ?? orgMembers[0] ?? null;
 
   return (
     <div className="settings-section">
       <h3>自组网 / 组织账本（Matrix 主机）</h3>
       <p className="settings-note">
         在局域网自动发现其他 Agent IM 主机；创建组织后可一键邀请对方，对方确认后自动加入并同步组织账本（成员与
-        Hosts）。组织账本与 Matrix 房间/账号独立存储，Matrix 房间联邦需要后续 DNS/证书/overlay 配置。
+        Hosts）。组织内主机使用各自的 Matrix server_name 经局域网 DNS/私有 CA 自动联邦：成员/公开 Agent 出现在通讯录，可直接私聊、建群、@ 远程 Agent 与派发任务；组织关系继续由签名账本同步。
       </p>
 
       <div className="user-list">
@@ -244,6 +257,58 @@ export default function OrgNetworkSection() {
                       {member.id === boot.master?.id ? " · 本机" : ""}
                     </span>
                   </div>
+                  {isAdmin && member.id !== boot.master?.id ? (
+                    <div className="row-actions">
+                      <button
+                        type="button"
+                        className="ghost small"
+                        onClick={() => {
+                          const admins = org.public?.admins ?? [];
+                          const isMemberAdmin = admins.some((admin) => admin.id === member.id);
+                          if (isMemberAdmin && admins.length <= 1) return;
+                          const nextAdmins = isMemberAdmin
+                            ? admins.filter((admin) => admin.id !== member.id)
+                            : [
+                                ...admins,
+                                {
+                                  id: member.id,
+                                  publicKey: member.publicKey,
+                                  displayName: member.displayName || member.name || member.id,
+                                },
+                              ];
+                          act(
+                            () =>
+                              decApi(`/orgs/${encodeURIComponent(org.orgId)}/admins`, {
+                                method: "POST",
+                                body: { admins: nextAdmins, reason: "ui" },
+                              }),
+                            isMemberAdmin ? "已设为普通成员" : "已设为组织管理员",
+                          );
+                        }}
+                      >
+                        {org.public?.admins?.some((admin) => admin.id === member.id) ? "设为成员" : "设为管理员"}
+                      </button>
+                      {!org.public?.admins?.some((admin) => admin.id === member.id) ? (
+                        <button
+                          type="button"
+                          className="danger small"
+                          onClick={() => {
+                            if (!window.confirm(`将成员「${member.displayName || member.id}」移出组织？`)) return;
+                            act(
+                              () =>
+                                decApi(
+                                  `/orgs/${encodeURIComponent(org.orgId)}/members/${encodeURIComponent(member.id)}`,
+                                  { method: "DELETE" },
+                                ),
+                              "已移除成员，将同步到其他成员主机",
+                            );
+                          }}
+                        >
+                          移除成员
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               ))}
               {!members.length ? <p className="settings-note">暂无成员</p> : null}
@@ -262,6 +327,27 @@ export default function OrgNetworkSection() {
                       {(host.endpoints ?? [host.endpoint]).filter(Boolean).join(" / ")}
                     </span>
                   </div>
+                  {isAdmin && host.hostId !== boot.host?.hostId ? (
+                    <div className="row-actions">
+                      <button
+                        type="button"
+                        className="danger small"
+                        onClick={() => {
+                          if (!window.confirm(`将 Host「${host.name || host.hostId}」移出组织？`)) return;
+                          act(
+                            () =>
+                              decApi(
+                                `/orgs/${encodeURIComponent(org.orgId)}/hosts/${encodeURIComponent(host.hostId)}`,
+                                { method: "DELETE" },
+                              ),
+                            "已移除 Host，将同步到其他成员主机",
+                          );
+                        }}
+                      >
+                        移除 Host
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               ))}
               {!hosts.length ? <p className="settings-note">暂无 host</p> : null}
@@ -278,6 +364,23 @@ export default function OrgNetworkSection() {
               >
                 同步组织节点
               </button>
+              {org.member &&
+              !org.public?.dissolved &&
+              org.public?.hosts &&
+              !org.public.hosts.some((host) => host.hostId === boot.host?.hostId) ? (
+                <button
+                  type="button"
+                  className="primary small"
+                  onClick={() =>
+                    act(
+                      () => decApi(`/orgs/${encodeURIComponent(org.orgId)}/hosts/bind`, { method: "POST", body: {} }),
+                      "已绑定本机 Host 到组织",
+                    )
+                  }
+                >
+                  绑定本机 Host
+                </button>
+              ) : null}
               {isAdmin ? (
                 <button
                   type="button"
@@ -341,6 +444,89 @@ export default function OrgNetworkSection() {
       {!orgs.length ? (
         <p className="settings-note">还没有加入任何自组网组织；可以创建组织或接受发现主机的邀请。</p>
       ) : null}
+      <div className="settings-subhead">访客授权（Guest，{guests.length}）</div>
+      <p className="settings-note">
+        实名访客：从组织成员中选择一位，授权其 user_ 身份以挑战签名方式登录本机（无需本机账号）。访客在登录页选择
+        「实名访客登录（Guest）」，用自己身份私钥签名 nonce（可用 scripts/guest-sign.mjs 生成签名）。
+      </p>
+      <div className="user-list">
+        {guests.map((guest) => (
+          <div className="user-row" key={guest.userId}>
+            <div className="user-meta">
+              <strong>{guest.displayName || guest.userId}</strong>
+              <span>
+                {guest.userId} · 范围 {JSON.stringify(guest.scope || {})} · 到期{" "}
+                {guest.expiresAt ? new Date(guest.expiresAt).toLocaleString() : "长期"}
+              </span>
+            </div>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="danger small"
+                onClick={() =>
+                  act(
+                    () => decApi(`/guests/${encodeURIComponent(guest.userId)}`, { method: "DELETE" }),
+                    "已撤销访客授权",
+                  )
+                }
+              >
+                撤销
+              </button>
+            </div>
+          </div>
+        ))}
+        {!guests.length ? <p className="settings-note">暂无访客授权。</p> : null}
+      </div>
+      {orgMembers.length > 0 ? (
+        <form
+          className="inline-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const member = selectedGuestMember;
+            if (!member) return;
+            const hours = Number(guestHours);
+            act(
+              () =>
+                decApi("/guests", {
+                  method: "POST",
+                  body: {
+                    userId: member.id,
+                    publicKey: member.publicKey,
+                    displayName: member.displayName || member.name || member.id,
+                    scope: { orgIds: orgs.filter((item) => item.member).map((item) => item.orgId) },
+                    expiresAt: Number.isFinite(hours) && hours > 0 ? Date.now() + hours * 3600000 : null,
+                  },
+                }),
+              "已添加访客授权",
+            );
+          }}
+        >
+          <label className="field compact">
+            <span>组织成员</span>
+            <select value={selectedGuestMember?.id || ""} onChange={(event) => setGuestMemberId(event.target.value)}>
+              {orgMembers.map((member) => (
+                <option key={member.id} value={member.id}>
+                  {member.displayName || member.name || member.id} · {member.id}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field compact">
+            <span>有效小时（0 为长期）</span>
+            <input
+              type="number"
+              min="0"
+              value={guestHours}
+              onChange={(event) => setGuestHours(event.target.value)}
+            />
+          </label>
+          <button type="submit" className="primary small">
+            授权访客
+          </button>
+        </form>
+      ) : (
+        <p className="settings-note">加入组织并拥有成员后才能授权访客。</p>
+      )}
       {message ? <p className="settings-saved">{message}</p> : null}
     </div>
   );

@@ -1618,7 +1618,10 @@ function displayOf(id) {
   const agent = store.agent(id);
   if (agent) return agent.displayName;
   const user = auth.listUsers().find((item) => item.matrixId === id);
-  return user ? user.displayName || user.username : localpart(id);
+  if (user) return user.displayName || user.username;
+  const remoteUser = remoteUserDirectory.get(id);
+  if (remoteUser) return remoteUser.displayName || remoteUser.name || localpart(id);
+  return localpart(id);
 }
 
 function mentionDisplayName(id) {
@@ -1627,6 +1630,8 @@ function mentionDisplayName(id) {
     const remote = humans.get(id) ?? agents.get(id);
     if (remote) return remote.displayName || remote.name || id;
   }
+  const directoryUser = remoteUserDirectory.get(id);
+  if (directoryUser) return directoryUser.displayName || directoryUser.name || id;
   return displayOf(id);
 }
 
@@ -1994,6 +1999,13 @@ async function bootstrap(user = null) {
   // (the embedded decentralized org ledger) into the Matrix bootstrap payload.
   const orgs = [];
   const orgAgents = [];
+  const remoteUsers = await remoteOrgUsers().catch(() => []);
+  const knownHumanIds = new Set(humans.map((human) => human.id));
+  for (const remoteUser of remoteUsers) {
+    if (!remoteUser?.id || knownHumanIds.has(remoteUser.id) || knownHumanIds.has(remoteUser.matrixId)) continue;
+    knownHumanIds.add(remoteUser.id);
+    humans.push(remoteUser);
+  }
   if (orgHost) {
     const humanById = new Map(humans.map((human) => [human.id, human]));
     const seenAgents = new Set(agents.map((agent) => agent.id));
@@ -5644,6 +5656,81 @@ function orgDmTargets() {
   return { humans, agents };
 }
 
+const remoteUserCache = new Map(); // endpoint -> { at, users }
+const remoteUserDirectory = new Map(); // matrixId -> merged remote user entry
+const REMOTE_USER_CACHE_MS = 15000;
+
+async function fetchHostUsers(endpoint) {
+  const url = String(endpoint ?? "").replace(/\/+$/, "");
+  if (!url) return [];
+  const cached = remoteUserCache.get(url);
+  if (cached && Date.now() - cached.at < REMOTE_USER_CACHE_MS) return cached.users;
+  try {
+    const res = await fetch(`${url}/api/net/users`, { signal: AbortSignal.timeout(2500) });
+    if (!res.ok) return cached?.users ?? [];
+    const data = await res.json();
+    const users = Array.isArray(data?.users)
+      ? data.users.filter((user) => user && typeof user.matrixId === "string" && user.matrixId.includes(":"))
+      : [];
+    remoteUserCache.set(url, { at: Date.now(), users });
+    return users;
+  } catch {
+    return cached?.users ?? [];
+  }
+}
+
+/** Local users of peer org hosts, merged with their org/host membership. */
+async function remoteOrgUsers() {
+  const out = new Map();
+  if (!orgHost) return [];
+  for (const org of orgHost.listOrgs()) {
+    if (!org.member) continue;
+    const pub = publicOrgState(orgHost.orgState(org.orgId));
+    if (!pub || pub.dissolved) continue;
+    for (const host of pub.hosts ?? []) {
+      if (host.status !== "active" || host.hostId === orgHost.hostId) continue;
+      const endpoints = [...new Set([host.endpoint, ...(host.endpoints ?? [])].filter(Boolean))];
+      let users = [];
+      for (const endpoint of endpoints) {
+        users = await fetchHostUsers(endpoint);
+        if (users.length) break;
+      }
+      for (const u of users) {
+        if (!u?.matrixId || (host.masterMatrixId && u.matrixId === host.masterMatrixId)) continue;
+        let entry = out.get(u.matrixId);
+        if (!entry) {
+          const fallback = localpart(u.matrixId) || u.matrixId;
+          entry = {
+            id: u.matrixId,
+            matrixId: u.matrixId,
+            kind: "human",
+            name: u.username || fallback,
+            username: u.username || fallback,
+            displayName: u.displayName || u.username || fallback,
+            role: "member",
+            isAdmin: false,
+            remote: true,
+            orgIds: [],
+            orgNames: [],
+            hosts: [],
+            hostNames: [],
+          };
+          out.set(u.matrixId, entry);
+        }
+        if (!entry.orgIds.includes(org.orgId)) {
+          entry.orgIds.push(org.orgId);
+          entry.orgNames.push(pub.name || org.name);
+        }
+        if (!entry.hosts.includes(host.hostId)) entry.hosts.push(host.hostId);
+        const hostName = host.name || host.hostId;
+        if (!entry.hostNames.includes(hostName)) entry.hostNames.push(hostName);
+      }
+    }
+  }
+  for (const entry of out.values()) remoteUserDirectory.set(entry.matrixId, entry);
+  return [...out.values()];
+}
+
 /** Create a DM room whose peer lives on a peer homeserver; federation delivers the invite. */
 async function createRemoteDm({ kind, target, name, peerId = null, peerHumanId = null }, user = null) {
   const creatorId = user?.matrixId ?? store.human.id;
@@ -5693,7 +5780,22 @@ async function createDm(body, user = null) {
       }
       return createHumanDm(target, user);
     }
-    const remote = orgDmTargets().humans.get(wanted);
+    let remote = orgDmTargets().humans.get(wanted);
+    if (!remote) {
+      const users = await remoteOrgUsers().catch(() => []);
+      const found = users.find(
+        (user) => user.matrixId === wanted || user.id === wanted || localpart(user.matrixId) === wanted,
+      );
+      if (found) {
+        remote = {
+          id: found.id,
+          username: found.username,
+          displayName: found.displayName,
+          matrixId: found.matrixId,
+          remote: true,
+        };
+      }
+    }
     if (!remote) throw Object.assign(new Error("user not found"), { status: 404 });
     if (remote.matrixId === (user?.matrixId ?? store.human.id)) {
       throw Object.assign(new Error("cannot DM yourself"), { status: 400 });
@@ -5792,27 +5894,45 @@ async function createGroup(body, user = null) {
     }
   }
   const creatorId = user?.matrixId ?? store.human.id;
-  const humans = [...new Set(rawHumans.map(String))]
-    .filter((id) => id !== creatorId)
-    .map((id) => {
-      const target = auth.listUsers().find((item) => item.id === id || item.matrixId === id);
-      if (target && target.status !== "deleted" && target.matrixId) {
-        if ((target.tenantId ?? "default") !== (user?.tenantId ?? store.human.tenantId ?? "default")) {
-          throw Object.assign(new Error(`user not found: ${id}`), { status: 404 });
-        }
-        return target;
+  const remoteDirectoryUsers = await remoteOrgUsers().catch(() => []);
+  const humans = [];
+  for (const rawId of [...new Set(rawHumans.map(String))]) {
+    const id = rawId;
+    if (id === creatorId) continue;
+    const target = auth.listUsers().find((item) => item.id === id || item.matrixId === id);
+    if (target && target.status !== "deleted" && target.matrixId) {
+      if ((target.tenantId ?? "default") !== (user?.tenantId ?? store.human.tenantId ?? "default")) {
+        throw Object.assign(new Error(`user not found: ${id}`), { status: 404 });
       }
-      const remote = remoteHumans.get(id);
-      if (remote) {
-        return {
-          matrixId: remote.matrixId,
-          username: remote.username,
-          displayName: remote.displayName,
-          remote: true,
-        };
-      }
-      throw Object.assign(new Error(`user not found: ${id}`), { status: 404 });
-    });
+      humans.push(target);
+      continue;
+    }
+    const remote =
+      remoteHumans.get(id) ??
+      (() => {
+        const found = remoteDirectoryUsers.find(
+          (item) => item.matrixId === id || item.id === id || localpart(item.matrixId) === id,
+        );
+        return found
+          ? {
+              matrixId: found.matrixId,
+              username: found.username,
+              displayName: found.displayName,
+              remote: true,
+            }
+          : null;
+      })();
+    if (remote) {
+      humans.push({
+        matrixId: remote.matrixId,
+        username: remote.username,
+        displayName: remote.displayName,
+        remote: true,
+      });
+      continue;
+    }
+    throw Object.assign(new Error(`user not found: ${id}`), { status: 404 });
+  }
   const ownerId = user?.id ?? store.human.id;
   const inviteIds = [
     ...agents.map((a) => a.id),
@@ -6895,6 +7015,24 @@ async function handleApi(req, res, url) {
       .map((team) => team.id);
   }
   req.authUser = authUser;
+  if (req.method === "GET" && url.pathname === "/api/net/users") {
+    // LAN org peer directory: public profile of this host's active Matrix
+    // users, fetched by peer hosts to build cross-host contacts / DMs.
+    return json(res, 200, {
+      serverName: store.serverName,
+      hostId: orgHost?.hostId ?? null,
+      users: auth
+        .listUsers()
+        .filter((user) => user.status === "active" && user.matrixId)
+        .map((user) => ({
+          matrixId: user.matrixId,
+          username: user.username,
+          displayName: user.displayName || user.username,
+          role: user.role ?? "member",
+        })),
+    });
+  }
+
   if (url.pathname.startsWith("/api/net/") || url.pathname.startsWith("/api/dec/")) {
     // Guest challenge/login are intentionally reachable without a Matrix
     // session: the guest proves possession of the authorized user_ key.
@@ -9955,7 +10093,16 @@ function federatedInviterAllowed(sender) {
   if (store.agent(sender)) return true;
   if (auth.listUsers().some((user) => user.matrixId === sender || user.id === sender)) return true;
   const { humans, agents } = orgDmTargets();
-  return humans.has(sender) || agents.has(sender);
+  if (humans.has(sender) || agents.has(sender)) return true;
+  // Any user/agent hosted on a homeserver that belongs to an active org host
+  // is inside the organization trust boundary (covers ordinary local users,
+  // not just each host's master identity).
+  const text = String(sender);
+  const domain = text.startsWith("@") && text.includes(":") ? text.slice(text.lastIndexOf(":") + 1).toLowerCase() : "";
+  if (!domain) return false;
+  return currentFederationHosts().some(
+    (host) => String(host.matrixServerName ?? "").toLowerCase() === domain,
+  );
 }
 
 function displayNameForMatrixId(id) {

@@ -88,3 +88,15 @@ In Matrix mode the organization is the tenant, implemented at deployment scope c
 ## 13. Feature Parity (Matrix package vs lite)
 
 Matrix keeps full original features (multi-user auth, Teams, Workspaces/worktree, intake, backups/audit, operations/approvals); adds Contacts, Organization management and bundled Tuwunel via WSL2; lite-only items (UDP LAN discovery, signed cross-host org ledger/invites, lite event sync) remain shared-control-plane follow-up work.
+
+## 14. Embedded Self-Organizing Org Network in Matrix Mode (Implemented)
+
+To close the Matrix-mode gap for organization + LAN self-organizing, the Matrix server embeds the shared `DecentralizedHost` (same signed org ledger and host network as lite; Matrix sessions still use Matrix/Tuwunel):
+
+- **Identity**: host/master Ed25519 identities generated under `<dataDir>/org-network/decentralized/`; master profile mirrors the Matrix admin;
+- **Discovery**: UDP 47890 multicast advertises `http://<LAN-IP>:8790` endpoints; legacy Matrix node discovery is disabled to avoid duplicate beacons;
+- **Protocol**: Matrix server proxies `/api/net/*` (signed host requests) and `/api/dec/*` (local product API) to the embedded host; `/api/dec/*` requires a Matrix login session;
+- **Org features**: create signed org, discover LAN hosts, one-click invite, invitee notification banner with accept/decline, org member/host lists, sync, dissolve/leave/remove-local;
+- **UI**: Settings adds "Self-organizing network / Org ledger (Matrix host)" section; global invitation banner; existing Organization (Tenant) card remains for Matrix account tenant;
+- **Matrix rooms**: still one local Tuwunel (`localhost`, federation disabled); cross-host Matrix room federation remains M2 (DNS/private CA/overlay);
+- **Data**: `app/data/org-network/` alongside Matrix data and WSL Tuwunel DB; back up the org-network directory too.

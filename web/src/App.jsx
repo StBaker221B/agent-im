@@ -91,6 +91,7 @@ export default function App() {
   const [uploading, setUploading] = useState(false);
   const [modalError, setModalError] = useState("");
   const [toast, setToast] = useState("");
+  const [orgInvites, setOrgInvites] = useState([]);
   const [mobilePane, setMobilePane] = useState("list");
   const [alertCount, setAlertCount] = useState(0);
   const [workbenchRefresh, setWorkbenchRefresh] = useState(0);
@@ -175,6 +176,55 @@ export default function App() {
       return null;
     }
   }, []);
+
+  useEffect(() => {
+    if (!authenticated) return undefined;
+    let alive = true;
+    const loadInvites = () =>
+      fetch("/api/dec/invitations")
+        .then((res) => (res.ok ? res.json() : null))
+        .then((body) => {
+          if (alive && body) setOrgInvites(Array.isArray(body.invitations) ? body.invitations : []);
+        })
+        .catch(() => {});
+    loadInvites();
+    const timer = setInterval(loadInvites, 3000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [authenticated]);
+
+  async function acceptOrgInvite(invitation) {
+    try {
+      const res = await fetch(`/api/dec/invitations/${encodeURIComponent(invitation.id)}/accept`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.error || "加入组织失败");
+      setOrgInvites((prev) => prev.filter((item) => item.id !== invitation.id));
+      await loadBootstrap();
+      notify(`已加入组织「${invitation.orgName || invitation.orgId}」`);
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function declineOrgInvite(invitation) {
+    try {
+      await fetch(`/api/dec/invitations/${encodeURIComponent(invitation.id)}/decline`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+    } catch {
+      // ignore
+    }
+    setOrgInvites((prev) => prev.filter((item) => item.id !== invitation.id));
+    notify("已忽略组织邀请");
+  }
 
   useEffect(() => {
     if (!authenticated) return;
@@ -1249,6 +1299,52 @@ export default function App() {
         <div className="connection-banner" role="alert">
           <strong>连接失败</strong>
           <span>{connectionError}</span>
+        </div>
+      )}
+      {orgInvites.length > 0 && (
+        <div
+          style={{
+            position: "fixed",
+            top: 12,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 200,
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            maxWidth: "90vw",
+          }}
+        >
+          {orgInvites.map((invitation) => (
+            <div
+              key={invitation.id}
+              role="alert"
+              style={{
+                background: "var(--panel)",
+                border: "1px solid var(--line-strong)",
+                borderRadius: 8,
+                boxShadow: "var(--shadow)",
+                padding: "10px 14px",
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                flexWrap: "wrap",
+              }}
+            >
+              <span>
+                <strong>
+                  {invitation.inviter?.displayName || invitation.inviter?.hostName || "局域网主机"}
+                </strong>{" "}
+                邀请你加入组织「{invitation.orgName || invitation.orgId}」
+              </span>
+              <button type="button" className="primary small" onClick={() => acceptOrgInvite(invitation)}>
+                接受并加入
+              </button>
+              <button type="button" className="ghost small" onClick={() => declineOrgInvite(invitation)}>
+                忽略
+              </button>
+            </div>
+          ))}
         </div>
       )}
       <Sidebar

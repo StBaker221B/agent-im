@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import Icon from "./Icon";
 import SecuritySettings from "./SecuritySettings";
+import OrgNetworkSection from "./OrgNetworkSection";
 
 const USD = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "USD", maximumFractionDigits: 4 });
 const money = (value, estimated = false) => `${estimated ? "~" : ""}${USD.format(value)}`;
@@ -402,6 +403,8 @@ export default function SettingsView({
           <p className="settings-note">正在加载组织信息…</p>
         )}
       </div>
+
+      <OrgNetworkSection />
 
       {auth?.user?.role === "admin" ? (
         <div className="settings-section">

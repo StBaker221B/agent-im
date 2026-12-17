@@ -22,3 +22,4 @@ All notable changes to Agent IM are documented in this file.
 - Remote-host configuration, agent-created workspace and `AGENT_IM_ALLOWED_ORIGINS` Host validation issues.
 - Peer runtime cache now invalidates on agent config/toolGate changes.
 - CI triggers on pushes to `main`, pull_requests against any base branch, and manual dispatch, without duplicate push+PR runs; concurrency cancellation stops superseded runs.
+- Agent replies apply all line-leading action markers instead of truncating after 5 markers.

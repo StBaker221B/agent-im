@@ -160,7 +160,7 @@ test("parseReplyAll returns multiple line-leading actions in order", () => {
   assert.equal(actions[1].parentId, "p");
   assert.equal(actions[2].reason, "fin");
   const many = parseReplyAll(Array.from({ length: 8 }, (_, index) => `TASK: t${index}`).join("\n"));
-  assert.equal(many.length, 5);
+  assert.equal(many.length, 8);
   assert.deepEqual(parseReplyAll("普通回复"), [{ type: "message", text: "普通回复" }]);
   assert.equal(parseReplyAll("现状\nDECISION: 继续？ | 是 | 否")[0].intent, "ask_human");
   assert.equal(parseReplyAll("请 TASK: x")[0].type, "message");
@@ -178,9 +178,11 @@ test("markers in fences, quotes, and headings are ignored", () => {
 });
 
 test("parseReplyAllDetailed reports truncation and preserves a trailing DECISION", () => {
-  const detailed = parseReplyAllDetailed(
-    Array.from({ length: 8 }, (_, index) => `TASK: t${index}`).join("\n"),
-  );
+  const lines = Array.from({ length: 8 }, (_, index) => `TASK: t${index}`).join("\n");
+  const all = parseReplyAllDetailed(lines);
+  assert.equal(all.actions.length, 8);
+  assert.equal(all.dropped, 0);
+  const detailed = parseReplyAllDetailed(lines, { limit: 5 });
   assert.equal(detailed.actions.length, 5);
   assert.equal(detailed.dropped, 3);
 

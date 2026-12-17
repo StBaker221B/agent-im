@@ -641,7 +641,7 @@ test("a task marker after DONE is still created and the reorder is audited", asy
   }
 });
 
-test("marker cap truncation is audited and receipted", async () => {
+test("all reply markers are applied without a hard cap", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-marker-cap-"));
   try {
     const created = [];
@@ -655,10 +655,13 @@ test("marker cap truncation is audited and receipted", async () => {
     await gateway.start();
     const thread = engine.getThread(GROUP, "main");
     await bus.clientFor(HUMAN).send(GROUP, { text: "@claude-dev 登记很多任务", mentions: [CLAUDE] });
-    await waitFor(() => created.length === 5, "five task callbacks");
-    await waitFor(() => thread.messages.some((m) => m.text.includes("另有 2 个标记")), "truncation receipt");
+    await waitFor(() => created.length === 7, "all seven task callbacks");
+    assert.equal(
+      thread.messages.some((m) => m.text.includes("未处理")),
+      false,
+    );
     const audit = readFileSync(join(dir, "audit.jsonl"), "utf8");
-    assert.match(audit, /reply_markers_truncated/);
+    assert.doesNotMatch(audit, /reply_markers_truncated/);
     await gateway.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });

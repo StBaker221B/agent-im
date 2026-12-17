@@ -38,6 +38,7 @@ import {
   createRemoveHostEvent,
   createRemoveMemberEvent,
   inviteCodeHash,
+  orgAdminThreshold,
   publicOrgState,
   reduceOrg,
 } from "../../engine/src/decentralized/org-ledger.mjs";
@@ -247,6 +248,7 @@ export class DecentralizedHost {
     this.guestSessions = new Map();
     this.guestChallenges = new Map();
     this.incomingInvitations = new Map();
+    this.pendingAdminChanges = new Map();
     this.rateEvents = new Map();
     this.blobs = new Map();
     this.auditLog = [];
@@ -510,6 +512,9 @@ export class DecentralizedHost {
     for (const invitation of data.invitations ?? []) {
       if (invitation?.id) this.incomingInvitations.set(invitation.id, invitation);
     }
+    for (const pending of data.pendingAdminChanges ?? []) {
+      if (pending?.requestId) this.pendingAdminChanges.set(pending.requestId, pending);
+    }
     this.auditLog = Array.isArray(data.auditLog) ? data.auditLog.slice(-2000) : [];
   }
 
@@ -533,6 +538,7 @@ export class DecentralizedHost {
       approvals: [...this.approvals.values()],
       guestGrants: [...this.guestGrants.values()],
       invitations: [...this.incomingInvitations.values()],
+      pendingAdminChanges: [...this.pendingAdminChanges.values()],
       auditLog: this.auditLog.slice(-2000),
       profile: this.profile,
       workspaceRoot: this.workspaceRootSetting,
@@ -773,6 +779,332 @@ export class DecentralizedHost {
     if (result.rejected.length) throw new Error(result.rejected[0].error);
     this.#save();
     return event;
+  }
+
+  #prunePendingAdminChanges() {
+    const cutoff = this.now() - 15 * 60 * 1000;
+    for (const [requestId, request] of this.pendingAdminChanges) {
+      const state = this.#orgState(request.orgId);
+      const stale =
+        Number(request.createdAt ?? 0) < cutoff ||
+        !state ||
+        state.dissolved ||
+        Number(state.epoch ?? 0) !== Number(request.unsigned?.epoch ?? 0) - 1;
+      if (stale) this.pendingAdminChanges.delete(requestId);
+    }
+  }
+
+  #normalizeAdminList(state, admins) {
+    const next = [];
+    for (const item of admins ?? []) {
+      const id =
+        String(item?.id ?? "").trim() || (item?.publicKey ? idForKey(String(item.publicKey), "user") : "");
+      const member = state.members?.[id];
+      if (!id || !member || member.status !== "active") {
+        throw new Error(`admin must be an active member: ${id || "(missing id)"}`);
+      }
+      const identity = {
+        id,
+        kind: "user",
+        publicKey: String(item?.publicKey ?? member.publicKey ?? ""),
+        name: String(item?.name ?? item?.displayName ?? member.displayName ?? member.name ?? ""),
+      };
+      if (!verifyIdentityKey(identity)) throw new Error("invalid admin identity key");
+      if (!next.some((admin) => admin.id === identity.id)) next.push(identity);
+    }
+    if (!next.length) throw new Error("at least one admin required");
+    return next;
+  }
+
+  #prepareAdminChange(orgId, admins, reason = "") {
+    const state = this.#orgState(orgId);
+    if (!state) throw new Error("org not found");
+    if (state.dissolved) throw Object.assign(new Error("org is dissolved"), { status: 409 });
+    if (!state.admins?.[this.master.id]) {
+      throw Object.assign(new Error("local master is not an org admin"), { status: 403 });
+    }
+    const nextAdmins = this.#normalizeAdminList(state, admins);
+    const required = orgAdminThreshold(Object.keys(state.admins ?? {}).length);
+    const unsigned = {
+      v: 1,
+      orgId,
+      type: "org.admin.set",
+      epoch: Number(state.epoch ?? 0) + 1,
+      lamport: Number(state.lamport ?? 0) + 1,
+      parents: [...(state.heads ?? [])],
+      data: { admins: nextAdmins, reason: String(reason ?? "").slice(0, 500) },
+      actor: this.master.id,
+      ts: this.now(),
+    };
+    const requestId = sha256Hex(canonicalJson(unsigned));
+    return { state, nextAdmins, required, unsigned, requestId };
+  }
+
+  #wireAdminChange(request) {
+    return {
+      requestId: request.requestId,
+      orgId: request.orgId,
+      unsigned: request.unsigned,
+      required: request.required,
+      signatures: request.signatures ?? [],
+      reason: request.reason ?? "",
+      requestedBy: request.requestedBy,
+      fromHostId: request.fromHostId,
+      createdAt: request.createdAt,
+    };
+  }
+
+  publicAdminChange(request) {
+    const state = this.#orgState(request.orgId);
+    const signatures = request.signatures ?? [];
+    return {
+      requestId: request.requestId,
+      orgId: request.orgId,
+      reason: request.reason ?? "",
+      requestedBy: request.requestedBy,
+      fromHostId: request.fromHostId,
+      createdAt: request.createdAt,
+      required: request.required,
+      signatures: signatures.map((item) => item.actor),
+      admins: (request.unsigned?.data?.admins ?? []).map((admin) => ({
+        id: admin.id,
+        name: admin.name ?? "",
+      })),
+      canApprove:
+        Boolean(state?.admins?.[this.master.id]) &&
+        !signatures.some((item) => item.actor === this.master.id) &&
+        !state?.dissolved,
+    };
+  }
+
+  listPendingAdminChanges(orgId = null) {
+    this.#prunePendingAdminChanges();
+    return [...this.pendingAdminChanges.values()]
+      .filter((request) => !orgId || request.orgId === orgId)
+      .map((request) => this.publicAdminChange(request));
+  }
+
+  async initiateAdminChange(orgId, admins, reason = "") {
+    this.#prunePendingAdminChanges();
+    const prep = this.#prepareAdminChange(orgId, admins, reason);
+    if (prep.required <= 1) {
+      const event = this.adminSet(orgId, [this.master], admins, reason);
+      return {
+        pending: false,
+        event,
+        state: publicOrgState(this.#orgState(orgId)),
+        threshold: prep.required,
+      };
+    }
+    const existing = this.pendingAdminChanges.get(prep.requestId);
+    const request = existing ?? {
+      requestId: prep.requestId,
+      orgId,
+      unsigned: prep.unsigned,
+      required: prep.required,
+      signatures: [{ actor: this.master.id, sig: signText(this.master.privateKey, prep.requestId) }],
+      reason: String(reason ?? ""),
+      requestedBy: this.master.id,
+      fromHostId: this.host.id,
+      createdAt: this.now(),
+    };
+    this.pendingAdminChanges.set(request.requestId, request);
+    this.#save();
+    // Send the proposal to the other current admins' hosts for approval.
+    for (const host of Object.values(prep.state.hosts ?? {})) {
+      if (host.status !== "active" || host.id === this.host.id || !host.endpoint) continue;
+      if (!prep.state.admins?.[host.masterId]) continue;
+      try {
+        await this.#signedFetch(
+          String(host.endpoint).replace(/\/+$/, ""),
+          `/api/net/orgs/${encodeURIComponent(orgId)}/admin-change/request`,
+          { method: "POST", body: { request: this.#wireAdminChange(request) } },
+        );
+      } catch {
+        // The peer can also receive the proposal through later sync/retries.
+      }
+    }
+    return { pending: true, request: this.publicAdminChange(request), threshold: prep.required };
+  }
+
+  acceptAdminChangeRequest(orgId, incoming, fromHostId) {
+    this.#prunePendingAdminChanges();
+    const state = this.#orgState(orgId);
+    if (!state) throw Object.assign(new Error("org not found"), { status: 404 });
+    const senderHost = state.hosts?.[fromHostId];
+    if (!senderHost || senderHost.status !== "active") {
+      throw Object.assign(new Error("sender host is not active in this org"), { status: 403 });
+    }
+    if (!state.admins?.[senderHost.masterId]) {
+      throw Object.assign(new Error("requester host master is not an org admin"), { status: 403 });
+    }
+    const request = incoming ?? {};
+    if (!request.unsigned || request.unsigned.type !== "org.admin.set" || request.unsigned.orgId !== orgId) {
+      throw Object.assign(new Error("invalid admin change request"), { status: 400 });
+    }
+    const requestId = sha256Hex(canonicalJson(request.unsigned));
+    if (requestId !== request.requestId || request.unsigned.id) {
+      throw Object.assign(new Error("admin change request id mismatch"), { status: 400 });
+    }
+    this.#normalizeAdminList(state, request.unsigned.data?.admins ?? []);
+    const signatures = [];
+    for (const item of request.signatures ?? []) {
+      const admin = state.admins?.[item?.actor];
+      if (!admin || typeof item?.sig !== "string") continue;
+      if (!verifyText(admin.publicKey, requestId, item.sig)) continue;
+      if (!signatures.some((entry) => entry.actor === item.actor)) {
+        signatures.push({ actor: item.actor, sig: item.sig });
+      }
+    }
+    if (!signatures.some((entry) => entry.actor === senderHost.masterId)) {
+      throw Object.assign(new Error("request lacks the requester admin signature"), { status: 401 });
+    }
+    const required = orgAdminThreshold(Object.keys(state.admins ?? {}).length);
+    const stored = {
+      requestId,
+      orgId,
+      unsigned: request.unsigned,
+      required,
+      signatures,
+      reason: String(request.reason ?? request.unsigned.data?.reason ?? ""),
+      requestedBy: String(request.requestedBy ?? senderHost.masterId),
+      fromHostId,
+      createdAt: Number(request.createdAt) || this.now(),
+    };
+    const existing = this.pendingAdminChanges.get(requestId) ?? {};
+    if ((existing.signatures ?? []).length > signatures.length) stored.signatures = existing.signatures;
+    this.pendingAdminChanges.set(requestId, stored);
+    this.#save();
+    return this.publicAdminChange(stored);
+  }
+
+  async approveAdminChange(orgId, requestId) {
+    this.#prunePendingAdminChanges();
+    const request = this.pendingAdminChanges.get(requestId);
+    if (!request || request.orgId !== orgId) {
+      throw Object.assign(new Error("pending admin change not found"), { status: 404 });
+    }
+    const state = this.#orgState(orgId);
+    if (!state) throw Object.assign(new Error("org not found"), { status: 404 });
+    if (!state.admins?.[this.master.id]) {
+      throw Object.assign(new Error("local master is not an org admin"), { status: 403 });
+    }
+    if (!verifyIdentityKey(this.master)) throw new Error("invalid master identity");
+    let signature = request.signatures.find((item) => item.actor === this.master.id);
+    if (!signature) {
+      signature = { actor: this.master.id, sig: signText(this.master.privateKey, requestId) };
+      request.signatures.push(signature);
+    }
+    request.required = orgAdminThreshold(Object.keys(state.admins ?? {}).length);
+    let finalized = false;
+    if (request.signatures.length >= request.required) {
+      const event = { ...request.unsigned, id: requestId, signatures: [...request.signatures] };
+      const result = this.#mergeOrgEvent([], event);
+      if (result.rejected.length) throw new Error(result.rejected[0].error);
+      finalized = true;
+      this.pendingAdminChanges.delete(requestId);
+    } else {
+      this.pendingAdminChanges.set(requestId, request);
+    }
+    this.#save();
+    const requesterHost = state.hosts?.[request.fromHostId];
+    const endpoint = requesterHost?.endpoint ? String(requesterHost.endpoint).replace(/\/+$/, "") : "";
+    if (endpoint && request.fromHostId !== this.host.id) {
+      const res = await this.#signedFetch(
+        endpoint,
+        `/api/net/orgs/${encodeURIComponent(orgId)}/admin-change/cosign`,
+        { method: "POST", body: { requestId, signerId: this.master.id, signature: signature.sig } },
+      );
+      if (!res.ok) {
+        throw Object.assign(new Error(`cosign delivery failed: peer returned ${res.status}`), {
+          status: 502,
+        });
+      }
+    }
+    this.#audit("org_admin_change_approved", { orgId, requestId, finalized });
+    return {
+      ok: true,
+      finalized,
+      request: this.publicAdminChange(request),
+      state: publicOrgState(this.#orgState(orgId)),
+    };
+  }
+
+  receiveAdminChangeCosign(orgId, body, fromHostId) {
+    this.#prunePendingAdminChanges();
+    const request = this.pendingAdminChanges.get(String(body?.requestId ?? ""));
+    if (!request || request.orgId !== orgId) {
+      throw Object.assign(new Error("pending admin change not found"), { status: 404 });
+    }
+    const state = this.#orgState(orgId);
+    const senderHost = state?.hosts?.[fromHostId];
+    if (!senderHost || senderHost.status !== "active") {
+      throw Object.assign(new Error("sender host is not active in this org"), { status: 403 });
+    }
+    const signerId = String(body?.signerId ?? "");
+    if (signerId !== senderHost.masterId) {
+      throw Object.assign(new Error("signer does not match sender host master"), { status: 403 });
+    }
+    const admin = state.admins?.[signerId];
+    if (!admin) throw Object.assign(new Error("signer is not an org admin"), { status: 403 });
+    const signature = String(body?.signature ?? "");
+    if (!verifyText(admin.publicKey, request.requestId, signature)) {
+      throw Object.assign(new Error("invalid admin signature"), { status: 401 });
+    }
+    if (!request.signatures.some((item) => item.actor === signerId)) {
+      request.signatures.push({ actor: signerId, sig: signature });
+    }
+    request.required = orgAdminThreshold(Object.keys(state.admins ?? {}).length);
+    let finalized = false;
+    if (request.signatures.length >= request.required) {
+      const event = { ...request.unsigned, id: request.requestId, signatures: [...request.signatures] };
+      const result = this.#mergeOrgEvent([], event);
+      if (result.rejected.length) throw new Error(result.rejected[0].error);
+      this.pendingAdminChanges.delete(request.requestId);
+      finalized = true;
+      this.#audit("org_admin_change_finalized", { orgId, requestId: request.requestId });
+    } else {
+      this.pendingAdminChanges.set(request.requestId, request);
+    }
+    this.#save();
+    return { ok: true, finalized, received: request.signatures.length, required: request.required };
+  }
+
+  async rejectAdminChange(orgId, requestId) {
+    const request = this.pendingAdminChanges.get(requestId);
+    if (!request || request.orgId !== orgId) {
+      throw Object.assign(new Error("pending admin change not found"), { status: 404 });
+    }
+    const state = this.#orgState(orgId);
+    this.pendingAdminChanges.delete(requestId);
+    this.#save();
+    const requesterHost = state?.hosts?.[request.fromHostId];
+    const endpoint = requesterHost?.endpoint ? String(requesterHost.endpoint).replace(/\/+$/, "") : "";
+    if (endpoint && request.fromHostId !== this.host.id) {
+      try {
+        await this.#signedFetch(
+          endpoint,
+          `/api/net/orgs/${encodeURIComponent(orgId)}/admin-change/reject`,
+          { method: "POST", body: { requestId } },
+        );
+      } catch {
+        // Best effort notification; the requester prunes stale requests anyway.
+      }
+    }
+    return { ok: true };
+  }
+
+  receiveAdminChangeReject(orgId, body, fromHostId) {
+    const request = this.pendingAdminChanges.get(String(body?.requestId ?? ""));
+    if (!request || request.orgId !== orgId) return { ok: true };
+    const state = this.#orgState(orgId);
+    const senderHost = state?.hosts?.[fromHostId];
+    if (!senderHost || senderHost.status !== "active" || !state.admins?.[senderHost.masterId]) {
+      throw Object.assign(new Error("sender is not an active org admin host"), { status: 403 });
+    }
+    this.pendingAdminChanges.delete(request.requestId);
+    this.#save();
+    return { ok: true };
   }
 
   orgAction(orgId, type, data) {
@@ -2659,6 +2991,7 @@ ${task.description}`
       approvals: [...this.approvals.values()],
       guestGrants: [...this.guestGrants.values()],
       invitations: [...this.incomingInvitations.values()],
+      pendingAdminChanges: [...this.pendingAdminChanges.values()],
       auditLog: this.auditLog.slice(-2000),
       ...(includeIdentities ? { identities: { master: this.master, host: this.host } } : {}),
     };
@@ -3260,6 +3593,44 @@ ${task.description}`
       if (!data) throw Object.assign(new Error("blob not found"), { status: 404 });
       res.writeHead(200, JSON_HEADERS);
       res.end(JSON.stringify({ hash: parts[3], size: data.length, data: data.toString("base64") }));
+      return;
+    }
+    if (
+      req.method === "POST" &&
+      parts[0] === "api" &&
+      parts[1] === "net" &&
+      parts[2] === "orgs" &&
+      parts[4] === "admin-change" &&
+      parts[5] &&
+      parts.length === 6
+    ) {
+      const orgId = decodeURIComponent(parts[3]);
+      const action = parts[5];
+      const raw = await readRawBody(req);
+      const sender = this.#verifySignedRequest(req, url.pathname, raw);
+      let body;
+      try {
+        body = raw.trim() ? JSON.parse(raw) : {};
+      } catch {
+        errorResponse(res, 400, "invalid JSON body");
+        return;
+      }
+      let result;
+      if (action === "request") {
+        result = {
+          ok: true,
+          pending: this.acceptAdminChangeRequest(orgId, body.request ?? {}, sender),
+        };
+      } else if (action === "cosign") {
+        result = this.receiveAdminChangeCosign(orgId, body, sender);
+      } else if (action === "reject") {
+        result = this.receiveAdminChangeReject(orgId, body, sender);
+      } else {
+        errorResponse(res, 404, "not found");
+        return;
+      }
+      res.writeHead(200, JSON_HEADERS);
+      res.end(JSON.stringify(result));
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/net/snapshot") {

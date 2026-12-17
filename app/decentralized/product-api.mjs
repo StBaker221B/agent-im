@@ -111,6 +111,7 @@ function bootstrap(host) {
     settings: host.publicSettings(),
     discovered: host.discoveredHosts(),
     incomingInvitations: host.listInvitations(),
+    pendingAdminChanges: host.listPendingAdminChanges(),
     syncTargets: host.syncTargets(),
   };
 }
@@ -284,13 +285,35 @@ export async function handleProductApi(host, req, res, url) {
             id: item.id || idForKey(String(item.publicKey), "user"),
             kind: "user",
             publicKey: String(item.publicKey),
-            name: String(item.name ?? ""),
+            name: String(item.name ?? item.displayName ?? ""),
           };
         }
         return item;
       });
-      const event = host.adminSet(orgId, [host.master], admins, body.reason ?? "");
-      send(res, 200, { event, state: publicOrgState(host.orgState(orgId)) });
+      const result = await host.initiateAdminChange(orgId, admins, body.reason ?? "");
+      send(res, 200, result);
+      return;
+    }
+    if (
+      method === "POST" &&
+      rest[2] === "admin-change" &&
+      rest[3] &&
+      rest[4] === "approve" &&
+      rest.length === 5
+    ) {
+      const result = await host.approveAdminChange(orgId, decode(rest[3]));
+      send(res, 200, result);
+      return;
+    }
+    if (
+      method === "POST" &&
+      rest[2] === "admin-change" &&
+      rest[3] &&
+      rest[4] === "reject" &&
+      rest.length === 5
+    ) {
+      const result = await host.rejectAdminChange(orgId, decode(rest[3]));
+      send(res, 200, result);
       return;
     }
     if (method === "PATCH" && rest[2] === "policy") {

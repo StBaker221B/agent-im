@@ -94,7 +94,8 @@
 ### 4.8 UI & Interaction
 - Views: login/register/guest; workbench; chat (threads/activity/TurnTrace/decisions/approvals/room requests); Agents (create/cards/pause/settings/DM/intake/team); contacts; tasks; alerts; admin console; settings (system/org/tenant members/org network/admin/security/operator/teams/node network/runtime hosts/workspaces/backups/autonomy/recovery/approval/notifications/global controls/usage/deleted agents/room budget/leader); search; mentions; agent settings/profile/security.
 - Responsive mobile layout (narrow screen hides sidebar, back-to-list button).
-- Current UI copy is Chinese; English/i18n is open (see §5/§7).
+- Agent cards/profile show run location (local / paired node / remote · host name), visibility (public/private/team), and org; remote directory agents are read-only (no pause/settings; DM allowed) with a hint to manage on their home host.
+- Current UI copy is Chinese; **English/i18n is scheduled later (deferred, see §7)**.
 
 ### 4.9 Packaging & Deployment
 - Node.js ≥22; Windows primary dev platform; Ubuntu/Linux service deployment support.
@@ -123,7 +124,9 @@
 
 ## 7. Known Boundaries & Roadmap
 
-- **i18n**: UI/errors/role cards are mainly Chinese; English UI is an open decision—recommend resource extraction + language toggle + API error codes rather than literal machine translation.
+- **i18n (confirmed for later, lower priority)**: UI/errors/role cards are mainly Chinese; plan resource extraction + language toggle (zh-CN/en-US) + API error codes rather than literal machine translation; docs already bilingual.
+- **Composite roles (multi-template roles)**: agents currently have one primary `templateId` + extra `roles` tags; requirement: support selecting multiple role templates/composite roles (merge role cards, knowledge packs, tools, read-only rules; define conflict/precedence), to be implemented.
+- **UI information architecture overhaul**: tabs/navigation division and presentation for Settings, Admin Console, Workbench, etc. need a dedicated UX pass: hierarchy, grouping, density, empty states, mobile, unified agent cards (location/visibility/permission posture).
 - **Knowledge management**: file-based today; missing UI/API CRUD, runtime hot reload, per-agent budget display/history/search (see [knowledge-management.md](knowledge-management.md) §6).
 - **Remote runtime host**: no toolGate; peer lacks interrupt propagation/always-allow host approvals; peer RPC is LAN HTTP + directional tokens (trusted LAN assumption).
 - **Public internet security**: no E2E encryption, no OS sandbox, no DLP/retention; needs TLS/WAF/isolation.

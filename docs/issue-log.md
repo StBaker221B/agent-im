@@ -49,6 +49,7 @@
 | IM-10 | `AGENT_IM_NODE_ENDPOINT` 已设置但继承的 `AGENT_IM_NODE_ENDPOINTS` 列表优先，测试/子进程 endpoint 不对 | `lanEndpoints` 先检查列表再检查单值 | 单值 endpoint 优先于列表；回归 `node-endpoint-precedence.test.mjs`；由 Agent IM 自测 Claude Agent 发现并修复（`e4f59ee`） | 已修复 |
 | IM-11 | 浏览器可见测试窗口变成 300×400 小窗、界面像手机布局；Ubuntu 页面“没变化” | 测试 Edge 窗口被缩到窄屏触发移动端断点（非应用 bug）；Ubuntu 未在前台可见标签持续操作 | 重启可见 Edge 恢复 1456×908，双标签分别登录 Windows/Ubuntu UI；Ubuntu UI 发消息经 Windows API 验证；移动端布局本身实测侧栏隐藏/返回会话列表正常；截图 `ui-ubuntu-*.png` | 测试环境说明 |
 | IM-12 | 会话撤销/登出、密码、禁用、成员邀请策略等 UI 行为 | 部分早期只测 API | 补齐真实浏览器操作：设置页停用/启用/重置密码/删除用户、创建/删除 team、会话撤销 401、登出当前会话、房间设置各字段、审批拒绝/暂停/always-allow/撤销、搜索/提到我跳转、Agent Profile、移动端 | 已实测 |
+| IM-13 | Agents 列表在两端远端组织 Agent 都显示“本机”，卡片无可见性，远端也有设置/暂停 | 远端 Agent 缺 host 元数据、UI 把缺 hostId 当本机 | matrix 分支已用 `remoteOrgAgentEntry` + `agent-meta` 修复（远端·主机、组织、可见性、只读动作）；回归 `agent-meta.test.mjs`；本 lite 分支待回移 | matrix 已修复 / lite 待回移 |
 
 ## 4. 运行时 / ToolGate / Agent 生命周期（RT）
 

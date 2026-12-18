@@ -46,6 +46,7 @@
 | IM-10 | `AGENT_IM_NODE_ENDPOINT` ignored when inherited list set | `lanEndpoints` checked list first | Single endpoint wins; `node-endpoint-precedence.test.mjs`; found by Agent IM self-tester (`e4f59ee`) | fixed |
 | IM-11 | Visible Edge appeared as tiny 300×400 mobile window; Ubuntu view seemed unchanged | Test Edge window resized narrow (mobile breakpoint), Ubuntu tab not foreground | Relaunched visible Edge 1456×908 with Windows + Ubuntu tabs; Ubuntu UI sent message verified via Windows API; screenshots; mobile layout tested separately | test-env note |
 | IM-12 | Some UI actions initially only covered by API | Coverage gap | Live browser tested: settings user disable/reset/delete, team create/delete, session revoke/logout, room settings fields, approvals deny/pause/always-allow/revoke, search/mentions jumps, agent profile, mobile | verified |
+| IM-13 | Remote org agents shown as “local” on both hosts; no visibility badge; remote cards offered settings/pause | Remote agents lacked host metadata; UI treated missing hostId as local | Fixed on matrix branch via `remoteOrgAgentEntry` + `agent-meta` (remote · host, org, visibility, read-only actions; `agent-meta.test.mjs`); lite branch pending backport | matrix fixed / lite pending |
 
 ## 3. Runtime / ToolGate / Agent Lifecycle
 

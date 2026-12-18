@@ -8,6 +8,7 @@ import ContactsView from "./components/ContactsView";
 import AgentSettingsView from "./components/AgentSettingsView";
 import ActivityView from "./components/ActivityView";
 import AdminRoomsView from "./components/AdminRoomsView";
+import OrgNetworkView from "./components/OrgNetworkView";
 import AlertsView from "./components/AlertsView";
 import MentionsView from "./components/MentionsView";
 import TasksView from "./components/TasksView";
@@ -19,6 +20,7 @@ import TeamModal from "./components/TeamModal";
 import IntakeModal from "./components/IntakeModal";
 import InviteModal from "./components/InviteModal";
 import ProfileModal from "./components/ProfileModal";
+import SessionsModal from "./components/SessionsModal";
 import SearchView from "./components/SearchView";
 import SettingsView from "./components/SettingsView";
 import LoginView from "./components/LoginView";
@@ -89,6 +91,7 @@ export default function App() {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [modal, setModal] = useState(null); // chat | agent | invite
   const [profile, setProfile] = useState(null);
+  const [sessionsOpen, setSessionsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [focusMessageId, setFocusMessageId] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -513,6 +516,9 @@ export default function App() {
         setFocusMessageId(match[2] ?? null);
         setView("chat");
         setMobilePane("chat");
+      } else if (path === "/org") {
+        setView("org");
+        setMobilePane("chat");
       } else if (/^\/agents\/.+\/settings$/.test(path)) {
         setSettingsAgentId(decodeURIComponent(path.split("/")[2] ?? ""));
         setView("agent-settings");
@@ -687,6 +693,18 @@ export default function App() {
     setView("mentions");
     setMobilePane("chat");
     setHash("#/mentions");
+  }
+
+  function openOrg() {
+    setView("org");
+    setMobilePane("chat");
+    setHash("#/org");
+  }
+
+  function backToWorkbench() {
+    setView("workbench");
+    setMobilePane("list");
+    setHash("#/workbench");
   }
 
   function openAgentSettings(agentId) {
@@ -1372,6 +1390,7 @@ export default function App() {
         }}
         onSettings={openSettings}
         onAdmin={!auth?.enabled || auth.user?.role === "admin" ? openAdminRooms : null}
+        onOrg={openOrg}
         onTasks={openTasks}
         onAlerts={openAlerts}
         alertCount={alertCount}
@@ -1487,6 +1506,8 @@ export default function App() {
           />
         ) : view === "admin-rooms" ? (
           <AdminRoomsView onOpenRoom={openRoom} onBack={() => setMobilePane("list")} />
+        ) : view === "org" ? (
+          <OrgNetworkView canAdmin={!auth?.enabled || auth.user?.role === "admin"} onBack={backToWorkbench} />
         ) : activeRoom ? (
           <div className={`chat-wrap${threadRoot ? " has-thread" : ""}`}>
             <ChatView
@@ -1638,6 +1659,10 @@ export default function App() {
           notifications={notifications}
           onToggleNotifications={toggleNotifications}
           onUpdateProfile={saveDisplayName}
+          onSessions={() => {
+            setProfile(null);
+            setSessionsOpen(true);
+          }}
           onOpenSettings={() => {
             setProfile(null);
             openSettings();
@@ -1670,6 +1695,20 @@ export default function App() {
           onResetSession={profile.kind === "agent" ? resetAgentSession : null}
         />
       )}
+
+      {sessionsOpen ? (
+        <SessionsModal
+          onClose={() => setSessionsOpen(false)}
+          onLogout={
+            auth?.enabled
+              ? () => {
+                  setSessionsOpen(false);
+                  handleLogout();
+                }
+              : null
+          }
+        />
+      ) : null}
 
       {toast && (
         <div className="toast" role="status" aria-live="polite">

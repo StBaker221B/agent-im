@@ -88,7 +88,6 @@ Records key adopted architecture decisions; new decisions are appended, and hist
 - Rationale: fully covers single-installer nodes, discovery, pairing, high-performance execution, node workspace isolation, task/approval event sync, and offline catch-up while reusing the existing single-writer Matrix/task ledger and avoiding per-node homeserver MXID migration, multi-control-plane consistency, and certificate/DNS operational complexity.
 - Trade-off: nodes share the control plane's Matrix homeserver by default (automatic cross-homeserver room/task replication is out of V1); independent-homeserver deployments can use the federation helper and wait for a later cross-homeserver replication extension; peer task workspaces use task subspaces, while explicit workspace-lease tasks remain local runtime host only.
 
-
 ## ADR-015 Embedded Org-Network Control Plane Is Local-Admin Only
 
 - Decision: `/api/dec/*` (except guest `challenge`/`login`/`me`) requires a local admin session; ordinary members may only `GET /api/dec/bootstrap`. UI hides org management/guest/dissolve/export controls based on `auth.user.role`.
@@ -131,3 +130,15 @@ Records key adopted architecture decisions; new decisions are appended, and hist
 - Decision: matrix branch is the main line with Matrix/Tuwunel mode + embedded org-network + full React UI + admin/ops/peer/runtime-host; it also keeps standalone `scripts/decentralized-node.mjs`, `decentralized-restore.mjs`, and `web/decentralized` UI (default web dir for standalone). The lite branch maintains the decentralized portable React UI and `package:decentralized`/installer. Capability/data/selection boundaries are documented in [matrix-vs-lite.md](matrix-vs-lite.md); data directories are not mixed.
 - Rationale: serve both full Matrix collaboration and zero-dependency portable decentralized nodes; keep docs/maintenance mode-specific.
 - Cost: shared code changes need cross-mode verification; two UIs/data models exist and migration uses per-mode backup/restore.
+
+## ADR-021 Keep Loose Permissions by Default; ToolGate Is Opt-In
+
+- Decision: new agents keep `fullAccess=true` by default (bypassing toolGate and role read-only constraints); defaults are not tightened. Scenarios needing human on-call approval explicitly disable fullAccess and enable toolGate (`AGENT_IM_REQUIRE_TOOL_GATE=1` can enforce). Later changes only improve “full access / gate on/off / read-only” indicators, not defaults.
+- Rationale: frequent approvals require a human on call and slow automation; current deployments are trusted-LAN, automation-first.
+- Cost: broad default tool permissions; security relies on network boundaries, opt-in gating, and audit logs.
+
+## ADR-022 Separate Tenant vs Federated Organization Concepts; Dedicated Org Network Page
+
+- Decision: clarify Local Tenant (`default`: per-host account/agent/room isolation) vs Federated Org Network (`lan-org`: multi-host signed ledger) as two layers. Move Org Network out of Settings into a dedicated page; rename tenant section to Local Tenant, role badges to tenant admin, buttons to set tenant admin/member; federated roles are federated-org admin/org member. Move Login Sessions out of Settings into the Profile → Login Sessions modal; full Settings redesign is a backlog item.
+- Rationale: both layers being called “organization” confused ownership and permissions; piling sessions/admin controls into Settings made it cluttered.
+- Cost: one more page and modal; legacy UI scripts relying on old Settings button copy need selector updates (API paths unchanged).

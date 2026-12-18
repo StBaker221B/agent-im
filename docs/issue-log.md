@@ -109,3 +109,11 @@
 - 修 bug 时：先在 [requirements.md](requirements.md) 判断是否需求/设计行为；在本文追加条目（现象/根因/处理/验证/commit）；同步更新受影响的 `architecture.md`/`security.md`/`runtimes.md`/`deployment.md`/`knowledge-management.md`/`matrix-vs-lite.md`；必要时新增 ADR；补自动化回归或实机脚本。
 - 当前验证基线：`npm run verify`（app/engine 全绿；本轮新增 `agent-meta.test.mjs`、`gateway-runtime-replace.test.mjs`、`tool-gate.test.mjs` 别名用例、Windows shim 用例、`smtp` 既有用例等）+ `t1_im.mjs` 27/27 + `t2_perms.mjs` 23/23 + 双机实机矩阵/Lite/打包/通知/OS 通知。
 - 已补充/覆盖的回归测试：`org-admin-cosign.test.mjs`（跨主机管理员协同签名）、`tool-policy-platform.test.mjs`（平台工具名/只读 Bash）、`agent-meta.test.mjs`（远端主机/可见性）、`gateway-runtime-replace.test.mjs`（共享 Map 误关新 runtime）、`engine/test/cli-adapter-execution.test.mjs`（Windows .cmd shim 引号）、`engine/test/cli-runtimes.test.mjs`（Codex timeout）、`app/test/tool-gate.test.mjs`（Bash/PowerShell 别名）、`node-endpoint-precedence.test.mjs`、`matrix-transport.test.mjs`（撤回墓碑）、`visibility.test.mjs`（private/public/team）。
+
+## 后续补充（2026-12-18 权限/组织/界面反馈）
+
+- **IM-14 提到我列表已读不清理**：原 `/api/mentions` 返回最近全部 mention（含已读），页面长期堆积；改为默认仅返回未读（已读后随房间已读/跳出自动清除），`/api/mentions?all=1` 保留历史查询；`selectMentions` 纯函数 + `mentions-view.test.mjs`。
+- **IM-15 租户与联邦组织混淆、设置页组织区杂乱**：`default`（本机租户）与 `lan-org`（联邦组织）同名易混淆；从设置拆出独立「组织网络」页（`#/org`，侧栏入口，非管理员只读），设置内改称「本机租户（Tenant）」「租户管理员」，按钮明确「设为租户管理员/成员」，组织账本内改「联邦组织管理员/组织成员」，并补充权限说明（普通成员无权改他人身份）。明确：一个账号属一个租户，一台主机可加入多个联邦组织。
+- **OPS-13 设置页登录会话列表过长**：会话列表从设置页移至「我的资料 → 登录会话」弹窗（可撤销单个/登出所有设备），设置页仅留说明；设置页整体信息架构重设计记入 `requirements.md`。
+- **权限核实**：`PATCH /api/users/:id` 路由 `requireAdmin`（非管理员 403，实机 bob 验证），前端仅 admin 显示角色调整按钮；联邦组织管理员变更走 `/api/dec/orgs/:id/admins` + 多签协同，普通成员只读。
+- **决策记录**：默认权限保持宽松（不收紧，`fullAccess=true`）；飞书双向交互（机器人回调/审批卡片）记为后续需求；i18n、复合角色、设置/界面重设计继续在路线中。

@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import Icon from "./Icon";
 import SecuritySettings from "./SecuritySettings";
-import OrgNetworkSection from "./OrgNetworkSection";
 
 const USD = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "USD", maximumFractionDigits: 4 });
 const money = (value, estimated = false) => `${estimated ? "~" : ""}${USD.format(value)}`;
@@ -282,16 +281,16 @@ export default function SettingsView({
       </div>
 
       <div className="settings-section">
-        <h3>组织（Tenant）</h3>
+        <h3>本机租户（Tenant）</h3>
         {orgInfo?.org ? (
           <>
             <dl className="settings-facts">
               <div>
-                <dt>组织名称</dt>
+                <dt>租户名称</dt>
                 <dd>{orgInfo.org.name}</dd>
               </div>
               <div>
-                <dt>组织 ID</dt>
+                <dt>租户 ID</dt>
                 <dd>{orgInfo.org.id}</dd>
               </div>
               <div>
@@ -312,7 +311,7 @@ export default function SettingsView({
                   <div className="user-meta">
                     <strong>
                       {member.displayName || member.username}
-                      <span className="badge-role">{member.role === "admin" ? "组织管理员" : "成员"}</span>
+                      <span className="badge-role">{member.role === "admin" ? "租户管理员" : "成员"}</span>
                       {member.id === auth?.user?.id ? <span className="badge-role">本机</span> : null}
                       {member.status !== "active" ? (
                         <span className="badge-role">{member.status}</span>
@@ -338,7 +337,7 @@ export default function SettingsView({
                             });
                             const body = await res.json().catch(() => null);
                             if (!res.ok) throw new Error(body?.error || "修改角色失败");
-                            setOrgMessage(nextRole === "admin" ? "已设为组织管理员" : "已设为普通成员");
+                            setOrgMessage(nextRole === "admin" ? "已设为租户管理员" : "已设为普通成员");
                             await loadOrg();
                             await onRefresh?.();
                           } catch (err) {
@@ -346,7 +345,7 @@ export default function SettingsView({
                           }
                         }}
                       >
-                        {member.role === "admin" ? "设为成员" : "设为管理员"}
+                        {member.role === "admin" ? "设为租户成员" : "设为租户管理员"}
                       </button>
                     </div>
                   ) : null}
@@ -381,7 +380,7 @@ export default function SettingsView({
                 }}
               >
                 <label className="field compact">
-                  <span>修改组织名称</span>
+                  <span>修改租户名称</span>
                   <input
                     value={orgName}
                     onChange={(event) => setOrgName(event.target.value)}
@@ -395,8 +394,9 @@ export default function SettingsView({
             ) : null}
             {orgMessage ? <p className="settings-saved">{orgMessage}</p> : null}
             <p className="settings-note">
-              组织即当前 Matrix 部署的
-              tenant；Agent、房间和账号按组织隔离。新增成员/禁用账号/重置密码在下方「用户管理」；同组织可联系人与
+              本机租户（Tenant）是本机的账号/Agent/房间隔离域（默认
+              `default`），**不是联邦组织**。跨主机的「联邦组织」（如
+              lan-org）在左侧「组织网络」页面单独管理；只有本机管理员可以调整租户成员角色，普通成员无权修改他人身份。新增成员/禁用账号/重置密码在下方「用户管理」；同租户可联系人与
               public Agent 在左侧「通讯录」自动生成。
             </p>
           </>
@@ -404,8 +404,6 @@ export default function SettingsView({
           <p className="settings-note">正在加载组织信息…</p>
         )}
       </div>
-
-      <OrgNetworkSection canAdmin={auth?.user?.role === "admin"} />
 
       {auth?.user?.role === "admin" ? (
         <div className="settings-section">

@@ -22,6 +22,7 @@ export default function Sidebar({
   onContacts,
   onSettings,
   onAdmin,
+  onOrg,
   onTasks,
   onAlerts,
   alertCount = 0,
@@ -291,6 +292,12 @@ export default function Sidebar({
           >
             <Icon name="users" size={17} />
             <span>管理台</span>
+          </button>
+        )}
+        {onOrg && (
+          <button type="button" className={`foot-item${view === "org" ? " active" : ""}`} onClick={onOrg}>
+            <Icon name="org" size={17} />
+            <span>组织网络</span>
           </button>
         )}
         <button

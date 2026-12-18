@@ -33,13 +33,13 @@ Agent 创建时选择角色模板（template）；模板决定系统提示中的
 
 定义在 `app/team-templates.mjs`，通过 `POST /api/team-templates/:id/create` 一次创建一组角色 agent 并建群：
 
-| id | 名称 | 角色 |
-|---|---|---|
-| `software-squad` | 软件小队 | product-manager, business-analyst, architect, coder, reviewer, qa |
-| `review-squad` | 方案评审小队 | architect, reviewer, security |
-| `research-squad` | 调研小队 | researcher, tech-writer |
-| `idea-squad` | 方向小队 | insight-scout, project-lead, doc-keeper |
-| `delivery-squad` | 交付小队 | project-lead, coder, verifier, committer, doc-keeper（共享团队 workspace：`app/data/teams/<prefix>/workspace`） |
+| id               | 名称         | 角色                                                                                                            |
+| ---------------- | ------------ | --------------------------------------------------------------------------------------------------------------- |
+| `software-squad` | 软件小队     | product-manager, business-analyst, architect, coder, reviewer, qa                                               |
+| `review-squad`   | 方案评审小队 | architect, reviewer, security                                                                                   |
+| `research-squad` | 调研小队     | researcher, tech-writer                                                                                         |
+| `idea-squad`     | 方向小队     | insight-scout, project-lead, doc-keeper                                                                         |
+| `delivery-squad` | 交付小队     | project-lead, coder, verifier, committer, doc-keeper（共享团队 workspace：`app/data/teams/<prefix>/workspace`） |
 
 > 模板细节以 `app/team-templates.mjs` 为准；创建时会注册 Matrix 用户、创建 agent、建群并拉入。
 
@@ -49,3 +49,14 @@ Agent 创建时选择角色模板（template）；模板决定系统提示中的
 - 规则 triage（`app/role-templates.mjs`/gateway）：在创建完整 turn 前按冷却、每小时上限等跳过 ambient 消息，写 `triage_skip` 审计。
 - `dailyBudgetUsd`（0=不限）超预算时 turn 前直接跳过并写 `budget_skip`。
 - 每个 agent 可配置 `model`、`dailyBudgetUsd`、`contextWindow`、`autoHandoff`、`autoHandoffPercent`、`sessionScope`、`wakePolicy`、`visibility`、`allowPeerDm` 等。
+
+## 6. 本机租户 vs 联邦组织（概念、权限与多组织归属）
+
+| 概念                    | 数据/标识                             | 作用范围                                                           | 角色                                                                   |
+| ----------------------- | ------------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| 本机租户（Tenant）      | `tenantId`（默认 `default`）          | 单台主机的账号、Agent、房间隔离域                                  | 本机 `admin`（UI 称租户管理员）/ `member`；一个用户只属于一个租户      |
+| 联邦组织（Org Network） | `orgId`（如 `lan-org`）、签名组织账本 | 跨主机：通讯录目录、Matrix 联邦信任、访客 scope、跨主机 Agent/任务 | 联邦组织管理员（`admins`，多管理员需协同签名）/ 组织成员；普通成员只读 |
+
+- **所属组织到底是 default 还是 lan-org？** 两者不是同一个层级：`default` 是本机租户；`lan-org` 是本机加入的联邦组织。UI 上租户信息在「设置 → 本机租户（Tenant）」，联邦组织在独立「组织网络」页面管理。
+- **多组织归属**：一个本机账号只属于一个本机租户，但**一台主机可以加入多个联邦组织**，因此用户可同时出现在多个联邦组织的目录/协作范围中；访客按主机授予的 scope/有效期访问，可跨主机授权。
+- **成员身份变更权限**：本机租户用户角色只能由本机 `admin` 修改（`PATCH /api/users/:id` 普通成员 403）；联邦组织管理员/成员身份只能由联邦组织管理员修改（`POST /api/dec/orgs/:id/admins`，多管理员跨主机协同签名）；普通成员无权修改其他成员身份。

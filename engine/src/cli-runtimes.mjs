@@ -35,7 +35,9 @@ function asUsage(tokens) {
 
 function codexApprovalHookConfig({ command, matcher = ".*", timeoutSec = 10 }) {
   const timeout = Math.max(1, Number(timeoutSec) || 10);
-  return `hooks.PreToolUse=[{matcher=${JSON.stringify(matcher)},hooks=[{type="command",command=${JSON.stringify(command)},timeoutSec=${timeout}}]}]`;
+  // Codex hook entries use `timeout` (seconds); `timeoutSec` is rejected by
+  // current CLI versions (0.175.x) as an unknown configuration field.
+  return `hooks.PreToolUse=[{matcher=${JSON.stringify(matcher)},hooks=[{type="command",command=${JSON.stringify(command)},timeout=${timeout}}]}]`;
 }
 
 function sanitizeKey(value) {

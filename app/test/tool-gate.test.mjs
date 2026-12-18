@@ -383,3 +383,29 @@ test("tool gate uses the execution root for file writes", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Codex Bash hook tool matches platform shell allowlists and approvals", () => {
+  const { dir, approvals } = setup();
+  try {
+    const shellTemplate = { tools: { allow: ["Bash", "PowerShell"] }, readOnly: false };
+    const first = decideToolGate({
+      agent: { ...agent, id: "@b:localhost" },
+      template: shellTemplate,
+      tool: "Bash",
+      approvals,
+    });
+    assert.notEqual(first.reason, "tool_not_available");
+    assert.equal(first.allow, false);
+    assert.ok(first.approvalId, "high-risk shell asks for approval");
+    const approved = decideToolGate({
+      agent: { ...agent, id: "@c:localhost", approvedTools: ["PowerShell"] },
+      template: shellTemplate,
+      tool: "Bash",
+      approvals,
+    });
+    assert.equal(approved.allow, true);
+    assert.equal(approved.reason, "tool_allowlisted");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

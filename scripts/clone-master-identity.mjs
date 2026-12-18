@@ -8,7 +8,7 @@
 // Copies the master keypair (master.json) and the organization event ledgers
 // (orgs) from host A's data directory into host B's. Host B keeps/generates
 // its own host identity; after starting B, bind it with:
-//   POST /api/dec/orgs/:orgId/hosts/bind   (or 设置 → 自组网 → 绑定本机 Host)
+//   POST /api/dec/orgs/:orgId/hosts/bind   (or 组织网络 → 绑定本机 Host)
 // Never copy host.json: two hosts must not share a host key.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -50,21 +50,42 @@ if (existsSync(dstMaster) && !force) {
 mkdirSync(dstDir, { recursive: true });
 writeFileSync(dstMaster, readFileSync(srcMaster, "utf8"), "utf8");
 let orgCount = 0;
+let stateBackup = null;
 if (existsSync(srcState)) {
   const state = JSON.parse(readFileSync(srcState, "utf8"));
   const orgs = state && typeof state.orgs === "object" && state.orgs ? state.orgs : {};
   orgCount = Object.keys(orgs).length;
-  const minimal = {
-    version: 1,
+  const dstStatePath = join(dstDir, "state.json");
+  let existing = null;
+  if (existsSync(dstStatePath)) {
+    const text = readFileSync(dstStatePath, "utf8");
+    try {
+      existing = JSON.parse(text);
+    } catch (err) {
+      console.error(
+        `target state.json is unreadable (${err.message}); refusing to overwrite: ${dstStatePath}`,
+      );
+      process.exit(1);
+    }
+    if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
+      console.error(`target state.json has an invalid shape; refusing to overwrite: ${dstStatePath}`);
+      process.exit(1);
+    }
+    stateBackup = `${dstStatePath}.bak-${new Date().toISOString().replace(/[-:.]/g, "")}`;
+    writeFileSync(stateBackup, text, "utf8");
+  }
+  const merged = {
+    ...(existing ?? {}),
+    version: existing?.version ?? 1,
     savedAt: new Date().toISOString(),
-    hostCertIssuedAt: null,
-    orgs,
-    rooms: {},
-    tasks: {},
-    directory: [],
-    peers: [],
+    hostCertIssuedAt: existing?.hostCertIssuedAt ?? null,
+    orgs: { ...(existing?.orgs ?? {}), ...orgs },
+    rooms: existing?.rooms ?? {},
+    tasks: existing?.tasks ?? {},
+    directory: existing?.directory ?? [],
+    peers: existing?.peers ?? [],
   };
-  writeFileSync(join(dstDir, "state.json"), JSON.stringify(minimal, null, 2) + "\n", "utf8");
+  writeFileSync(dstStatePath, JSON.stringify(merged, null, 2) + "\n", "utf8");
 }
 const master = JSON.parse(readFileSync(dstMaster, "utf8"));
 console.log(
@@ -73,8 +94,9 @@ console.log(
       masterId: master.id,
       masterJson: dstMaster,
       orgs: orgCount,
+      stateBackup,
       hostJsonPreserved: existsSync(join(dstDir, "host.json")),
-      next: "start the app on the target host, then POST /api/dec/orgs/:orgId/hosts/bind (or 设置 → 自组网 → 绑定本机 Host)",
+      next: "start the app on the target host, then POST /api/dec/orgs/:orgId/hosts/bind (or 组织网络 → 绑定本机 Host)",
     },
     null,
     2,

@@ -60,7 +60,7 @@ PowerShell convenience scripts live in `scripts/` (start/restart/backup/restore/
 - For protocol behavior changes (`engine/src/scheduler.mjs` / `gateway.mjs` / `reply.mjs` / `cli-runtimes.mjs`), write tests in `engine/test/` first.
 - After UI changes, run `npm --prefix web run build`.
 - Docs/tests: add unit or live tests for new APIs/permissions/fixes; `docs/README.md` and `docs/en/README.md` are the indexes—new docs must be linked in both languages.
-- Before committing, run `npm run verify` (current baseline: app 552 pass, engine 168 pass, ESLint/Prettier/Web build all green).
+- Before committing, run `npm run verify` (current baseline: app 564 pass, engine 169 pass, ESLint/Prettier/Web build all green; counts grow—trust the command output).
 - Cross-platform notes: Windows CLIs may be npm `.cmd` shims (`CliAdapter` resolves them to direct node+JS spawn); shell tool names normalize per platform (PowerShell on Windows, Bash elsewhere); locate module resources via `import.meta.url`, not dataDir-relative paths.
 - Bug fixes must update [issue-log.md](issue-log.md); requirement changes update [requirements.md](requirements.md); architecture decisions update [decisions.md](decisions.md) and related design docs; knowledge/deployment/Lite comparisons update their docs.
 

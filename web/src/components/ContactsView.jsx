@@ -1,12 +1,12 @@
 import { useMemo, useState } from "react";
 import Avatar from "./Avatar";
 import Icon from "./Icon";
+import { agentLocationLabel } from "../agent-meta";
 
 export default function ContactsView({ data, onDm, onBack }) {
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState("all");
   const selfId = data?.human?.id;
-  const orgs = (data?.orgs ?? []).filter((org) => org.member);
   const hasContacts =
     (data?.humans ?? []).length > 0 ||
     (data?.agents ?? []).some((a) => (a.visibility ?? "public") !== "private");
@@ -83,12 +83,7 @@ export default function ContactsView({ data, onDm, onBack }) {
         ))}
       </div>
 
-      {data?.orgs && !orgs.length ? (
-        <div className="empty-state">
-          <h3>还没有加入组织</h3>
-          <p>通讯录由组织成员名单和 Agent 目录自动生成。请先创建组织或让组织管理员邀请本机加入。</p>
-        </div>
-      ) : !hasContacts ? (
+      {!hasContacts ? (
         <div className="empty-state">
           <h3>暂无其他可联系人</h3>
           <p>
@@ -160,9 +155,7 @@ export default function ContactsView({ data, onDm, onBack }) {
                         <span>
                           {agent.role || agent.templateName || "Agent"} · 所有者{" "}
                           {agent.ownerName || agent.ownerId || "—"} · Host{" "}
-                          {agent.hostId === "local"
-                            ? "本机"
-                            : String(agent.hostId ?? "—").replace(/^peer:/, "")}
+                          {agentLocationLabel(agent, data?.nodePeers ?? [], data?.orgHosts ?? [])}
                         </span>
                         {agent.mission ? <span>{agent.mission}</span> : null}
                       </div>

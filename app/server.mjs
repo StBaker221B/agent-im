@@ -327,6 +327,38 @@ function refreshNodeDiscovery() {
   nodeDiscovery.announce();
 }
 
+const orgExecProbeCache = new Map();
+
+async function probeOrgHostExec(hostId, { fresh = false } = {}) {
+  const key = String(hostId ?? "");
+  if (!key) return { online: false, remoteExecution: false };
+  const cached = orgExecProbeCache.get(key);
+  if (!fresh && cached && Date.now() - cached.at < 15_000) return cached;
+  const target = orgHost?.sharedHost?.(key);
+  if (!target) {
+    const missing = { at: Date.now(), online: false, remoteExecution: false };
+    orgExecProbeCache.set(key, missing);
+    return missing;
+  }
+  let result = { at: Date.now(), online: false, remoteExecution: false };
+  try {
+    const res = await orgHost.signedFetchTo(key, "/api/net/exec/info", {
+      method: "GET",
+      signal: AbortSignal.timeout(2500),
+    });
+    const data = await res.json().catch(() => null);
+    result = {
+      at: Date.now(),
+      online: Boolean(res.ok && data?.ok),
+      remoteExecution: Boolean(res.ok && data?.remoteExecution),
+    };
+  } catch {
+    // unreachable host -> offline
+  }
+  orgExecProbeCache.set(key, result);
+  return result;
+}
+
 function hostStatusFor(agent) {
   const hostId = agent?.hostId ?? "local";
   if (hostId === "local") return "local";
@@ -336,7 +368,12 @@ function hostStatusFor(agent) {
     return peer.status === "active" ? "online" : "offline";
   }
   if (String(hostId).startsWith("org:")) {
-    return orgHost?.sharedHost(String(hostId).slice("org:".length)) ? "online" : "offline";
+    const targetId = String(hostId).slice("org:".length);
+    if (!orgHost?.sharedHost(targetId)) return "offline";
+    const probe = orgExecProbeCache.get(targetId);
+    if (!probe) return "online";
+    if (!probe.online) return "offline";
+    return probe.remoteExecution ? "online" : "remote-exec-disabled";
   }
   return hosts.get(hostId)?.status ?? "unknown";
 }
@@ -428,6 +465,109 @@ async function peerRuntimeFor(peer, agentConfig, taskId = null, toolGate = null)
   peerRuntimes.set(key, { type: agentConfig.runtime, runtime });
   return runtime;
 }
+const ORG_REMOTE_EXEC_PATH = join(dataDir, "org-remote-exec.json");
+const ORG_EXEC_RUNTIMES = new Set(["claude", "codex", "hermes", "openclaw", "dsh", "script"]);
+const orgExecActive = new Map();
+
+function readOrgRemoteExecPolicy() {
+  try {
+    if (!existsSync(ORG_REMOTE_EXEC_PATH)) return { enabled: false, allowedSenders: [] };
+    const raw = JSON.parse(readFileSync(ORG_REMOTE_EXEC_PATH, "utf8"));
+    return {
+      enabled: raw?.enabled === true,
+      allowedSenders: Array.isArray(raw?.allowedSenders)
+        ? [...new Set(raw.allowedSenders.map(String).filter(Boolean))]
+        : [],
+    };
+  } catch {
+    return { enabled: false, allowedSenders: [] };
+  }
+}
+
+let orgRemoteExecPolicy = readOrgRemoteExecPolicy();
+
+function orgRemoteExecEnvOverride() {
+  const flag = String(process.env.AGENT_IM_ORG_REMOTE_EXEC ?? "")
+    .trim()
+    .toLowerCase();
+  if (["0", "false", "off", "disabled"].includes(flag)) return false;
+  if (["1", "true", "on", "enabled"].includes(flag)) return true;
+  return null;
+}
+
+function orgRemoteExecStatus() {
+  const override = orgRemoteExecEnvOverride();
+  return {
+    enabled: override === null ? orgRemoteExecPolicy.enabled : override,
+    allowedSenders: [...orgRemoteExecPolicy.allowedSenders],
+    source: override === null ? "policy" : "env",
+  };
+}
+
+function orgRemoteExecAllowsSender(senderHostId) {
+  const status = orgRemoteExecStatus();
+  if (!status.enabled) return false;
+  if (status.source === "env") return true;
+  return status.allowedSenders.includes(String(senderHostId ?? ""));
+}
+
+function saveOrgRemoteExecPolicy(next) {
+  orgRemoteExecPolicy = next;
+  writeFileAtomic(ORG_REMOTE_EXEC_PATH, JSON.stringify(next, null, 2) + "\n");
+  return orgRemoteExecPolicy;
+}
+
+function sanitizeClaudeExtraArgs(input) {
+  if (!Array.isArray(input)) return [];
+  const kept = [];
+  for (let i = 0; i < input.length; i += 1) {
+    const arg = String(input[i] ?? "");
+    if (arg === "--tools" || arg === "--allowedTools") {
+      const value = String(input[i + 1] ?? "");
+      if (/^[A-Za-z0-9_,.-]*$/.test(value)) {
+        kept.push(arg, value);
+        i += 1;
+      }
+    } else if (arg === "--permission-mode") {
+      const value = String(input[i + 1] ?? "");
+      if (value === "dontAsk") {
+        kept.push(arg, value);
+        i += 1;
+      }
+    }
+  }
+  return kept;
+}
+
+function sanitizeOrgExecConfig(config) {
+  if (!config || typeof config !== "object" || !ORG_EXEC_RUNTIMES.has(config.runtime)) {
+    throw Object.assign(new Error("unsupported or missing agent runtime"), { status: 400 });
+  }
+  const safe = {
+    id: String(config.id ?? "").slice(0, 200),
+    name:
+      String(config.name ?? "agent")
+        .replace(/[^a-zA-Z0-9._-]/g, "-")
+        .slice(0, 60) || "agent",
+    displayName: String(config.displayName ?? "").slice(0, 120),
+    runtime: config.runtime,
+    model: typeof config.model === "string" ? config.model.slice(0, 100) : null,
+    hermesProfile: typeof config.hermesProfile === "string" ? config.hermesProfile.slice(0, 80) : null,
+    dshProfile: typeof config.dshProfile === "string" ? config.dshProfile.slice(0, 80) : null,
+    sessionScope: config.sessionScope === "agent" ? "agent" : "room",
+    fullAccess: Boolean(config.fullAccess),
+    toolGate: false,
+    cwd: null,
+  };
+  if (config.runtime === "script") {
+    safe.script = ["reviewer", "echo", "worker"].includes(config.script) ? config.script : "reviewer";
+    return safe;
+  }
+  safe.systemPrompt = typeof config.systemPrompt === "string" ? config.systemPrompt.slice(0, 24000) : "";
+  if (config.runtime === "claude") safe.extraArgs = sanitizeClaudeExtraArgs(config.extraArgs);
+  return safe;
+}
+
 const orgExecRuntimes = new Map();
 
 async function orgExecRuntimeFor(senderHostId, agentConfig, taskId = null) {
@@ -481,6 +621,18 @@ function sendOrgExecJson(res, status, payload) {
 }
 
 async function handleOrgHostExecRequest({ res, rawBody, senderHostId }) {
+  if (!orgRemoteExecStatus().enabled) {
+    sendOrgExecJson(res, 403, { error: "remote execution disabled on this host" });
+    return;
+  }
+  if (!orgRemoteExecAllowsSender(senderHostId)) {
+    sendOrgExecJson(res, 403, { error: "sender host is not allowed for remote execution on this host" });
+    return;
+  }
+  if (String(rawBody ?? "").length > 512 * 1024) {
+    sendOrgExecJson(res, 413, { error: "remote turn request too large" });
+    return;
+  }
   let body;
   try {
     body = rawBody?.trim() ? JSON.parse(rawBody) : {};
@@ -497,7 +649,19 @@ async function handleOrgHostExecRequest({ res, rawBody, senderHostId }) {
     sendOrgExecJson(res, 400, { error: "org host execution does not support toolGate yet" });
     return;
   }
-  const safeConfig = { ...config, cwd: null };
+  let safeConfig;
+  try {
+    safeConfig = sanitizeOrgExecConfig(config);
+  } catch (err) {
+    sendOrgExecJson(res, err.status ?? 400, { error: err.message });
+    return;
+  }
+  const maxConcurrent = Math.max(1, Number(process.env.AGENT_IM_ORG_EXEC_MAX_CONCURRENT) || 4);
+  const active = orgExecActive.get(senderHostId) ?? 0;
+  if (active >= maxConcurrent) {
+    sendOrgExecJson(res, 429, { error: "remote execution concurrency limit reached" });
+    return;
+  }
   const taskId = String(body?.taskId ?? body?.envelope?.message?.taskId ?? "").trim() || null;
   let runtime;
   try {
@@ -506,6 +670,7 @@ async function handleOrgHostExecRequest({ res, rawBody, senderHostId }) {
     sendOrgExecJson(res, 400, { error: err.message });
     return;
   }
+  orgExecActive.set(senderHostId, active + 1);
   writeAudit({
     kind: "org_host_exec_turn",
     senderHostId,
@@ -527,9 +692,17 @@ async function handleOrgHostExecRequest({ res, rawBody, senderHostId }) {
     }
   } catch (err) {
     res.write(`${JSON.stringify({ type: "error", error: err.message ?? String(err) })}\n`);
+  } finally {
+    const left = (orgExecActive.get(senderHostId) ?? 1) - 1;
+    if (left > 0) orgExecActive.set(senderHostId, left);
+    else orgExecActive.delete(senderHostId);
   }
   res.end();
 }
+handleOrgHostExecRequest.capability = ({ senderHostId } = {}) => ({
+  enabled: orgRemoteExecStatus().enabled,
+  allowed: orgRemoteExecAllowsSender(senderHostId),
+});
 
 if (authEnabled) {
   if (auth.userCount === 0) {
@@ -2181,15 +2354,22 @@ async function bootstrap(user = null) {
   // Refresh remote org humans before summarizing rooms so room members carry
   // the correct kind (human vs agent) and the latest display name.
   const remoteUsers = await remoteOrgUsers().catch(() => []);
-  const orgHosts = orgHost
-    ? orgHost.sharedHosts().map((host) => ({
-        hostId: host.hostId,
-        name: host.name,
-        matrixServerName: host.matrixServerName || "",
-        orgIds: host.orgIds,
-        orgNames: host.orgNames,
-      }))
-    : [];
+  const sharedOrgHosts = orgHost ? orgHost.sharedHosts() : [];
+  const orgHostProbes = new Map(
+    await Promise.all(sharedOrgHosts.map(async (host) => [host.hostId, await probeOrgHostExec(host.hostId)])),
+  );
+  const orgHosts = sharedOrgHosts.map((host) => {
+    const probe = orgHostProbes.get(host.hostId);
+    return {
+      hostId: host.hostId,
+      name: host.name,
+      matrixServerName: host.matrixServerName || "",
+      orgIds: host.orgIds,
+      orgNames: host.orgNames,
+      online: Boolean(probe?.online),
+      remoteExecution: Boolean(probe?.remoteExecution),
+    };
+  });
   const orgHostNameById = new Map(orgHosts.map((host) => [`org:${host.hostId}`, host.name]));
   const rooms = await Promise.all(
     store.rooms
@@ -4939,6 +5119,19 @@ async function dispatchTask(task, by = "human") {
         applyAncestorRollup(task.id);
         throw Object.assign(new Error("owner peer offline"), { status: 409 });
       }
+    } else if (String(owner.hostId).startsWith("org:")) {
+      const targetHostId = String(owner.hostId).slice("org:".length);
+      const probe = await probeOrgHostExec(targetHostId);
+      if (!probe.online) {
+        blockTaskForOwner(task, "owner org host offline");
+        applyAncestorRollup(task.id);
+        throw Object.assign(new Error("owner org host offline"), { status: 409 });
+      }
+      if (!probe.remoteExecution) {
+        blockTaskForOwner(task, "owner org host remote execution disabled");
+        applyAncestorRollup(task.id);
+        throw Object.assign(new Error("owner org host remote execution is disabled"), { status: 409 });
+      }
     } else {
       const ownerHost = hosts.get(owner.hostId);
       if (!ownerHost || ownerHost.status !== "online") {
@@ -5918,6 +6111,23 @@ const REMOTE_USER_CACHE_MS = 15000;
 async function fetchHostUsers(endpoint) {
   const url = String(endpoint ?? "").replace(/\/+$/, "");
   if (!url) return [];
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    if (
+      !["http:", "https:"].includes(parsed.protocol) ||
+      host === "metadata.google.internal" ||
+      host === "169.254.169.254" ||
+      host.startsWith("169.254.") ||
+      host === "100.100.100.200" ||
+      host === "fd00:ec2::254" ||
+      host.startsWith("fe80:")
+    ) {
+      return [];
+    }
+  } catch {
+    return [];
+  }
   const cached = remoteUserCache.get(url);
   if (cached && Date.now() - cached.at < REMOTE_USER_CACHE_MS) return cached.users;
   try {
@@ -7362,10 +7572,44 @@ async function handleApi(req, res, url) {
       if (authEnabled && !authUser) return json(res, 401, { error: "unauthorized" });
       // The embedded org-network host API is the host master's control plane
       // (organizations, guests, sync, backup export). Org members are already
-      // signed org identities; local non-admin users may only read bootstrap.
-      if (authEnabled && authUser && authUser.role !== "admin") {
-        const memberRead = req.method === "GET" && url.pathname === "/api/dec/bootstrap";
-        if (!memberRead) return json(res, 403, { error: "admin required" });
+      // signed org identities; local non-admin users may only read a minimal,
+      // redacted bootstrap view; admins must belong to the host tenant.
+      if (authEnabled && authUser) {
+        if (authUser.role !== "admin") {
+          if (!(req.method === "GET" && url.pathname === "/api/dec/bootstrap")) {
+            return json(res, 403, { error: "admin required" });
+          }
+          if (!orgInternalUrl) return json(res, 503, { error: "org network is not initialized" });
+          try {
+            const bootRes = await fetch(new URL("/api/dec/bootstrap", orgInternalUrl), {
+              signal: AbortSignal.timeout(4000),
+            });
+            const data = await bootRes.json();
+            return json(res, 200, {
+              host: data.host,
+              master: data.master ? { id: data.master.id, kind: data.master.kind } : null,
+              orgs: data.orgs ?? [],
+              agents: [],
+              rooms: [],
+              tasks: {},
+              directory: {},
+              approvals: [],
+              guests: [],
+              auditSummary: null,
+              settings: null,
+              discovered: [],
+              incomingInvitations: [],
+              pendingAdminChanges: [],
+              syncTargets: [],
+              restricted: true,
+            });
+          } catch (err) {
+            return json(res, 502, { error: `org bootstrap failed: ${err.message}` });
+          }
+        }
+        if (!sameTenant(store.human, authUser)) {
+          return json(res, 403, { error: "host tenant admin required" });
+        }
       }
     }
     return await proxyOrgRequest(req, res, url);
@@ -7668,6 +7912,9 @@ async function handleApi(req, res, url) {
     const body = await readBody(req);
     const target = auth.listUsers().find((user) => user.id === targetId);
     if (!target) return json(res, 404, { error: "user not found" });
+    if (authEnabled && authUser && (target.tenantId ?? "default") !== (authUser.tenantId ?? "default")) {
+      return json(res, 404, { error: "user not found" });
+    }
     let changed = false;
     try {
       if (body?.password !== undefined) {
@@ -8318,6 +8565,15 @@ async function handleApi(req, res, url) {
   if (req.method === "DELETE" && parts[1] === "users" && parts.length === 3) {
     requireAdmin(authUser);
     const targetId = decodeURIComponent(parts[2]);
+    const tenantTarget = auth.listUsers().find((user) => user.id === targetId);
+    if (
+      authEnabled &&
+      authUser &&
+      tenantTarget &&
+      (tenantTarget.tenantId ?? "default") !== (authUser.tenantId ?? "default")
+    ) {
+      return json(res, 404, { error: "user not found" });
+    }
     if (targetId === store.human.id) {
       return json(res, 400, { error: "cannot delete the bound human" });
     }
@@ -8814,6 +9070,55 @@ async function handleApi(req, res, url) {
     tenant.name = name;
     store.save();
     return json(res, 200, orgView(authUser));
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/org/host-exec") {
+    requireAdmin(authUser);
+    const status = orgRemoteExecStatus();
+    return json(res, 200, {
+      ...status,
+      hosts:
+        orgHost?.sharedHosts().map((host) => ({
+          hostId: host.hostId,
+          name: host.name,
+          matrixServerName: host.matrixServerName || "",
+        })) ?? [],
+    });
+  }
+
+  if (req.method === "PATCH" && url.pathname === "/api/org/host-exec") {
+    requireAdmin(authUser);
+    const body = await readBody(req);
+    const next = {
+      enabled: body?.enabled === undefined ? orgRemoteExecPolicy.enabled : Boolean(body.enabled),
+      allowedSenders: Array.isArray(body?.allowedSenders)
+        ? [...new Set(body.allowedSenders.map(String).filter(Boolean))]
+        : [...orgRemoteExecPolicy.allowedSenders],
+    };
+    if (orgHost) {
+      const known = new Set(orgHost.sharedHosts().map((host) => host.hostId));
+      for (const hostId of next.allowedSenders) {
+        if (!known.has(hostId)) {
+          return json(res, 400, { error: `org host not in a shared org: ${hostId}` });
+        }
+      }
+    }
+    saveOrgRemoteExecPolicy(next);
+    writeAudit({
+      kind: "org_remote_exec_updated",
+      enabled: next.enabled,
+      allowedSenders: next.allowedSenders,
+      by: authUser?.id ?? "local",
+    });
+    return json(res, 200, {
+      ...orgRemoteExecStatus(),
+      hosts:
+        orgHost?.sharedHosts().map((host) => ({
+          hostId: host.hostId,
+          name: host.name,
+          matrixServerName: host.matrixServerName || "",
+        })) ?? [],
+    });
   }
 
   if (req.method === "GET" && url.pathname === "/api/admin/rooms") {
@@ -10833,22 +11138,24 @@ function startWslFederationProxy({ addresses, port, distro }) {
     log(`[federation] WSL IP lookup failed (distro=${distro}); federation ingress proxy not started`);
     return;
   }
-  const server = net.createServer((client) => {
-    const connectUpstream = (ip) => {
-      const upstream = net.createConnection({ host: ip, port });
-      upstream.once("error", () => {
-        client.destroy();
-        federationProxyWslIp = resolveWslIp(distro) || federationProxyWslIp;
-      });
-      client.once("error", () => upstream.destroy());
-      upstream.once("connect", () => {
-        client.pipe(upstream).pipe(client);
-      });
-    };
-    connectUpstream(federationProxyWslIp);
-  });
-  server.on("error", (err) => log(`[federation] ingress proxy error: ${err.message}`));
+  // net.Server can only listen on one address; create one relay per local
+  // address so multi-NIC/VPN hosts forward on every reachable interface.
   for (const address of addresses) {
+    const server = net.createServer((client) => {
+      const connectUpstream = (ip) => {
+        const upstream = net.createConnection({ host: ip, port });
+        upstream.once("error", () => {
+          client.destroy();
+          federationProxyWslIp = resolveWslIp(distro) || federationProxyWslIp;
+        });
+        client.once("error", () => upstream.destroy());
+        upstream.once("connect", () => {
+          client.pipe(upstream).pipe(client);
+        });
+      };
+      connectUpstream(federationProxyWslIp);
+    });
+    server.on("error", (err) => log(`[federation] ingress proxy ${address}:${port} error: ${err.message}`));
     server.listen(port, address, () => {
       log(`[federation] ingress proxy ${address}:${port} -> WSL ${federationProxyWslIp}:${port}`);
     });
@@ -10995,12 +11302,7 @@ async function initOrgNetwork() {
           }
         : {}),
     });
-    const remoteExecFlag = String(process.env.AGENT_IM_ORG_REMOTE_EXEC ?? "")
-      .trim()
-      .toLowerCase();
-    if (!["0", "false", "off", "disabled"].includes(remoteExecFlag)) {
-      orgHost.setNetExecHandler(handleOrgHostExecRequest);
-    }
+    orgHost.setNetExecHandler(handleOrgHostExecRequest);
     try {
       orgHost.updateMasterProfile({
         displayName: store.human.displayName || store.human.name || "管理员",

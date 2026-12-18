@@ -44,13 +44,13 @@ Agent IM 当前面向**本地单机或受信任内网**，不是公网加固产�
 - **租户**：`tenantId` 硬隔离边界。`canSeeAgent`（tenant + admin/owner/visibility/grant）、`canAccessRoom`（tenant + 成员）、`canManageAgent`、`canInviteAgent`；拒绝访问写 `access_deny` 审计。
 - **Agent 创建/归属**：已登录用户（含 `member`）可创建 agent；`ownerId` 为创建者、`tenantId` 继承创建者。`public` agent 对同租户所有成员可见并可私聊/邀请/使用，`private` 仅 owner/授权可见；仅 owner、admin 或 `admin` grant 可修改/删除；跨租户不可见。
 - **房间可见性**：`public` / `team` / `private` 目录规则；私聊内容不进入普通目录搜索；管理台 Oversight 仅限 group 且含 agent 成员，且打开即写审计。
-- **媒体**：媒体代理当前仅 admin 可用（成员级 room↔mxc 映射未完成）。
+- **媒体**：`/api/media` 要求登录，并通过 `canAccessRoom` 校验成员/房间权限（非成员 403/404；矩阵媒体 URL 映射到房间后同租户有权限成员可访问）；匿名请求拒绝。
 - **节点网络**：UDP 发现广播不自动建立信任；配对需要管理员生成的一次性码 + Ed25519 proof，配对后每方向 token 存在 `peers.json`；`/api/peer/*` 仅接受已配对节点，`cwd` 强制由执行节点本地解析；peer `toolGate`（claude/codex）由执行节点回调控制面 `api/agent-tools/gate`，控制面地址需对已配对节点可达；`node.json`（私钥）和 `peers.json`（token）需与 `app/data` 一起保护。peer 缺失/离线时使用 unavailable runtime 占位，不崩溃启动；重新配对会刷新对应 agent runtime 并更换 token。
-- **组织节点远程执行**：`/api/net/exec/turn|info` 只接受同一联邦组织内活跃 host 的 Ed25519 签名请求（`X-AgentIM-Host/Ts/Sig`，10 分钟时间窗，`sharedOrgIds(sender)` 非空），执行端校验 `agentConfig` 且 `cwd` 强制为 null（执行节点本地解析 workspace）；`AGENT_IM_ORG_REMOTE_EXEC=0` 可关闭；每次执行写 `org_host_exec_turn` 审计；toolGate 暂不支持，控制面拒绝开启；组织成员 host 属于受信管理面，不要把不可信主机拉入组织。
-- **组织网络控制面（内嵌 `/api/dec/*`）**：除 guest challenge/login/me 外必须本地 admin session（普通 member 仅可 GET `/api/dec/bootstrap`），防止普通成员创建/解散组织、授权访客、导出备份或触发同步；组织账本 `org.admin.set` 需要当前管理员严格多数签名，多管理员变更走跨主机签名请求/批准/cosign 合并流程，单机 master 无法单签改管理员集合。
+- **组织节点远程执行**：**默认关闭**；目标主机 admin 需在「组织网络 → 本机作为执行节点」开启并勾选允许的发起 host（也可用 `AGENT_IM_ORG_REMOTE_EXEC=1` 临时全开 / `=0` 强制关闭）；`/api/net/exec/turn|info` 只接受同一联邦组织内活跃且被允许的 host 的 Ed25519 签名请求（含 nonce 防重放、query 纳入签名、10 分钟窗），执行端按白名单清洗 `agentConfig`（拒绝 toolGate/任意 `extraArgs`，仅允许 Claude 工具 flags；`cwd` 强制 null）、限制并发（默认每发起 host 4，`AGENT_IM_ORG_EXEC_MAX_CONCURRENT`）、写 `org_host_exec_turn` 审计；toolGate 暂不支持。
+- **组织网络控制面（内嵌 `/api/dec/*`）**：除 guest challenge/login/me 外必须本地 **host 所属租户的 admin** session；普通 member 仅可 GET 过滤后的最小 `/api/dec/bootstrap`（不返回房间消息/任务/Agent/访客/审计/本机路径）；组织账本 `org.admin.set` 需要当前管理员严格多数签名，多管理员变更走跨主机签名请求/批准/cosign 合并流程，单机 master 无法单签改管理员集合。
 - **组织内跨主机信任**：Matrix 联邦邀请仅接受与本组织活跃 host `matrixServerName` 域匹配的发送者，或配置的联邦 host master；远端普通用户/Agent 需属于组织目录。组织内联邦证书/CA/DNS 由嵌入 org-network 自动生成与刷新，私钥/CA 文件位于 `app/data/federation/`，需与数据目录一起保护。
-- **访客（Guest）**：管理员按组织成员 `user_` 公钥授权并设 scope/到期；登录需对一次性 nonce 签名，nonce 单次有效；撤销授权立即清除其 guest session；guest 不占用本机 admin/master 身份，只能访问授权的 org/room/agent scope。
-- **节点网络 V1 加固待办**：peer RPC 目前是局域网明文 HTTP + 按方向 Bearer token（配对 proof 为 Ed25519，但后续调用无 TLS/mTLS/证书 pinning/防重放）；UDP 发现 beacon 未签名，且默认只在默认网卡接口组播（多网卡/跨子网需要手动配对）；`node.json`/`peers.json` 仅设置文件权限（Windows 需额外 ACL）；peer 远端 turn 暂不支持取消/中断传播；outbox 上限 5000 条且无死信告警 UI；`AGENT_IM_GATEWAY=process` 不支持 peer-hosted agent。以上场景当前仅适用于受信任局域网，生产化前需要 TLS/签名/密钥保护与取消/清理策略。
+- **访客（Guest，实验性）**：仅完成授权、challenge/login/me 签名验证（nonce 一次性 2 分钟有效、撤销清 session）；**scope 尚未在任何业务 API 强制**，登录页入口已下线；不要把访客当作可用的受限主体。
+- **节点网络 V1 加固待办**：peer RPC 目前是局域网明文 HTTP + 按方向 Bearer token（配对 proof 为 Ed25519，但后续调用无 TLS/mTLS/证书 pinning/防重放）；UDP 发现 beacon 未签名；实现会枚举所有非虚拟网卡接口组播（跨网段/VLAN 仍需手动配对或 seed）；`node.json`/`peers.json` 仅设置文件权限（Windows 需额外 ACL）；peer 远端 turn 暂不支持取消/中断传播；outbox 上限 5000 条且无死信告警 UI；`AGENT_IM_GATEWAY=process` 不支持 peer-hosted agent。以上场景当前仅适用于受信任局域网，生产化前需要 TLS/签名/密钥保护与取消/清理策略。
 
 ## 4. 工具与执行安全
 

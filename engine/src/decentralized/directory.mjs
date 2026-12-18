@@ -129,6 +129,10 @@ export class DirectoryStore {
     return this.snapshots.get(hostId) ?? null;
   }
 
+  remove(hostId) {
+    return this.snapshots.delete(hostId);
+  }
+
   applySnapshot(snapshot, { hostPublicKey, orgState = null } = {}) {
     if (!verifyDirectorySnapshot(snapshot, hostPublicKey)) return { ok: false, error: "invalid signature" };
     if (this.orgId && snapshot.orgId !== this.orgId) return { ok: false, error: "wrong org" };
@@ -152,7 +156,14 @@ export class DirectoryStore {
       seq: Number(snapshot.seq) || 1,
       updatedAt: Number(snapshot.updatedAt) || 0,
       agents: (snapshot.agents ?? [])
-        .map((card) => normalizeAgentCard({ ...card, orgId: snapshot.orgId, tenantId: snapshot.orgId }))
+        .map((card) =>
+          normalizeAgentCard({
+            ...card,
+            homeHost: snapshot.hostId,
+            orgId: snapshot.orgId,
+            tenantId: snapshot.orgId,
+          }),
+        )
         .filter((card) => card.visibility !== "private" && card.agentId),
     };
     this.snapshots.set(snapshot.hostId, normalized);

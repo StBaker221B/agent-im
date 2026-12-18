@@ -486,8 +486,17 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
               <option value={agent.hostId}>组织节点：{agent.hostName || agent.hostId.slice(4)}</option>
             ) : null}
             {orgHosts.map((host) => (
-              <option key={host.hostId} value={`org:${host.hostId}`}>
+              <option
+                key={host.hostId}
+                value={`org:${host.hostId}`}
+                disabled={host.remoteExecution === false && agent.hostId !== `org:${host.hostId}`}
+              >
                 组织节点：{host.name} ({host.matrixServerName || host.hostId})
+                {host.online === false
+                  ? "（离线）"
+                  : host.remoteExecution === false
+                    ? "（未开启远程执行）"
+                    : ""}
               </option>
             ))}
             {peers.map((peer) => (

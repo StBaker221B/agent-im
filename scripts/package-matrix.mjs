@@ -159,7 +159,7 @@ writeFileSync(
     "  - 虚拟机内安装 WSL 很慢时：可在宿主机下载官方 wsl.<版本>.x64.msi（github.com/microsoft/WSL/releases）拷进虚拟机安装；",
     "    并确认虚拟机已开启嵌套虚拟化/VT-x、内存≥4GB、磁盘≥15GB；也可以直接使用 lite 便携包（不需要 WSL）。",
     "  - 内置 Tuwunel 只监听 WSL 内 127.0.0.1（经 WSL localhost 转发）；Agent IM 默认监听 0.0.0.0:8790，局域网自组网需放行 TCP 8790 与 UDP 47890；",
-    "  - 自组网：在 设置 -> 自组网 / 组织账本 创建组织、发现局域网主机并邀请，对方通知确认后加入；Matrix 房间联邦仍为单机模式。",
+    "  - 组织网络：在左侧「组织网络」页面创建/加入联邦组织、发现局域网主机并邀请；本 Windows 安装包定位单机 Matrix（server_name=localhost、federation 关闭），多机 Matrix 联邦需 Linux/WSL 手动配置。",
     "",
     "常用环境变量：",
     "  PORT=8790                     Web/API 端口",

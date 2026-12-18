@@ -184,8 +184,12 @@ export default function App() {
     }
   }, []);
 
+  const isAdminUser = !auth?.enabled || auth?.user?.role === "admin";
   useEffect(() => {
-    if (!authenticated) return undefined;
+    if (!authenticated || !isAdminUser) {
+      setOrgInvites([]);
+      return undefined;
+    }
     let alive = true;
     const loadInvites = () =>
       fetch("/api/dec/invitations")
@@ -200,7 +204,7 @@ export default function App() {
       alive = false;
       clearInterval(timer);
     };
-  }, [authenticated]);
+  }, [authenticated, isAdminUser]);
 
   async function acceptOrgInvite(invitation) {
     try {
@@ -1660,6 +1664,8 @@ export default function App() {
           profile={profile}
           auth={auth}
           notifications={notifications}
+          peers={data?.nodePeers ?? []}
+          orgHosts={data?.orgHosts ?? []}
           onToggleNotifications={toggleNotifications}
           onUpdateProfile={saveDisplayName}
           onSessions={() => {

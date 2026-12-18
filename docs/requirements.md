@@ -19,7 +19,7 @@
 
 | 形态                                               | 说明                                                                                                                                                                                                                                          | 文档                                                               |
 | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| **Matrix 模式（matrix 分支）**                     | 内嵌/外部 Matrix homeserver（推荐 Tuwunel）+ React Web UI + 可选双机/Tuwunel 矩阵联邦；支持真实多人类、组织账本、内嵌 org-network、访客、完整工作台、peer 节点、runtime host                                                                  | [architecture.md](architecture.md)、[deployment.md](deployment.md) |
+| **Matrix 模式（matrix 分支）**                     | 内嵌/外部 Matrix homeserver（推荐 Tuwunel）+ React Web UI + 可选双机/Tuwunel 矩阵联邦；支持真实多人类、组织账本、内嵌 org-network、完整工作台、peer 节点、runtime host、组织节点远程执行（默认关闭、目标主机授权）；访客仅实验性签名登录      | [architecture.md](architecture.md)、[deployment.md](deployment.md) |
 | **Lite / 去中心化模式**                            | 不依赖 Matrix/Tuwunel 的单进程去中心化 host（`npm run decentralized:node`）：签名组织账本、房间 DAG、任务 DAG、LAN 发现/同步、`web/decentralized` UI、备份导出/恢复；lite 分支另含专用便携 UI 与去中心化打包脚本                              | [matrix-vs-lite.md](matrix-vs-lite.md)                             |
 | **节点网络（节点 = 安装实例）**                    | 同安装包即节点；UDP 发现、一次性配对码、peer-hosted agent 执行、节点 workspace root、peer 事件镜像                                                                                                                                            | [node-network-design.md](node-network-design.md)                   |
 | **远程 Runtime Host**                              | 控制面登记 host（token 只显示一次），host 通过 HTTP 拉 turn/上报事件，不接触 Matrix token；支持 echo/runtime 模式                                                                                                                             | [deployment.md](deployment.md) §12                                 |
@@ -35,10 +35,10 @@
 - **Agent 归属与可见性**：已登录成员可创建 agent（owner/tenant 继承创建者）；`private`（owner/授权可见）、`team`（按 `teamIds` 交集）、`public`（同租户共享）；权限 grants：`view/dm/invite/use/admin` 同租户用户；仅 owner/admin/`admin` grant 可管理。
 - **房间权限**：私聊/群聊成员边界；`visibility=private|public`（public 可出现在房间目录，遵循成员规则）；`invitePolicy=owner|members`；owner/admin 才能改房间设置/leader/预算；agent 只能退出/被移除，不能越权。
 - **组织权限**：组织账本 `org.admin.set` 需要当前管理员集合严格多数（`floor(n/2)+1`）多签；多管理员时必须走**跨主机协同签名**（见 §4.4）；本地 `/api/dec/*` 控制面只有本地 admin 可写，普通 member 只能读 `/api/dec/bootstrap`。
-- **访客（Guest）**：管理员按组织成员 `user_` 身份授权/撤销并设 scope/有效期；访客用私钥对挑战 nonce 签名登录，不占用本机账号；撤销立即失效。
-- **租户 vs 联邦组织**：本机租户（`Tenant`，默认 `default`）是本机账号/Agent/房间隔离域，一个用户账号只属于一个租户；联邦组织（`Org Network`，如 `lan-org`）由多主机签名账本组成，**一台主机可加入多个联邦组织**，用户通过所属主机间接属于多个联邦组织；访客授权可跨主机按 scope 生效。
+- **访客（Guest，实验性/未完成）**：后端仅完成授权、challenge/login/me 签名验证流程（nonce 一次性、撤销清 session）；**scope 强制与业务访问尚未接入**，登录页入口已暂时下线，不计入已完成能力。
+- **租户 vs 联邦组织**：本机租户（`Tenant`，默认 `default`）是本机账号/Agent/房间隔离域，一个用户账号只属于一个租户；联邦组织（`Org Network`，如 `lan-org`）由多主机签名账本组成，**一台主机可加入多个联邦组织**，用户通过所属主机间接属于多个联邦组织；访客目前仅实验性签名登录（scope 尚未生效）。
 - **租户隔离**：`tenantId` 硬边界；跨租户统一 403/404；SSO/跨租户管理不在 v1 范围。
-- **IAM/组织成员角色**：`admin`（本机 master）与普通成员；org 账本内有 org admin 集合，多签控制。
+- **IAM/组织成员角色**：本机应用账号角色为 `admin`/`member`（默认 master 账号为 admin；`master` 是身份模型概念，不是与 admin 并行的另一种机器角色；历史设计文档中“取消本机 admin/member 区分”的表述已过时）；org 账本内有 org admin 集合，多签控制。
 
 ## 4. 功能需求
 
@@ -82,7 +82,7 @@
 - 组织账本：创建组织、邀请 host/成员（一次性码/公钥邀请）、加入、接受/拒绝邀请、离开、移除成员、移除 host、解散、从本机移除、同步；组织策略（registration/maxAgents 等）；组织 teams（创建/改名/成员增删/删除）。
 - **组织管理员变更协同签名**：单管理员时本地直接落账；存在 ≥2 管理员时，发起方广播签名请求 `/api/net/orgs/:id/admin-change/request`，其他管理员主机在设置页「待批准的管理员变更」批准/拒绝，批准时本地签名并回传 `/api/net/orgs/:id/admin-change/cosign`，达到严格多数后双方合并同一多签事件；请求 15 分钟过期/epoch 变化自动清理。
 - 组织目录/通讯录：组织成员（含远端 host master 用户）与公开 agent 展示；跨主机普通用户通讯录合并。
-- 组织内嵌 UI：设置页「自组网 / 组织账本」显示本机 host/master/组织列表/成员/hosts/待批准变更/发现主机/邀请/同步/解散/退出/移除；非管理员只读 bootstrap。
+- 组织网络 UI（左侧独立「组织网络」页）：显示本机 host/master/组织列表/成员/hosts/待批准变更/发现主机/邀请/同步/解散/退出/移除，以及本机远程执行授权策略；非管理员只拿到过滤后的最小 bootstrap（不含消息/任务/Agent/访客/审计/本机路径）。
 - 组织内权限：跨主机邀请按发送方 MXID 域是否属于同组织活跃 host 信任；远端用户/Agent 均可被邀请进本地群；远端 agent 可被本地群成员 @ 并回复；任意远端任务完成可回写本地任务。
 
 ### 4.5 节点网络、Peer 与 Runtime Host
@@ -109,7 +109,7 @@
 
 ### 4.8 界面与交互
 
-- 视图：登录/注册/实名 Guest 登录；工作台、聊天（含线程、活动面板、TurnTrace、决策/审批/房间请求）；Agents（创建/卡片/暂停/设置/私聊/需求评估/创建小队）；通讯录；任务；待办/告警；管理台；**组织网络（独立页，不再塞在设置里）**；设置（系统/本机租户 Tenant/管理/账号安全/运营通知/Teams/节点网络/Runtime hosts/Workspaces/备份/自治/自动恢复/审批/通知/全局控制/用量/已删除 agent/房间预算/房间 leader）；搜索；提到我（仅未读，已读自动清理；`/api/mentions?all=1` 可查历史）；Agent 设置/Profile（含登录会话弹窗）/Security 设置。
+- 视图：登录/注册（访客登录入口暂时下线）；工作台、聊天（含线程、活动面板、TurnTrace、决策/审批/房间请求）；Agents（创建/卡片/暂停/设置/私聊/需求评估/创建小队）；通讯录；任务；待办/告警；管理台；**组织网络（独立页，不再塞在设置里）**；设置（系统/本机租户 Tenant/管理/账号安全/运营通知/Teams/节点网络/Runtime hosts/Workspaces/备份/自治/自动恢复/审批/通知/全局控制/用量/已删除 agent/房间预算/房间 leader）；搜索；提到我（仅未读，已读自动清理；`/api/mentions?all=1` 可查历史）；Agent 设置/Profile（含登录会话弹窗）/Security 设置。
 - 移动端响应式：窄屏隐藏侧栏、主区域单栏、返回会话列表按钮。
 - Agent 卡片与资料页显示运行位置（本机/配对节点/远端·主机名）、可见性（公开/私有/团队）与组织；远端目录 Agent 只读展示（隐藏暂停/设置，保留私聊），并提示到所属主机管理。
 - 现有 UI 文案为中文；**i18n/英文界面已排期靠后（以后做，见 §7）**。
@@ -123,21 +123,21 @@
 
 ## 5. 非功能需求
 
-| 类别      | 要求                                                                                                                                                              |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 安全      | 默认 auth on；无默认密码；secrets 文件 0600/ACL；admin/member/tenant/org/guest 权限服务端校验；toolGate 是应用层门禁非 OS 沙箱；公网暴露需额外 TLS/隔离/retention |
-| 可靠      | 服务重启持久化 state/task/turn/approval/gateway-state；重启/断网后联邦补投递；硬 kill/恢复不竞态；peer 离线不导致启动崩溃；日志/审计轮转；备份可恢复              |
-| 跨平台    | Windows/Linux Node 代码；Windows 处理 npm `.cmd` shim/命名/路径差异；Ubuntu 服务（systemd + Tuwunel + DNS）；可打包便携/Msi/EXE                                   |
-| 可测试    | 单测不依赖真实 Matrix/LLM；`npm run verify`（app + engine + ESLint + Prettier + web build）要求全绿；E2E/实机双机验证脚本                                         |
-| 性能/规模 | 面向本地/小团队/内网（单进程 JSON 写者）；并发同 agent coalescing、agent 链上限、队列上限、日预算/房间预算、stuck watchdog、写限流                                |
-| 兼容      | Tuwunel 2.0.0、Claude CLI/Codex CLI 等版本差异（Codex 0.175 hook `timeout` 等）；配置向后兼容旧状态字段                                                           |
-| 可运维性  | 备份/恢复、审计导出、issue/feedback/log patrol、用量、通知、硬 kill、host/peer 状态可见                                                                           |
+| 类别      | 要求                                                                                                                                                                                                |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 安全      | 默认 auth on；无默认密码；secrets 文件 0600/ACL；admin/member/tenant/org 权限服务端校验；guest 仅实验性签名流程（scope 未强制）；toolGate 是应用层门禁非 OS 沙箱；公网暴露需额外 TLS/隔离/retention |
+| 可靠      | 服务重启持久化 state/task/turn/approval/gateway-state；重启/断网后联邦补投递；硬 kill/恢复不竞态；peer 离线不导致启动崩溃；日志/审计轮转；备份可恢复                                                |
+| 跨平台    | Windows/Linux Node 代码；Windows 处理 npm `.cmd` shim/命名/路径差异；Ubuntu 服务（systemd + Tuwunel + DNS）；可打包便携/Msi/EXE                                                                     |
+| 可测试    | 单测不依赖真实 Matrix/LLM；`npm run verify`（app + engine + ESLint + Prettier + web build）要求全绿；E2E/实机双机验证脚本                                                                           |
+| 性能/规模 | 面向本地/小团队/内网（单进程 JSON 写者）；并发同 agent coalescing、agent 链上限、队列上限、日预算/房间预算、stuck watchdog、写限流                                                                  |
+| 兼容      | Tuwunel 2.0.0、Claude CLI/Codex CLI 等版本差异（Codex 0.175 hook `timeout` 等）；配置向后兼容旧状态字段                                                                                             |
+| 可运维性  | 备份/恢复、审计导出、issue/feedback/log patrol、用量、通知、硬 kill、host/peer 状态可见                                                                                                             |
 
 ## 6. 验收基线（当前）
 
-- 自动校验：`npm run verify` 全绿（app 552 pass、engine 168 pass、ESLint/Prettier/Web build 通过）。
-- 实机基线：Windows 8791 + Ubuntu 8790 + 双 Tuwunel 联邦在线；`t1_im.mjs` 27/27、`t2_perms.mjs` 23/23。
-- 覆盖：核心 IM/跨主机联邦、4 种真实 Agent 运行时 + script、任务/协作、权限矩阵、组织/管理员多签、访客、ToolGate（Claude+Codex）、Peer 节点与重配、Runtime Host、备份/恢复、SMTP/Webhook 通知、OS 桌面通知、打包（server/Matrix/Lite）、standalone 去中心化模式与 UI、移动端布局。
+- 自动校验：`npm run verify` 全绿（当前 app 564 pass、engine 169 pass、ESLint/Prettier/Web build 通过；数字可能随用例增加变化，以实际输出为准）。
+- 实机基线：Windows 8791 + Ubuntu 8790 + 双 Tuwunel 联邦在线；实机测试驱动脚本位于仓库外（未提交），仓库内以自动化测试 + API/UI 实机核验为准。
+- 覆盖：核心 IM/跨主机联邦、5 种真实 Agent 运行时（claude/codex/hermes/openclaw/dsh）+ script、任务/协作、权限矩阵、组织/管理员多签、ToolGate（Claude+Codex）、Peer 节点与重配、Runtime Host、组织节点远程执行、备份/恢复、SMTP/Webhook 通知、OS 桌面通知、打包（server/Matrix/Lite）、standalone 去中心化模式与 UI、移动端布局；访客仅签名流程实验验证（不计入完成能力）。
 - 回归记录见 [issue-log.md](issue-log.md)。
 
 ## 7. 已知边界与后续路线

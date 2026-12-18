@@ -137,7 +137,7 @@ export function createInviteEvent(
     "org.invite",
     {
       invitee: pub,
-      role: role === "admin" ? "member" : "member",
+      role: role === "admin" ? "admin" : "member",
       expiresAt,
       ...(code !== undefined && code !== null && String(code) !== ""
         ? { inviteCodeHash: inviteCodeHash(state.orgId, invitee.id, code) }

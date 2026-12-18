@@ -274,17 +274,10 @@ export default function LoginView({ onSuccess }) {
             ) : null}
           </>
         )}
-        <button
-          type="button"
-          className="ghost"
-          onClick={() => {
-            setMode((prev) => (prev === "guest" ? "login" : "guest"));
-            setError("");
-            setGuestError("");
-          }}
-        >
-          {mode === "guest" ? "返回账号登录" : "实名访客登录（Guest）"}
-        </button>
+        <p className="login-sub" style={{ marginTop: 10 }}>
+          访客登录（Guest）目前仅完成签名流程验证，尚未接入业务权限（scope
+          未强制执行），已从登录入口暂时下线。
+        </p>
       </form>
     </div>
   );

@@ -198,11 +198,19 @@ export default function NewAgentModal({
                 <span>执行位置（仅执行 runtime/workspace；归属仍是当前创建者）</span>
                 <select name="hostId" value={hostId} onChange={(e) => setHostId(e.target.value)}>
                   <option value="local">本机执行</option>
-                  {orgHosts.map((host) => (
-                    <option key={host.hostId} value={`org:${host.hostId}`}>
-                      组织节点：{host.name} ({host.matrixServerName || host.hostId})
-                    </option>
-                  ))}
+                  {orgHosts.map((host) => {
+                    const disabled = host.remoteExecution === false || host.online === false;
+                    return (
+                      <option key={host.hostId} value={`org:${host.hostId}`} disabled={disabled}>
+                        组织节点：{host.name} ({host.matrixServerName || host.hostId})
+                        {host.online === false
+                          ? "（离线）"
+                          : host.remoteExecution === false
+                            ? "（未开启远程执行）"
+                            : ""}
+                      </option>
+                    );
+                  })}
                   {peers.map((peer) => (
                     <option key={peer.nodeId} value={`peer:${peer.nodeId}`}>
                       已配对节点：{peer.name} ({peer.nodeId})

@@ -73,16 +73,16 @@
 
 归属不是中心服务器，而是**每类对象有明确 home/authority 节点**：
 
-| 对象 | 归属/权威节点 | 复制方式 |
-|---|---|---|
-| 用户账号 | 用户注册所在节点 | 仅 Matrix 身份/成员关系跨节点 |
-| Agent 身份、runtime、session | agent 的 home node | 其他节点只看到 agent card/状态 |
-| Workspace、cwd、lease | 执行 agent 的 home node | 只暴露逻辑 workspace 信息 |
-| 房间消息、成员、历史 | Matrix 房间参与者 homeserver | Matrix 联邦按房间成员复制 |
-| Task 台账与状态 | 未分配：创建者节点；已分配：owner agent 的 home node | 房间事件流 + 节点投影 |
-| Claim / Lease | 执行节点（task authority） | 权威事件写回房间/peer |
-| 审批 | 请求发起/执行节点 | 房间事件/peer RPC 路由决定 |
-| 审计 | 各操作节点本地记录 + 房间可见关键事件 | 不做全量汇总 |
+| 对象                         | 归属/权威节点                                        | 复制方式                       |
+| ---------------------------- | ---------------------------------------------------- | ------------------------------ |
+| 用户账号                     | 用户注册所在节点                                     | 仅 Matrix 身份/成员关系跨节点  |
+| Agent 身份、runtime、session | agent 的 home node                                   | 其他节点只看到 agent card/状态 |
+| Workspace、cwd、lease        | 执行 agent 的 home node                              | 只暴露逻辑 workspace 信息      |
+| 房间消息、成员、历史         | Matrix 房间参与者 homeserver                         | Matrix 联邦按房间成员复制      |
+| Task 台账与状态              | 未分配：创建者节点；已分配：owner agent 的 home node | 房间事件流 + 节点投影          |
+| Claim / Lease                | 执行节点（task authority）                           | 权威事件写回房间/peer          |
+| 审批                         | 请求发起/执行节点                                    | 房间事件/peer RPC 路由决定     |
+| 审计                         | 各操作节点本地记录 + 房间可见关键事件                | 不做全量汇总                   |
 
 - 任务派发到跨节点 agent 后，task authority 跟随 owner agent 的 home node；转派时发出权威转移事件，旧节点停止写入。
 - Matrix 联邦是最终一致 DAG，不是全局线性锁；因此同一任务的状态变更、claim/lease 校验由 authority node 串行化并携带 `claimEpoch` 围栏，其他节点只做投影。
@@ -137,7 +137,13 @@
 - `fullAccess=true` 时 agent 可访问根目录之外的路径；需要限制范围时使用 `workspaceOnly`/工具门禁/角色只读约束；
 - **路径不跨节点共享**：workspace 是节点本地资源。任务/房间中只保存逻辑 workspace 引用（节点 + workspaceId/provider）；执行节点解析成本地路径。跨节点协作优先使用 `git` provider（repo URL + branch/worktree）或两边都挂载的共享目录；A 机绝对路径不能假设 B 机存在。建议引用结构：
   ```json
-  { "hostId": "node-b", "workspaceId": "ws_123", "provider": "folder|git", "repoUrl": "https://...", "branch": "feat/x" }
+  {
+    "hostId": "node-b",
+    "workspaceId": "ws_123",
+    "provider": "folder|git",
+    "repoUrl": "https://...",
+    "branch": "feat/x"
+  }
   ```
   `path` 字段只在该 host 本地解析，不写入跨节点任务定义；需要共享目录时显式声明并在每个 host 上校验存在；
 - 远端 runtime host 上配置 `AGENT_IM_WORKSPACE_ROOT` 后，远端 agent 的 cwd 使用该节点下的 `agents/<name>/`；旧式 `host_*` 远端 host 仍不支持显式 workspace 租约任务（`remote_host_unsupported`）；peer-hosted agent 在执行节点使用 `<root>/peers/<发起节点nodeId>/agents/<name>/`，带 `taskId` 的 turn 创建 `<root>/peers/<发起节点nodeId>/tasks/<taskId>/`（避免多个控制面节点同名 agent 的工作区冲突）；
@@ -169,7 +175,7 @@
 ## 11. V1 已知限制与后续加固
 
 - **传输安全**：peer RPC 为局域网明文 HTTP + 按方向 Bearer token，后续调用无 TLS/mTLS、证书 pinning 和防重放；配对 proof 仅覆盖握手。生产化需加 TLS/签名或复用受信任私网通道。
-- **发现**：UDP beacon 未签名，可能被局域网主机伪造展示；默认只在默认网卡接口加入组播，多网卡/跨子网需要手动填地址配对，并需放行 UDP 47890。
+- **发现**：UDP beacon 未签名，可能被局域网主机伪造展示；发现会枚举所有非虚拟网卡接口组播（跨子网/VLAN 仍需手动填地址配对），并需放行 UDP 47890。
 - **密钥存储**：`node.json` 私钥、`peers.json` token 仅靠文件权限（0600/chmod），Windows 需额外 ACL/凭据目录保护。
 - **执行生命周期**：peer 远端 turn 不支持取消/中断传播，客户端超时不会保证执行节点终止 CLI；执行节点 runtime 缓存上限 200、会话/任务目录需后续清理策略。
 - **事件同步**：outbox 上限 5000 条，无死信/告警 UI；`peer ping` 默认 15s，关闭后只在启动/来话时补发。

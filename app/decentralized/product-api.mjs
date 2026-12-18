@@ -674,7 +674,7 @@ export async function handleProductApi(host, req, res, url) {
     return;
   }
   if (method === "GET" && rest[0] === "export") {
-    send(res, 200, host.exportBackup({ includeIdentities: query.get("identities") === "1" }));
+    send(res, 200, host.exportBackup({ includeIdentities: false }));
     return;
   }
   if (method === "POST" && rest[0] === "import") {

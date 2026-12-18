@@ -11,7 +11,7 @@ async function decApi(path, { method = "GET", body } = {}) {
   return data;
 }
 
-export default function OrgNetworkSection({ canAdmin = true } = {}) {
+export default function OrgNetworkSection({ canAdmin = false } = {}) {
   const [boot, setBoot] = useState(null);
   const [message, setMessage] = useState("");
   const [orgName, setOrgName] = useState("");
@@ -19,6 +19,8 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
   const [guests, setGuests] = useState([]);
   const [guestMemberId, setGuestMemberId] = useState("");
   const [guestHours, setGuestHours] = useState("24");
+  const [hostExec, setHostExec] = useState(null);
+  const [hostExecBusy, setHostExecBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -34,11 +36,47 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
     }
   }, [inviteOrgId, canAdmin]);
 
+  const loadHostExec = useCallback(async () => {
+    if (!canAdmin) return;
+    try {
+      const res = await fetch("/api/org/host-exec");
+      if (!res.ok) return;
+      setHostExec(await res.json());
+    } catch {
+      // Older backend or auth disabled? Leave hidden.
+    }
+  }, [canAdmin]);
+
   useEffect(() => {
     refresh();
     const timer = setInterval(refresh, 5000);
     return () => clearInterval(timer);
   }, [refresh]);
+
+  useEffect(() => {
+    loadHostExec();
+  }, [loadHostExec]);
+
+  async function saveHostExec(next) {
+    if (hostExecBusy) return;
+    setHostExecBusy(true);
+    setMessage("");
+    try {
+      const res = await fetch("/api/org/host-exec", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(next),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || `保存失败 (${res.status})`);
+      setHostExec(data);
+      setMessage("远程执行策略已保存");
+    } catch (err) {
+      setMessage(err.message);
+    } finally {
+      setHostExecBusy(false);
+    }
+  }
 
   async function act(action, okMessage) {
     setMessage("");
@@ -102,6 +140,70 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
           </div>
         </div>
       </div>
+
+      {canAdmin && hostExec ? (
+        <div className="settings-section host-exec-policy">
+          <div className="settings-subhead">本机作为执行节点（远程 Agent 执行授权）</div>
+          <p className="settings-note">
+            默认关闭。开启后，只有下方勾选的组织节点可以通过签名请求在本机部署/运行 Agent；执行使用本机 CLI
+            凭证与额度，workspace/session 落在本机；toolGate 暂不支持。
+            {hostExec.source === "env"
+              ? " 当前由环境变量 AGENT_IM_ORG_REMOTE_EXEC 覆盖，页面保存的策略将在移除该环境变量后生效。"
+              : ""}
+          </p>
+          <label className="check-inline">
+            <input
+              type="checkbox"
+              checked={Boolean(hostExec.enabled)}
+              onChange={(event) => setHostExec({ ...hostExec, enabled: event.target.checked })}
+            />
+            <span>允许被授权的组织节点在本机远程执行 Agent</span>
+          </label>
+          <div className="user-list" style={{ marginTop: 8 }}>
+            {(hostExec.hosts ?? []).length ? (
+              (hostExec.hosts ?? []).map((host) => {
+                const allowed = (hostExec.allowedSenders ?? []).includes(host.hostId);
+                return (
+                  <label className="check-inline" key={host.hostId}>
+                    <input
+                      type="checkbox"
+                      checked={allowed}
+                      onChange={(event) => {
+                        const current = new Set(hostExec.allowedSenders ?? []);
+                        if (event.target.checked) current.add(host.hostId);
+                        else current.delete(host.hostId);
+                        setHostExec({ ...hostExec, allowedSenders: [...current] });
+                      }}
+                    />
+                    <span>
+                      允许 {host.name} ({host.hostId})
+                    </span>
+                  </label>
+                );
+              })
+            ) : (
+              <p className="settings-note">
+                当前没有同组织的其他主机；加入组织后此处会列出可授权的来源节点。
+              </p>
+            )}
+          </div>
+          <div className="settings-actions">
+            <button
+              type="button"
+              className="primary small"
+              disabled={hostExecBusy}
+              onClick={() =>
+                saveHostExec({
+                  enabled: Boolean(hostExec.enabled),
+                  allowedSenders: hostExec.allowedSenders ?? [],
+                })
+              }
+            >
+              {hostExecBusy ? "保存中…" : "保存远程执行策略"}
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <div className="settings-subhead">创建联邦组织</div>
       {canAdmin ? (
@@ -224,6 +326,7 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
                   <button
                     type="button"
                     className="ghost small"
+                    disabled={!canAdmin}
                     onClick={() =>
                       act(
                         () =>
@@ -483,7 +586,8 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
                   onClick={() => {
                     if (!window.confirm(`解散组织「${org.name}」？该操作会同步到所有成员主机，且不可恢复。`))
                       return;
-                    const reason = window.prompt("解散原因（可选）", "") ?? "";
+                    const reason = window.prompt("解散原因（可选）", "");
+                    if (reason === null) return;
                     act(
                       () =>
                         decApi(`/orgs/${encodeURIComponent(org.orgId)}/dissolve`, {

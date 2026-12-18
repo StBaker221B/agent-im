@@ -2,7 +2,7 @@
 
 简体中文 | [English](en/decentralized-org-design.md)
 
-> 状态：去中心化/自组网是 **整个 Agent IM 的核心设计**，不是 lite 框架的专属尝试。当前两条技术路线都按本设计实现：`lite` 分支（自研签名事件同步 + 无 homeserver 轻量包）与 `matrix` 分支（Matrix/Tuwunel 负责房间/消息，共享去中心化组织账本/自组网/目录/任务控制面）。本设计范围是公司内部局域网；公网部署、中继和跨组织联邦另行设计。`matrix` 分支已落地组织账本、局域网发现、邀请/加入、组织/Host 管理、Matrix public agent 目录发布、通讯录与组织管理；跨主机 Matrix 房间联邦（DNS/私有 CA/overlay）为下一里程碑 M2。
+> **本文档为历史设计/规划文档（部分状态已过时）**。当前实现状态与已知限制以 [requirements.md](requirements.md)、[issue-log.md](issue-log.md)、[decisions.md](decisions.md) 为准。截至 2026-12-18：matrix 分支已落地组织账本、局域网发现、邀请/加入、组织/Host 管理（独立「组织网络」页）、Matrix public agent 目录发布、通讯录、跨主机 Matrix 房间联邦（M2 已完成，DNS/私有 CA/overlay）；**Guest 仅保留实验性签名登录验证（scope 未接入、登录入口已下线）**；组织节点远程执行默认关闭且需目标主机授权；同步快照已按发送方/接收方共同组织与房间成员过滤。
 
 ## 1. 目标与边界
 
@@ -10,7 +10,7 @@
 
 - 每个员工电脑安装 Agent IM（一个安装 = 一个 host）。
 - 部分主机专门运行 agent（公共计算节点），同样安装 Agent IM。
-- 所有 host 在同一局域网内自动发现、配对、加入公司组织（tenant）。
+- 所有 host 在同一局域网内自动发现、配对、加入公司组织（Org Network；矩阵模式另保留本地 Tenant 概念）。
 - 任务、消息、组织关系在公司内部网络内流转，不依赖中心服务器。
 - Agent 分 `private / team / public` 三级可见性；不同 tenant 天然隔离。
 
@@ -23,14 +23,14 @@
 
 ## 2. 术语与身份模型
 
-| 概念 | 定义 | ID 前缀 |
-|---|---|---|
-| Host（主机/节点） | 一次 Agent IM 安装实例：节点密钥、数据目录、runtime、workspace、审计 | `host_` |
-| Master（机主） | 拥有 host 控制权的人类身份；可拥有多台 host | `user_` |
-| User / Member | 人类身份在某 tenant 中的成员身份 | `user_` |
-| Guest | 非本机 master 的人类用户访问本机资源的受控关系；实名、需授权、可审计 | `user_` |
-| Tenant Admin | tenant 内的组织管理角色，授予人类身份；不控制其他 host 本地数据 | 角色记录 |
-| Agent | 归属 home host 的智能体；有 owner、runtime、workspace、访问策略 | `agent_` |
+| 概念              | 定义                                                                 | ID 前缀  |
+| ----------------- | -------------------------------------------------------------------- | -------- |
+| Host（主机/节点） | 一次 Agent IM 安装实例：节点密钥、数据目录、runtime、workspace、审计 | `host_`  |
+| Master（机主）    | 拥有 host 控制权的人类身份；可拥有多台 host                          | `user_`  |
+| User / Member     | 人类身份在某 tenant 中的成员身份                                     | `user_`  |
+| Guest             | 非本机 master 的人类用户访问本机资源的受控关系；实名、需授权、可审计 | `user_`  |
+| Tenant Admin      | tenant 内的组织管理角色，授予人类身份；不控制其他 host 本地数据      | 角色记录 |
+| Agent             | 归属 home host 的智能体；有 owner、runtime、workspace、访问策略      | `agent_` |
 
 - `Master` 不是 machine-local 的 admin；本机默认一人一机，登录者就是 master，取消本机 admin/member 区分。
 - 人类身份密钥（`user_`）与 host 密钥（`host_`）分离：host 归属证书 `hostCert` 由 master 密钥签名，包含 `hostId`、`hostPublicKey`、`masterId`、endpoint、name、issuedAt。
@@ -197,16 +197,16 @@
 
 ## 13. 版本划分（路线图）
 
-| 版本 | 内容 | 当前状态 |
-|---|---|---|
-| V0 | 设计文档、核心协议库与可行性测试 | 已完成（本分支） |
-| V1 | 身份/组织账本/邀请加入/目录/HTTP 同步（host 签名请求 + org 级过滤）/局域网发现/持久化/host API | 核心已完成并通过测试 |
-| V2 | 房间事件 DAG 全量适配 + 本地 agent worker（script/CLI runtime）+ 任务/液态组织 DAG | 核心已完成并通过测试 |
-| V3 | 接入 Agent IM 模式入口：`npm run decentralized:node` 启动 host+UI、`/api/dec/*` 产品 API、组织/节点/房间/任务/Agents/审批/访客/审计备份界面、备份导出导入与恢复脚本、旧 Matrix 模式并存 | 已完成 |
-| V4 | 公共 agent 审批（none/first/always）/限流/并发配置、附件 blob 跨 host 复制、审计签名摘要、实名 guest 挑战登录与授权、备份恢复/迁移工具 | 已完成（E2EE 作为可选后续扩展） |
-| V5 | 安全加固：可选 HTTPS（TLS）、私钥落盘加密（AES-256-GCM+scrypt）、HTTP 限速、host 签名同步请求与 org 级过滤；密钥轮换通过新 host 绑定 + 移除旧 host 流程完成；公网部署策略另行设计 | 已完成 |
+| 版本 | 内容                                                                                                                                                                                    | 当前状态                                                                        |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| V0   | 设计文档、核心协议库与可行性测试                                                                                                                                                        | 已完成（本分支）                                                                |
+| V1   | 身份/组织账本/邀请加入/目录/HTTP 同步（host 签名请求 + org 级过滤）/局域网发现/持久化/host API                                                                                          | 核心已完成并通过测试                                                            |
+| V2   | 房间事件 DAG 全量适配 + 本地 agent worker（script/CLI runtime）+ 任务/液态组织 DAG                                                                                                      | 核心已完成并通过测试                                                            |
+| V3   | 接入 Agent IM 模式入口：`npm run decentralized:node` 启动 host+UI、`/api/dec/*` 产品 API、组织/节点/房间/任务/Agents/审批/访客/审计备份界面、备份导出导入与恢复脚本、旧 Matrix 模式并存 | 已完成                                                                          |
+| V4   | 公共 agent 审批（none/first/always）/限流、并发配置字段（concurrency 仅保存不执行）、附件 blob 跨 host 复制、审计签名摘要、实名 guest 仅签名登录流程（scope 未接入）、备份恢复/迁移工具 | 部分完成：并发执行/guest scope/在线导出私钥等已按 2026-12-18 审查调整或列为后续 |
+| V5   | 安全加固：可选 HTTPS（TLS）、私钥落盘加密（AES-256-GCM+scrypt）、HTTP 限速、host 签名同步请求与 org 级过滤；密钥轮换通过新 host 绑定 + 移除旧 host 流程完成；公网部署策略另行设计       | 已完成                                                                          |
 
-两条路线分工：`lite` 保留零基础设施的轻量自组网实现；`matrix` 分支把共享控制面嵌入 Matrix 服务（见第 16 节），Matrix 房间联邦按 M2 继续接入。
+两条路线分工：`lite` 保留零基础设施的轻量自组网实现；`matrix` 分支把共享控制面嵌入 Matrix 服务（见第 16 节），Matrix 房间联邦已按 M2 落地。
 
 ## 14. 待确认/待实现需求记录
 
@@ -216,7 +216,6 @@
 - 安全默认：已有 Agent 在创建/首次执行时记录自己的 workspace root；修改 host 默认 root 只影响新建 Agent/任务，已有 Agent 保持原 cwd，避免上下文丢失和文件失效。
 - 显式「迁移工作区」高级流程（待实现）：要求无 active turn、无活跃任务 lease；先做 handoff 摘要；复制/移动旧 agents/tasks 子目录并校验；更新记录的 root；重置迁移 Agent 的 native session（换 cwd 后 Claude/Hermes 等上下文不能保证连续）；保留旧目录备份；失败可回滚。
 - 相关界面/API 草稿已在本地工作区，待确认后按上述安全设计调整。
-
 
 ## 15. 通讯录（同一 tenant 内自动可联系人）与 Team 暂缓
 
@@ -242,28 +241,27 @@
 
 同一 tenant 已提供主要隔离边界：跨 tenant 不可见、不可调用；`public` Agent 对所有 tenant 成员可见，`private` 仅 owner/授权。Team（tenant 内再分组）目前不是必需，组织管理页与旧 UI 的 Teams 入口在去中心化模式隐藏；`visibility=team` / `teamIds` 数据结构保留兼容。
 
-
 ## 16. Matrix 模式落地映射（全面适配）
 
 去中心化/自组网设计适用于整个 Agent IM，Matrix 模式不是遗留的单控制面例外，而是与 lite 共用去中心化控制面的另一条消息传输实现：
 
 ### 16.1 分层
 
-| 层 | lite 分支 | Matrix 分支 |
-|---|---|---|
-| 身份 | 本地 host/master/agent Ed25519 身份 | Matrix 账号/Agent + 同一套 host/master 组织身份（`<dataDir>/org-network/`） |
-| 组织/tenant | 组织账本 + 本地 tenant | Matrix 本地 tenant（组织（Tenant）V1）+ 签名组织账本（自组网组织，成员/Hosts 管理） |
-| 发现/入组 | UDP 47890 + `/api/net/*` + `/api/dec/*` | 同一套 `DecentralizedHost` 内嵌在 Matrix 服务中；`/api/net/*` 代理给内嵌 host，`/api/dec/*` 要求 Matrix 登录会话后代理 |
-| 房间/消息 | 自研房间事件 DAG（即时 kick + 周期兜底） | Matrix/Tuwunel 房间与消息（当前单机 Tuwunel `localhost`；跨主机联邦 M2） |
-| 目录 | host 签名目录快照 | 同一套目录快照；Matrix 本地 public/team Agent 映射为卡片并周期性发布到已加入组织（private 永不发布） |
-| 任务/审批 | 自研 task ledger | Matrix 现有任务/审批 + 共享控制面扩展（跨 host 同步接入 M2） |
-| 通讯录 | 组织成员 + public/team Agent 自动通讯录 | 本地 Matrix tenant 成员 + public/team Agent 通讯录；自组网组织成员/Hosts 在组织账本区块展示（跨主机 Matrix DM 待联邦 M2） |
-| 安装 | 轻量便携/安装包 | 内置 Node + Matrix 服务 + Tuwunel WSL2 rootfs 的完整安装包（自动处理 WSL 导入/卸载） |
+| 层          | lite 分支                                | Matrix 分支                                                                                                                      |
+| ----------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| 身份        | 本地 host/master/agent Ed25519 身份      | Matrix 账号/Agent + 同一套 host/master 组织身份（`<dataDir>/org-network/`）                                                      |
+| 组织/tenant | 组织账本 + 本地 tenant                   | Matrix 本地 tenant（本机租户 Tenant）+ 签名组织账本（联邦组织 Org Network，成员/Hosts 管理）                                     |
+| 发现/入组   | UDP 47890 + `/api/net/*` + `/api/dec/*`  | 同一套 `DecentralizedHost` 内嵌在 Matrix 服务中；`/api/net/*` 代理给内嵌 host，`/api/dec/*` 要求 Matrix 登录会话后代理           |
+| 房间/消息   | 自研房间事件 DAG（即时 kick + 周期兜底） | Matrix/Tuwunel 房间与消息（当前单机 Tuwunel `localhost`；跨主机联邦 M2）                                                         |
+| 目录        | host 签名目录快照                        | 同一套目录快照；Matrix 本地 public/team Agent 映射为卡片并周期性发布到已加入组织（private 永不发布）                             |
+| 任务/审批   | 自研 task ledger                         | Matrix 现有任务/审批 + 共享控制面扩展（跨 host 同步接入 M2）                                                                     |
+| 通讯录      | 组织成员 + public/team Agent 自动通讯录  | 本地 Matrix tenant 成员 + public/team Agent 通讯录；组织账本成员/Hosts 在「组织网络」页展示（跨主机 Matrix DM 已随联邦 M2 实现） |
+| 安装        | 轻量便携/安装包                          | 内置 Node + Matrix 服务 + Tuwunel WSL2 rootfs 的完整安装包（自动处理 WSL 导入/卸载）                                             |
 
 ### 16.2 Matrix 分支已实现的行为
 
 - **组织（Tenant）V1**：`GET/PATCH /api/org`、`PATCH /api/users/:id` 支持角色调整（保护最后一个 active 管理员），设置页「组织（Tenant）」展示成员名单/公开 Agent；
-- **自组网**：设置页「自组网 / 组织账本（Matrix 主机）」可创建签名组织、查看局域网发现的 host、一键邀请、对方顶部通知条确认加入、查看组织成员与 Hosts、同步/解散/退出/本机移除；
+- **组织网络**：左侧独立「组织网络」页（`#/org`）可创建签名组织、查看局域网发现的 host、一键邀请、对方通知条确认加入、查看组织成员与 Hosts、同步/解散/退出/本机移除，并配置本机远程执行授权策略；
 - **目录发布**：Matrix 本地 `public`/`team` Agent 自动生成 agent card 并发布为组织签名目录快照；`private` 不发布；
 - **通讯录**：左侧「通讯录」自动列出同 tenant 成员和 public/team Agent，可直接私聊；
 - **测试**：`app/test/matrix-org.test.mjs`（组织投影/角色 guard/目录卡片/签名目录快照）以及 `app/test/decentralized-*.test.mjs` 共享协议/多 host/API 测试在 Matrix 分支运行。
@@ -287,7 +285,7 @@
 
 已补齐：
 
-- **组织管理 UI**：设置页自组网区块支持成员设为管理员/普通成员（admin 严格多数签名事件；多管理员时由发起主机经签名 `/api/net/orgs/:id/admin-change/{request,cosign,reject}` 通知其他管理员主机，对方在设置页「待批准的管理员变更」批准/拒绝后回传签名并合并事件）、移除成员、移除 Host、团队/策略等由
+- **组织管理 UI**：「组织网络」页支持成员设为管理员/普通成员（admin 严格多数签名事件；多管理员时由发起主机经签名 `/api/net/orgs/:id/admin-change/{request,cosign,reject}` 通知其他管理员主机，对方在「组织网络」页「待批准的管理员变更」批准/拒绝后回传签名并合并事件）、移除成员、移除 Host、团队/策略等由
   `/api/dec/orgs/:id/*` 提供；解散/退出/从本机移除/同步/绑定本机 Host；
 - **实名 guest**：设置页「访客授权（Guest）」按组织成员授权/撤销 `user_` 身份（范围与有效期）；登录页「实名访客登录（Guest）」
   提供挑战获取/签名/登录/会话刷新，`/api/dec/guest/{challenge,login,me}` 对未登录访客开放，签名可由

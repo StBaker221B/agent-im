@@ -125,3 +125,29 @@
 - **RT-15 组网后新建 Agent 看不到组织节点（通信网络与执行节点两套体系脱节）**：Windows/Ubuntu 已通过组织账本 + Matrix 联邦组网（`lan-org`），但新建/编辑 Agent 的「执行位置」只读 `bootstrap.nodePeers`（node-peer 配对 `peers.json`），组织 Host 不在其中；临时隐藏选择框后用户指出应能看到同组织其他主机，确认为新功能缺口。修复：新增组织节点执行链路——`DecentralizedHost` 增加 `sharedHosts/sharedHost/signedFetchTo` 与签名路由 `/api/net/exec/info|turn`（校验同组织活跃 host，失败 401/403）；`server.mjs` 增加 `handleOrgHostExecRequest` 复用 `createLocalRuntime` 在执行节点本地跑 runtime/workspace（`org-host-exec-hosts/...`，写 `org_host_exec_turn` 审计；`AGENT_IM_ORG_REMOTE_EXEC=0` 可关）；新增 `OrgHostRuntime` + gateway-host 支持 `hostId=org:<hostId>`；`normalizeAgentHostId/hostStatusFor` 校验组织 host；`bootstrap.orgHosts` + 新建/编辑 Agent 选项与卡片位置显示 `组织节点 <name>`；owner 仍为创建者。实机：Windows 创建 `org:<Ubuntu hostId>` script reviewer agent，DM 消息收到 Ubuntu 执行回复“收到，@admin。我看过了，暂时没有异议。”，Ubuntu 生成 `org-exec-hosts/<winHost>/agents/<agent>` 且审计 2 条 `org_host_exec_turn`；UI 验证新建弹窗选项为 `本机执行`、`组织节点：ubuntu-server (...)`，Agent 卡片显示 `组织节点 ubuntu-server`。
 
 - **RT-16 跨主机 Agent 的归属/计费/审计/任务路径语义**：明确并记录 `org:<hostId>` Agent 的 owner/管理权/凭证计费/审计可见性/任务环境规则；修复潜在路径混淆：在 `hostExecutionProvider` 对组织节点 Agent 绑定本机 `workspaceId` 的任务返回明确阻塞 `remote_workspace_unsupported`（提示改用执行节点本地任务工作区或本机执行），不再静默进入空远程目录；新建/编辑 Agent 选择组织节点时增加提示：执行节点用自己的 CLI 凭证/额度与文件系统、token 计入执行节点、workspace 本地解析、绝对路径引用会失败。执行节点 workspace 自动清理、配额/白名单列为后续需求。
+
+## 审查整改（2026-12-18，对照两份代码/设计审查报告）
+
+- **H1/P0-1 独立去中心化模式暴露**：`scripts/decentralized-node.mjs` 默认绑定改为 `127.0.0.1`；非 loopback 绑定强制要求 `AGENT_IM_DEC_API_TOKEN`；`DecentralizedHost` 新增 `apiToken`，对 `/api/dec/*` 与 legacy `/api/*` 做 Bearer 校验（guest challenge/login/me 例外）；`/api/dec/export` 在线导出不再返回 master/host 身份，`exportBackup` 默认剥离 Agent 私钥（仅内部 `includeIdentities:true` 保留完整导出）；静态 UI 增加 token 提示与 localStorage、备份导出移除“含私钥”按钮。
+- **H2/P0-2 同步泄漏与移除后继续接收**：`syncTargets()` 只同步共享组织的活跃 Host endpoints；`syncWithPeer` 先按 endpoint 解析目标 Host（无共享组织直接 skipped，不发送数据）；`exportSnapshot({forHostId})` 在发送端按共同组织 + 目标 Host 房间成员资格过滤（被移除/退出 Host 仅收到截至移除时刻的事件，包括移除事件本身，不再收到后续消息）；接收端已有房间每次都校验本地成员资格，移除后拒绝新事件；目录快照强制 `homeHost=snapshot.hostId`。
+- **H3/P0-? 组织节点远程执行信任收敛**：目标 Host 默认关闭远程执行；新增持久策略 `org-remote-exec.json` + 管理 API `GET/PATCH /api/org/host-exec`（仅 host 租户 admin）与「组织网络 → 本机作为执行节点」开关/发起 Host allowlist；环境变量 `AGENT_IM_ORG_REMOTE_EXEC` 可强制开关；`agentConfig` 白名单清洗（运行时白名单、拒绝 toolGate/任意 extraArgs、仅允许清洗后的 Claude 工具 flags、systemPrompt 限长、cwd=null）、每发起 Host 并发上限（默认 4）；`/api/net/exec/info` 返回对该发送方是否允许；新增 nonce/query 签名与限流按对端 Host 分桶。`docs/decentralized-org-design` 统一受信管理面口径。
+- **H4 开放房间 join 冒充**：`room-log.mjs` 校验 `member.id === event.actor`、受邀 join 不覆盖邀请公钥、active 重复 join 仍需验签；`invitePolicy` 仅允许 `open|members|owner`；新增回归测试。
+- **H5/P0-3 Guest 降级**：明确标注为实验性（仅后端签名登录流程，scope 未强制）；登录页 Guest 登录入口下线；静态 UI 访客页签标注实验；`grantGuest` 支持由公钥推导 `user_` ID（修复静态表单缺 userId）；文档/需求同步修正。
+- **H6/P0-? 独立模式任务自动执行**：`host.createTask` 默认 `createdBy=master.id`；`processAgents` 兼容旧事件 `createdBy===hostId` 映射到 master；新增不传 createdBy 自动执行测试。
+- **P0-4 `org:` Agent 任务派发**：`dispatchTask` 显式识别 `org:` 执行节点，先探测 `/api/net/exec/info`（在线 + 是否允许），离线/未授权时阻塞并给出明确原因；`bootstrap.orgHosts` 增加 `online`/`remoteExecution`；新建/编辑 Agent 的下拉禁用离线/未授权组织节点；新增 `probeOrgHostExec` 缓存（15s）。
+- **P1-1 损坏状态覆盖**：`DecentralizedHost` 启动读取 `state.json` fail-closed：损坏/空/非对象时保留为 `state.json.corrupt-<ts>` 并抛错，不再静默写空状态；新增测试。
+- **P1-2/M9 目录幽灵与伪造**：组织事件归约后 `#pruneDirectories()` 清理非 active Host 的目录快照；`directoryAgents` 再按 active Host 过滤；`applySnapshot` 强制 `card.homeHost = snapshot.hostId`；新增移除 Host 后目录清理测试。
+- **P1-3/M8 任务失败卡死与伪造产物**：任务执行异常立即 `releaseTask` 回到 pending、记录有限重试（3 次退避后标记 failed）；`processAgents` 回收过期 lease 并写 `task_lease_expired` 审计；移除自动完成伪造的 `result` 产物（requireArtifact 任务必须真实交付，否则失败/重试）；新增测试。
+- **M2 租户用户管理**：`PATCH/DELETE /api/users/:id` 增加目标租户校验（跨租户 404）；`activeAdminCount` / last-admin 保护按租户计数。
+- **M3/M4/M6 组织与邀请协议**：邀请通知必须由邀请方 host 私钥签名（`inviter.publicKey+sig`），接收端验签并限制 pending 数量（200）与字段长度；`POST /api/net/orgs/:id/events` 除 `room.member.join`/`org.host.bind` 引导事件外必须 active Host 签名，限制单批 500 条；`postOrgEvents` 改签名请求；请求签名覆盖 `pathname+search`、加入 nonce 防重放（10 分钟窗 + 11 分钟缓存）；限流桶按 `X-AgentIM-Host` 区分内嵌模式 peer。
+- **M1 控制面与 bootstrap**：Matrix `/api/dec/*` 写接口要求 host 所属租户的 admin；普通 member 只返回过滤后的最小 bootstrap（不含房间消息/任务/Agent/访客/审计/本机路径）。
+- **M5 部分加固**：组织主机 endpoint 拒绝 link-local/metadata 地址（host/signedFetch/目录/fetchHostUsers/federation DNS）；`dnsRecordsFromHosts` 遇同名 `server_name` 冲突不覆盖。CA 按主机钉定/完整 SSRF 策略仍列后续架构项。
+- **M7 备份恢复**：`importBackup` 支持恢复 master/host 身份（显式提供 `identities` 时校验并写回）、approvals、guestGrants、invitations、pendingAdminChanges、auditLog；在线导出不包含任何私钥。
+- **M10 任务账本**：`createTaskEvent` 写入 `authorityEpoch`；校验保留；`hostKeys()` 保留历史 host 公钥用于历史事件重算，`#mergeTaskEvent` 拒绝非当前 active authority host 的新事件。
+- **M12 脚本**：`clone-master-identity.mjs` 合并 orgs 到已有 state（先备份 `.bak-*`），不再覆盖目标其它状态；`federation-setup.mjs` 支持从 `secrets.json`（`registrationTokenRef`）读取 token 并在缺失时明确告警；`migrate-to-federation.mjs` 分页拉取历史（上限 10000 事件/房间，截断告警）并导出附件元数据。
+- **M13 前端**：通讯录空态不再遮盖本机联系人；组织解散取消不再执行；普通成员停止轮询管理员邀请接口；组织页 `canAdmin` 默认 false、忽略邀请按钮按权限禁用；自我降级后刷新角色；设置页 Markdown 记号修正；ProfileModal/通讯录位置标签传 `peers/orgHosts`；静态 UI 备份/导入错误提示、验证支持通过/失败与证据、移除在线含私钥导出。
+- **M14 部分**：legacy `PATCH /api/tasks/:id` 调整为先本地字段/状态更新再 assign 转移 authority，避免半提交。
+- **4.6 WSL 联邦端口代理**：每个本地地址创建独立 `net.Server`，多网卡/VPN/WSL 均可转发。
+- **并发字段**：`access.concurrency` 仍只保存不执行（文档标注）；独立/组织侧并发远程执行已有 `AGENT_IM_ORG_EXEC_MAX_CONCURRENT` 限制，其余队列并发列后续。
+- **文档一致性**：更新 `requirements/security/deployment/development/matrix-vs-lite` 基线数字（564/169）、guest 实验性、媒体访问规则、组织网络独立页、独立模式安全默认、WSL/中心化词条；`decentralized-org-design`、`matrix-federation-research` 中英加历史文档状态横幅并修正明显过时结论；`package.json` 的 `federation:setup` 指向 `scripts/federation-setup.mjs`（旧脚本保留为 `federation:setup-legacy`）；Windows 安装包 README 明确单机 Matrix 定位。
+- **仍列后续（未在本轮完全实现）**：同步增量/游标与快照超 4MiB 治理（H2/M11 规模部分）、按主机钉定 CA 与完整 SSRF 策略（M5）、Guest scope 业务接线（H5，当前明确实验性并撤入口）、legacy 占位接口完善（M14）、跨节点/任务账本与主线语义完全对齐、worktree 清理（不改动其它分支）。

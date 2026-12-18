@@ -60,7 +60,7 @@ PowerShell 便捷脚本位于 `scripts/`（启动/重启/备份/恢复/打包/�
 - 改动协议行为（`engine/src/scheduler.mjs` / `gateway.mjs` / `reply.mjs` / `cli-runtimes.mjs`）先在 `engine/test/` 写测试。
 - 改动 UI 后跑 `npm --prefix web run build`。
 - 文档与测试：新增接口/权限/修复优先补单测或实机脚本；`docs/README.md` 与 `docs/en/README.md` 是索引入口，新增文档需同时补齐中英文链接。
-- 提交前跑 `npm run verify`（当前基线：app 552 pass、engine 168 pass、ESLint/Prettier/Web build 全绿）。
+- 提交前跑 `npm run verify`（当前基线：app 564 pass、engine 169 pass、ESLint/Prettier/Web build 全绿；数字随用例增长，以实际输出为准）。
 - 跨平台注意：Windows CLI 可能通过 npm `.cmd` shim 启动（`CliAdapter` 会解析为 node+JS 直接启动）；shell 工具名按平台归一（Windows PowerShell / 其他 Bash）；hook/路径相关代码用 `import.meta.url` 定位模块资源，不要依赖 dataDir 相对布局。
 - 问题修复必须同步更新 [issue-log.md](issue-log.md)；需求变化更新 [requirements.md](requirements.md)；架构决策更新 [decisions.md](decisions.md) 与相关设计文档；知识库/部署/Lite 对照更新对应文档。
 

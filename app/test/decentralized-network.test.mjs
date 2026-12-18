@@ -66,6 +66,7 @@ test("decentralized network: org join, directory, rooms offline sync, membership
       "Content-Type": "application/json",
       "X-AgentIM-Host": "host_bogus",
       "X-AgentIM-Ts": String(Date.now()),
+      "X-AgentIM-Nonce": "abcdef0123456789",
       "X-AgentIM-Sig": "bogus",
     },
     body: "{}",
@@ -235,7 +236,10 @@ test("decentralized network: org join, directory, rooms offline sync, membership
   a.host.removeFromRoom(roomId, dave.id);
   await d.host.syncWithPeer(a.endpoint);
   assert.equal(d.host.roomState(roomId).members[dave.id].status, "removed");
-  assert.throws(() => d.host.sendRoomMessage(roomId, "should fail"), /not an active member|actor/);
+  assert.throws(
+    () => d.host.sendRoomMessage(roomId, "should fail"),
+    /not an active member|actor|no longer a room member/,
+  );
 
   // --- tasks / liquid organization DAG across hosts --------------------------
   const parent = a.host.createTask(roomId, {
@@ -539,8 +543,10 @@ test("decentralized org scoping: hosts only exchange data for shared tenants", a
   assert.ok(c.host.roomState(room2.roomId));
   assert.equal(c.host.roomState(room1.roomId), null, "C must not receive org1 room events");
 
-  // B and C share no org: signed sync is rejected and no data is exchanged.
-  await assert.rejects(() => b.host.syncWithPeer(c.endpoint), /not an active org member/);
+  // B and C share no org: sync must be skipped client-side (no snapshot data
+  // sent at all) and no data is exchanged.
+  const crossSync = await b.host.syncWithPeer(c.endpoint);
+  assert.equal(crossSync.skipped, true);
   assert.equal(b.host.orgState(org2), null);
   assert.equal(c.host.orgState(org1), null);
 });

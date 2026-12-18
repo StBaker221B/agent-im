@@ -8,8 +8,8 @@
 import http from "node:http";
 import https from "node:https";
 import { EventEmitter } from "node:events";
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { writeFileAtomic } from "../../engine/src/atomic-write.mjs";
@@ -88,6 +88,24 @@ import { handleProductApi } from "./product-api.mjs";
 import { handleLegacyApi } from "./legacy-api.mjs";
 
 const JSON_HEADERS = { "Content-Type": "application/json; charset=utf-8" };
+
+function unsafePeerEndpoint(raw) {
+  try {
+    const url = new URL(String(raw ?? ""));
+    if (!["http:", "https:"].includes(url.protocol)) return true;
+    const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return (
+      host === "metadata.google.internal" ||
+      host === "169.254.169.254" ||
+      host.startsWith("169.254.") ||
+      host === "100.100.100.200" ||
+      host === "fd00:ec2::254" ||
+      host.startsWith("fe80:")
+    );
+  } catch {
+    return true;
+  }
+}
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 function readJsonFile(path, fallback = null) {
@@ -96,6 +114,37 @@ function readJsonFile(path, fallback = null) {
   } catch {
     return fallback;
   }
+}
+
+// Corrupted state must fail closed instead of silently booting an empty host
+// and overwriting the damaged file. The bad file is preserved for recovery.
+function readStateFile(path) {
+  if (!existsSync(path)) return null;
+  let text;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (err) {
+    throw new Error(`failed to read state file ${path}: ${err.message}`, { cause: err });
+  }
+  let parsed;
+  try {
+    if (!text.trim()) throw new Error("empty state file");
+    parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("state root must be an object");
+    }
+  } catch (err) {
+    const backup = `${path}.corrupt-${Date.now()}`;
+    try {
+      renameSync(path, backup);
+    } catch {
+      // Keep the original path in the error message even if preservation fails.
+    }
+    throw new Error(`corrupted state file ${path} (${err.message}); preserved at ${backup}`, {
+      cause: err,
+    });
+  }
+  return parsed;
 }
 
 function encryptPrivateKey(privateKey, passphrase) {
@@ -200,6 +249,7 @@ export class DecentralizedHost {
     tls = null,
     matrix = null,
     netExecHandler = null,
+    apiToken = null,
     now = Date.now,
     fetchImpl = globalThis.fetch,
   } = {}) {
@@ -230,6 +280,7 @@ export class DecentralizedHost {
     this.tls = tls || null;
     this.httpRateBuckets = new Map();
     this.netExecHandler = typeof netExecHandler === "function" ? netExecHandler : null;
+    this.apiToken = String(apiToken ?? "").trim() || null;
     this.now = now;
     this.fetchImpl = fetchImpl;
     this.server = null;
@@ -241,6 +292,7 @@ export class DecentralizedHost {
     this.discoveredPeers = new Map();
     this.agents = new Map();
     this.handledMessages = new Set();
+    this.taskRetries = new Map();
     this.runtimes = new Map();
     this.events = new EventEmitter();
     this.events.setMaxListeners?.(200);
@@ -252,6 +304,7 @@ export class DecentralizedHost {
     this.incomingInvitations = new Map();
     this.pendingAdminChanges = new Map();
     this.rateEvents = new Map();
+    this.requestNonces = new Map();
     this.blobs = new Map();
     this.auditLog = [];
 
@@ -270,7 +323,7 @@ export class DecentralizedHost {
       mkdirSync(this.dir, { recursive: true });
       persistedMaster = readIdentityFile(join(this.dir, "master.json"), this.identityPassphrase);
       persistedHost = readIdentityFile(join(this.dir, "host.json"), this.identityPassphrase);
-      persisted = readJsonFile(join(this.dir, "state.json"));
+      persisted = readStateFile(join(this.dir, "state.json"));
     }
     this.master = persistedMaster ?? master ?? createIdentity("user", { name: this.name || "master" });
     this.host = persistedHost ?? host ?? createIdentity("host", { name: this.name });
@@ -304,6 +357,7 @@ export class DecentralizedHost {
       this.workspaceRoot = this.workspaceRootSetting;
     }
     if (persisted) this.#loadState(persisted);
+    this.#pruneDirectories();
     this.#save();
   }
 
@@ -528,6 +582,11 @@ export class DecentralizedHost {
 
   #save() {
     if (!this.dir || this.closed) return;
+    if (this.handledMessages.size > 10000) {
+      const recent = [...this.handledMessages].slice(-5000);
+      this.handledMessages.clear();
+      for (const key of recent) this.handledMessages.add(key);
+    }
     const payload = {
       version: 1,
       savedAt: new Date(this.now()).toISOString(),
@@ -631,16 +690,31 @@ export class DecentralizedHost {
       accepted.push(event.id);
       events.push(event.id);
     }
+    if (accepted.length) this.#pruneDirectories();
     return { accepted, rejected };
+  }
+
+  #pruneDirectories() {
+    for (const orgId of this.orgEvents.keys()) {
+      const state = this.#orgState(orgId);
+      if (!state) continue;
+      const directory = this.#directoryFor(orgId);
+      for (const hostId of [...directory.snapshots.keys()]) {
+        if (state.hosts?.[hostId]?.status === "active") continue;
+        directory.remove(hostId);
+        this.directorySnapshots.delete(`${orgId}|${hostId}`);
+      }
+    }
   }
 
   receiveOrgEvents(events) {
     const result = this.#mergeOrgEvent([], events);
+    this.#pruneDirectories();
     for (const orgId of this.orgEvents.keys()) {
       const state = this.#orgState(orgId);
       if (!state) continue;
-      // Refresh directory snapshots for hosts that became active.
-      for (const [key, snapshot] of this.directorySnapshots) {
+      // Refresh directory snapshots for hosts that are active.
+      for (const snapshot of this.directorySnapshots.values()) {
         if (snapshot.orgId !== orgId) continue;
         const host = state.hosts[snapshot.hostId];
         if (host?.status === "active") {
@@ -648,8 +722,6 @@ export class DecentralizedHost {
             hostPublicKey: host.publicKey,
             orgState: state,
           });
-        } else {
-          void key;
         }
       }
     }
@@ -1247,18 +1319,35 @@ export class DecentralizedHost {
       .filter(Boolean);
   }
 
+  #localMemberDescriptor(member) {
+    return Boolean(
+      member &&
+      (member.id === this.master.id || member.homeHost === this.host.id || member.id === this.host.id),
+    );
+  }
+
   #roomIncludesLocal(events) {
     const genesis = events.find((event) => event.type === "room.genesis");
     if (!genesis) return false;
     if (genesis.data?.ownerId === this.master.id) return true;
-    const localMember = (member) =>
-      member && (member.id === this.master.id || member.homeHost === this.host.id);
-    if ((genesis.data?.members ?? []).some(localMember)) return true;
+    if ((genesis.data?.members ?? []).some((member) => this.#localMemberDescriptor(member))) return true;
     // An invited member host may receive the room event log so it can accept
     // the invite and backfill history; non-members still never receive it.
     return events.some(
       (event) =>
-        ["room.member.invite", "room.member.join"].includes(event.type) && localMember(event.data?.member),
+        ["room.member.invite", "room.member.join"].includes(event.type) &&
+        this.#localMemberDescriptor(event.data?.member),
+    );
+  }
+
+  #roomAllowsLocal(state) {
+    if (!state) return false;
+    if (state.ownerId === this.master.id) return true;
+    return Object.values(state.members ?? {}).some(
+      (member) =>
+        member &&
+        ["active", "invited"].includes(member.status) &&
+        (member.id === this.master.id || member.homeHost === this.host.id || member.id === this.host.id),
     );
   }
 
@@ -1285,6 +1374,14 @@ export class DecentralizedHost {
         if (!this.#roomIncludesLocal(prospective)) {
           for (const event of batch)
             rejected.push({ id: event.id, error: "local host is not a room member" });
+          continue;
+        }
+      } else {
+        const currentState = this.#roomState(roomId);
+        if (!this.#roomAllowsLocal(currentState)) {
+          for (const event of batch) {
+            rejected.push({ id: event.id, error: "local host is no longer a room member" });
+          }
           continue;
         }
       }
@@ -1506,10 +1603,23 @@ export class DecentralizedHost {
       const state = this.#orgState(orgId);
       if (!state) continue;
       for (const [hostId, host] of Object.entries(state.hosts ?? {})) {
-        if (host.status === "active" && host.publicKey) keys[hostId] = host.publicKey;
+        // Historical task events stay verifiable after a host is removed; new
+        // events from removed hosts are rejected in #mergeTaskEvent.
+        if (host.publicKey) keys[hostId] = host.publicKey;
       }
     }
     return keys;
+  }
+
+  #activeAuthorityHosts() {
+    const active = new Set([this.hostId]);
+    for (const orgId of this.orgEvents.keys()) {
+      const state = this.#orgState(orgId);
+      for (const [hostId, host] of Object.entries(state?.hosts ?? {})) {
+        if (host.status === "active") active.add(hostId);
+      }
+    }
+    return active;
   }
 
   taskState(roomId) {
@@ -1533,6 +1643,10 @@ export class DecentralizedHost {
       }
       if (!this.roomEvents.has(roomId)) {
         rejected.push({ id: event.id, error: "room not known on this host" });
+        continue;
+      }
+      if (event.authorityHost && !this.#activeAuthorityHosts().has(event.authorityHost)) {
+        rejected.push({ id: event.id, error: "authority host is not active" });
         continue;
       }
       const existing = this.taskEvents.get(roomId) ?? new Map();
@@ -1559,7 +1673,11 @@ export class DecentralizedHost {
 
   createTask(roomId, input = {}) {
     const state = this.taskState(roomId);
-    const event = createTaskCreatedEvent(this.host, roomId, input, { state, ts: this.now() });
+    const normalized = {
+      ...input,
+      createdBy: input.createdBy ?? this.master.id,
+    };
+    const event = createTaskCreatedEvent(this.host, roomId, normalized, { state, ts: this.now() });
     const result = this.#mergeTaskEvent(event);
     if (result.rejected.length) throw new Error(result.rejected[0].error);
     this.#audit("task_created", {
@@ -1743,7 +1861,10 @@ export class DecentralizedHost {
   }
 
   directoryAgents(orgId) {
-    return this.#directoryFor(orgId).agents({ orgId });
+    const state = this.#orgState(orgId);
+    return this.#directoryFor(orgId)
+      .agents({ orgId })
+      .filter((card) => !state || state.hosts?.[card.homeHost]?.status === "active");
   }
 
   visibleAgents(orgId, { teams = [], callerId = this.master.id } = {}) {
@@ -1787,7 +1908,9 @@ export class DecentralizedHost {
         };
         for (const endpoint of [host.endpoint, ...(host.endpoints ?? [])].filter(Boolean)) {
           const clean = String(endpoint).replace(/\/+$/, "");
-          if (clean && !entry.endpoints.includes(clean)) entry.endpoints.push(clean);
+          if (clean && !unsafePeerEndpoint(clean) && !entry.endpoints.includes(clean)) {
+            entry.endpoints.push(clean);
+          }
         }
         if (!entry.endpoint && entry.endpoints[0]) entry.endpoint = entry.endpoints[0];
         if (host.name && (entry.name === hostId || !entry.name)) entry.name = host.name;
@@ -1812,14 +1935,7 @@ export class DecentralizedHost {
     const target = this.sharedHost(hostId);
     if (!target) throw Object.assign(new Error(`org host unavailable: ${hostId}`), { status: 404 });
     const bodyText = body === null || body === undefined ? "" : JSON.stringify(body);
-    const ts = String(this.now());
-    const sig = signText(this.host.privateKey, this.#requestSignature(method, path, bodyText, ts));
-    const headers = {
-      ...JSON_HEADERS,
-      "X-AgentIM-Host": this.host.id,
-      "X-AgentIM-Ts": ts,
-      "X-AgentIM-Sig": sig,
-    };
+    const headers = this.#requestHeaders(method, path, bodyText);
     let lastErr = null;
     for (const endpoint of target.endpoints) {
       try {
@@ -1848,7 +1964,7 @@ export class DecentralizedHost {
     return out;
   }
 
-  #filterSnapshotForOrgs(snapshot, sharedOrgs) {
+  #filterSnapshotForOrgs(snapshot, sharedOrgs, forHostId = null, targetMasterIds = new Set()) {
     const orgs = {};
     for (const [orgId, events] of Object.entries(snapshot.orgs ?? {})) {
       if (sharedOrgs.has(orgId)) orgs[orgId] = events;
@@ -1856,17 +1972,58 @@ export class DecentralizedHost {
     const rooms = {};
     const includedRoomIds = new Set();
     for (const [roomId, events] of Object.entries(snapshot.rooms ?? {})) {
-      const tenantId = roomTenantId(Array.isArray(events) ? events : []);
-      if (tenantId && sharedOrgs.has(tenantId)) {
-        rooms[roomId] = events;
-        includedRoomIds.add(roomId);
+      const list = Array.isArray(events) ? events : [];
+      const tenantId = roomTenantId(list);
+      if (!tenantId || !sharedOrgs.has(tenantId)) continue;
+      let outgoing = list;
+      if (forHostId) {
+        let state;
+        try {
+          state = reduceRoom(list);
+        } catch {
+          continue;
+        }
+        const targetMembers = Object.values(state.members ?? {}).filter(
+          (member) =>
+            member &&
+            (member.homeHost === forHostId || member.id === forHostId || targetMasterIds.has(member.id)),
+        );
+        if (!targetMembers.length) continue;
+        const hasLiveMembership = targetMembers.some((member) =>
+          ["active", "invited"].includes(member.status),
+        );
+        if (!hasLiveMembership) {
+          // Removed/left hosts may only learn about history up to their exit
+          // (so they see the removal/leave event) — never post-removal traffic.
+          const cutoffs = targetMembers
+            .map((member) => Number(member.removedAt ?? member.leftAt ?? 0))
+            .filter((ts) => ts > 0);
+          const cutoff = cutoffs.length ? Math.max(...cutoffs) : 0;
+          if (!cutoff) continue;
+          outgoing = list.filter((event) => {
+            if (event?.type === "room.member.remove" || event?.type === "room.member.leave") {
+              if (
+                targetMembers.some(
+                  (member) => String(event?.data?.memberId ?? event?.actor ?? "") === member.id,
+                )
+              ) {
+                return true;
+              }
+            }
+            return Number(event?.ts ?? 0) <= cutoff;
+          });
+        }
       }
+      rooms[roomId] = outgoing;
+      includedRoomIds.add(roomId);
     }
     const tasks = {};
     for (const [roomId, events] of Object.entries(snapshot.tasks ?? {})) {
       if (includedRoomIds.has(roomId)) tasks[roomId] = events;
     }
-    const directory = (snapshot.directory ?? []).filter((item) => sharedOrgs.has(item?.orgId));
+    const directory = (snapshot.directory ?? []).filter(
+      (item) => sharedOrgs.has(item?.orgId) && (!forHostId || item?.hostId !== forHostId),
+    );
     return { orgs, rooms, tasks, directory };
   }
 
@@ -1877,7 +2034,17 @@ export class DecentralizedHost {
       tasks: Object.fromEntries([...this.taskEvents.entries()].map(([id, map]) => [id, eventsArray(map)])),
       directory: [...this.directorySnapshots.values()],
     };
-    const scoped = forHostId ? this.#filterSnapshotForOrgs(full, this.sharedOrgIds(forHostId)) : full;
+    const sharedOrgs = forHostId ? this.sharedOrgIds(forHostId) : null;
+    const targetMasterIds = new Set();
+    if (forHostId) {
+      for (const orgId of sharedOrgs) {
+        const masterId = this.#orgState(orgId)?.hosts?.[forHostId]?.masterId;
+        if (masterId) targetMasterIds.add(masterId);
+      }
+    }
+    const scoped = forHostId
+      ? this.#filterSnapshotForOrgs(full, sharedOrgs, forHostId, targetMasterIds)
+      : full;
     return {
       host: {
         ...publicIdentity(this.host),
@@ -1951,22 +2118,28 @@ export class DecentralizedHost {
     };
   }
 
-  #requestSignature(method, path, bodyText, ts) {
-    return `${method}\n${path}\n${ts}\n${sha256Hex(bodyText)}`;
+  #requestSignature(method, path, bodyText, ts, nonce = "") {
+    return `${method}\n${path}\n${ts}\n${nonce}\n${sha256Hex(bodyText)}`;
+  }
+
+  #requestHeaders(method, path, bodyText) {
+    const ts = String(this.now());
+    const nonce = randomBytes(12).toString("hex");
+    const sig = signText(this.host.privateKey, this.#requestSignature(method, path, bodyText, ts, nonce));
+    return {
+      ...JSON_HEADERS,
+      "X-AgentIM-Host": this.host.id,
+      "X-AgentIM-Ts": ts,
+      "X-AgentIM-Nonce": nonce,
+      "X-AgentIM-Sig": sig,
+    };
   }
 
   async #signedFetch(peer, path, { method = "POST", body = null } = {}) {
     const bodyText = body === null ? "" : JSON.stringify(body);
-    const ts = String(this.now());
-    const sig = signText(this.host.privateKey, this.#requestSignature(method, path, bodyText, ts));
     const res = await this.fetchImpl(`${peer}${path}`, {
       method,
-      headers: {
-        ...JSON_HEADERS,
-        "X-AgentIM-Host": this.host.id,
-        "X-AgentIM-Ts": ts,
-        "X-AgentIM-Sig": sig,
-      },
+      headers: this.#requestHeaders(method, path, bodyText),
       ...(bodyText ? { body: bodyText } : {}),
     });
     return res;
@@ -1975,9 +2148,13 @@ export class DecentralizedHost {
   #verifySignedRequest(req, path, rawBody) {
     const hostId = String(req.headers["x-agentim-host"] ?? "");
     const ts = String(req.headers["x-agentim-ts"] ?? "");
+    const nonce = String(req.headers["x-agentim-nonce"] ?? "");
     const sig = String(req.headers["x-agentim-sig"] ?? "");
-    if (!hostId || !ts || !sig)
+    if (!hostId || !ts || !nonce || !sig)
       throw Object.assign(new Error("signed host request required"), { status: 401 });
+    if (!/^[a-f0-9]{16,64}$/i.test(nonce)) {
+      throw Object.assign(new Error("invalid host request nonce"), { status: 401 });
+    }
     const numericTs = Number(ts);
     if (!Number.isFinite(numericTs) || Math.abs(this.now() - numericTs) > 10 * 60 * 1000) {
       throw Object.assign(new Error("stale host request"), { status: 401 });
@@ -1993,24 +2170,56 @@ export class DecentralizedHost {
     }
     if (!publicKey)
       throw Object.assign(new Error("sender host is not an active org member"), { status: 403 });
-    const payload = this.#requestSignature(req.method, path, rawBody ?? "", ts);
+    const payload = this.#requestSignature(req.method, path, rawBody ?? "", ts, nonce);
     if (!verifyText(publicKey, payload, sig)) {
       throw Object.assign(new Error("invalid host request signature"), { status: 401 });
     }
+    const now = this.now();
+    for (const [key, expiresAt] of this.requestNonces) {
+      if (expiresAt <= now) this.requestNonces.delete(key);
+    }
+    const replayKey = `${hostId}:${nonce}`;
+    if (this.requestNonces.has(replayKey)) {
+      throw Object.assign(new Error("replayed host request"), { status: 401 });
+    }
+    this.requestNonces.set(replayKey, now + 11 * 60 * 1000);
     return hostId;
+  }
+
+  #hostByEndpoint(endpoint) {
+    const target = String(endpoint ?? "").replace(/\/+$/, "");
+    for (const orgId of this.orgEvents.keys()) {
+      const state = this.#orgState(orgId);
+      if (!state || state.dissolved) continue;
+      if (state.hosts?.[this.host.id]?.status !== "active") continue;
+      for (const [hostId, host] of Object.entries(state.hosts ?? {})) {
+        if (hostId === this.host.id || host?.status !== "active") continue;
+        const endpoints = [host.endpoint, ...(host.endpoints ?? [])]
+          .filter(Boolean)
+          .map((item) => String(item).replace(/\/+$/, ""));
+        if (endpoints.includes(target)) return { hostId, masterId: host.masterId ?? null };
+      }
+    }
+    return null;
   }
 
   async syncWithPeer(peerUrl) {
     const peer = String(peerUrl ?? "").replace(/\/+$/, "");
     if (!peer) throw new Error("peer url required");
+    const targetHost = this.#hostByEndpoint(peer);
+    if (!targetHost) {
+      return { skipped: true, reason: "no shared-org active host for endpoint" };
+    }
     const res = await this.#signedFetch(peer, "/api/net/sync", {
       method: "POST",
-      body: this.exportSnapshot(),
+      body: this.exportSnapshot({ forHostId: targetHost.hostId }),
     });
     const data = await res.json().catch(() => null);
     if (!res.ok) throw new Error(data?.error || `sync failed: ${res.status}`);
     this.peerEndpoints.add(peer);
-    const result = this.importSnapshot(data, { fromHostId: data?.host?.id ?? null });
+    const result = this.importSnapshot(data, {
+      fromHostId: data?.host?.id ?? targetHost.hostId,
+    });
     for (const hash of result.missingBlobs ?? []) {
       try {
         const blobRes = await this.#signedFetch(peer, `/api/net/blobs/${hash}`, { method: "GET" });
@@ -2025,10 +2234,12 @@ export class DecentralizedHost {
   }
 
   async postOrgEvents(peer, orgId, events) {
-    const res = await this.fetchImpl(`${peer}/api/net/orgs/${encodeURIComponent(orgId)}/events`, {
+    const path = `/api/net/orgs/${encodeURIComponent(orgId)}/events`;
+    const bodyText = JSON.stringify({ events });
+    const res = await this.fetchImpl(`${peer}${path}`, {
       method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ events }),
+      headers: this.#requestHeaders("POST", path, bodyText),
+      body: bodyText,
     });
     const data = await res.json().catch(() => null);
     if (!res.ok) throw new Error(data?.error || `post org events failed: ${res.status}`);
@@ -2038,22 +2249,21 @@ export class DecentralizedHost {
   // ------------------------------------------------------------- peer syncing
 
   syncTargets() {
-    const own = new Set([this.endpoint, ...this.endpoints].filter(Boolean));
+    const own = new Set(
+      [this.endpoint, ...this.endpoints].filter(Boolean).map((item) => String(item).replace(/\/+$/, "")),
+    );
     const targets = new Set();
-    const add = (value) => {
-      const endpoint = String(value ?? "").replace(/\/+$/, "");
-      if (endpoint && !own.has(endpoint)) targets.add(endpoint);
-    };
-    for (const endpoint of this.peerEndpoints) add(endpoint);
     for (const orgId of this.orgEvents.keys()) {
       const state = this.#orgState(orgId);
-      for (const host of Object.values(state?.hosts ?? {})) {
+      if (!state || state.dissolved) continue;
+      if (state.hosts?.[this.host.id]?.status !== "active") continue;
+      for (const host of Object.values(state.hosts ?? {})) {
         if (host.status !== "active") continue;
-        for (const endpoint of host.endpoints?.length ? host.endpoints : [host.endpoint]) add(endpoint);
+        for (const endpoint of host.endpoints?.length ? host.endpoints : [host.endpoint]) {
+          const clean = String(endpoint ?? "").replace(/\/+$/, "");
+          if (clean && !own.has(clean)) targets.add(clean);
+        }
       }
-    }
-    for (const peer of this.discoveredPeers.values()) {
-      for (const endpoint of peer?.endpoints?.length ? peer.endpoints : [peer?.endpoint]) add(endpoint);
     }
     return [...targets];
   }
@@ -2971,6 +3181,13 @@ ${task.description}`
   // ------------------------------------------------------------------- guests
 
   grantGuest({ userId, publicKey, displayName = "", scope = {}, expiresAt = null } = {}) {
+    if (!userId && publicKey) {
+      try {
+        userId = idForKey(String(publicKey), "user");
+      } catch {
+        userId = null;
+      }
+    }
     if (!userId || !String(userId).startsWith("user_"))
       throw Object.assign(new Error("guest must be a user identity"), { status: 400 });
     if (!verifyIdentityKey({ id: String(userId), publicKey, kind: "user" })) {
@@ -3062,11 +3279,18 @@ ${task.description}`
   // ------------------------------------------------------------------- backup
 
   exportBackup({ includeIdentities = false } = {}) {
+    const redactRecord = (record) => {
+      if (!record?.identity) return record;
+      const publicPart = { ...record.identity };
+      delete publicPart.privateKey;
+      delete publicPart.privateKeyEncrypted;
+      return { ...record, identity: publicPart };
+    };
     return {
       version: 1,
       exportedAt: new Date(this.now()).toISOString(),
       snapshot: this.exportSnapshot(),
-      agents: [...this.agents.values()],
+      agents: [...this.agents.values()].map((record) => (includeIdentities ? record : redactRecord(record))),
       approvals: [...this.approvals.values()],
       guestGrants: [...this.guestGrants.values()],
       invitations: [...this.incomingInvitations.values()],
@@ -3077,19 +3301,55 @@ ${task.description}`
   }
 
   importBackup(backup = {}) {
+    if (!backup || typeof backup !== "object" || Array.isArray(backup)) {
+      throw Object.assign(new Error("invalid backup object"), { status: 400 });
+    }
     const summary = {
       org: { accepted: [], rejected: [] },
       rooms: { accepted: [], rejected: [] },
       tasks: { accepted: [], rejected: [] },
       directory: [],
       agents: 0,
+      identities: false,
+      approvals: 0,
+      guestGrants: 0,
+      invitations: 0,
+      pendingAdminChanges: 0,
+      auditLog: 0,
     };
+    if (backup.identities?.master || backup.identities?.host) {
+      const nextMaster = backup.identities?.master;
+      const nextHost = backup.identities?.host;
+      if (
+        !nextMaster?.id?.startsWith("user_") ||
+        !nextHost?.id?.startsWith("host_") ||
+        !verifyIdentityKey(nextMaster) ||
+        !verifyIdentityKey(nextHost)
+      ) {
+        throw Object.assign(new Error("invalid backup identities"), { status: 400 });
+      }
+      this.master = nextMaster;
+      this.host = nextHost;
+      this.masterId = nextMaster.id;
+      this.hostId = nextHost.id;
+      this.hostCert = createHostCert(this.master, this.host, {
+        endpoint: this.endpoint,
+        name: this.name,
+        issuedAt: this.now(),
+      });
+      if (this.dir) {
+        writeIdentityFile(join(this.dir, "master.json"), this.master, this.identityPassphrase);
+        writeIdentityFile(join(this.dir, "host.json"), this.host, this.identityPassphrase);
+      }
+      summary.identities = true;
+    }
     if (backup.snapshot) {
       const result = this.importSnapshot(backup.snapshot);
       Object.assign(summary, result);
     }
     for (const record of backup.agents ?? []) {
       if (!record?.identity?.id || this.agents.has(record.identity.id)) continue;
+      if (!record.identity.privateKey) continue;
       try {
         this.registerAgent({ ...record.config, identity: record.identity, orgId: record.config?.orgId });
         summary.agents += 1;
@@ -3097,13 +3357,41 @@ ${task.description}`
         // skip invalid agent records
       }
     }
-    for (const grant of backup.guestGrants ?? []) {
-      if (!grant?.userId || this.guestGrants.has(grant.userId)) continue;
-      try {
-        this.grantGuest(grant);
-      } catch {
-        // skip invalid grants
+    for (const approval of backup.approvals ?? []) {
+      if (approval?.id && !this.approvals.has(approval.id)) {
+        this.approvals.set(approval.id, approval);
+        summary.approvals += 1;
       }
+    }
+    for (const grant of backup.guestGrants ?? []) {
+      if (grant?.userId && !this.guestGrants.has(grant.userId)) {
+        this.guestGrants.set(grant.userId, grant);
+        summary.guestGrants += 1;
+      }
+    }
+    for (const invitation of backup.invitations ?? []) {
+      if (invitation?.id && !this.incomingInvitations.has(invitation.id)) {
+        this.incomingInvitations.set(invitation.id, invitation);
+        summary.invitations += 1;
+      }
+    }
+    for (const pending of backup.pendingAdminChanges ?? []) {
+      if (pending?.requestId && !this.pendingAdminChanges.has(pending.requestId)) {
+        this.pendingAdminChanges.set(pending.requestId, pending);
+        summary.pendingAdminChanges += 1;
+      }
+    }
+    if (Array.isArray(backup.auditLog) && backup.auditLog.length) {
+      const existing = new Set(this.auditLog.map((entry) => JSON.stringify(entry)));
+      for (const entry of backup.auditLog.slice(-2000)) {
+        const key = JSON.stringify(entry);
+        if (!existing.has(key)) {
+          this.auditLog.push(entry);
+          existing.add(key);
+          summary.auditLog += 1;
+        }
+      }
+      this.auditLog = this.auditLog.slice(-2000);
     }
     this.#audit("backup_imported", { orgs: Object.keys(backup.snapshot?.orgs ?? {}).length });
     this.#save();
@@ -3216,14 +3504,45 @@ ${task.description}`
         if (!room || room.dissolved) continue;
         const member = room.members?.[agentId];
         if (!member || member.status !== "active") continue;
-        const taskState = this.taskState(roomId);
+        let taskState = this.taskState(roomId);
+        // Reclaim expired leases held by this authority host so crashed or
+        // offline claimants do not leave tasks active forever.
+        for (const task of Object.values(taskState.tasks)) {
+          if (task.status !== "active" || !task.claim) continue;
+          if (task.authorityHost !== this.hostId) continue;
+          if (Number(task.claim.leaseUntil) > this.now()) continue;
+          try {
+            this.releaseTask(roomId, task.id, {
+              agentId: task.claim.agentId,
+              reason: "lease expired",
+            });
+            this.#audit("task_lease_expired", {
+              roomId,
+              taskId: task.id,
+              agentId: task.claim.agentId ?? null,
+            });
+          } catch {
+            // Best effort; the task will be retried on the next pass.
+          }
+        }
+        if (
+          Object.values(taskState.tasks).some(
+            (task) => task.status === "active" && task.claim && Number(task.claim.leaseUntil) <= this.now(),
+          )
+        ) {
+          taskState = this.taskState(roomId);
+        }
         for (const task of Object.values(taskState.tasks)) {
           if (task.owner !== agentId) continue;
           if (task.status !== "pending") continue;
           if (task.authorityHost !== this.hostId) continue;
           if (task.kind === "group" || task.kind === "verify") continue;
-          const callerId = task.createdBy ?? this.master.id;
+          const rawCaller = task.createdBy ?? this.master.id;
+          const callerId = rawCaller === this.hostId ? this.master.id : rawCaller;
           if (!orgState.members?.[callerId] || orgState.members[callerId].status !== "active") continue;
+          const retryKey = `${roomId}:${task.id}`;
+          const retry = this.taskRetries.get(retryKey);
+          if (retry && this.now() < retry.nextAt) continue;
           const approval = this.#approvalGate(cfg, `task:${task.id}`, callerId, {
             roomId,
             kind: "task",
@@ -3241,18 +3560,39 @@ ${task.description}`
             const summary = await this.#runAgent(record, { roomId, room, task: refreshed });
             this.completeTask(roomId, task.id, {
               summary: summary || "completed",
-              artifacts: refreshed.acceptance?.requireArtifact
-                ? [{ kind: "result", ref: `task:${task.id}` }]
-                : [],
+              artifacts: [],
             });
+            this.taskRetries.delete(retryKey);
             results.push({ kind: "task_done", agentId, roomId, taskId: task.id });
           } catch (err) {
+            const message = String(err?.message ?? err);
+            try {
+              this.releaseTask(roomId, task.id, { agentId, reason: `task_error: ${message}` });
+            } catch {
+              // Claim may have failed before release; never leave a silent lock.
+            }
+            const count = (retry?.count ?? 0) + 1;
+            // Release first so the task returns to pending and can be retried;
+            // after bounded attempts mark it failed for operator attention.
+            if (count >= 3) {
+              try {
+                this.setTaskStatus(roomId, task.id, "failed", `task_error: ${message}`);
+              } catch {
+                // Best effort; the released task remains pending/recoverable.
+              }
+              this.taskRetries.delete(retryKey);
+            } else {
+              this.taskRetries.set(retryKey, {
+                count,
+                nextAt: this.now() + 5000 * count,
+              });
+            }
             results.push({
               kind: "task_error",
               agentId,
               roomId,
               taskId: task.id,
-              error: String(err?.message ?? err),
+              error: message,
             });
           }
           this.#save();
@@ -3372,7 +3712,7 @@ ${task.description}`
       inviteId = invite.inviteId;
     }
     const localEndpoints = this.#localEndpointsForPeer(peer.address);
-    const invitation = {
+    const invitationUnsigned = {
       id: `inv_${randomBytes(6).toString("hex")}`,
       orgId,
       orgName: state.name,
@@ -3386,8 +3726,14 @@ ${task.description}`
         masterId: this.masterId,
         username: this.profile.username,
         displayName: this.profile.displayName,
+        publicKey: this.host.publicKey,
       },
       createdAt: this.now(),
+      expiresAt: this.now() + 24 * 60 * 60 * 1000,
+    };
+    const invitation = {
+      ...invitationUnsigned,
+      sig: signText(this.host.privateKey, canonicalJson(invitationUnsigned)),
     };
     let delivered = false;
     lastError = null;
@@ -3425,19 +3771,39 @@ ${task.description}`
     const orgId = String(payload.orgId ?? "").trim();
     const inviteId = String(payload.inviteId ?? "").trim();
     if (!orgId || !inviteId) throw Object.assign(new Error("orgId and inviteId required"), { status: 400 });
+    const inviter = payload.inviter && typeof payload.inviter === "object" ? payload.inviter : null;
+    const inviterKey = inviter?.publicKey;
+    const signature = String(payload.sig ?? "");
+    if (!inviter?.hostId || !inviterKey || !signature) {
+      throw Object.assign(new Error("signed invitation required"), { status: 401 });
+    }
+    if (idForKey(inviterKey, "host") !== inviter.hostId) {
+      throw Object.assign(new Error("invitation host key mismatch"), { status: 401 });
+    }
+    const unsigned = { ...payload };
+    delete unsigned.sig;
+    if (!verifyText(inviterKey, canonicalJson(unsigned), signature)) {
+      throw Object.assign(new Error("invalid invitation signature"), { status: 401 });
+    }
     const id = String(payload.id || `inv_${inviteId.slice(0, 12)}`).slice(0, 80);
     const existing = this.incomingInvitations.get(id);
     if (existing) return existing;
+    const pending = [...this.incomingInvitations.values()].filter((item) => item.status === "pending");
+    if (pending.length >= 200) {
+      throw Object.assign(new Error("too many pending invitations"), { status: 429 });
+    }
     const invitation = {
       id,
       orgId,
-      orgName: String(payload.orgName ?? "organization"),
+      orgName: String(payload.orgName ?? "organization").slice(0, 200),
       inviteId,
       inviteeId: payload.inviteeId ?? null,
-      endpoint: String(payload.endpoint ?? ""),
-      endpoints: Array.isArray(payload.endpoints) ? payload.endpoints.map(String).filter(Boolean) : [],
-      inviter: payload.inviter && typeof payload.inviter === "object" ? payload.inviter : null,
+      endpoint: String(payload.endpoint ?? "").slice(0, 500),
+      endpoints: Array.isArray(payload.endpoints) ? payload.endpoints.map(String).slice(0, 16) : [],
+      inviter,
       createdAt: Number(payload.createdAt) || this.now(),
+      expiresAt: Number(payload.expiresAt) || 0,
+      sig: signature,
       status: "pending",
     };
     this.incomingInvitations.set(id, invitation);
@@ -3592,8 +3958,23 @@ ${task.description}`
     }
   }
 
+  #apiAuthorized(req) {
+    if (!this.apiToken) return true;
+    const header = String(req.headers.authorization ?? "");
+    const bearer = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+    const alternate = String(req.headers["x-agentim-token"] ?? "").trim();
+    for (const candidate of [bearer, alternate]) {
+      if (!candidate) continue;
+      const left = Buffer.from(candidate, "utf8");
+      const right = Buffer.from(this.apiToken, "utf8");
+      if (left.length === right.length && timingSafeEqual(left, right)) return true;
+    }
+    return false;
+  }
+
   async #handleHttp(req, res) {
-    const remote = req.socket?.remoteAddress ?? "local";
+    const peerHeader = String(req.headers["x-agentim-host"] ?? "").trim();
+    const remote = peerHeader || req.socket?.remoteAddress || "local";
     const now = this.now();
     const bucket = (this.httpRateBuckets.get(remote) ?? []).filter((ts) => now - ts < 60_000);
     if (bucket.length >= 1200) {
@@ -3604,6 +3985,19 @@ ${task.description}`
     this.httpRateBuckets.set(remote, bucket);
     const url = new URL(req.url ?? "/", "http://localhost");
     const parts = url.pathname.split("/").filter(Boolean);
+    const guestPublic =
+      url.pathname === "/api/dec/guest/challenge" ||
+      url.pathname === "/api/dec/guest/login" ||
+      url.pathname === "/api/dec/guest/me";
+    if (
+      url.pathname.startsWith("/api/") &&
+      !url.pathname.startsWith("/api/net/") &&
+      !guestPublic &&
+      !this.#apiAuthorized(req)
+    ) {
+      errorResponse(res, 401, "unauthorized: API token required");
+      return;
+    }
     if (url.pathname.startsWith("/api/dec/")) {
       await handleProductApi(this, req, res, url);
       return;
@@ -3640,7 +4034,7 @@ ${task.description}`
     ) {
       const orgId = decodeURIComponent(parts[3]);
       if (req.method === "GET") {
-        const sender = this.#verifySignedRequest(req, url.pathname, "");
+        const sender = this.#verifySignedRequest(req, url.pathname + url.search, "");
         const state = this.#orgState(orgId);
         if (!state?.hosts?.[sender] || state.hosts[sender].status !== "active") {
           throw Object.assign(new Error("sender host is not active in this org"), { status: 403 });
@@ -3650,8 +4044,34 @@ ${task.description}`
         return;
       }
       if (req.method === "POST") {
-        const body = await readJsonBody(req);
-        const result = this.receiveOrgEvents(body.events ?? []);
+        const raw = await readRawBody(req);
+        let body;
+        try {
+          body = raw.trim() ? JSON.parse(raw) : {};
+        } catch {
+          errorResponse(res, 400, "invalid JSON body");
+          return;
+        }
+        const events = Array.isArray(body.events) ? body.events : [];
+        if (events.length > 500) {
+          errorResponse(res, 413, "too many org events");
+          return;
+        }
+        // Joining hosts and additional hosts bound by an existing org admin
+        // are not active yet; their events are still validated by the org
+        // reducer (invite/master signatures). Every other org write requires
+        // an active host signature.
+        const bootstrapEvents =
+          events.length > 0 &&
+          events.every((event) => ["org.member.join", "org.host.bind"].includes(event?.type));
+        if (!bootstrapEvents) {
+          const sender = this.#verifySignedRequest(req, url.pathname + url.search, raw);
+          const state = this.#orgState(orgId);
+          if (!state?.hosts?.[sender] || state.hosts[sender].status !== "active") {
+            throw Object.assign(new Error("sender host is not active in this org"), { status: 403 });
+          }
+        }
+        const result = this.receiveOrgEvents(events);
         res.writeHead(200, JSON_HEADERS);
         res.end(JSON.stringify(result));
         return;
@@ -3664,7 +4084,7 @@ ${task.description}`
       parts[2] === "blobs" &&
       parts[3]
     ) {
-      const sender = this.#verifySignedRequest(req, url.pathname, "");
+      const sender = this.#verifySignedRequest(req, url.pathname + url.search, "");
       if (!this.sharedOrgIds(sender).size) {
         throw Object.assign(new Error("sender has no shared org"), { status: 403 });
       }
@@ -3686,7 +4106,7 @@ ${task.description}`
       const orgId = decodeURIComponent(parts[3]);
       const action = parts[5];
       const raw = await readRawBody(req);
-      const sender = this.#verifySignedRequest(req, url.pathname, raw);
+      const sender = this.#verifySignedRequest(req, url.pathname + url.search, raw);
       let body;
       try {
         body = raw.trim() ? JSON.parse(raw) : {};
@@ -3713,14 +4133,14 @@ ${task.description}`
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/net/snapshot") {
-      const sender = this.#verifySignedRequest(req, url.pathname, "");
+      const sender = this.#verifySignedRequest(req, url.pathname + url.search, "");
       res.writeHead(200, JSON_HEADERS);
       res.end(JSON.stringify(this.exportSnapshot({ forHostId: sender })));
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/net/sync") {
       const raw = await readRawBody(req);
-      const sender = this.#verifySignedRequest(req, url.pathname, raw);
+      const sender = this.#verifySignedRequest(req, url.pathname + url.search, raw);
       let body;
       try {
         body = raw.trim() ? JSON.parse(raw) : {};
@@ -3734,9 +4154,18 @@ ${task.description}`
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/net/exec/info") {
-      const sender = this.#verifySignedRequest(req, url.pathname, "");
+      const sender = this.#verifySignedRequest(req, url.pathname + url.search, "");
       if (!this.sharedOrgIds(sender).size) {
         throw Object.assign(new Error("sender has no shared org"), { status: 403 });
+      }
+      let remoteExecution = Boolean(this.netExecHandler);
+      if (typeof this.netExecHandler?.capability === "function") {
+        try {
+          const cap = this.netExecHandler.capability({ senderHostId: sender });
+          remoteExecution = Boolean(cap?.allowed ?? cap);
+        } catch {
+          remoteExecution = false;
+        }
       }
       res.writeHead(200, JSON_HEADERS);
       res.end(
@@ -3744,14 +4173,14 @@ ${task.description}`
           ok: true,
           hostId: this.host.id,
           name: this.name,
-          remoteExecution: Boolean(this.netExecHandler),
+          remoteExecution,
         }),
       );
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/net/exec/turn") {
       const raw = await readRawBody(req);
-      const sender = this.#verifySignedRequest(req, url.pathname, raw);
+      const sender = this.#verifySignedRequest(req, url.pathname + url.search, raw);
       if (!this.sharedOrgIds(sender).size) {
         throw Object.assign(new Error("sender has no shared org"), { status: 403 });
       }

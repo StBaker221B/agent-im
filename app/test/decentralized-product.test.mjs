@@ -300,7 +300,11 @@ test("decentralized product API: UI, org join, agents, rooms, tasks, approvals, 
   assert.equal(exported.status, 200);
   assert.equal(exported.data.version, 1);
   assert.ok(exported.data.snapshot.rooms[roomId]);
-  assert.ok(exported.data.identities?.host?.privateKey);
+  assert.equal(exported.data.identities, undefined);
+  assert.equal(
+    exported.data.agents.some((agent) => Boolean(agent?.identity?.privateKey)),
+    false,
+  );
   const c = await startHost({ name: "Product C", master: bob });
   t.after(async () => stopHost(c));
   const imported = await call(c.endpoint, "/api/dec/import", {
@@ -312,7 +316,10 @@ test("decentralized product API: UI, org join, agents, rooms, tasks, approvals, 
   const cBoot = await call(c.endpoint, "/api/dec/bootstrap");
   assert.ok(cBoot.data.orgs.some((org) => org.orgId === orgId));
   assert.ok(cBoot.data.rooms.some((room) => room.roomId === roomId));
-  assert.ok(cBoot.data.agents.some((agent) => agent.agentId === reviewer.id));
+  assert.equal(
+    cBoot.data.agents.some((agent) => agent.agentId === reviewer.id),
+    false,
+  );
 });
 
 test("decentralized agent policies: rate limit, first-contact approval and denial", async (t) => {

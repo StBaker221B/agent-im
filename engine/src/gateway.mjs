@@ -549,6 +549,19 @@ export class Gateway {
     return { added: true };
   }
 
+  /** Swap the runtime used by a live agent (after config updates or resume). */
+  async replaceRuntime(agentId, runtime) {
+    const attached = this.clients.has(agentId);
+    const old = this.runtimes.get(agentId);
+    if (attached) this.runtimes.set(agentId, runtime);
+    try {
+      await old?.close?.();
+    } catch (err) {
+      this.log(`[gateway] close replaced runtime ${agentId} failed: ${err.message}`);
+    }
+    return attached;
+  }
+
   /** Stop syncing and remove an agent from the engine (soft delete helper). */
   async removeAgent(agentId) {
     const client = this.clients.get(agentId);

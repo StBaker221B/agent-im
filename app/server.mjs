@@ -7679,6 +7679,14 @@ async function handleApi(req, res, url) {
       by: authUser?.id ?? "local",
     });
     log(`[app] paired with ${peer.nodeId} (${peer.name}) at ${peer.endpoint}`);
+    // Agents hosted on this peer may have been created while it was offline
+    // (unavailable stub runtime); rebuild their runtimes now that it is paired.
+    for (const agent of store.agents) {
+      if (agent.status === "deleted" || agent.hostId !== `peer:${peer.nodeId}`) continue;
+      await host
+        .updateAgent(agent)
+        .catch((err) => log(`[app] refresh peer runtime ${agent.name} failed: ${err.message}`));
+    }
     return json(res, 200, { peer });
   }
 

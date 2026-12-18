@@ -212,6 +212,35 @@ export function buildRoomContext({
   });
 }
 
+function createUnavailableRuntime(message, peerNodeId = null) {
+  return {
+    unavailableForPeer: peerNodeId,
+    capabilities: () => ({
+      streaming: false,
+      interrupt: false,
+      resume: false,
+      approval: false,
+      tools: false,
+      multi_session: false,
+    }),
+    async ensureSession(ctx = {}) {
+      return { key: `unavailable:${ctx.roomId ?? ""}/${ctx.threadId ?? "main"}` };
+    },
+    // Throwing surfaces a normal turn_error in the gateway instead of crashing
+    // the host (for example when a peer node is offline/removed on restart).
+    async *send() {
+      throw new Error(message);
+    },
+    async resetSessions() {
+      return false;
+    },
+    async health() {
+      return [{ key: "unavailable", alive: false, error: message }];
+    },
+    async close() {},
+  };
+}
+
 function createRuntime(
   agent,
   { log, remoteTurnBroker = null, hostStore = null, toolGate = null, peers = null, localNodeId = null },
@@ -220,7 +249,9 @@ function createRuntime(
     const peerNodeId = String(agent.hostId).slice("peer:".length);
     const peer = peers?.get?.(peerNodeId) ?? null;
     if (!peer || peer.status !== "active") {
-      throw new Error(`peer node not found: ${peerNodeId}`);
+      const message = `peer node unavailable: ${peerNodeId}`;
+      log(`[gateway] ${agent.id}: ${message}`);
+      return createUnavailableRuntime(message, peerNodeId);
     }
     return new PeerRuntime({
       agentId: agent.id,
@@ -643,11 +674,23 @@ export async function createHost({
 
     async resume() {
       for (const agent of store.agents) {
-        if (agent.status === "deleted" || runtimes.has(agent.id)) continue;
-        runtimes.set(
-          agent.id,
-          createRuntime(agent, { dataDir, log, remoteTurnBroker, hostStore, toolGate, peers, localNodeId }),
-        );
+        if (agent.status === "deleted") continue;
+        const current = runtimes.get(agent.id);
+        if (current && !current.unavailableForPeer) {
+          await gateway.replaceRuntime?.(agent.id, current);
+          continue;
+        }
+        const runtime = createRuntime(agent, {
+          dataDir,
+          log,
+          remoteTurnBroker,
+          hostStore,
+          toolGate,
+          peers,
+          localNodeId,
+        });
+        runtimes.set(agent.id, runtime);
+        await gateway.replaceRuntime?.(agent.id, runtime);
       }
       await gateway.start();
       log("[gateway] resumed");
@@ -691,10 +734,13 @@ export async function createHost({
         localNodeId,
       });
       runtimes.set(agent.id, runtime);
-      try {
-        await old?.close?.();
-      } catch (err) {
-        log(`[gateway] close old runtime ${agent.name} failed: ${err.message}`);
+      const replaced = await gateway.replaceRuntime?.(agent.id, runtime);
+      if (!replaced) {
+        try {
+          await old?.close?.();
+        } catch (err) {
+          log(`[gateway] close old runtime ${agent.name} failed: ${err.message}`);
+        }
       }
     },
 

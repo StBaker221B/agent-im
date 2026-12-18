@@ -64,6 +64,18 @@ PowerShell convenience scripts live in `scripts/` (start/restart/backup/restore/
 - Cross-platform notes: Windows CLIs may be npm `.cmd` shims (`CliAdapter` resolves them to direct node+JS spawn); shell tool names normalize per platform (PowerShell on Windows, Bash elsewhere); locate module resources via `import.meta.url`, not dataDir-relative paths.
 - Bug fixes must update [issue-log.md](issue-log.md); requirement changes update [requirements.md](requirements.md); architecture decisions update [decisions.md](decisions.md) and related design docs; knowledge/deployment/Lite comparisons update their docs.
 
+### Documentation & Record-Keeping Rules (mandatory from 2026-12-18)
+
+Every change must leave a traceable record; **an unrecorded fix or requirement change is not considered complete**:
+
+1. **Bugs / incidents / security remediation**: update `docs/issue-log.md` and `docs/en/issue-log.md` with symptom, root cause, fix, affected files/APIs, verification (tests/live result/commit), deployment/push status; unresolved items go into the explicit follow-up list—never hide them.
+2. **Requirement changes & new backlog**: update `docs/requirements.md` and `docs/en/requirements.md` (functional/non-functional/boundaries/roadmap/acceptance baseline) and link issue-log/ADRs where relevant.
+3. **Architecture/protocol/permission/security decisions**: update `docs/decisions.md` and `docs/en/decisions.md` (new ADR: decision, rationale, cost, compatibility/migration), plus affected architecture/security/protocol/api-reference/runtimes/knowledge-management/deployment docs.
+4. **Test records**: record added/changed test files, `npm run verify` results (app/engine counts, lint, build) and live verification steps/results in issue-log or related docs; update baseline numbers in requirements/development when they change.
+5. **Deployment/ops**: record target host/commit, service restarts, temporary config changes and restoration; never commit credentials/passwords/private keys/tokens; record cleanup of temporary test artifacts (agents/workspaces/files/credentials).
+6. **Both branches & languages**: keep Chinese/English links and content in sync; if a `matrix` fix touches code/docs shared with `lite`, record sync/backport status in the `lite` branch `docs/`; keep historical design docs with a “historical/outdated” status banner instead of deleting history.
+7. **Pre-commit check**: code, tests, docs and issue-log must agree; the final report lists changed files, commits, deployment status and any remaining items.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on push to `main`, pull_request against any base branch (including every update to a PR), and manual `workflow_dispatch`, on `ubuntu-latest` + Node 22; pushes to PR branches trigger only once via pull_request, so runs are not duplicated. A new run for the same PR/branch cancels older in-progress runs via `concurrency` (`cancel-in-progress: true`):

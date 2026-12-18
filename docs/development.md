@@ -64,6 +64,18 @@ PowerShell 便捷脚本位于 `scripts/`（启动/重启/备份/恢复/打包/�
 - 跨平台注意：Windows CLI 可能通过 npm `.cmd` shim 启动（`CliAdapter` 会解析为 node+JS 直接启动）；shell 工具名按平台归一（Windows PowerShell / 其他 Bash）；hook/路径相关代码用 `import.meta.url` 定位模块资源，不要依赖 dataDir 相对布局。
 - 问题修复必须同步更新 [issue-log.md](issue-log.md)；需求变化更新 [requirements.md](requirements.md)；架构决策更新 [decisions.md](decisions.md) 与相关设计文档；知识库/部署/Lite 对照更新对应文档。
 
+### 文档记录规则（强制，2026-12-18 起）
+
+以后任何改动都要留下可追溯记录，**没有记录的修复/需求变更视为未完成**：
+
+1. **缺陷/异常/安全整改**：更新 `docs/issue-log.md` 与 `docs/en/issue-log.md`——记录现象、根因、处理方式、涉及文件/接口、验证方式与结论（测试名/实机结果/提交号）、是否已部署/已推送；未完全解决的写入“后续/未完成”清单，不隐瞒。
+2. **需求变化与新 backlog**：更新 `docs/requirements.md` 与 `docs/en/requirements.md`（功能/非功能/边界/路线/验收基线），并在需要时关联 issue-log/ADR。
+3. **架构/协议/权限/安全决策**：更新 `docs/decisions.md` 与 `docs/en/decisions.md`（新增 ADR：决策、原因、代价、兼容/迁移影响），并同步 architecture/security/protocol/api-reference/runtimes/knowledge-management/deployment 等受影响文档。
+4. **测试记录**：新增/修改的测试文件、`npm run verify` 结果（app/engine 数量与 lint/build）、实机验证步骤与结果写入 issue-log 或对应文档；数字变化时同步更新 requirements/development 的基线说明。
+5. **部署/环境操作**：记录部署的目标主机/提交、重启服务、临时配置改动及恢复情况；凭据/密码/私钥/token 一律不写入仓库文档或提交信息；临时测试数据（Agent/工作区/文件/凭据）清理情况也要记录。
+6. **双分支与双语**：新增/修改文档同时补齐中英文链接与对应英文内容；`matrix` 分支的修复若涉及 `lite` 分支共享代码或文档，须在 `lite` 分支 `docs/` 记录同步/待回移说明；历史设计文档保留并在顶部加“历史/已过时”状态横幅，不直接删除历史记录。
+7. **提交前检查**：代码、测试、文档与 issue-log 一致；最终回复列出改动文件/提交/部署与未完成项。
+
 ## CI
 
 `.github/workflows/ci.yml` 在 push 到 `main`、任意 base 分支的 pull_request（包括 PR 的每次更新）以及手动 `workflow_dispatch` 时运行，环境为 `ubuntu-latest` + Node 22；PR 分支的 push 只通过 pull_request 事件触发一次，不会重复跑两遍。同一 PR / 分支发起新运行时通过 `concurrency`（`cancel-in-progress: true`）自动取消旧的在途运行：

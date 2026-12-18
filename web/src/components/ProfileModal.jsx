@@ -41,6 +41,7 @@ export default function ProfileModal({
   onToggleNotifications,
   onUpdateProfile,
   onOpenSettings,
+  onSessions,
   onLogout,
   onClose,
   onDm,
@@ -340,9 +341,14 @@ export default function ProfileModal({
                   <div className="profile-section">
                     <h4>账号与设置</h4>
                     <div className="profile-actions">
+                      {onSessions && (
+                        <button type="button" className="ghost" onClick={onSessions}>
+                          登录会话
+                        </button>
+                      )}
                       {onOpenSettings && (
                         <button type="button" className="ghost" onClick={onOpenSettings}>
-                          账号安全 / 全部设置
+                          全部设置
                         </button>
                       )}
                       {onLogout && (

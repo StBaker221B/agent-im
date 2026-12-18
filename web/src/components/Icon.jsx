@@ -37,6 +37,15 @@ export default function Icon({ name, size = 18 }) {
           <path d="m14.5 5-7 7 7 7" />
         </svg>
       );
+    case "org":
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="5" r="2" />
+          <circle cx="5" cy="18" r="2" />
+          <circle cx="19" cy="18" r="2" />
+          <path d="M12 7v4M12 11 6.2 16.3M12 11l5.8 5.3" />
+        </svg>
+      );
     case "users":
       return (
         <svg {...common}>

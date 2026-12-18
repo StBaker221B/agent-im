@@ -51,8 +51,8 @@ export default function MentionsView({ onOpenMessage, onBack }) {
         <div className="view-title">
           <h2>提到我</h2>
           <p>
-            {unread > 0 ? `${unread} 条未读 @/请求` : "所有 @我 和需要我决定的请求"}
-            {items.length > 0 ? ` · 最近 ${items.length} 条` : ""}
+            {unread > 0 ? `${unread} 条未读 @/请求` : "没有未读的 @ 或需要你决定的事项"}
+            {items.length > 0 ? ` · 查看后自动清理` : ""}
           </p>
         </div>
         <div className="view-actions">
@@ -66,7 +66,7 @@ export default function MentionsView({ onOpenMessage, onBack }) {
 
       {error && <div className="view-note error">{error}</div>}
       {loading && !items.length && <div className="view-note">加载中…</div>}
-      {!loading && !items.length && !error && <div className="view-note">最近没有 @你 的消息或请求。</div>}
+      {!loading && !items.length && !error && <div className="view-note">没有未读的 @你 消息或请求。</div>}
 
       <div className="mentions-list">
         {items.map((item) => {

@@ -27,12 +27,14 @@
 ## 3. Roles & Permission Requirements
 
 - **App roles**: `admin` (tenant users, approvals, backups, global controls, org control plane, admin console/Oversight) and `member`.
-- **Auth**: on by default; no built-in default password; HttpOnly session cookie + Bearer for scripts; failed-login limiter; revocable sessions, password change keeping current session, logout-all.
+- **Auth**: on by default; no built-in default password; HttpOnly session cookie + Bearer for scripts; failed-login limiter; login-session management (revoke one device / logout all) lives in the Profile → Login Sessions modal; password change stays in tenant/security settings; current session is kept.
 - **User management**: admin create/disable/enable/reset password/change role/soft delete; last active admin cannot be demoted; owners must transfer agents before disabling/deleting; unique displayName/username per tenant.
+- **Role-change permissions**: only local `admin` can change tenant user roles (`PATCH /api/users/:id` returns 403 for ordinary members); only federated-org admins can change federated-org member/admin roles (`/api/dec/orgs/:id/admins`, co-signed when multiple admins); ordinary members are read-only and cannot change others' identities.
 - **Agent ownership/visibility**: logged-in members can create agents (owner/tenant inherited); `private` (owner/grants), `team` (teamIds intersection), `public` (tenant-wide); grants `view/dm/invite/use/admin` to same-tenant users; only owner/admin/`admin` grant can manage.
 - **Room permissions**: DM/group membership boundary; `visibility=private|public`; `invitePolicy=owner|members`; only owner/admin can change settings/leader/budget.
 - **Organization permissions**: `org.admin.set` requires strict majority (`floor(n/2)+1`) of current org admins; with multiple admins changes use cross-host co-signing. Embedded `/api/dec/*` control-plane writes require local admin; members can only read `/api/dec/bootstrap`.
 - **Guests**: admin grants/revokes an org member `user_` identity with scope/TTL; guest signs a challenge nonce; no local account; revocation invalidates sessions immediately.
+- **Tenant vs federated org**: the local Tenant (`default`) is the host's account/agent/room isolation domain—one user account belongs to one tenant. A federated Org Network (e.g. `lan-org`) is a signed multi-host ledger; **a host can join multiple federated organizations**, so its users indirectly belong to multiple orgs; guests can be authorized across hosts per scope.
 - **Tenant isolation**: `tenantId` hard boundary; cross-tenant returns 403/404.
 
 ## 4. Functional Requirements
@@ -98,7 +100,7 @@
 
 ### 4.8 UI & Interaction
 
-- Views: login/register/guest; workbench; chat (threads/activity/TurnTrace/decisions/approvals/room requests); Agents (create/cards/pause/settings/DM/intake/team); contacts; tasks; alerts; admin console; settings (system/org/tenant members/org network/admin/security/operator/teams/node network/runtime hosts/workspaces/backups/autonomy/recovery/approval/notifications/global controls/usage/deleted agents/room budget/leader); search; mentions; agent settings/profile/security.
+- Views: login/register/guest; workbench; chat (threads/activity/TurnTrace/decisions/approvals/room requests); Agents (create/cards/pause/settings/DM/intake/team); contacts; tasks; alerts; admin console; **Org Network (dedicated page, no longer inside Settings)**; settings (system/tenant/admin/security/operator/teams/node network/runtime hosts/workspaces/backups/autonomy/recovery/approval/notifications/global controls/usage/deleted agents/room budget/leader); search; mentions (unread only, auto-cleared once read; `/api/mentions?all=1` for history); agent settings/profile (with Login Sessions modal)/security.
 - Responsive mobile layout (narrow screen hides sidebar, back-to-list button).
 - Agent cards/profile show run location (local / paired node / remote · host name), visibility (public/private/team), and org; remote directory agents are read-only (no pause/settings; DM allowed) with a hint to manage on their home host.
 - Current UI copy is Chinese; **English/i18n is scheduled later (deferred, see §7)**.
@@ -134,7 +136,9 @@
 - **i18n (confirmed for later, lower priority)**: UI/errors/role cards are mainly Chinese; plan resource extraction + language toggle (zh-CN/en-US) + API error codes rather than literal machine translation; docs are already bilingual.
 - **Composite roles (multi-template roles)**: agents currently have one primary `templateId` + extra `roles` tags; requirement: support selecting multiple role templates/composite roles (merge role cards, knowledge packs, tools, read-only rules; define conflict/precedence), to be implemented.
 - **UI information architecture overhaul**: tabs/navigation division and presentation for Settings, Admin Console, Workbench, etc. need a dedicated UX pass: hierarchy, grouping, density, empty states, mobile, unified agent cards (location/visibility/permission posture).
-- **ToolGate/default permission UX**: new agents default `fullAccess=true` (bypassing toolGate), so approvals are rarely prompted by default; evaluate tighter defaults and/or clearer “full access / gate on/off” indicators so users don't assume the gate is active by default.
+- **Loose permissions by default (confirmed)**: new agents default `fullAccess=true` (bypassing toolGate) to avoid frequent approvals requiring a human on call; defaults stay loose. toolGate is opt-in for on-call/approval scenarios; later only consider clearer “full access / gate on/off / read-only” indicators without changing defaults.
+- **Settings page redesign**: Settings is crowded (system/tenant/security/notifications/teams/node/backups/autonomy/…); future IA/tab redesign. This round extracted Org Network to its own page and moved Login Sessions into the Profile modal.
+- **Two-way Feishu interaction (future)**: today only one-way Feishu webhook notifications (`webhookType=feishu`); later evaluate Feishu bot callbacks/interactive cards for approvals, queries, replies (signature verification, permissions, conversation mapping).
 - **Knowledge management**: file-based today; missing UI/API CRUD, runtime hot reload, per-agent budget display/history/search (see [knowledge-management.md](knowledge-management.md) §6).
 - **Remote runtime host**: no toolGate; peer lacks interrupt propagation/always-allow host approvals; peer RPC is LAN HTTP + directional tokens (trusted LAN assumption).
 - **Public internet security**: no E2E encryption, no OS sandbox, no DLP/retention; needs TLS/WAF/isolation.

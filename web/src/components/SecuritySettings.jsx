@@ -1,10 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 
-function formatTime(value) {
-  return value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "长期";
-}
-
 const EMPTY_USER = {
   username: "",
   displayName: "",
@@ -14,7 +10,6 @@ const EMPTY_USER = {
 };
 
 export default function SecuritySettings({ auth, onLogout }) {
-  const [sessions, setSessions] = useState([]);
   const [users, setUsers] = useState([]);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -27,12 +22,6 @@ export default function SecuritySettings({ auth, onLogout }) {
   const isAdmin = auth?.user?.role === "admin";
 
   const load = useCallback(async () => {
-    try {
-      const res = await api.authSessions();
-      setSessions(res.sessions ?? []);
-    } catch (err) {
-      setError(err.message);
-    }
     if (isAdmin) {
       try {
         const res = await api.users();
@@ -68,16 +57,6 @@ export default function SecuritySettings({ auth, onLogout }) {
       setCurrentPassword("");
       setNewPassword("");
     }
-  }
-
-  async function revokeSession(session) {
-    const ok = await run(() => api.revokeAuthSession(session.id), "会话已撤销");
-    if (ok && session.current) onLogout?.();
-  }
-
-  async function logoutAll() {
-    const ok = await run(() => api.logoutAll(), "已登出所有设备");
-    if (ok) onLogout?.();
   }
 
   async function createUser(event) {
@@ -147,41 +126,10 @@ export default function SecuritySettings({ auth, onLogout }) {
         </button>
       </form>
 
-      <h4 className="settings-subhead">登录会话</h4>
-      <div className="session-list">
-        {sessions.map((session) => (
-          <div className="session-row" key={session.id}>
-            <div className="session-meta">
-              <strong>
-                {formatTime(session.createdAt)} 登录
-                {session.current ? <span className="badge-current">当前</span> : null}
-              </strong>
-              <span>
-                最近活动：{formatTime(session.lastSeenAt)} · 到期：{formatTime(session.expiresAt)}
-              </span>
-              {session.userAgent || session.ip ? (
-                <span className="muted">
-                  {session.ip ?? ""} {session.userAgent ? `· ${session.userAgent.slice(0, 80)}` : ""}
-                </span>
-              ) : null}
-            </div>
-            <div className="row-actions">
-              <button type="button" onClick={() => revokeSession(session)}>
-                {session.current ? "登出" : "撤销"}
-              </button>
-            </div>
-          </div>
-        ))}
-        {sessions.length === 0 ? <p className="settings-note">暂无有效会话。</p> : null}
-      </div>
-      <div className="settings-actions">
-        <button type="button" onClick={logoutAll}>
-          登出所有设备
-        </button>
-        <button type="button" onClick={onLogout}>
-          退出登录
-        </button>
-      </div>
+      <p className="settings-note">
+        登录会话与设备管理已移至「我的资料（左下角头像）→
+        登录会话」，避免设置页被会话列表占满；账号安全后续会随设置页整体重新设计。
+      </p>
 
       {isAdmin ? (
         <>

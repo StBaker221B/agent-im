@@ -77,11 +77,15 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
 
   return (
     <div className="settings-section">
-      <h3>自组网 / 组织账本（Matrix 主机）</h3>
+      <h3>联邦组织网络（Org Network · LAN Matrix）</h3>
       <p className="settings-note">
-        在局域网自动发现其他 Agent IM 主机；创建组织后可一键邀请对方，对方确认后自动加入并同步组织账本（成员与
-        Hosts）。组织内主机使用各自的 Matrix server_name 经局域网 DNS/私有 CA 自动联邦：成员/公开 Agent
-        出现在通讯录，可直接私聊、建群、@ 远程 Agent 与派发任务；组织关系继续由签名账本同步。
+        <strong>联邦组织</strong>（如 lan-org）由多台 Agent IM
+        主机通过签名组织账本组成，决定跨主机目录/通讯录、Matrix
+        联邦信任与访客范围；一台主机可加入多个联邦组织。它与「设置 → 本机租户（Tenant，默认
+        default）」不同：租户只描述本机账号/Agent/房间的隔离域。
+        只有本机管理员（以及经多签批准的组织管理员）可以创建/邀请/调整联邦组织成员与角色，普通成员只读。组织内主机用各自
+        Matrix server_name 经局域网 DNS/私有 CA 自动联邦：成员/公开 Agent 出现在通讯录，可私聊、建群、@ 远程
+        Agent 与派发任务。
       </p>
 
       <div className="user-list">
@@ -99,7 +103,7 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
         </div>
       </div>
 
-      <div className="settings-subhead">创建组织</div>
+      <div className="settings-subhead">创建联邦组织</div>
       {canAdmin ? (
         <form
           className="inline-form"
@@ -114,11 +118,11 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
           }}
         >
           <label className="field compact">
-            <span>组织名称</span>
+            <span>联邦组织名称</span>
             <input value={orgName} onChange={(event) => setOrgName(event.target.value)} maxLength={80} />
           </label>
           <button type="submit" className="primary small">
-            创建组织
+            创建联邦组织
           </button>
         </form>
       ) : (
@@ -240,7 +244,7 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
         </>
       ) : null}
 
-      <div className="settings-subhead">已加入的组织（{orgs.length}）</div>
+      <div className="settings-subhead">已加入的联邦组织（{orgs.length}）</div>
       {orgs.map((org) => {
         const members = org.public?.members ?? [];
         const hosts = org.public?.hosts ?? [];
@@ -250,11 +254,11 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
             <strong>
               {org.name}
               <span className="badge-role">
-                {org.role === "admin" ? "组织管理员" : org.member ? "成员" : "观察者"}
+                {org.role === "admin" ? "联邦组织管理员" : org.member ? "组织成员" : "观察者"}
               </span>
               {org.public?.dissolved ? <span className="badge-role">已解散</span> : null}
             </strong>
-            <p className="settings-note">组织 ID：{org.orgId}</p>
+            <p className="settings-note">联邦组织 ID：{org.orgId}</p>
             {(() => {
               const pending = (boot.pendingAdminChanges ?? []).filter((change) => change.orgId === org.orgId);
               if (!pending.length) return null;
@@ -317,7 +321,10 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
                 </div>
               );
             })()}
-            <div className="settings-subhead">成员（{members.length}）</div>
+            <div className="settings-subhead">组织成员（{members.length}）</div>
+            <p className="settings-note">
+              只有联邦组织管理员可以调整管理员/成员身份（多管理员时需对方主机协同批准）；普通成员无权修改他人身份。
+            </p>
             <div className="user-list">
               {members.map((member) => (
                 <div className="user-row" key={member.id}>
@@ -325,7 +332,9 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
                     <strong>{member.displayName || member.name || member.id}</strong>
                     <span>
                       {member.id} ·{" "}
-                      {org.public?.admins?.some((admin) => admin.id === member.id) ? "组织管理员" : "成员"}
+                      {org.public?.admins?.some((admin) => admin.id === member.id)
+                        ? "联邦组织管理员"
+                        : "组织成员"}
                       {member.id === boot.master?.id ? " · 本机" : ""}
                     </span>
                   </div>
@@ -528,7 +537,7 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
         );
       })}
       {!orgs.length ? (
-        <p className="settings-note">还没有加入任何自组网组织；可以创建组织或接受发现主机的邀请。</p>
+        <p className="settings-note">还没有加入任何联邦组织；可以创建联邦组织或接受发现主机的邀请。</p>
       ) : null}
       {canAdmin ? (
         <>

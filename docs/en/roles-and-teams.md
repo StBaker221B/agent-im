@@ -33,13 +33,13 @@ Each template includes: name/role/mission, responsibilities and authority bounda
 
 Defined in `app/team-templates.mjs`; `POST /api/team-templates/:id/create` creates a set of role agents and a room in one call:
 
-| id | Name | Roles |
-|---|---|---|
-| `software-squad` | Software Squad | product-manager, business-analyst, architect, coder, reviewer, qa |
-| `review-squad` | Solution Review Squad | architect, reviewer, security |
-| `research-squad` | Research Squad | researcher, tech-writer |
-| `idea-squad` | Direction Squad | insight-scout, project-lead, doc-keeper |
-| `delivery-squad` | Delivery Squad | project-lead, coder, verifier, committer, doc-keeper (shared team workspace: `app/data/teams/<prefix>/workspace`) |
+| id               | Name                  | Roles                                                                                                             |
+| ---------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `software-squad` | Software Squad        | product-manager, business-analyst, architect, coder, reviewer, qa                                                 |
+| `review-squad`   | Solution Review Squad | architect, reviewer, security                                                                                     |
+| `research-squad` | Research Squad        | researcher, tech-writer                                                                                           |
+| `idea-squad`     | Direction Squad       | insight-scout, project-lead, doc-keeper                                                                           |
+| `delivery-squad` | Delivery Squad        | project-lead, coder, verifier, committer, doc-keeper (shared team workspace: `app/data/teams/<prefix>/workspace`) |
 
 > For template details, `app/team-templates.mjs` is authoritative; creation registers Matrix users, creates agents, creates the room, and invites them.
 
@@ -49,3 +49,14 @@ Defined in `app/team-templates.mjs`; `POST /api/team-templates/:id/create` creat
 - Rule-based triage (`app/role-templates.mjs`/gateway): before creating a full turn, skips ambient messages based on cooldown, hourly caps, etc., and writes a `triage_skip` audit entry.
 - `dailyBudgetUsd` (0 = unlimited): when over budget, the turn is skipped up front and `budget_skip` is written.
 - Each agent can be configured with `model`, `dailyBudgetUsd`, `contextWindow`, `autoHandoff`, `autoHandoffPercent`, `sessionScope`, `wakePolicy`, `visibility`, `allowPeerDm`, etc.
+
+## 6. Local Tenant vs Federated Organization (concepts, permissions, multi-org membership)
+
+| Concept               | Data / ID                                   | Scope                                                                                        | Roles                                                                                                       |
+| --------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Local Tenant          | `tenantId` (default `default`)              | Account/agent/room isolation on one host                                                     | Local `admin` (shown as tenant admin) / `member`; one user belongs to one tenant                            |
+| Federated Org Network | `orgId` (e.g. `lan-org`), signed org ledger | Cross-host directory/contacts, Matrix federation trust, guest scope, cross-host agents/tasks | Federated-org admins (`admins`, multi-admin requires co-sign) / org members; ordinary members are read-only |
+
+- **Is my org `default` or `lan-org`?** Different layers: `default` is the local tenant; `lan-org` is a federated organization joined by this host. Tenant info lives in Settings → Local Tenant; federated orgs live on the dedicated Org Network page.
+- **Multiple orgs**: one account belongs to one local tenant, but **a host can join multiple federated orgs**, so its users can appear in several orgs' directories/collaboration scopes; guests are authorized per host with scope/expiry.
+- **Who can change identities**: local tenant user roles can only be changed by local `admin` (`PATCH /api/users/:id` returns 403 for members); federated-org admin/member roles can only be changed by federated-org admins (`POST /api/dec/orgs/:id/admins`, co-signed across hosts when multiple admins); ordinary members cannot change anyone's identity.

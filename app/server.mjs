@@ -188,6 +188,7 @@ import {
 } from "./node-identity.mjs";
 import { buildMatrixAgentCards, buildOrgView, normalizeOrgName } from "./matrix-org.mjs";
 import { remoteOrgAgentEntry } from "./org-directory-view.mjs";
+import { selectMentions } from "./mentions-view.mjs";
 import { DecentralizedHost } from "./decentralized/host.mjs";
 import { publicOrgState } from "../engine/src/decentralized/org-ledger.mjs";
 import {
@@ -1934,7 +1935,7 @@ async function roomSummary(room, viewer = null) {
   };
 }
 
-async function mentionsSummary(viewer, limit = 100) {
+async function mentionsSummary(viewer, limit = 100, { includeRead = false } = {}) {
   const viewerId = viewer?.matrixId ?? viewer?.id ?? store.human.id;
   const viewerName = String(viewer?.username ?? store.human.name ?? "");
   const rooms = store.rooms.filter((room) => !authEnabled || canAccessRoom(viewer, room));
@@ -1967,7 +1968,10 @@ async function mentionsSummary(viewer, limit = 100) {
     }),
   );
   const mentions = lists.flat().sort((a, b) => (b.message.createdAt ?? 0) - (a.message.createdAt ?? 0));
-  return { mentions: mentions.slice(0, limit) };
+  // By default only unread mentions are returned: once a mention/request has
+  // been read (room opened / jumped to), it drops out of the 提到我 list and
+  // the sidebar count stays consistent. Callers can pass includeRead for history.
+  return { mentions: selectMentions(mentions, { includeRead }).slice(0, limit) };
 }
 
 function roomDirectory(user, searchParams) {
@@ -8561,7 +8565,8 @@ async function handleApi(req, res, url) {
 
   if (req.method === "GET" && url.pathname === "/api/mentions") {
     const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 100));
-    return json(res, 200, await mentionsSummary(authUser, limit));
+    const includeRead = url.searchParams.get("all") === "1";
+    return json(res, 200, await mentionsSummary(authUser, limit, { includeRead }));
   }
 
   if (req.method === "GET" && url.pathname === "/api/audit") {

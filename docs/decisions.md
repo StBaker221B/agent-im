@@ -88,7 +88,6 @@
 - 理由：完整覆盖单安装包节点、自动发现、配对、高性能机执行、节点工作区隔离、任务/审批事件同步与离线恢复；复用现有 Matrix/任务台账单写者模型，避免每节点独立 homeserver 带来的 MXID 迁移、多控制面一致性和证书/DNS 运维复杂度。
 - 代价：多节点默认共享同一控制面的 Matrix homeserver（跨 homeserver 的房间/任务自动复制不在 V1）；若部署独立 homeserver，可用联邦辅助脚本并等待后续跨服复制扩展；peer 任务 workspace 使用 task 子空间，显式 workspace 租约任务仍仅本机 runtime host。
 
-
 ## ADR-015 内嵌组织网络控制面仅本地 admin 可写
 
 - 决策：`/api/dec/*` 除访客登录挑战（`guest/challenge`、`guest/login`、`guest/me`）外，必须本地 admin session；普通 member 只允许 `GET /api/dec/bootstrap`；UI 按 `auth.user.role` 隐藏组织管理/访客/解散/导出等入口。
@@ -131,3 +130,15 @@
 - 决策：Matrix 分支作为主线，提供 Matrix/Tuwunel 模式 + 内嵌 org-network + 完整 React UI + 管理/运维/peer/runtime-host；同时在 matrix 分支保留 standalone `scripts/decentralized-node.mjs`、`scripts/decentralized-restore.mjs` 与 `web/decentralized` 轻量 UI，默认托管 `web/decentralized`。lite 分支维护去中心化便携 React UI 与 `package:decentralized`/安装器；两模式通过 [matrix-vs-lite.md](matrix-vs-lite.md) 明确能力/数据/选型边界，不直接混用数据目录。
 - 理由：同时满足“完整 Matrix 组织协作平台”和“零依赖便携去中心化节点”两类使用场景；文档与维护按模式区分，避免把 Matrix 能力误写到 Lite 或把 Lite 打包脚本缺失当作隐藏行为。
 - 代价：共享代码（协议/知识库/runtime/toolgate）改动需考虑两边验证；两套 UI（React vs static decentralized）与数据模型存在差异，迁移需按模式备份/恢复。
+
+## ADR-021 默认保持宽松权限，ToolGate 仅按需启用
+
+- 决策：新 Agent 保持 `fullAccess=true` 默认（跳过 toolGate 与角色只读约束），不收紧默认；需要人工值守/审批的场景显式关闭 fullAccess 并开启 toolGate（可用 `AGENT_IM_REQUIRE_TOOL_GATE=1` 强制）。后续只改善“完全权限/门禁开/关/只读”的状态展示，不改变默认。
+- 原因：频繁审批需要人值守，拖慢自动化；当前部署以受信内网与自动化协作为主。
+- 代价：默认具备较宽工具权限；安全依赖网络边界、审批场景自行开启门禁与审计记录。
+
+## ADR-022 租户与联邦组织概念分离；组织网络独立成页
+
+- 决策：明确「本机租户 Tenant（`default`，本机账号/Agent/房间隔离域）」与「联邦组织 Org Network（`lan-org`，多主机签名账本）」是两层概念；UI 将联邦组织从设置页拆出为独立「组织网络」页面，租户区改名「本机租户（Tenant）」、角色徽标改「租户管理员」，按钮改「设为租户管理员/成员」；联邦组织角色称「联邦组织管理员/组织成员」。登录会话从设置页移至「我的资料 → 登录会话」弹窗；设置页整体重新设计列入后续需求。
+- 原因：两层“组织”都叫组织导致归属与权限混淆；大量会话/管理控件塞在设置页导致界面杂乱。
+- 代价：多一个页面与弹窗；旧自动化若依赖设置页按钮文案需更新选择器（接口路径不变）。

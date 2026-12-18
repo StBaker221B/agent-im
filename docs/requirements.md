@@ -64,6 +64,7 @@
   - `fullAccess=true` 时跳过 toolGate；`workspaceOnly` 限制路径与 shell；gate 不是 OS 沙箱，文档需明确边界。
 - **Peer 节点执行**：`hostId=peer:<nodeId>` 的 agent 在配对节点执行；节点离线/未配对时网关必须优雅失败（不崩溃启动）；重新配对时刷新 runtime；peer 断开/重配后可用；支持跨节点任务。
 - **组织节点执行（解耦 IM 与执行）**：`hostId=org:<hostId>` 的 agent 控制面/Matrix 身份/房间/任务/审计仍在本机创建者主机，runtime、session 与 workspace 通过签名 `/api/net/exec/turn` 在目标组织节点本地执行/创建；目标节点校验发送方为其同组织活跃 host，写 `org_host_exec_turn` 审计，工作区位于执行节点 `AGENT_IM_WORKSPACE_ROOT/org-hosts/<发起节点>/`（未设置时 `<dataDir>/org-exec-hosts/<发起节点>/`）；可用 `AGENT_IM_ORG_REMOTE_EXEC=0` 关闭节点远程执行；组织节点暂不支持 toolGate；native session 保存在执行节点，切换执行位置不迁移。
+- **跨主机执行归属/计费/审计/任务语义**：归属与管理权留在创建主机（owner=创建者，创建主机 admin/owner/admin grant 可改删）；执行主机仅提供 runtime/workspace，使用执行主机自己的 CLI 凭证与额度（token 计入执行主机），创建主机只记录事件流 usage/审计；创建主机审计含消息/回合/工具/用量，执行主机审计仅 `org_host_exec_turn` 但管理员可读本地 session/workspace；任务与环境按执行节点环境准备，强制 `cwd:null`、workspace 建在执行节点，绑定创建主机 workspaceId 的任务被阻止（`remote_workspace_unsupported`）；删除 Agent 不自动清理执行节点文件（后续需求）。
 - **远程 Runtime Host**：注册 host token、心跳、拉 turn、上报事件、control-events、agent 分配、吊销；echo/runtime 模式；`host_*` agent 经由 broker 执行。
 - **自测 Agent**：支持用真实 Agent（如 Claude，cwd 指向仓库副本）运行测试并修改代码，验证 Agent IM 自身可承载自测/自动化开发流程。
 
@@ -149,6 +150,7 @@
 - **飞书双向交互（后续需求）**：当前只有单向飞书 Webhook 通知（`webhookType=feishu`）；后续可评估飞书机器人回调/交互卡片，用于审批、查询/回复消息等双向交互（需验签、权限、会话映射）。
 - **知识库管理**：文件级管理可用但缺少 UI/API CRUD、runtime 热重载、按 agent 预算显示/版本历史与知识搜索（见 [knowledge-management.md](knowledge-management.md) §6）。
 - **远程 runtime host**：toolGate 未支持；peer 不支持 interrupt 传播/审批 always-allow 控制面代理；peer RPC 为局域网明文 HTTP + token（受信 LAN 前提）。
+- **组织节点执行后续**：执行主机侧配额/白名单/按发起主机或 Agent 的预算与审批策略；远程 workspace 同步/挂载或远端准备；删除 Agent 时自动清理执行节点 workspace/session；组织节点 toolGate 回调；跨主机任务 workspace 绑定策略。
 - **公网安全**：无 E2E 加密、无 OS 沙箱、无 DLP/保留期策略；公网部署需 TLS/WAF/隔离。
 - **Matrix 联邦**：Tuwunel `server_name` 不可变，迁移需重新初始化；联邦依赖 LAN DNS/证书；Matrix 房间历史删除/编辑受 Matrix API 限制。
 - **Lite 分支**：未包含 Matrix 联邦与完整组织控制面；两分支数据/身份不直接互通（见 [matrix-vs-lite.md](matrix-vs-lite.md)）。

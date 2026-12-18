@@ -214,6 +214,11 @@ npm run verify
 - 通过「组织网络」加入同一联邦组织并处于 active 的 Host 会出现在新建/编辑 Agent 的「执行位置」中（`bootstrap.orgHosts`）；选择后 Agent 仍在本机创建（owner=创建者），runtime/workspace 通过签名 `POST /api/net/exec/turn` 在执行节点本地创建。
 - 执行节点校验 `X-AgentIM-Host/Ts/Sig` 签名与共同组织（`sharedOrgIds`），执行时显式传 `cwd:null`，workspace 创建在 `AGENT_IM_WORKSPACE_ROOT/org-hosts/<发起节点>/agents/<agent>/`（未设置则为 `<dataDir>/org-exec-hosts/<发起节点>/agents/<agent>/`）；每次 turn 写 `org_host_exec_turn` 审计。
 - `AGENT_IM_ORG_REMOTE_EXEC=0` 可关闭本机接受远程执行；组织节点暂不支持 toolGate；执行节点离线时 turn 报错，不阻塞其他 Agent；组织网络仅用于通信/状态，不集中执行 Agent。
+- **归属与管理权**：Agent 记录、Matrix 身份、`ownerId`（创建者）、`tenantId` 都在创建主机 A；A 的 owner、租户 admin 或拥有 `admin` grant 的用户可修改/删除它，普通用户按可见性/授权访问。执行主机 B 没有该 Agent 的本地记录，不能在 B 的 Agent 列表/设置里管理它；B 的管理员只能在基础设施层控制（`AGENT_IM_ORG_REMOTE_EXEC=0`、退出/移除组织 Host、停服务、清理本地文件）。
+- **凭证与 token 计费**：runtime 进程在 B 上运行，使用 **B 本机的 CLI 登录/API Key/环境变量**（A 的环境变量和凭证不会传到 B）；模型 token/额度计入 B 的账号/套餐。A 只从事件流记录 usage/成本估算并用于 A 的预算/审计展示，不等于账单归属，也不会用 A 的凭证扣费；当前 B 侧尚无按 Agent/按发起主机的配额/白名单强制执行（后续需求）。
+- **审计可见性**：A 侧审计/TurnTrace 包含消息、回合、工具调用、用量等（A 的 admin/owner 可看）；B 侧审计只记录 `org_host_exec_turn`（发起 hostId/agentId/runtime），但 B 管理员可直接读取本地 `org-exec-hosts/<A hostId>/...` 下的 system prompt、session 与 workspace 文件；因此加入同一组织的 Host 必须是受信任主机。
+- **任务与环境（按执行节点 B 的环境）**：任务的 OS、已装 CLI/工具、网络、文件系统与 cwd 都以 B 为准；A 发往 B 时强制 `cwd:null`，B 创建 `<B_WORKSPACE_ROOT>/org-hosts/<A hostId>/agents/<agent>/`（或 `<dataDir>/org-exec-hosts/<A hostId>/...`），带 `taskId` 时用 `<...>/tasks/<taskId>/`。**task 若绑定了 A 的 workspaceId/路径，会在 A 侧被阻止（`remote_workspace_unsupported`）**，不会静默在空的远程目录执行；提示词/脚本中写死 A 的绝对路径在 B 上会失败。需要文件的任务请把仓库/文件放到 B（或共享存储），或改在本机执行。
+- **删除**：删除 Agent 在 A 执行（离开房间、软删除记录、移除 runtime）；B 上的 workspace/session 文件不会自动清理（后续可加远程清理接口）；B 离线不影响 A 删除记录。
 
 6. 跨节点任务/审批事件：与 peer-hosted agent 相关的 `task_*`/`approval_*`/`tool_gate` 审计事件会写入 `peer-outbox.json`，通过 `POST /api/peer/events` 投递到对方 `peer-inbox.json`（按 event id 幂等去重）；对方离线或重启时事件保留，peer ping 恢复/节点启动/收到对方来话时自动补发。`GET /api/peer/events` 可由管理员查看本节点收到的事件。
 

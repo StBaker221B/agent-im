@@ -496,6 +496,13 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
               </option>
             ))}
           </select>
+          {String(hostId).startsWith("org:") ? (
+            <Hint>
+              执行节点使用自己的 CLI 凭证/额度与文件系统；token
+              计入执行节点；workspace/路径由执行节点本地解析，不共享本机文件；绑定本机 workspace
+              路径的任务会被阻止。
+            </Hint>
+          ) : null}
         </label>
         <label className="field">
           <span title={HELP.teamIds}>Team IDs（visibility=team 时使用）</span>

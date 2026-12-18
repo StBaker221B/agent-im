@@ -119,3 +119,5 @@
 - **决策记录**：默认权限保持宽松（不收紧，`fullAccess=true`）；飞书双向交互（机器人回调/审批卡片）记为后续需求；i18n、复合角色、设置/界面重设计继续在路线中。
 
 - **IM-16 远端人类成员被当成 Agent、改名不更新**：Ubuntu 打开 Windows 用户 DM 资料时显示“类型 Agent / Runtime 未知 / 角色模板 通用 / 状态 未知 / 运行位置 本机”，且 Windows 管理员已改名为 win-user1 仍显示 admin。根因：`kinds` Map 只登记本机用户/Agent，远端组织人类不在其中，`roomSummary.members` 将未知 kind 一律归为 agent；`bootstrap` 先算 rooms 再刷新 `remoteOrgUsers()`（one-call 滞后），且 `remoteOrgUsers` 未写入 `kinds/nameOf`，`displayOf` 取到旧的 `remoteUserDirectory`。修复：新增 `isHumanId()`（同时识别 `remoteUserDirectory`）；`remoteOrgUsers` 写入 `kinds`/`nameOf` 并刷新目录（含远端 Host master 的 Matrix profile，确保改名/kind 及时更新）；`bootstrap` 先刷新远端用户再构造房间摘要；`ChatView` 人类私聊头部改为显示对方而非自己，副标题显示“人类”。验证：Ubuntu API room.members 中 `@admin:wdpc...` 变为 `kind:"human"`、`displayName:"win-user1"`；ProfileModal 显示人类账号资料。
+
+- **IM-17 系统问题卡片看不到详情**：待办/告警的「系统问题」仅显示规范化 message、次数、来源、ID，无法了解含义/时间/附加信息/关联事件。新增 `IssueDetailModal`（AlertsView 中点击卡片或「查看详情」打开；展示严重级别/状态/次数/首次与最近出现/来源/处理人/问题 ID/指纹/备注/details 字段、已知来源的中文含义解释，并对 `audit:*` 来源拉取最近 12 条关联审计事件；支持标记已处理/忽略/重新打开）。仅管理员可见系统问题，审计事件查询沿用 `/api/audit?kind=...` 权限。

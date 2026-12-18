@@ -35,53 +35,53 @@ Matrix homeserver（默认 127.0.0.1:8008，如 Tuwunel）
 
 ## 2. 代码布局
 
-| 路径 | 职责 |
-|---|---|
-| `engine/src/scheduler.mjs` | 协议引擎：投递/唤醒、floor、quiescence、consensus、agent 链上限 |
-| `engine/src/gateway.mjs` | Matrix ↔ Engine ↔ runtime 桥；动态 `addAgent`/`addRoom`；turn 生命周期、任务标记、看门狗事件 |
-| `engine/src/matrix-transport.mjs` | Matrix client-server API：sync/send/thread/mention/txn id 等 |
-| `engine/src/claude-adapter.mjs` | Claude Code CLI 作为 runtime；持久 session；stream-json 解析、工具/文本流 |
-| `engine/src/cli-adapter.mjs` + `cli-runtimes.mjs` | 通用 CLI runtime：Codex / Hermes / OpenClaw / DSH 的 profile、输出解析与参数构造 |
-| `engine/src/script-peer.mjs` | 确定性测试 participant（`script` runtime，不调用 LLM） |
-| `engine/src/reply.mjs` | 回复解析：`PASS`/`ACK`/`DONE`/`BLOCK`/`FAIL`/`TASK`/`ASSIGN`/`ASK_HUMAN`/`DECISION`/`REQUEST_ROOM` 等标记 |
-| `app/server.mjs` | HTTP API、SSE、静态文件、认证/租户/可见性、房间与消息、任务、审批、审计、SSE 事件 |
-| `app/gateway-host.mjs` | 装配 Engine/Gateway/clients/runtimes、onEvent 回调、turn 执行上下文 |
-| `app/store.mjs` | `state.json` 读写、实体归一化、系统提示拼装、旧数据导入 |
-| `app/role-templates.mjs` | 21 个内置角色模板与知识包渲染 |
-| `app/team-templates.mjs` | 5 个团队模板 |
-| `app/tasks.mjs` / `app/task-graph.mjs` / `app/task-wiring.mjs` | 持久任务台账、任务图投影、任务与房间/工作区接线 |
-| `app/turns.mjs` | 持久 turn receipt（`turns.json`、状态机、`markStale`） |
-| `app/workspaces.mjs` / `app/worktrees.mjs` / `app/orca-workspaces.mjs` | 工作区、git worktree、Orca worktree provider |
-| `app/approvals.mjs` / `app/tool-gate.mjs` | 审批状态机与执行前工具门禁 |
-| `app/auth.mjs` / `app/secrets.mjs` / `app/tenants.mjs` | 认证与会话、文件 secret store、租户 |
-| `app/matrix-admin.mjs` | Matrix 用户注册/登录/房间管理 |
-| `app/admin-*.mjs` | 管理台：房间列表/详情/成员/暂停/解散、Oversight 只读 |
-| `app/issues.mjs` / `app/log-patrol.mjs` / `app/notify.mjs` / `app/smtp.mjs` | 反馈/问题收集、日志巡检、通知（桌面/邮件） |
-| `app/backups.mjs` / `app/audit-log.mjs` | 备份（可选 AES 加密）与审计日志轮转 |
-| `app/decentralized/` | 内嵌去中心化 host：签名组织账本、房间/任务 DAG、LAN 同步、guest、审批、备份、产品 API（`/api/dec`）与 legacy API 兼容层；Matrix 模式下由 app 内嵌运行 |
-| `app/federation.mjs` / `app/federation-dns.mjs` / `app/node-federation.mjs` | Matrix 局域网联邦：Tuwunel 配置/私有 CA/leaf 证书/CA bundle/DNS 记录/内置 UDP DNS 应答器/WSL ingress 配置 |
-| `app/peer-runtime.mjs` / `app/host-turns.mjs` / `app/peer-events.mjs` | 配对节点执行（`/api/peer/turn`）、远程 Runtime Host 协议（`/api/hosts/*`）与 peer 事件 outbox/inbox 镜像 |
-| `web/src/` | 单页界面：聊天、工作台、Agents、任务、设置、搜索、管理台、组织网络、访客、审批 |
-| `web/decentralized/` | standalone 去中心化 host 的轻量静态 UI（组织/房间/任务/Agents/审批/访客/审计备份） |
-| `scripts/` | 运维/初始化/联邦/迁移/Lite standalone/打包（server、matrix、decentralized）/冒烟与 E2E 脚本 |
+| 路径                                                                        | 职责                                                                                                                                                  |
+| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `engine/src/scheduler.mjs`                                                  | 协议引擎：投递/唤醒、floor、quiescence、consensus、agent 链上限                                                                                       |
+| `engine/src/gateway.mjs`                                                    | Matrix ↔ Engine ↔ runtime 桥；动态 `addAgent`/`addRoom`；turn 生命周期、任务标记、看门狗事件                                                          |
+| `engine/src/matrix-transport.mjs`                                           | Matrix client-server API：sync/send/thread/mention/txn id 等                                                                                          |
+| `engine/src/claude-adapter.mjs`                                             | Claude Code CLI 作为 runtime；持久 session；stream-json 解析、工具/文本流                                                                             |
+| `engine/src/cli-adapter.mjs` + `cli-runtimes.mjs`                           | 通用 CLI runtime：Codex / Hermes / OpenClaw / DSH 的 profile、输出解析与参数构造                                                                      |
+| `engine/src/script-peer.mjs`                                                | 确定性测试 participant（`script` runtime，不调用 LLM）                                                                                                |
+| `engine/src/reply.mjs`                                                      | 回复解析：`PASS`/`ACK`/`DONE`/`BLOCK`/`FAIL`/`TASK`/`ASSIGN`/`ASK_HUMAN`/`DECISION`/`REQUEST_ROOM` 等标记                                             |
+| `app/server.mjs`                                                            | HTTP API、SSE、静态文件、认证/租户/可见性、房间与消息、任务、审批、审计、SSE 事件                                                                     |
+| `app/gateway-host.mjs`                                                      | 装配 Engine/Gateway/clients/runtimes、onEvent 回调、turn 执行上下文                                                                                   |
+| `app/store.mjs`                                                             | `state.json` 读写、实体归一化、系统提示拼装、旧数据导入                                                                                               |
+| `app/role-templates.mjs`                                                    | 21 个内置角色模板与知识包渲染                                                                                                                         |
+| `app/team-templates.mjs`                                                    | 5 个团队模板                                                                                                                                          |
+| `app/tasks.mjs` / `app/task-graph.mjs` / `app/task-wiring.mjs`              | 持久任务台账、任务图投影、任务与房间/工作区接线                                                                                                       |
+| `app/turns.mjs`                                                             | 持久 turn receipt（`turns.json`、状态机、`markStale`）                                                                                                |
+| `app/workspaces.mjs` / `app/worktrees.mjs` / `app/orca-workspaces.mjs`      | 工作区、git worktree、Orca worktree provider                                                                                                          |
+| `app/approvals.mjs` / `app/tool-gate.mjs`                                   | 审批状态机与执行前工具门禁                                                                                                                            |
+| `app/auth.mjs` / `app/secrets.mjs` / `app/tenants.mjs`                      | 认证与会话、文件 secret store、租户                                                                                                                   |
+| `app/matrix-admin.mjs`                                                      | Matrix 用户注册/登录/房间管理                                                                                                                         |
+| `app/admin-*.mjs`                                                           | 管理台：房间列表/详情/成员/暂停/解散、Oversight 只读                                                                                                  |
+| `app/issues.mjs` / `app/log-patrol.mjs` / `app/notify.mjs` / `app/smtp.mjs` | 反馈/问题收集、日志巡检、通知（桌面/邮件）                                                                                                            |
+| `app/backups.mjs` / `app/audit-log.mjs`                                     | 备份（可选 AES 加密）与审计日志轮转                                                                                                                   |
+| `app/decentralized/`                                                        | 内嵌去中心化 host：签名组织账本、房间/任务 DAG、LAN 同步、guest、审批、备份、产品 API（`/api/dec`）与 legacy API 兼容层；Matrix 模式下由 app 内嵌运行 |
+| `app/federation.mjs` / `app/federation-dns.mjs` / `app/node-federation.mjs` | Matrix 局域网联邦：Tuwunel 配置/私有 CA/leaf 证书/CA bundle/DNS 记录/内置 UDP DNS 应答器/WSL ingress 配置                                             |
+| `app/peer-runtime.mjs` / `app/host-turns.mjs` / `app/peer-events.mjs`       | 配对节点执行（`/api/peer/turn`）、远程 Runtime Host 协议（`/api/hosts/*`）与 peer 事件 outbox/inbox 镜像                                              |
+| `web/src/`                                                                  | 单页界面：聊天、工作台、Agents、任务、设置、搜索、管理台、组织网络、访客、审批                                                                        |
+| `web/decentralized/`                                                        | standalone 去中心化 host 的轻量静态 UI（组织/房间/任务/Agents/审批/访客/审计备份）                                                                    |
+| `scripts/`                                                                  | 运维/初始化/联邦/迁移/Lite standalone/打包（server、matrix、decentralized）/冒烟与 E2E 脚本                                                           |
 
 ## 3. 数据模型
 
 数据目录默认 `app/data/`（可用 `AGENT_IM_DATA_DIR` 覆盖；gitignored，含敏感信息）：
 
-| 文件/目录 | 内容 |
-|---|---|
-| `state.json` | 人类与 agent 身份（token 只存引用）、房间、策略、工作区、团队 |
-| `secrets.json` | 文件 secret store：Matrix token、密码等明文值（权限 0600） |
-| `auth.json` | 应用用户（用户名/密码哈希/角色/租户）与 session 哈希 |
-| `tasks.json` | 持久任务台账（任务、依赖、checkpoint、验证、租约） |
-| `turns.json` | turn receipt：状态、trace、工具调用、context 元数据 |
-| `approvals.json` | 执行前审批状态机持久化 |
-| `gateway-state.json` | 每 agent 的 Matrix sync since、已处理 event、lastTs |
-| `audit.jsonl` | 审计事件追加日志：inbound/outbound/usage/tool/turn/task/admin 等 |
-| `agents/<name>/` | agent home：workspace、sessions、knowledge、产物 |
-| `media/` | 房间图片/文件缓存 |
-| `backups/` | 备份归档 |
+| 文件/目录            | 内容                                                             |
+| -------------------- | ---------------------------------------------------------------- |
+| `state.json`         | 人类与 agent 身份（token 只存引用）、房间、策略、工作区、团队    |
+| `secrets.json`       | 文件 secret store：Matrix token、密码等明文值（权限 0600）       |
+| `auth.json`          | 应用用户（用户名/密码哈希/角色/租户）与 session 哈希             |
+| `tasks.json`         | 持久任务台账（任务、依赖、checkpoint、验证、租约）               |
+| `turns.json`         | turn receipt：状态、trace、工具调用、context 元数据              |
+| `approvals.json`     | 执行前审批状态机持久化                                           |
+| `gateway-state.json` | 每 agent 的 Matrix sync since、已处理 event、lastTs              |
+| `audit.jsonl`        | 审计事件追加日志：inbound/outbound/usage/tool/turn/task/admin 等 |
+| `agents/<name>/`     | agent home：workspace、sessions、knowledge、产物                 |
+| `media/`             | 房间图片/文件缓存                                                |
+| `backups/`           | 备份归档                                                         |
 
 `state.json` 的关键实体：
 
@@ -137,7 +137,6 @@ Matrix homeserver（默认 127.0.0.1:8008，如 Tuwunel）
 - 无 E2E 加密；不是硬 OS 沙箱；工具门禁 hook 只是应用层约束；本地 JSON + 单写者，适合单机/内网规模。
 - 面向公网或不可信网络前需要额外的 TLS、限流、retention/DLP 与容器隔离。详见 [security.md](security.md)。
 
-
 ## 10. 运行模式
 
 Agent IM 支持多种部署形态，详细对照见 [matrix-vs-lite.md](matrix-vs-lite.md)：
@@ -146,6 +145,7 @@ Agent IM 支持多种部署形态，详细对照见 [matrix-vs-lite.md](matrix-v
 - **standalone 去中心化 / Lite 模式**：`scripts/decentralized-node.mjs` 启动单个 `DecentralizedHost`（无 Matrix/Tuwunel），提供 `/api/dec/*` 产品 API、签名事件日志（org/room/task DAG）、LAN 发现/同步与 `web/decentralized` UI（lite 分支为便携 React UI + 打包器）。
 - **远程 Runtime Host**：外部进程通过 `POST /api/hosts` 注册，轮询 host/turn 协议执行 agent，不接触 Matrix token。
 - **Peer 节点**：另一台安装实例通过 `/api/peer/turn` 执行 `hostId=peer:<nodeId>` 的 agent；Matrix 身份/房间/任务仍在控制面。
+- **组织节点（org host）**：同一联邦组织内活跃主机可作为执行位置 `hostId=org:<hostId>`：控制面把 turn 通过签名 `/api/net/exec/turn` 发到目标组织节点，在其本地 `createLocalRuntime` 执行并创建 workspace（`org-exec-hosts/<发起节点>/` 或 `WORKSPACE_ROOT/org-hosts/<发起节点>/`），审计 `org_host_exec_turn`；可用 `AGENT_IM_ORG_REMOTE_EXEC=0` 关闭；toolGate 暂不支持。通信（组织账本/Matrix）与执行解耦，不集中执行。
 
 ## 11. 运行时与节点生命周期（稳定不变式）
 

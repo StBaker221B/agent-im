@@ -6,11 +6,11 @@
 
 ## 1. 组件与端口
 
-| 组件 | 默认位置 | 端口 | 说明 |
-|---|---|---|---|
-| Matrix homeserver（Tuwunel） | WSL2 / Docker / Linux 主机 | `127.0.0.1:8008` | 聊天历史与身份真相来源 |
-| Agent IM app | `app/server.mjs`（Node ≥ 22） | `127.0.0.1:8790` | 控制面 + gateway + runtime + 静态 Web |
-| Web dev server（可选） | `web/`（Vite） | `127.0.0.1:5173` | 仅开发，代理 `/api` 到 8790 |
+| 组件                         | 默认位置                      | 端口             | 说明                                  |
+| ---------------------------- | ----------------------------- | ---------------- | ------------------------------------- |
+| Matrix homeserver（Tuwunel） | WSL2 / Docker / Linux 主机    | `127.0.0.1:8008` | 聊天历史与身份真相来源                |
+| Agent IM app                 | `app/server.mjs`（Node ≥ 22） | `127.0.0.1:8790` | 控制面 + gateway + runtime + 静态 Web |
+| Web dev server（可选）       | `web/`（Vite）                | `127.0.0.1:5173` | 仅开发，代理 `/api` 到 8790           |
 
 - 默认只绑定 loopback（安全默认）。局域网其他主机访问：设置 `AGENT_IM_HOST=0.0.0.0`（或指定网卡 IP），并把浏览器访问地址加入 `AGENT_IM_ALLOWED_ORIGINS`（如 `http://192.168.1.12:8790`，逗号分隔）；Host 校验会同步接受这些来源。浏览器只访问 app 的 8790，Tuwunel 8008 仅需 app 本机访问，无需对外暴露。
 - 内网访问建议放在带 TLS 的反向代理后面；不要把 8790/8008 直接暴露到公网。
@@ -103,44 +103,45 @@ npm --prefix web run build
 
 ## 6. 常用环境变量
 
-| 变量 | 默认 | 说明 |
-|---|---|---|
-| `PORT` | `8790` | 控制面/API 端口（也可 `--port`/配置 `server.port`） |
-| `AGENT_IM_HOST` | `127.0.0.1` | 监听地址（配置 `server.host`） |
-| `AGENT_IM_CONFIG` | — | 可选 JSON 配置文件路径（默认查找 `./agent-im.config.json`） |
-| `AGENT_IM_WEB_DIST` | `web/dist` | 静态 Web 构建目录 |
-| `AGENT_IM_DATA_DIR` | `app/data` | 数据目录（state/secrets/tokens 等） |
-| `AGENT_IM_WORKSPACE_ROOT` | —（不设则沿用原有 agentHome/workspace 行为） | 节点级 workspace 根目录（配置 `paths.workspaceRoot`）：agent 默认目录 `<root>/agents/<name>/`，非重复任务自动创建 `<root>/tasks/<taskId>/`；远端 runtime host 同样生效 |
-| `AGENT_IM_BUS` | `0`（启动脚本设为 `1`） | `1` 启用 bus 模式（mention-only、per-agent 并行） |
-| `AGENT_IM_AUTH` | 启用 | `disabled`/`0` 关闭认证（仅本地单用户） |
-| `AGENT_IM_SECRETS` | 启用 | `disabled` 关闭文件 secret store |
-| `AGENT_IM_ADMIN_USER` | —（必填，或 init-instance 创建） | auth 启用且无用户时首次建 admin 的用户名 |
-| `AGENT_IM_ADMIN_PASSWORD` | —（必填，或 init-instance 创建） | 首次建 admin 时的密码；无内置默认密码 |
-| `AGENT_IM_SESSION_TTL_HOURS` | `0`（不过期） | 登录 session 过期小时数（上限 720） |
-| `AGENT_IM_REGISTRATION` | `open` | `invite`/`closed` 控制自助注册 |
-| `AGENT_IM_REGISTRATION_CODE` | — | invite 模式邀请码 |
-| `AGENT_IM_ALLOWED_ORIGINS` | — | 扩展允许的 Origin 及对应 Host（逗号分隔，如 `http://192.168.1.12:8790`） |
-| `AGENT_IM_SECURE_COOKIES` | `0` | 反代 HTTPS 后设为 `1` |
-| `AGENT_IM_WRITE_RATE_LIMIT` | `120`/分钟/IP | 写 API 限流 |
-| `AGENT_IM_STUCK_MS` | `360000`（6 分钟） | 卡死看门狗阈值（无进度） |
-| `AGENT_IM_TURN_TIMEOUT_MS` | `0`（不限） | 单 turn 墙钟上限（按 agent 可覆盖） |
-| `AGENT_IM_BACKUP_KEY` | — | 64 位 hex，启用备份 AES-256-GCM 加密 |
-| `AGENT_IM_AUDIT_MAX_BYTES` | 50MB | `audit.jsonl` 轮转阈值（保留 3 份） |
-| `AGENT_IM_TLS_CERT` / `AGENT_IM_TLS_KEY` | — | 直接启用 HTTPS（可选；通常由反代终止 TLS） |
-| `AGENT_IM_SMTP_*` | — | 邮件通知（HOST/PORT/USER/PASS/FROM/TO/SECURE/TIMEOUT_MS）；支持 465 隐式 TLS、587 STARTTLS（自动升级）、内网明文中继与 AUTH LOGIN；凭据仅 env，不落盘/日志 |
-| `AGENT_IM_CLAUDE_BIN` / `AGENT_IM_CODEX_BIN` / `AGENT_IM_HERMES_BIN` / `AGENT_IM_OPENCLAW_BIN` / `AGENT_IM_DSH_BIN` | 各 runtime 命令名 | runtime 可执行文件覆盖（见 [runtimes.md](runtimes.md)） |
-| `AGENT_IM_DSH_EXE` / `AGENT_IM_DSH_CLI` / `AGENT_IM_DSH_PROVIDER` | — / `deepseek-official` | DSH Desktop 路径 / DSH 默认 provider（model patch） |
-| `AGENT_IM_DEFAULT_MODEL` | —（不设则不默认） | 非 Claude runtime 未指定 model 时的默认模型 |
-| `AGENT_IM_AGENTS_DIR` / `AGENT_IM_WORKTREES_DIR` / `AGENT_IM_TEAMS_DIR` / `AGENT_IM_SNAPSHOTS_DIR` | `<dataDir>/agents` 等 | agent home、worktree、团队工作区、工作区快照目录 |
-| `AGENT_IM_ORCA_CLI` | `orca` | Orca workspace provider 使用的命令 |
-| `AGENT_IM_NODE_NAME` | 主机名 | 节点显示名（持久化到 `<dataDir>/node.json`，首次生成时使用） |
-| `AGENT_IM_NODE_ENDPOINT` | 自动选非虚拟网卡 IPv4 + `PORT` | 其他节点访问本节点的地址，如 `http://192.168.1.12:8790`（多网卡/隧道环境建议显式设置） |
-| `AGENT_IM_NODE_DISCOVERY` | 启用 | `disabled`/`0` 关闭 UDP 组播节点发现 |
-| `AGENT_IM_DISCOVERY_ADDRESS` | `239.255.42.99` | 节点发现组播地址 |
-| `AGENT_IM_DISCOVERY_PORT` | `47890` | 节点发现 UDP 端口（防火墙需放行） |
-| `AGENT_IM_DISCOVERY_INTERVAL_MS` | `5000` | 广播间隔 |
-| `AGENT_IM_DISCOVERY_TTL_MS` | `15000` | 无心跳视为离线的时间 |
-| `AGENT_IM_PEER_PING_MS` | `15000` | 已配对节点健康检查间隔（`0`/`disabled` 关闭）；失败会标记 peer `offline`，有来话或 ping 成功恢复 `active` |
+| 变量                                                                                                                | 默认                                         | 说明                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PORT`                                                                                                              | `8790`                                       | 控制面/API 端口（也可 `--port`/配置 `server.port`）                                                                                                                    |
+| `AGENT_IM_HOST`                                                                                                     | `127.0.0.1`                                  | 监听地址（配置 `server.host`）                                                                                                                                         |
+| `AGENT_IM_CONFIG`                                                                                                   | —                                            | 可选 JSON 配置文件路径（默认查找 `./agent-im.config.json`）                                                                                                            |
+| `AGENT_IM_WEB_DIST`                                                                                                 | `web/dist`                                   | 静态 Web 构建目录                                                                                                                                                      |
+| `AGENT_IM_DATA_DIR`                                                                                                 | `app/data`                                   | 数据目录（state/secrets/tokens 等）                                                                                                                                    |
+| `AGENT_IM_WORKSPACE_ROOT`                                                                                           | —（不设则沿用原有 agentHome/workspace 行为） | 节点级 workspace 根目录（配置 `paths.workspaceRoot`）：agent 默认目录 `<root>/agents/<name>/`，非重复任务自动创建 `<root>/tasks/<taskId>/`；远端 runtime host 同样生效 |
+| `AGENT_IM_BUS`                                                                                                      | `0`（启动脚本设为 `1`）                      | `1` 启用 bus 模式（mention-only、per-agent 并行）                                                                                                                      |
+| `AGENT_IM_AUTH`                                                                                                     | 启用                                         | `disabled`/`0` 关闭认证（仅本地单用户）                                                                                                                                |
+| `AGENT_IM_SECRETS`                                                                                                  | 启用                                         | `disabled` 关闭文件 secret store                                                                                                                                       |
+| `AGENT_IM_ADMIN_USER`                                                                                               | —（必填，或 init-instance 创建）             | auth 启用且无用户时首次建 admin 的用户名                                                                                                                               |
+| `AGENT_IM_ADMIN_PASSWORD`                                                                                           | —（必填，或 init-instance 创建）             | 首次建 admin 时的密码；无内置默认密码                                                                                                                                  |
+| `AGENT_IM_SESSION_TTL_HOURS`                                                                                        | `0`（不过期）                                | 登录 session 过期小时数（上限 720）                                                                                                                                    |
+| `AGENT_IM_REGISTRATION`                                                                                             | `open`                                       | `invite`/`closed` 控制自助注册                                                                                                                                         |
+| `AGENT_IM_REGISTRATION_CODE`                                                                                        | —                                            | invite 模式邀请码                                                                                                                                                      |
+| `AGENT_IM_ALLOWED_ORIGINS`                                                                                          | —                                            | 扩展允许的 Origin 及对应 Host（逗号分隔，如 `http://192.168.1.12:8790`）                                                                                               |
+| `AGENT_IM_SECURE_COOKIES`                                                                                           | `0`                                          | 反代 HTTPS 后设为 `1`                                                                                                                                                  |
+| `AGENT_IM_WRITE_RATE_LIMIT`                                                                                         | `120`/分钟/IP                                | 写 API 限流                                                                                                                                                            |
+| `AGENT_IM_STUCK_MS`                                                                                                 | `360000`（6 分钟）                           | 卡死看门狗阈值（无进度）                                                                                                                                               |
+| `AGENT_IM_TURN_TIMEOUT_MS`                                                                                          | `0`（不限）                                  | 单 turn 墙钟上限（按 agent 可覆盖）                                                                                                                                    |
+| `AGENT_IM_BACKUP_KEY`                                                                                               | —                                            | 64 位 hex，启用备份 AES-256-GCM 加密                                                                                                                                   |
+| `AGENT_IM_AUDIT_MAX_BYTES`                                                                                          | 50MB                                         | `audit.jsonl` 轮转阈值（保留 3 份）                                                                                                                                    |
+| `AGENT_IM_TLS_CERT` / `AGENT_IM_TLS_KEY`                                                                            | —                                            | 直接启用 HTTPS（可选；通常由反代终止 TLS）                                                                                                                             |
+| `AGENT_IM_SMTP_*`                                                                                                   | —                                            | 邮件通知（HOST/PORT/USER/PASS/FROM/TO/SECURE/TIMEOUT_MS）；支持 465 隐式 TLS、587 STARTTLS（自动升级）、内网明文中继与 AUTH LOGIN；凭据仅 env，不落盘/日志             |
+| `AGENT_IM_CLAUDE_BIN` / `AGENT_IM_CODEX_BIN` / `AGENT_IM_HERMES_BIN` / `AGENT_IM_OPENCLAW_BIN` / `AGENT_IM_DSH_BIN` | 各 runtime 命令名                            | runtime 可执行文件覆盖（见 [runtimes.md](runtimes.md)）                                                                                                                |
+| `AGENT_IM_DSH_EXE` / `AGENT_IM_DSH_CLI` / `AGENT_IM_DSH_PROVIDER`                                                   | — / `deepseek-official`                      | DSH Desktop 路径 / DSH 默认 provider（model patch）                                                                                                                    |
+| `AGENT_IM_DEFAULT_MODEL`                                                                                            | —（不设则不默认）                            | 非 Claude runtime 未指定 model 时的默认模型                                                                                                                            |
+| `AGENT_IM_AGENTS_DIR` / `AGENT_IM_WORKTREES_DIR` / `AGENT_IM_TEAMS_DIR` / `AGENT_IM_SNAPSHOTS_DIR`                  | `<dataDir>/agents` 等                        | agent home、worktree、团队工作区、工作区快照目录                                                                                                                       |
+| `AGENT_IM_ORCA_CLI`                                                                                                 | `orca`                                       | Orca workspace provider 使用的命令                                                                                                                                     |
+| `AGENT_IM_NODE_NAME`                                                                                                | 主机名                                       | 节点显示名（持久化到 `<dataDir>/node.json`，首次生成时使用）                                                                                                           |
+| `AGENT_IM_NODE_ENDPOINT`                                                                                            | 自动选非虚拟网卡 IPv4 + `PORT`               | 其他节点访问本节点的地址，如 `http://192.168.1.12:8790`（多网卡/隧道环境建议显式设置）                                                                                 |
+| `AGENT_IM_NODE_DISCOVERY`                                                                                           | 启用                                         | `disabled`/`0` 关闭 UDP 组播节点发现                                                                                                                                   |
+| `AGENT_IM_DISCOVERY_ADDRESS`                                                                                        | `239.255.42.99`                              | 节点发现组播地址                                                                                                                                                       |
+| `AGENT_IM_DISCOVERY_PORT`                                                                                           | `47890`                                      | 节点发现 UDP 端口（防火墙需放行）                                                                                                                                      |
+| `AGENT_IM_DISCOVERY_INTERVAL_MS`                                                                                    | `5000`                                       | 广播间隔                                                                                                                                                               |
+| `AGENT_IM_DISCOVERY_TTL_MS`                                                                                         | `15000`                                      | 无心跳视为离线的时间                                                                                                                                                   |
+| `AGENT_IM_PEER_PING_MS`                                                                                             | `15000`                                      | 已配对节点健康检查间隔（`0`/`disabled` 关闭）；失败会标记 peer `offline`，有来话或 ping 成功恢复 `active`                                                              |
+| `AGENT_IM_ORG_REMOTE_EXEC`                                                                                          | 开启                                         | 组织节点远程执行开关；`0`/`false`/`off`/`disabled` 时本机拒绝其他组织节点在本机执行 agent（`/api/net/exec/turn` 返回 403），仍可作为通信节点加入组织                   |
 
 完整列表可在代码中搜索 `AGENT_IM_`。
 
@@ -169,19 +170,19 @@ npm --prefix web run build
 
 ## 10. 排障
 
-| 现象 | 检查 |
-|---|---|
-| 401 unauthorized | 是否登录/会话过期；`/api/auth/me`；重新登录或检查 `auth.json` |
-| 429 | 登录 5 次/10 分钟；写 API 限流；看 `Retry-After` |
-| gateway 不 running | `server.log`/`server.err.log`；Matrix token 是否有效；Tuwunel 8008 是否可达 |
-| 重复回复 | 是否有多个 app 同时 sync；只保留一个 |
-| secrets missing | 从 `secrets.json` 或备份恢复；不要手改 state.json |
-| 媒体 403 | media 代理当前仅 admin 可用 |
-| workspace 400 | 工作区路径必须是已存在的绝对目录 |
-| 任务不派发 | owner 是否暂停、依赖是否完成、dueAt 时间、blocked/needsAttention |
-| 审批不阻塞工具 | 只有 Claude/Codex 执行前 hook 已接；其余 runtime 为合作式（见 [runtimes.md](runtimes.md)） |
+| 现象                     | 检查                                                                                                        |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| 401 unauthorized         | 是否登录/会话过期；`/api/auth/me`；重新登录或检查 `auth.json`                                               |
+| 429                      | 登录 5 次/10 分钟；写 API 限流；看 `Retry-After`                                                            |
+| gateway 不 running       | `server.log`/`server.err.log`；Matrix token 是否有效；Tuwunel 8008 是否可达                                 |
+| 重复回复                 | 是否有多个 app 同时 sync；只保留一个                                                                        |
+| secrets missing          | 从 `secrets.json` 或备份恢复；不要手改 state.json                                                           |
+| 媒体 403                 | media 代理当前仅 admin 可用                                                                                 |
+| workspace 400            | 工作区路径必须是已存在的绝对目录                                                                            |
+| 任务不派发               | owner 是否暂停、依赖是否完成、dueAt 时间、blocked/needsAttention                                            |
+| 审批不阻塞工具           | 只有 Claude/Codex 执行前 hook 已接；其余 runtime 为合作式（见 [runtimes.md](runtimes.md)）                  |
 | agent 长时间无输出被中断 | 看 `audit.jsonl` 的 `turn_stalled` 与 `server.log`；确认 runtime 是否发出进度事件；可调 `AGENT_IM_STUCK_MS` |
-| 备份失败 | 磁盘权限/空间；查看启动日志 |
+| 备份失败                 | 磁盘权限/空间；查看启动日志                                                                                 |
 
 ## 11. 升级
 
@@ -207,6 +208,13 @@ npm run verify
 3. 管理员在 `设置 → 节点网络` 生成一次性 6 位配对码（2 分钟有效），在另一节点输入对方地址 + 配对码完成双向配对（Ed25519 proof + 每方向 token，保存在 `peers.json`）。
 4. 新建/编辑 Agent 时选择 **运行位置**（本机 / 已配对节点）：`hostId=peer:<nodeId>` 时，控制面保留 Matrix 身份、房间、任务和审计；每个 turn 通过 `POST /api/peer/turn` 在对方节点执行。对方节点按自身的 `AGENT_IM_WORKSPACE_ROOT`（未设置为 `<dataDir>/peer-hosts/<发起节点>/`）创建 `<root>/peers/<发起节点>/agents/<agent>/` 工作区，不接收发起方的本地绝对路径；带 `taskId` 的 turn 使用 `<root>/peers/<发起节点>/tasks/<taskId>/`。
 5. 限制：对方节点离线时其 agent/turn 不可用（任务保持 pending/blocked）；peer agent 支持 `claude`/`codex` 的 `toolGate`（执行节点通过控制面的 `peerUrl/api/agent-tools/gate` 回调审批，控制面地址需对执行节点可达且审批仍走控制面 UI/ApprovalStore）；显式 workspace 租约任务仍只支持本机 runtime host；native session 保存在执行节点，切换运行位置不会迁移。
+
+### 13.1 组织节点执行（`hostId=org:<hostId>`）
+
+- 通过「组织网络」加入同一联邦组织并处于 active 的 Host 会出现在新建/编辑 Agent 的「执行位置」中（`bootstrap.orgHosts`）；选择后 Agent 仍在本机创建（owner=创建者），runtime/workspace 通过签名 `POST /api/net/exec/turn` 在执行节点本地创建。
+- 执行节点校验 `X-AgentIM-Host/Ts/Sig` 签名与共同组织（`sharedOrgIds`），执行时显式传 `cwd:null`，workspace 创建在 `AGENT_IM_WORKSPACE_ROOT/org-hosts/<发起节点>/agents/<agent>/`（未设置则为 `<dataDir>/org-exec-hosts/<发起节点>/agents/<agent>/`）；每次 turn 写 `org_host_exec_turn` 审计。
+- `AGENT_IM_ORG_REMOTE_EXEC=0` 可关闭本机接受远程执行；组织节点暂不支持 toolGate；执行节点离线时 turn 报错，不阻塞其他 Agent；组织网络仅用于通信/状态，不集中执行 Agent。
+
 6. 跨节点任务/审批事件：与 peer-hosted agent 相关的 `task_*`/`approval_*`/`tool_gate` 审计事件会写入 `peer-outbox.json`，通过 `POST /api/peer/events` 投递到对方 `peer-inbox.json`（按 event id 幂等去重）；对方离线或重启时事件保留，peer ping 恢复/节点启动/收到对方来话时自动补发。`GET /api/peer/events` 可由管理员查看本节点收到的事件。
 
 ## 14. 节点联邦配置辅助（可选）
@@ -264,7 +272,6 @@ node scripts/init-instance.mjs --server-name node-a.agentim.lan \
   目标 host 启动后点击「绑定本机 Host」）、`scripts/migrate-to-federation.mjs`（旧 `localhost` 实例导出归档并生成新联邦资产）、
   `scripts/install-linux-service.mjs`（生成/安装 systemd 单元，`--install` 写入 `/etc/systemd/system`）。
 
-
 ## 16. Lite / standalone 去中心化模式与打包
 
 Matrix 分支内置 standalone 去中心化 host 的启动与恢复入口（正式 Lite 便携发行使用 `lite` 分支的 UI/打包器；完整对照见 [matrix-vs-lite.md](matrix-vs-lite.md)）：
@@ -289,12 +296,12 @@ node scripts/decentralized-restore.mjs --backup backup.json --data-dir app/data 
 
 ### 打包与校验
 
-| 命令/脚本 | 产物 | 说明 |
-|---|---|---|
-| `node scripts/package-server.mjs --out dist/server-xxx [--no-node]` + `scripts/verify-package.mjs --dir ...` | `dist/server-xxx`（34+ 文件 checksums） | 单 server 包：rolldown 打包 server/gateway/init、web/dist、role-knowledge、tool-gate hook；`verify:package` 校验 sha256 |
-| `npm run package:matrix`（`package-matrix.mjs --out dist/matrix-node --rootfs dist/matrix-build/tuwunel-rootfs.tar.gz`） | `dist/matrix-node`（含 checksums/package-manifest） | 含 Node runtime、server bundle、web/dist、Tuwunel WSL2 rootfs、start/stop/enable-wsl 脚本 |
-| `npm run package:matrix-installer` | `dist/agent-im-matrix-setup.exe`（约 80MB） | Inno Setup 6 编译；未签名；构建前要求 package 的 `app/data` 为空 |
-| lite 分支 `npm run package:decentralized` / `package:decentralized-installer` | `dist/decentralized-node` / `agent-im-decentralized-setup.exe` | 去中心化便携包（bundle `decentralized-node.mjs` + web + role-knowledge + 可选 Node） |
+| 命令/脚本                                                                                                                | 产物                                                           | 说明                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `node scripts/package-server.mjs --out dist/server-xxx [--no-node]` + `scripts/verify-package.mjs --dir ...`             | `dist/server-xxx`（34+ 文件 checksums）                        | 单 server 包：rolldown 打包 server/gateway/init、web/dist、role-knowledge、tool-gate hook；`verify:package` 校验 sha256 |
+| `npm run package:matrix`（`package-matrix.mjs --out dist/matrix-node --rootfs dist/matrix-build/tuwunel-rootfs.tar.gz`） | `dist/matrix-node`（含 checksums/package-manifest）            | 含 Node runtime、server bundle、web/dist、Tuwunel WSL2 rootfs、start/stop/enable-wsl 脚本                               |
+| `npm run package:matrix-installer`                                                                                       | `dist/agent-im-matrix-setup.exe`（约 80MB）                    | Inno Setup 6 编译；未签名；构建前要求 package 的 `app/data` 为空                                                        |
+| lite 分支 `npm run package:decentralized` / `package:decentralized-installer`                                            | `dist/decentralized-node` / `agent-im-decentralized-setup.exe` | 去中心化便携包（bundle `decentralized-node.mjs` + web + role-knowledge + 可选 Node）                                    |
 
 ## 17. 通知与告警运维
 

@@ -35,53 +35,53 @@ Matrix homeserver (default 127.0.0.1:8008, e.g. Tuwunel)
 
 ## 2. Code layout
 
-| Path | Responsibility |
-|---|---|
-| `engine/src/scheduler.mjs` | Protocol engine: delivery/wakeup, floor, quiescence, consensus, agent chain limits |
-| `engine/src/gateway.mjs` | Matrix ↔ Engine ↔ runtime bridge; dynamic `addAgent`/`addRoom`; turn lifecycle, task markers, watchdog events |
-| `engine/src/matrix-transport.mjs` | Matrix client-server API: sync/send/thread/mention/txn id, etc. |
-| `engine/src/claude-adapter.mjs` | Claude Code CLI as runtime; persistent session; stream-json parsing, tool/text streaming |
-| `engine/src/cli-adapter.mjs` + `cli-runtimes.mjs` | Generic CLI runtime: profiles, output parsing, and argument construction for Codex / Hermes / OpenClaw / DSH |
-| `engine/src/script-peer.mjs` | Deterministic test participant (`script` runtime, does not call an LLM) |
-| `engine/src/reply.mjs` | Reply parsing: `PASS`/`ACK`/`DONE`/`BLOCK`/`FAIL`/`TASK`/`ASSIGN`/`ASK_HUMAN`/`DECISION`/`REQUEST_ROOM` and other markers |
-| `app/server.mjs` | HTTP API, SSE, static files, auth/tenant/visibility, rooms and messages, tasks, approvals, auditing, SSE events |
-| `app/gateway-host.mjs` | Wiring of Engine/Gateway/clients/runtimes, onEvent callbacks, turn execution context |
-| `app/store.mjs` | `state.json` read/write, entity normalization, system prompt assembly, legacy data import |
-| `app/role-templates.mjs` | 21 built-in role templates and knowledge pack rendering |
-| `app/team-templates.mjs` | 5 team templates |
-| `app/tasks.mjs` / `app/task-graph.mjs` / `app/task-wiring.mjs` | Persistent task ledger, task graph projection, task wiring to rooms/workspaces |
-| `app/turns.mjs` | Persistent turn receipts (`turns.json`, state machine, `markStale`) |
-| `app/workspaces.mjs` / `app/worktrees.mjs` / `app/orca-workspaces.mjs` | Workspaces, git worktrees, Orca worktree provider |
-| `app/approvals.mjs` / `app/tool-gate.mjs` | Approval state machine and pre-execution tool gate |
-| `app/auth.mjs` / `app/secrets.mjs` / `app/tenants.mjs` | Authentication and sessions, file secret store, tenants |
-| `app/matrix-admin.mjs` | Matrix user registration/login/room management |
-| `app/admin-*.mjs` | Admin console: room list/details/members/pause/dissolve, read-only Oversight |
-| `app/issues.mjs` / `app/log-patrol.mjs` / `app/notify.mjs` / `app/smtp.mjs` | Feedback/issue collection, log patrol, notifications (desktop/email) |
-| `app/backups.mjs` / `app/audit-log.mjs` | Backups (optional AES encryption) and audit log rotation |
-| `app/decentralized/` | Embedded decentralized host: signed org ledger, room/task DAGs, LAN sync, guest, approvals, backup, product API (`/api/dec`) and legacy API compatibility; embedded in Matrix mode |
-| `app/federation.mjs` / `app/federation-dns.mjs` / `app/node-federation.mjs` | Matrix LAN federation: Tuwunel config/private CA/leaf certs/CA bundle/DNS records, in-app UDP DNS responder, WSL ingress configuration |
-| `app/peer-runtime.mjs` / `app/host-turns.mjs` / `app/peer-events.mjs` | Peer-hosted execution (`/api/peer/turn`), remote Runtime Host protocol (`/api/hosts/*`), peer event outbox/inbox mirroring |
-| `web/src/` | Single-page UI: chat, workbench, Agents, tasks, settings, search, admin console, org network, guests, approvals |
-| `web/decentralized/` | Lightweight static UI for standalone decentralized host (orgs/rooms/tasks/agents/approvals/guests/audit/backup) |
-| `scripts/` | Ops/init/federation/migration/Lite standalone/packaging (server, matrix, decentralized)/smoke and E2E scripts |
+| Path                                                                        | Responsibility                                                                                                                                                                     |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `engine/src/scheduler.mjs`                                                  | Protocol engine: delivery/wakeup, floor, quiescence, consensus, agent chain limits                                                                                                 |
+| `engine/src/gateway.mjs`                                                    | Matrix ↔ Engine ↔ runtime bridge; dynamic `addAgent`/`addRoom`; turn lifecycle, task markers, watchdog events                                                                      |
+| `engine/src/matrix-transport.mjs`                                           | Matrix client-server API: sync/send/thread/mention/txn id, etc.                                                                                                                    |
+| `engine/src/claude-adapter.mjs`                                             | Claude Code CLI as runtime; persistent session; stream-json parsing, tool/text streaming                                                                                           |
+| `engine/src/cli-adapter.mjs` + `cli-runtimes.mjs`                           | Generic CLI runtime: profiles, output parsing, and argument construction for Codex / Hermes / OpenClaw / DSH                                                                       |
+| `engine/src/script-peer.mjs`                                                | Deterministic test participant (`script` runtime, does not call an LLM)                                                                                                            |
+| `engine/src/reply.mjs`                                                      | Reply parsing: `PASS`/`ACK`/`DONE`/`BLOCK`/`FAIL`/`TASK`/`ASSIGN`/`ASK_HUMAN`/`DECISION`/`REQUEST_ROOM` and other markers                                                          |
+| `app/server.mjs`                                                            | HTTP API, SSE, static files, auth/tenant/visibility, rooms and messages, tasks, approvals, auditing, SSE events                                                                    |
+| `app/gateway-host.mjs`                                                      | Wiring of Engine/Gateway/clients/runtimes, onEvent callbacks, turn execution context                                                                                               |
+| `app/store.mjs`                                                             | `state.json` read/write, entity normalization, system prompt assembly, legacy data import                                                                                          |
+| `app/role-templates.mjs`                                                    | 21 built-in role templates and knowledge pack rendering                                                                                                                            |
+| `app/team-templates.mjs`                                                    | 5 team templates                                                                                                                                                                   |
+| `app/tasks.mjs` / `app/task-graph.mjs` / `app/task-wiring.mjs`              | Persistent task ledger, task graph projection, task wiring to rooms/workspaces                                                                                                     |
+| `app/turns.mjs`                                                             | Persistent turn receipts (`turns.json`, state machine, `markStale`)                                                                                                                |
+| `app/workspaces.mjs` / `app/worktrees.mjs` / `app/orca-workspaces.mjs`      | Workspaces, git worktrees, Orca worktree provider                                                                                                                                  |
+| `app/approvals.mjs` / `app/tool-gate.mjs`                                   | Approval state machine and pre-execution tool gate                                                                                                                                 |
+| `app/auth.mjs` / `app/secrets.mjs` / `app/tenants.mjs`                      | Authentication and sessions, file secret store, tenants                                                                                                                            |
+| `app/matrix-admin.mjs`                                                      | Matrix user registration/login/room management                                                                                                                                     |
+| `app/admin-*.mjs`                                                           | Admin console: room list/details/members/pause/dissolve, read-only Oversight                                                                                                       |
+| `app/issues.mjs` / `app/log-patrol.mjs` / `app/notify.mjs` / `app/smtp.mjs` | Feedback/issue collection, log patrol, notifications (desktop/email)                                                                                                               |
+| `app/backups.mjs` / `app/audit-log.mjs`                                     | Backups (optional AES encryption) and audit log rotation                                                                                                                           |
+| `app/decentralized/`                                                        | Embedded decentralized host: signed org ledger, room/task DAGs, LAN sync, guest, approvals, backup, product API (`/api/dec`) and legacy API compatibility; embedded in Matrix mode |
+| `app/federation.mjs` / `app/federation-dns.mjs` / `app/node-federation.mjs` | Matrix LAN federation: Tuwunel config/private CA/leaf certs/CA bundle/DNS records, in-app UDP DNS responder, WSL ingress configuration                                             |
+| `app/peer-runtime.mjs` / `app/host-turns.mjs` / `app/peer-events.mjs`       | Peer-hosted execution (`/api/peer/turn`), remote Runtime Host protocol (`/api/hosts/*`), peer event outbox/inbox mirroring                                                         |
+| `web/src/`                                                                  | Single-page UI: chat, workbench, Agents, tasks, settings, search, admin console, org network, guests, approvals                                                                    |
+| `web/decentralized/`                                                        | Lightweight static UI for standalone decentralized host (orgs/rooms/tasks/agents/approvals/guests/audit/backup)                                                                    |
+| `scripts/`                                                                  | Ops/init/federation/migration/Lite standalone/packaging (server, matrix, decentralized)/smoke and E2E scripts                                                                      |
 
 ## 3. Data model
 
 The data directory defaults to `app/data/` (overridable via `AGENT_IM_DATA_DIR`; gitignored, contains sensitive information):
 
-| File/Directory | Contents |
-|---|---|
-| `state.json` | Human and agent identities (tokens stored as references only), rooms, policies, workspaces, teams |
-| `secrets.json` | File secret store: plaintext values such as Matrix tokens and passwords (permissions 0600) |
-| `auth.json` | Application users (username/password hash/role/tenant) and session hashes |
-| `tasks.json` | Persistent task ledger (tasks, dependencies, checkpoints, verification, leases) |
-| `turns.json` | Turn receipts: status, trace, tool calls, context metadata |
-| `approvals.json` | Persisted pre-execution approval state machine |
-| `gateway-state.json` | Per-agent Matrix sync since, processed events, lastTs |
-| `audit.jsonl` | Append-only audit event log: inbound/outbound/usage/tool/turn/task/admin, etc. |
-| `agents/<name>/` | Agent home: workspace, sessions, knowledge, artifacts |
-| `media/` | Room image/file cache |
-| `backups/` | Backup archives |
+| File/Directory       | Contents                                                                                          |
+| -------------------- | ------------------------------------------------------------------------------------------------- |
+| `state.json`         | Human and agent identities (tokens stored as references only), rooms, policies, workspaces, teams |
+| `secrets.json`       | File secret store: plaintext values such as Matrix tokens and passwords (permissions 0600)        |
+| `auth.json`          | Application users (username/password hash/role/tenant) and session hashes                         |
+| `tasks.json`         | Persistent task ledger (tasks, dependencies, checkpoints, verification, leases)                   |
+| `turns.json`         | Turn receipts: status, trace, tool calls, context metadata                                        |
+| `approvals.json`     | Persisted pre-execution approval state machine                                                    |
+| `gateway-state.json` | Per-agent Matrix sync since, processed events, lastTs                                             |
+| `audit.jsonl`        | Append-only audit event log: inbound/outbound/usage/tool/turn/task/admin, etc.                    |
+| `agents/<name>/`     | Agent home: workspace, sessions, knowledge, artifacts                                             |
+| `media/`             | Room image/file cache                                                                             |
+| `backups/`           | Backup archives                                                                                   |
 
 Key entities in `state.json`:
 
@@ -137,7 +137,6 @@ See [protocol.md](protocol.md) and [runtimes.md](runtimes.md) for details.
 - No E2E encryption; not a hard OS sandbox; the tool gate hook is only an application-layer constraint; local JSON + single writer, suitable for single-machine/intranet scale.
 - Before exposing to the public internet or untrusted networks, additional TLS, rate limiting, retention/DLP, and container isolation are needed. See [security.md](security.md) for details.
 
-
 ## 10. Runtime Modes
 
 See [matrix-vs-lite.md](matrix-vs-lite.md) for the full comparison:
@@ -146,6 +145,7 @@ See [matrix-vs-lite.md](matrix-vs-lite.md) for the full comparison:
 - **Standalone decentralized / Lite mode**: `scripts/decentralized-node.mjs` runs one `DecentralizedHost` (no Matrix/Tuwunel) with `/api/dec/*`, signed event logs (org/room/task DAGs), LAN discovery/sync, and `web/decentralized` UI (lite branch: portable React UI + packagers).
 - **Remote Runtime Host**: external process registers at `POST /api/hosts`, polls host/turn protocol without Matrix tokens.
 - **Peer nodes**: another install executes `hostId=peer:<nodeId>` agents via `/api/peer/turn`; Matrix identity/rooms/tasks stay on the control plane.
+- **Org hosts**: an active host in the same federated org can be an execution location `hostId=org:<hostId>`: the control plane sends a turn over signed `/api/net/exec/turn` to the target org host, which runs `createLocalRuntime` locally and creates the workspace (`org-exec-hosts/<sender>/` or `WORKSPACE_ROOT/org-hosts/<sender>/`), auditing `org_host_exec_turn`; disable with `AGENT_IM_ORG_REMOTE_EXEC=0`; toolGate is not yet supported. Communication (org ledger/Matrix) is decoupled from execution—no centralized execution.
 
 ## 11. Runtime & Node Lifecycle Invariants
 

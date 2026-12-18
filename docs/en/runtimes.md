@@ -6,14 +6,14 @@ Agent IM does not own the prompt/context/session; it only hands the agent's turn
 
 ## 1. Supported Runtimes
 
-| runtime id | Name | Adapter | Default command | Description |
-|---|---|---|---|---|
-| `claude` | Claude Code | `engine/src/claude-adapter.mjs` | `claude` | stream-json, long-lived session/resume, tool approval hook |
-| `codex` | Codex | `CliAdapter` + `cli-runtimes.mjs` | `codex` | `codex exec --json`, one process per turn, persistent session id per thread |
-| `hermes` | Hermes | `CliAdapter` | `hermes` | `hermes chat --query-file - --oneshot --format stream-json` |
-| `openclaw` | OpenClaw | `CliAdapter` | `openclaw` | non-streaming `--json` output, `--timeout 240` |
-| `dsh` | DeepSeek Harness | `CliAdapter` | `dsh` | `--json` streaming events, supports read-only/workspace-write permission modes |
-| `script` | Script Peer | `engine/src/script-peer.mjs` | — | for deterministic testing (reviewer etc.), no LLM cost |
+| runtime id | Name             | Adapter                           | Default command | Description                                                                    |
+| ---------- | ---------------- | --------------------------------- | --------------- | ------------------------------------------------------------------------------ |
+| `claude`   | Claude Code      | `engine/src/claude-adapter.mjs`   | `claude`        | stream-json, long-lived session/resume, tool approval hook                     |
+| `codex`    | Codex            | `CliAdapter` + `cli-runtimes.mjs` | `codex`         | `codex exec --json`, one process per turn, persistent session id per thread    |
+| `hermes`   | Hermes           | `CliAdapter`                      | `hermes`        | `hermes chat --query-file - --oneshot --format stream-json`                    |
+| `openclaw` | OpenClaw         | `CliAdapter`                      | `openclaw`      | non-streaming `--json` output, `--timeout 240`                                 |
+| `dsh`      | DeepSeek Harness | `CliAdapter`                      | `dsh`           | `--json` streaming events, supports read-only/workspace-write permission modes |
+| `script`   | Script Peer      | `engine/src/script-peer.mjs`      | —               | for deterministic testing (reviewer etc.), no LLM cost                         |
 
 ## 2. Configuration
 
@@ -42,14 +42,14 @@ For non-Claude runtimes, when `model` is not set, no default model is hardcoded 
 
 ## 3. Capability Differences per Runtime
 
-| Capability | claude | codex | hermes | openclaw | dsh |
-|---|---|---|---|---|---|
-| Streaming text | Yes (partial `text_delta`) | message events (not token-by-token) | `text` events | No (full JSON) | `text` events |
-| Tool progress events | `tool_use` / `tool_result` | `tool_use` (`item.started`) | `tool_use` / `tool_result` | None | `tool_use` / `tool_result` |
-| Reasoning/heartbeat `progress` | `thinking_delta` | item updates | — | — | `thinking` |
-| Session resume | `--resume` + persistent session | thread id | `--resume` | session-key | `--session-id` |
-| Pre-execution approval hook | Yes (PreToolUse, opt-in) | Yes (PreToolUse, auto-wire) | Requires manual wiring (`pre_tool_call`) | Not supported (relies on host exec policy) | Not supported (permission mode only) |
-| Permission modes | `--allowedTools` / read-only tool set | `sandbox_mode=read-only\|workspace-write\|danger-full-access` | Determined by Hermes config | Determined by OpenClaw config | `--permission-mode read-only\|workspace-write\|danger-full-access` |
+| Capability                     | claude                                | codex                                                         | hermes                                   | openclaw                                   | dsh                                                                |
+| ------------------------------ | ------------------------------------- | ------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------ |
+| Streaming text                 | Yes (partial `text_delta`)            | message events (not token-by-token)                           | `text` events                            | No (full JSON)                             | `text` events                                                      |
+| Tool progress events           | `tool_use` / `tool_result`            | `tool_use` (`item.started`)                                   | `tool_use` / `tool_result`               | None                                       | `tool_use` / `tool_result`                                         |
+| Reasoning/heartbeat `progress` | `thinking_delta`                      | item updates                                                  | —                                        | —                                          | `thinking`                                                         |
+| Session resume                 | `--resume` + persistent session       | thread id                                                     | `--resume`                               | session-key                                | `--session-id`                                                     |
+| Pre-execution approval hook    | Yes (PreToolUse, opt-in)              | Yes (PreToolUse, auto-wire)                                   | Requires manual wiring (`pre_tool_call`) | Not supported (relies on host exec policy) | Not supported (permission mode only)                               |
+| Permission modes               | `--allowedTools` / read-only tool set | `sandbox_mode=read-only\|workspace-write\|danger-full-access` | Determined by Hermes config              | Determined by OpenClaw config              | `--permission-mode read-only\|workspace-write\|danger-full-access` |
 
 ### Progress Events and Watchdog
 
@@ -66,6 +66,7 @@ ToolGate is an application-level **pre-execution** gate: before running a tool, 
 - **Hermes**: supports `pre_tool_call` shell hooks, but operators must manually point `HERMES_HOME/config.yaml` at the generated bridge and accept hook trust.
 - **OpenClaw / DSH**: no blocking per-tool callback; governed by their permission/execution policies.
 - **Remote/peer**: remote Runtime Host does not support toolGate yet; `peer:` claude/codex toolGate calls back to the control plane gate (must be reachable from the executing node).
+  - Org hosts (`hostId=org:<hostId>`) also run the runtime locally on the executing host via signed `/api/net/exec/turn`; toolGate is not yet supported (rejected when enabling), and an offline execution host fails the turn.
 - **Limits**: application-layer gate, not an OS sandbox; hook token is in the child env and an agent approved for arbitrary shell could forge requests; Claude non-bare loads user settings/plugins. See [security.md](security.md).
 
 ## 4. Session Lifecycle

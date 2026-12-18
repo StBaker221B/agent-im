@@ -136,6 +136,8 @@ The app is designed for dependency-free tests using temporary data directories; 
 Documentation is bilingual: English in [`docs/en/`](docs/en/README.md), Chinese in [`docs/`](docs/README.md).
 
 - [docs/en/README.md](docs/en/README.md) — documentation index (English) · [中文索引](docs/README.md)
+- [docs/en/requirements.md](docs/en/requirements.md) — requirements baseline · [docs/en/issue-log.md](docs/en/issue-log.md) — issue/fix log · [docs/en/matrix-vs-lite.md](docs/en/matrix-vs-lite.md) — Matrix vs Lite
+- [docs/en/knowledge-management.md](docs/en/knowledge-management.md) — knowledge base management (role packs, private knowledge, handoff)
 - [docs/en/architecture.md](docs/en/architecture.md) — components, data model, request/agent flow, workbench, tenancy
 - [docs/en/protocol.md](docs/en/protocol.md) — message envelope, wake/delivery/floor, markers, task protocol, watchdog
 - [docs/en/runtimes.md](docs/en/runtimes.md) — runtime adapters, configuration, approvals, session handling

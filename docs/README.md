@@ -6,6 +6,13 @@
 
 | 文档 | 内容 |
 |---|---|
+| [requirements.md](requirements.md) | 当前需求基线（Matrix/Lite 共享需求；Lite 分支实现 standalone 去中心化/便携打包） |
+| [issue-log.md](issue-log.md) | 问题与修复台账/教训（matrix 分支修复记录，作为 lite 回移参考清单） |
+| [matrix-vs-lite.md](matrix-vs-lite.md) | Matrix 版与 Lite（去中心化）版对照、启动/打包/选型 |
+| [knowledge-management.md](knowledge-management.md) | 知识库管理：角色知识包、私有知识、身份文件、handoff、预算与热更新（含 lite 分支差异说明） |
+
+| 文档 | 内容 |
+|---|---|
 | [architecture.md](architecture.md) | 组件、进程模型、数据模型、消息/agent 流程、多租户、工作台与存储 |
 | [protocol.md](protocol.md) | 消息信封、投递/唤醒、floor 与 bus 模式、标记协议、任务协议、watchdog |
 | [runtimes.md](runtimes.md) | Runtime adapter（Claude Code / Codex / Hermes / OpenClaw / DSH）、配置、审批钩子、session |

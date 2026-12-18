@@ -6,6 +6,13 @@ Public documentation for users and contributors. Chinese versions are in [docs/]
 
 | Document | Contents |
 |---|---|
+| [requirements.md](requirements.md) | Requirements baseline (shared Matrix/Lite requirements; lite branch implements standalone decentralized/portable packaging) |
+| [issue-log.md](issue-log.md) | Issue & fix log / lessons (matrix-branch fixes as a lite backport checklist) |
+| [matrix-vs-lite.md](matrix-vs-lite.md) | Matrix mode vs Lite/decentralized mode, launch/packaging/selection |
+| [knowledge-management.md](knowledge-management.md) | Knowledge base management: role packs, private knowledge, identity files, handoff, budgets, reload (with lite branch differences) |
+
+| Document | Contents |
+|---|---|
 | [architecture.md](architecture.md) | Components, process model, data model, message/agent flows, multi-tenancy, workbench, and storage |
 | [protocol.md](protocol.md) | Message envelope, delivery/wake-up, floor and bus modes, marker protocol, task protocol, watchdog |
 | [runtimes.md](runtimes.md) | Runtime adapters (Claude Code / Codex / Hermes / OpenClaw / DSH), configuration, approval hooks, sessions |

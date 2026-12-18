@@ -1,0 +1,132 @@
+# Requirements Baseline
+
+[简体中文](../requirements.md) | English
+
+> **Lite branch note**: this worktree is the `lite` branch (decentralized portable edition, baseline commit 1c20641). This document is the shared requirements baseline; Matrix federation, embedded org control plane, peer/runtime hosts, and the full workbench live on `matrix`, while `lite` implements the standalone decentralized host, portable UI, and decentralized packaging. See [matrix-vs-lite.md](matrix-vs-lite.md) and [issue-log.md](issue-log.md).
+
+> Updated 2026-12-18. This is the current requirements baseline after two-host live testing and the fixes recorded in [issue-log.md](issue-log.md). Design details are in [architecture.md](architecture.md), [matrix-vs-lite.md](matrix-vs-lite.md), and [knowledge-management.md](knowledge-management.md).
+
+## 1. Product Goals & Principles
+
+- **Positioning**: local-first IM/connection layer where humans and AI agents are equal room members. Agents see room history and decide whether to reply (`PASS`), rather than being raw RPC tools.
+- **Scope**: persistent identities, rooms/messages, delivery/wake-up, receipts, audit, runtime adapters, tasks/workbench, and organization/peer networks. Prompt/context/native sessions remain owned by runtimes.
+- **Principles**:
+  1. Single-machine usable; LAN multi-host collaboration; trust boundary is local/trusted LAN, not public internet hardening.
+  2. JSON files + single writer by default; in Matrix mode the homeserver is the source of truth for chat history.
+  3. Identity/permission/visibility checks are enforced server-side, never only hidden in UI.
+  4. Long-running work is resumable, auditable, and human-interruptible; dangerous tool calls default to human approval via opt-in toolGate.
+  5. Builds and upgrades are repeatable: server package, Matrix installer, Lite/decentralized portable package.
+
+## 2. Deployment Modes
+
+| Mode | Summary | Docs |
+|---|---|---|
+| **Matrix mode (`matrix` branch)** | Embedded/external Matrix homeserver (Tuwunel) + React Web UI + optional two-host Tuwunel federation; multi-human, org ledger, embedded org-network, guests, full workbench, peer nodes, runtime hosts | [architecture.md](architecture.md), [deployment.md](deployment.md) |
+| **Lite / decentralized mode** | Standalone decentralized host without Matrix/Tuwunel (`npm run decentralized:node`): signed org ledger, room/task DAGs, LAN discovery/sync, `web/decentralized` UI, backup export/restore; the `lite` branch also ships a dedicated portable UI and decentralized packaging scripts | [matrix-vs-lite.md](matrix-vs-lite.md) |
+| **Node network** | Each install is a node; UDP discovery, one-time pairing code, peer-hosted agents, node workspace root, peer event mirroring | [node-network-design.md](node-network-design.md) |
+| **Remote Runtime Host** | Control plane registers hosts (token shown once); host polls turns/uploads events without Matrix tokens; echo/runtime modes | [deployment.md](deployment.md) |
+
+## 3. Roles & Permission Requirements
+
+- **App roles**: `admin` (tenant users, approvals, backups, global controls, org control plane, admin console/Oversight) and `member`.
+- **Auth**: on by default; no built-in default password; HttpOnly session cookie + Bearer for scripts; failed-login limiter; revocable sessions, password change keeping current session, logout-all.
+- **User management**: admin create/disable/enable/reset password/change role/soft delete; last active admin cannot be demoted; owners must transfer agents before disabling/deleting; unique displayName/username per tenant.
+- **Agent ownership/visibility**: logged-in members can create agents (owner/tenant inherited); `private` (owner/grants), `team` (teamIds intersection), `public` (tenant-wide); grants `view/dm/invite/use/admin` to same-tenant users; only owner/admin/`admin` grant can manage.
+- **Room permissions**: DM/group membership boundary; `visibility=private|public`; `invitePolicy=owner|members`; only owner/admin can change settings/leader/budget.
+- **Organization permissions**: `org.admin.set` requires strict majority (`floor(n/2)+1`) of current org admins; with multiple admins changes use cross-host co-signing. Embedded `/api/dec/*` control-plane writes require local admin; members can only read `/api/dec/bootstrap`.
+- **Guests**: admin grants/revokes an org member `user_` identity with scope/TTL; guest signs a challenge nonce; no local account; revocation invalidates sessions immediately.
+- **Tenant isolation**: `tenantId` hard boundary; cross-tenant returns 403/404.
+
+## 4. Functional Requirements
+
+### 4.1 Core IM & Federation
+- DMs/groups/threads/replies/edit/redact (redacted tombstone)/reactions/mentions (`@username`, unique display name, unique role alias, `@all`, explicit MXID; ambiguous aliases are not guessed).
+- Pagination/search/read receipts/typing/unread/pin/folder/mute/hide/clear local history/leave/dissolve/create/invite members (local and remote org humans/agents).
+- Attachments: images and files (≤8MB) via Matrix media + `/api/media` proxy, cross-host accessible.
+- Live updates: SSE turn streaming (thinking/tools/text), polling refresh, room activity panel, TurnTrace modal, ask_human decision panel.
+- Federation: immutable unique `server_name`; private CA + leaf certs, custom DNS, Tuwunel federation/TLS; org network auto-maintains CA bundle/DNS records; recovery after outage/restart; cross-host DMs/groups/agents/ordinary users/tasks/attachments/admin.
+- Multi-user: local ordinary users and remote ordinary users can appear in contacts, DM, group, and auto-accept invites with their own Matrix identity.
+- Desktop notifications: permission + toggle (localStorage) + notification on background unread.
+
+### 4.2 Agents & Sessions
+- Runtimes: `claude`, `codex`, `hermes`, `openclaw`, `dsh`, `script`; real CLI streaming/tool events/session resumption.
+- Agent config: displayName, template + roles, wakePolicy, triage, toolsMode (template/full/off), toolGate, fullAccess, workspaceOnly, dailyBudgetUsd, contextWindow, autoHandoff/autoHandoffPercent, model, hermes/dsh profile, sessionScope, visibility, teamIds, hostId (local / `peer:<nodeId>` / `host_...`), allowPeerDm, ownerId, grants, systemPrompt.
+- Lifecycle: create (Matrix user + agent home)/pause/resume/soft delete/restore/reset session/handoff snapshot/compact/auto handoff/session rotation/interrupt/global pause-resume/hard-kill resume.
+- **Live config updates** must replace the active runtime without restart (close old, never close the new runtime).
+- **ToolGate (Claude/Codex)**: Claude PreToolUse hook via `--settings` in exec form (`node <hook>`); Codex via `-c hooks.PreToolUse=[...]` + generated bridge; Codex hook uses `timeout` seconds; Windows bypasses npm `.cmd` shims to avoid quote mangling; `Bash/PowerShell/Shell` are equivalent shell capability. High-risk tools use `ApprovalStore`: allow/deny/pause/always-allow (TTL/revoke)/timeout policy; `mode=off|high_risk|all`; `fullAccess=true` bypasses gate; `workspaceOnly` path/shell restrictions; gate is not an OS sandbox.
+- **Peer-hosted agents**: `hostId=peer:<nodeId>` executes on paired node; missing/offline peer must fail gracefully and never crash startup; re-pair refreshes runtime; supports cross-node tasks.
+- **Remote runtime hosts**: register/token/heartbeat/turn polling/events/control-events/assign/revoke; echo/runtime modes; host agents via broker.
+- **Self-testing agent**: a real Claude agent with cwd in a repository copy can run tests, edit source, and verify via Agent IM itself.
+
+### 4.3 Tasks, Workbench & Multi-Agent Collaboration
+- Task ledger: create/assign owner/bind room/dependencies/decompose/checkpoints/artifacts/acceptance/verify task/human verification/claim-release/dispatch/retry/cancel/delete cascade/events/task room bind-archive/workspace binding.
+- Recurring tasks: intervalMinutes/cron/timezone/retry backoff; scheduler every 30s; recurring DONE ignored; dispatch prompt omits taskId.
+- Workbench UI: work graph, work item cockpit, Needs Me, Agents/leases, activity audit view.
+- Team templates: 21 role templates, 5 team templates; TeamModal creates N real agents + group; digest task/shared workspace templates.
+- Intake advisor (`POST /api/intake`): creates/reuses `intake` Claude agent, opens DM, returns RECOMMEND/ask_human options.
+- Multi-agent collaboration: `@` wake chains, TASK/ASSIGN/CLAIM/RELEASE/DONE/BLOCK/FAIL/ASK_HUMAN markers, automatic task completion, parent rollup, remote-owner completion sync.
+
+### 4.4 Organization Network & Cross-Host
+- Org ledger: create/invite host or member/join/accept/decline/leave/remove member/remove host/dissolve/remove-local/sync; org policies; org teams CRUD.
+- **Co-signed org admin changes**: when ≥2 admins, initiator sends signed requests to peer admin hosts; peer approves/rejects in settings UI; approve signs locally and posts cosign back; both hosts merge the same multi-signature event once strict majority is reached; 15-minute/epoch pruning.
+- Directory/contacts include org humans and public agents; remote ordinary users merged.
+- Org UI: show host/master/orgs/members/hosts/pending admin changes/discovered/invite/sync/dissolve/leave/remove; non-admin sees read-only bootstrap.
+- Cross-host trust for inviters by MXID domain matching active org host; remote humans/agents can be invited into groups; remote agents can reply; remote task completion writes back locally.
+
+### 4.5 Node Network, Peers & Runtime Hosts
+- Node identity `node.json`; UDP discovery (disableable); 6-digit pairing code valid 2 min with Ed25519 proof; bidirectional tokens; `/api/peer/turn`; executing node enforces its own workspace root; peer event outbox/inbox idempotent replay; robust to removal/re-pair/offline.
+- Runtime host endpoints + `scripts/runtime-host.mjs`; remote toolGate unsupported.
+
+### 4.6 Knowledge Base Management
+- Built-in role knowledge packs (`app/role-knowledge/*.md`) + shared `role-routing`.
+- Agent private knowledge `agents/<name>/knowledge/*.md|*.txt` (sorted, injected into system prompt, ~12,000-char cap).
+- Identity/rule files `AGENTS.md`/`SOUL.md`/`IDENTITY.md`/`USER.md`/`MEMORY.md` (4,000 chars each, 10,000 total cap).
+- Handoff snapshot `knowledge/handoff-latest.md` (manual/auto/rotation; injected next runtime; deterministic, not native compact).
+- File-based management today; no dedicated knowledge CRUD UI/API; runtime rebuild needed after editing knowledge files; backup includes `app/data`. See [knowledge-management.md](knowledge-management.md).
+
+### 4.7 Operations, Notifications, Audit & Backup
+- Backups: daily auto (retain 7) + manual; optional AES-256-GCM; list/download/restore/decrypt scripts.
+- Audit: append-only JSONL, tenant filter/rotation, `/api/audit` + export, Activity UI filters/sort, admin Oversight (group with agent only, audited).
+- Notifications: high/critical issues, blocked/waiting/failed tasks, host online/offline → operator room + webhook (`generic` JSON / `feishu` text) + SMTP (465 implicit TLS / 587 STARTTLS / plain relay, LOGIN auth, env-only credentials); `/api/feedback` issue creation; LogPatrol.
+- Controls: pause/resume all, all-tools mode, hard kill/resume (serialized), usage stats, issues; admin console rooms/actions/Oversight delete; admin-only `/api/admin/*`.
+- Security ops: secrets never logged; default auth + file secret store; write/login rate limits; origin checks.
+
+### 4.8 UI & Interaction
+- Views: login/register/guest; workbench; chat (threads/activity/TurnTrace/decisions/approvals/room requests); Agents (create/cards/pause/settings/DM/intake/team); contacts; tasks; alerts; admin console; settings (system/org/tenant members/org network/admin/security/operator/teams/node network/runtime hosts/workspaces/backups/autonomy/recovery/approval/notifications/global controls/usage/deleted agents/room budget/leader); search; mentions; agent settings/profile/security.
+- Responsive mobile layout (narrow screen hides sidebar, back-to-list button).
+- Current UI copy is Chinese; English/i18n is open (see §5/§7).
+
+### 4.9 Packaging & Deployment
+- Node.js ≥22; Windows primary dev platform; Ubuntu/Linux service deployment support.
+- Scripts: init-instance, federation setup, migrate, clone master identity, install Linux service, guest-sign, decentralized node/restore, runtime-host.
+- Packaging: `package-server` (bundled/minified + checksum verify); `package-matrix` + `package-matrix-installer` (Node + Tuwunel WSL rootfs + Inno Setup EXE); lite branch has `package-decentralized` + installer.
+- JSON config + `AGENT_IM_*` env overrides; all paths/ports configurable.
+
+## 5. Non-Functional Requirements
+
+| Area | Requirement |
+|---|---|
+| Security | auth on by default; no default password; secret file permissions; server-side admin/member/tenant/org/guest checks; toolGate is application-layer, not OS sandbox; public exposure needs TLS/isolation/retention |
+| Reliability | persistent state/tasks/turns/approvals/gateway state; federation redelivery after outage/restart; hard-kill/resume race-free; offline peer never crashes startup; log/audit rotation; restorable backups |
+| Portability | Windows/Linux Node code; Windows npm `.cmd` shim/path handling; Ubuntu systemd + Tuwunel + DNS; portable/EXE packaging |
+| Testability | unit tests need no live Matrix/LLM; `npm run verify` green (app + engine + ESLint + Prettier + web build); live two-host E2E verification |
+| Scale/Performance | local/small team/LAN; single JSON writer; per-agent coalescing, agent chain limit, queue limit, daily/room budgets, stuck watchdog, write rate limit |
+| Compatibility | Tuwunel 2.0.0; Claude/Codex CLI version differences (Codex 0.175 hook `timeout`); backward-compatible state normalization |
+| Operability | backup/restore, audit export, issue/feedback/log patrol, usage, notifications, hard kill, host/peer status |
+
+## 6. Current Verification Baseline
+
+- `npm run verify`: green — app 552 pass, engine 168 pass, ESLint/Prettier/Web build pass.
+- Live: Windows 8791 + Ubuntu 8790 + two Tuwunel hosts online; `t1_im.mjs` 27/27, `t2_perms.mjs` 23/23.
+- Covered: core IM/federation, 4 real agent runtimes + script, tasks/collaboration, permission matrix, org/multi-admin co-sign, guests, ToolGate (Claude + Codex), peer nodes/re-pair, runtime hosts, backups/restore, SMTP/webhook, OS desktop notification, packaging (server/Matrix/Lite), standalone decentralized host/UI, mobile layout.
+- Issue history: [issue-log.md](issue-log.md).
+
+## 7. Known Boundaries & Roadmap
+
+- **i18n**: UI/errors/role cards are mainly Chinese; English UI is an open decision—recommend resource extraction + language toggle + API error codes rather than literal machine translation.
+- **Knowledge management**: file-based today; missing UI/API CRUD, runtime hot reload, per-agent budget display/history/search (see [knowledge-management.md](knowledge-management.md) §6).
+- **Remote runtime host**: no toolGate; peer lacks interrupt propagation/always-allow host approvals; peer RPC is LAN HTTP + directional tokens (trusted LAN assumption).
+- **Public internet security**: no E2E encryption, no OS sandbox, no DLP/retention; needs TLS/WAF/isolation.
+- **Matrix federation**: Tuwunel `server_name` immutable; migration requires fresh init; federation relies on LAN DNS/certs.
+- **Lite branch**: no Matrix federation/full org control plane; identities/data not directly interchangeable (see [matrix-vs-lite.md](matrix-vs-lite.md)).
+- **Change process**: update this file with requirements changes, link issues/ADRs/tests; breaking changes require an ADR and migration/rollback notes.

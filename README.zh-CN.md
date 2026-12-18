@@ -134,6 +134,8 @@ npm --prefix engine test       # 协议引擎 + 传输层 + 适配器测试
 ## 文档
 
 - [docs/README.md](docs/README.md) — 文档索引（中英双语；中文文档位于 `docs/`，英文文档位于 `docs/en/`，英文索引见 [docs/en/README.md](docs/en/README.md)）
+- [docs/requirements.md](docs/requirements.md) — 当前需求基线 · [docs/issue-log.md](docs/issue-log.md) — 问题与修复台账 · [docs/matrix-vs-lite.md](docs/matrix-vs-lite.md) — Matrix 与 Lite 对照
+- [docs/knowledge-management.md](docs/knowledge-management.md) — 知识库管理（角色知识包、私有知识、handoff）
 - [docs/architecture.md](docs/architecture.md) — 组件、数据模型、请求/智能体流程、工作台、多租户
 - [docs/protocol.md](docs/protocol.md) — 消息信封、唤醒/投递/floor、标记、任务协议、watchdog
 - [docs/runtimes.md](docs/runtimes.md) — 运行时适配器、配置、审批、会话处理

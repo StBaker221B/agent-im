@@ -73,16 +73,16 @@ Verified with two local Tuwunel 2.0.0 instances (`node-a.agentim.test` / `node-b
 
 Ownership is not a central server; every object type has a clear home/authority node:
 
-| Object | Home/authority node | Replication |
-|---|---|---|
-| User account | Node where the user registered | Only Matrix identity/membership crosses nodes |
-| Agent identity, runtime, session | Agent's home node | Other nodes only see agent card/status |
-| Workspace, cwd, lease | Executing agent's home node | Only logical workspace info is exposed |
-| Room messages, membership, history | Homeservers of room participants | Matrix federation per room membership |
-| Task ledger and state | Unassigned: creator node; assigned: owner agent's home node | Room event stream + node projections |
-| Claim / Lease | Executing node (task authority) | Authoritative events written to room/peer |
-| Approvals | Requesting/executing node | Routed via room events/peer RPC |
-| Audit | Each acting node locally + room-visible key events | No full aggregation |
+| Object                             | Home/authority node                                         | Replication                                   |
+| ---------------------------------- | ----------------------------------------------------------- | --------------------------------------------- |
+| User account                       | Node where the user registered                              | Only Matrix identity/membership crosses nodes |
+| Agent identity, runtime, session   | Agent's home node                                           | Other nodes only see agent card/status        |
+| Workspace, cwd, lease              | Executing agent's home node                                 | Only logical workspace info is exposed        |
+| Room messages, membership, history | Homeservers of room participants                            | Matrix federation per room membership         |
+| Task ledger and state              | Unassigned: creator node; assigned: owner agent's home node | Room event stream + node projections          |
+| Claim / Lease                      | Executing node (task authority)                             | Authoritative events written to room/peer     |
+| Approvals                          | Requesting/executing node                                   | Routed via room events/peer RPC               |
+| Audit                              | Each acting node locally + room-visible key events          | No full aggregation                           |
 
 - When a task is dispatched to an agent on another node, task authority follows the owner agent's home node; reassignment emits an authority-transfer event and the old node stops writing.
 - Matrix federation is an eventually consistent DAG, not a global linear lock; task state mutations and claim/lease validation are serialized by the authority node and fenced with `claimEpoch`; other nodes only project.
@@ -137,7 +137,13 @@ Node-level config: `AGENT_IM_WORKSPACE_ROOT` (config `paths.workspaceRoot`). Lay
 - With `fullAccess=true` an agent may access paths outside the root; use `workspaceOnly`/tool gates/read-only roles when stricter boundaries are needed;
 - **Paths never cross nodes**: a workspace is node-local. Tasks/rooms store logical workspace references (node + workspaceId/provider); the executing node resolves them to local paths. Cross-node collaboration should use the `git` provider (repo URL + branch/worktree) or a shared mount available on both nodes; an absolute path on host A is not assumed to exist on host B. Suggested reference shape:
   ```json
-  { "hostId": "node-b", "workspaceId": "ws_123", "provider": "folder|git", "repoUrl": "https://...", "branch": "feat/x" }
+  {
+    "hostId": "node-b",
+    "workspaceId": "ws_123",
+    "provider": "folder|git",
+    "repoUrl": "https://...",
+    "branch": "feat/x"
+  }
   ```
   `path` is resolved only on that host and is not stored in cross-node task definitions; a shared directory must be explicitly declared and validated on each host;
 - On a remote runtime host, setting `AGENT_IM_WORKSPACE_ROOT` makes remote agent cwd use `<root>/agents/<name>/` on that node. Legacy `host_*` remote hosts still reject explicit workspace-lease tasks (`remote_host_unsupported`); peer-hosted agents use `<root>/peers/<initiatingNodeId>/agents/<name>/`, and turns carrying a `taskId` create `<root>/peers/<initiatingNodeId>/tasks/<taskId>/` on the executing node (preventing workspace collisions between multiple control planes);
@@ -169,7 +175,7 @@ Node-level config: `AGENT_IM_WORKSPACE_ROOT` (config `paths.workspaceRoot`). Lay
 ## 11. V1 Known Limitations and Hardening Backlog
 
 - **Transport security**: peer RPC uses plaintext LAN HTTP + directional bearer tokens; later calls have no TLS/mTLS, certificate pinning, or replay protection (pairing proofs cover only the handshake). Production needs TLS/signing or a trusted private channel.
-- **Discovery**: UDP beacons are unsigned and may be spoofed for display; multicast joins the default interface only, so multi-NIC/cross-subnet setups need manual endpoint pairing and firewall allowance for UDP 47890.
+- **Discovery**: UDP beacons are unsigned and may be spoofed for display; discovery enumerates all non-virtual interfaces (cross-subnet/VLAN still needs manual endpoint pairing), with UDP 47890 allowed in firewalls.
 - **Secret storage**: `node.json` private key and `peers.json` tokens rely on file permissions (0600/chmod); Windows needs extra ACL/credential-directory protection.
 - **Execution lifecycle**: remote peer turns do not propagate cancel/interrupt, and client timeout does not guarantee the executing node terminates the CLI; executor runtime cache is capped at 200 and session/task directories need a cleanup policy.
 - **Event sync**: outbox caps at 5000 events with no dead-letter/alert UI; `peer ping` defaults to 15s and when disabled events flush only on startup/inbound calls.

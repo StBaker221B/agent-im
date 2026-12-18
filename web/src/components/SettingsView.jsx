@@ -338,6 +338,10 @@ export default function SettingsView({
                             const body = await res.json().catch(() => null);
                             if (!res.ok) throw new Error(body?.error || "修改角色失败");
                             setOrgMessage(nextRole === "admin" ? "已设为租户管理员" : "已设为普通成员");
+                            if (member.id === auth?.user?.id && nextRole !== "admin") {
+                              window.location.reload();
+                              return;
+                            }
                             await loadOrg();
                             await onRefresh?.();
                           } catch (err) {
@@ -394,8 +398,8 @@ export default function SettingsView({
             ) : null}
             {orgMessage ? <p className="settings-saved">{orgMessage}</p> : null}
             <p className="settings-note">
-              本机租户（Tenant）是本机的账号/Agent/房间隔离域（默认
-              `default`），**不是联邦组织**。跨主机的「联邦组织」（如
+              本机租户（Tenant）是本机的账号/Agent/房间隔离域（默认 default），<strong>不是联邦组织</strong>。
+              跨主机的「联邦组织」（如
               lan-org）在左侧「组织网络」页面单独管理；只有本机管理员可以调整租户成员角色，普通成员无权修改他人身份。新增成员/禁用账号/重置密码在下方「用户管理」；同租户可联系人与
               public Agent 在左侧「通讯录」自动生成。
             </p>

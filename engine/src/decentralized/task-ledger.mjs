@@ -51,6 +51,9 @@ export function createTaskEvent(
   if (!authorityIdentity?.id || !authorityIdentity.privateKey)
     throw new Error("authority host identity required");
   if (!roomId) throw new Error("roomId required");
+  const taskId = data?.taskId ?? data?.parentId;
+  const task = taskId && state?.tasks ? state.tasks[taskId] : null;
+  const authorityEpoch = type === "task.created" ? 0 : Number(task?.authorityEpoch ?? 0);
   return sealEvent(
     authorityIdentity,
     {
@@ -59,6 +62,7 @@ export function createTaskEvent(
       type,
       lamport: Number(state?.lamport ?? 0) + 1,
       parents: parents ?? state?.heads ?? [],
+      authorityEpoch,
       data,
     },
     { ts },

@@ -6,32 +6,32 @@
 
 ## 1. One-line Comparison
 
-| Mode | Summary |
-|---|---|
-| **Matrix mode** | Matrix/Tuwunel is the chat history and identity transport; embedded org ledger/federation management; multi-human, cross-host Matrix federation, guests, full workbench, peer/runtime-host; main React UI in `web/src`. |
+| Mode                     | Summary                                                                                                                                                                                                                                                    |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Matrix mode**          | Matrix/Tuwunel is the chat history and identity transport; embedded org ledger/federation management; multi-human, cross-host Matrix federation, guests, full workbench, peer/runtime-host; main React UI in `web/src`.                                    |
 | **Lite / decentralized** | No Matrix/Tuwunel; single-process `DecentralizedHost` with signed org ledger, room/task DAGs, LAN sync, backup export/restore; run via `npm run decentralized:node`; the `lite` branch adds a dedicated portable UI and decentralized packaging/installer. |
 
 ## 2. Capability Matrix
 
-| Capability | Matrix mode | Lite / decentralized |
-|---|---|---|
-| Chat/identity base | Matrix (Tuwunel) C-S API; every human/agent is a Matrix user | Self-signed identities (`user_`/`agent_`/`host_`) + signed event logs (org/room/task DAGs); no homeserver |
-| Dependencies | Node ≥22 + external/bundled Tuwunel; federation needs DNS/TLS | Node ≥22 only; no external DB/service |
-| Web UI | Full React UI (`web/src`): chat/workbench/Agents/tasks/alerts/settings/admin/org network | matrix branch: `web/decentralized` static admin UI (orgs/rooms/tasks/agents/approvals/guests/audit/backup); lite branch: adapted `web/src` portable UI |
-| Multi-human/tenant | Full auth, multi-user, tenant isolation, sessions, registration/invite codes | Usually single operator/master; org members sync via ledger hosts (no unified login/tenant system) |
-| Rooms/threads | Matrix rooms, threads, edit/redact, reactions, media upload/federation | Room event DAG: messages, replies, edit/redact, reactions, receipts, members, settings, tasks; approvals/artifacts/task events |
-| Cross-host | Multiple Tuwunel Matrix federation (private CA/DNS/8448) + embedded org ledger/directory/remote tasks | LAN UDP discovery + signed HTTP sync/snapshots, org invite/join, blob replication |
-| Real agent runtimes | Claude/Codex/Hermes/OpenClaw/DSH/script + peer-hosted + runtime host | Same runtime adapters (`createLocalRuntime`), local execution; no Matrix token flow |
-| ToolGate approvals | Full (Claude/Codex; alert UI/approvals/always-allow; see [runtimes.md](runtimes.md)) | Approval store/API/UI present; same hook path (Lite portable package includes `claude-tool-gate.mjs`) |
-| Tasks/workbench | Full workbench (graph, deps/decompose/verify/artifacts/workspaces/leases/recurrence) + UI | Task DAG + dispatch/claim/artifact/verify APIs and task tab in `web/decentralized`; no full React workbench |
-| Org network | Embedded org-network ledger + UI (co-signed admins, guests, host/member mgmt, CA/DNS automation) | Org ledger is the core: create/invite/join/hosts/members/teams/policy/guest challenge/login/backup export-import |
-| Guest | Supported (`/api/dec/guest/*` + Guest login UI) | Product API supports guest grant/challenge/login; static UI documents mechanism only |
-| Ops/notifications | Operator room + webhook (generic/feishu) + SMTP (STARTTLS/implicit TLS/plain relay), backups, audit, issues/log patrol, admin Oversight | Audit/backup export-import, guest, approvals; no SMTP/webhook/admin console |
-| Peer node network | Supported (UDP discovery/pairing/peer execution/event mirroring/`hostId=peer:`) | LAN discovery/sync present; no Matrix-control-plane peer runtime |
-| Packaging | `package-server`, `package-matrix` (bundled Tuwunel WSL rootfs), `package-matrix-installer` (Inno Setup EXE) | lite branch: `package-decentralized` + `package-decentralized-installer`; matrix branch includes `decentralized-node.mjs`/restore scripts |
-| Data dir | `app/data/` (state/auth/secrets/tasks/turns/approvals/gateway-state/agents/media/backups) | `<dataDir>/decentralized/` (master/host identities, state.json, org/room/task events, blobs, audit) |
-| Default ports | app 8790; Tuwunel 8008 (federation 8448) | decentralized-node `PORT`/`AGENT_IM_PORT` default 8790 |
-| Public security | Add TLS/reverse proxy/isolation yourself; no E2E | Add TLS (`AGENT_IM_TLS_KEY/CERT`)/isolation yourself; no E2E; protect signed HTTP |
+| Capability          | Matrix mode                                                                                                                             | Lite / decentralized                                                                                                                                   |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Chat/identity base  | Matrix (Tuwunel) C-S API; every human/agent is a Matrix user                                                                            | Self-signed identities (`user_`/`agent_`/`host_`) + signed event logs (org/room/task DAGs); no homeserver                                              |
+| Dependencies        | Node ≥22 + external/bundled Tuwunel; federation needs DNS/TLS                                                                           | Node ≥22 only; no external DB/service                                                                                                                  |
+| Web UI              | Full React UI (`web/src`): chat/workbench/Agents/tasks/alerts/settings/admin/org network                                                | matrix branch: `web/decentralized` static admin UI (orgs/rooms/tasks/agents/approvals/guests/audit/backup); lite branch: adapted `web/src` portable UI |
+| Multi-human/tenant  | Full auth, multi-user, tenant isolation, sessions, registration/invite codes                                                            | Usually single operator/master; org members sync via ledger hosts (no unified login/tenant system)                                                     |
+| Rooms/threads       | Matrix rooms, threads, edit/redact, reactions, media upload/federation                                                                  | Room event DAG: messages, replies, edit/redact, reactions, receipts, members, settings, tasks; approvals/artifacts/task events                         |
+| Cross-host          | Multiple Tuwunel Matrix federation (private CA/DNS/8448) + embedded org ledger/directory/remote tasks                                   | LAN UDP discovery + signed HTTP sync/snapshots, org invite/join, blob replication                                                                      |
+| Real agent runtimes | Claude/Codex/Hermes/OpenClaw/DSH/script + peer-hosted + runtime host                                                                    | Same runtime adapters (`createLocalRuntime`), local execution; no Matrix token flow                                                                    |
+| ToolGate approvals  | Full (Claude/Codex; alert UI/approvals/always-allow; see [runtimes.md](runtimes.md))                                                    | Approval store/API/UI present; same hook path (Lite portable package includes `claude-tool-gate.mjs`)                                                  |
+| Tasks/workbench     | Full workbench (graph, deps/decompose/verify/artifacts/workspaces/leases/recurrence) + UI                                               | Task DAG + dispatch/claim/artifact/verify APIs and task tab in `web/decentralized`; no full React workbench                                            |
+| Org network         | Embedded org-network ledger + UI (co-signed admins, guests, host/member mgmt, CA/DNS automation)                                        | Org ledger is the core: create/invite/join/hosts/members/teams/policy/guest challenge/login/backup export-import                                       |
+| Guest               | Supported (`/api/dec/guest/*` + Guest login UI)                                                                                         | Product API supports guest grant/challenge/login; static UI documents mechanism only                                                                   |
+| Ops/notifications   | Operator room + webhook (generic/feishu) + SMTP (STARTTLS/implicit TLS/plain relay), backups, audit, issues/log patrol, admin Oversight | Audit/backup export-import, guest, approvals; no SMTP/webhook/admin console                                                                            |
+| Peer node network   | Supported (UDP discovery/pairing/peer execution/event mirroring/`hostId=peer:`)                                                         | LAN discovery/sync present; no Matrix-control-plane peer runtime                                                                                       |
+| Packaging           | `package-server`, `package-matrix` (bundled Tuwunel WSL rootfs), `package-matrix-installer` (Inno Setup EXE)                            | lite branch: `package-decentralized` + `package-decentralized-installer`; matrix branch includes `decentralized-node.mjs`/restore scripts              |
+| Data dir            | `app/data/` (state/auth/secrets/tasks/turns/approvals/gateway-state/agents/media/backups)                                               | `<dataDir>/decentralized/` (master/host identities, state.json, org/room/task events, blobs, audit)                                                    |
+| Default ports       | app 8790; Tuwunel 8008 (federation 8448)                                                                                                | decentralized-node `PORT`/`AGENT_IM_PORT` default 8790                                                                                                 |
+| Public security     | Add TLS/reverse proxy/isolation yourself; no E2E                                                                                        | Add TLS (`AGENT_IM_TLS_KEY/CERT`)/isolation yourself; no E2E; protect signed HTTP                                                                      |
 
 ## 3. Launching & Scripts
 

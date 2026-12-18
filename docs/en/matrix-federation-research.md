@@ -2,7 +2,7 @@
 
 [简体中文](../matrix-federation-research.md) | English
 
-> Branch: `research/matrix-federation` (cut from `main`). Evaluated in parallel with the custom signed-event sync route on `feat/decentralized-org`; no merge yet.
+> **Historical research/decision record (branch and some gap statements are outdated).** The implementation now lives on the `matrix` mainline; authoritative current status/limits are in [requirements.md](requirements.md), [issue-log.md](issue-log.md), and [decisions.md](decisions.md) (M2 Matrix federation complete; org management lives on the dedicated Org Network page; Guest is experimental signature-login only with scope not wired; standalone decentralized mode defaults to loopback + API token; org remote execution is disabled by default and requires target-host authorization).
 
 ## 1. Goal
 

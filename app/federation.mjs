@@ -239,7 +239,19 @@ export function writeCaBundle(path, contents) {
 
 function endpointHost(endpoint) {
   try {
-    const host = new URL(String(endpoint ?? "")).hostname.replace(/^\[|\]$/g, "");
+    const url = new URL(String(endpoint ?? ""));
+    if (!["http:", "https:"].includes(url.protocol)) return "";
+    const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    if (
+      host === "metadata.google.internal" ||
+      host === "169.254.169.254" ||
+      host.startsWith("169.254.") ||
+      host === "100.100.100.200" ||
+      host === "fd00:ec2::254" ||
+      host.startsWith("fe80:")
+    ) {
+      return "";
+    }
     return /^\d+\.\d+\.\d+\.\d+$/.test(host) ? host : "";
   } catch {
     return "";
@@ -267,6 +279,8 @@ export function dnsRecordsFromHosts(hosts = []) {
     const candidates = [host.endpoint, ...(Array.isArray(host.endpoints) ? host.endpoints : [])];
     const address = candidates.map(endpointHost).find(Boolean);
     if (!address) continue;
+    // Refuse server_name hijacking: two hosts claiming the same name conflict.
+    if (records[serverName] && records[serverName] !== address) continue;
     records[serverName] = address;
   }
   return records;

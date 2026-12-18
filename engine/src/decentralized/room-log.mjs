@@ -56,6 +56,7 @@ function normalizeSettings(input = {}) {
   for (const key of Object.keys(input)) {
     if (input[key] !== undefined) out[key] = input[key];
   }
+  if (!["open", "members", "owner"].includes(out.invitePolicy)) out.invitePolicy = "members";
   if (!Array.isArray(out.admins)) out.admins = [];
   return out;
 }
@@ -313,19 +314,35 @@ function applyEvent(state, event) {
 
   if (event.type === "room.member.join") {
     const existing = state.members[event.actor];
-    const descriptor =
-      existing ?? (event.data?.member && validateDescriptor(event.data.member) ? event.data.member : null);
-    if (!descriptor) throw new Error("room invite required");
-    if (!verifyEvent(event, descriptor.publicKey)) throw new Error("invalid join signature");
+    const incoming = event.data?.member ?? null;
+    const incomingValid = Boolean(incoming && validateDescriptor(incoming));
+    if (incoming && (!incomingValid || incoming.id !== event.actor)) {
+      throw new Error("join member descriptor must match actor");
+    }
     if (existing && existing.status === "active") {
-      // Idempotent re-join event for an active member.
+      // Idempotent re-join event for an active member; must still be signed by
+      // the active member's own key.
+      if (!verifyEvent(event, existing.publicKey)) throw new Error("invalid join signature");
       return;
     }
-    if (existing && existing.status !== "invited") throw new Error("member is not invited");
-    if (!existing && state.settings.invitePolicy !== "open") throw new Error("room is not open to join");
+    if (existing) {
+      if (existing.status !== "invited") throw new Error("member is not invited");
+      if (!verifyEvent(event, existing.publicKey)) throw new Error("invalid join signature");
+      // Invited joins cannot replace the invited public key/descriptor.
+      state.members[event.actor] = {
+        ...existing,
+        id: event.actor,
+        status: "active",
+        joinedAt: event.ts ?? 0,
+      };
+      return;
+    }
+    if (state.settings.invitePolicy !== "open") throw new Error("room is not open to join");
+    const descriptor = incomingValid ? incoming : null;
+    if (!descriptor || descriptor.id !== event.actor) throw new Error("room invite required");
+    if (!verifyEvent(event, descriptor.publicKey)) throw new Error("invalid join signature");
     state.members[event.actor] = {
-      ...(existing ?? descriptor),
-      ...(event.data?.member ? event.data.member : {}),
+      ...descriptor,
       id: event.actor,
       status: "active",
       joinedAt: event.ts ?? 0,
@@ -412,6 +429,11 @@ function applyEvent(state, event) {
             if (state.members[id]?.status !== "active") throw new Error(`admin must be active member: ${id}`);
           }
           state.settings.admins = next;
+        } else if (key === "invitePolicy") {
+          if (!["open", "members", "owner"].includes(patch.invitePolicy)) {
+            throw new Error("invalid invitePolicy");
+          }
+          state.settings.invitePolicy = patch.invitePolicy;
         } else {
           state.settings[key] = patch[key];
         }

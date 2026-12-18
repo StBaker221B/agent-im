@@ -82,19 +82,56 @@ if (token) {
       const members = await matrixGet(`/_matrix/client/v3/rooms/${encoded}/joined_members`)
         .then((res) => Object.keys(res.joined ?? {}))
         .catch(() => []);
-      const page = await matrixGet(`/_matrix/client/v3/rooms/${encoded}/messages?dir=b&limit=500`).catch(
-        () => ({ chunk: [] }),
-      );
-      const messages = (page.chunk ?? [])
-        .filter((ev) => ev.type === "m.room.message")
-        .map((ev) => ({
-          eventId: ev.event_id,
-          sender: ev.sender,
-          ts: ev.origin_server_ts,
-          text: ev.content?.body ?? "",
-        }))
-        .sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0));
-      archivedRooms.push({ roomId, name, members, messages });
+      const messages = [];
+      const attachments = [];
+      let from = null;
+      let truncated = false;
+      const MAX_EVENTS = 10_000;
+      let fetched = 0;
+      do {
+        const query = new URLSearchParams({ dir: "b", limit: "500" });
+        if (from) query.set("from", from);
+        const page = await matrixGet(
+          `/_matrix/client/v3/rooms/${encoded}/messages?${query.toString()}`,
+        ).catch(() => ({ chunk: [], end: null }));
+        for (const ev of page.chunk ?? []) {
+          fetched += 1;
+          if (ev.type === "m.room.message") {
+            const content = ev.content ?? {};
+            if (content.url) {
+              attachments.push({
+                eventId: ev.event_id,
+                sender: ev.sender,
+                ts: ev.origin_server_ts,
+                url: content.url,
+                filename: content.body ?? null,
+                mimetype: content.info?.mimetype ?? content.msgtype ?? null,
+                size: content.info?.size ?? null,
+              });
+            }
+            messages.push({
+              eventId: ev.event_id,
+              sender: ev.sender,
+              ts: ev.origin_server_ts,
+              text: content.body ?? "",
+              msgtype: content.msgtype ?? "m.text",
+              ...(content.url ? { url: content.url } : {}),
+            });
+          }
+          if (fetched >= MAX_EVENTS) {
+            truncated = true;
+            break;
+          }
+        }
+        const next = page.end ?? null;
+        if (truncated || !next || next === from) break;
+        from = next;
+      } while (from);
+      if (truncated) {
+        historyWarning = `${historyWarning ? `${historyWarning}; ` : ""}room ${roomId} exceeded ${MAX_EVENTS} events and was truncated`;
+      }
+      messages.sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0));
+      archivedRooms.push({ roomId, name, members, messages, attachments, truncated });
     }
   } catch (err) {
     historyWarning = `Matrix history export skipped: ${err.message}`;

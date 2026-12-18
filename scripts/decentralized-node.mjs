@@ -3,7 +3,8 @@
 // Environment:
 //   AGENT_IM_DATA_DIR        data directory (default: app/data)
 //   AGENT_IM_PORT / PORT     listen port (default: 8790)
-//   AGENT_IM_BIND            bind address (default: 0.0.0.0)
+//   AGENT_IM_BIND            bind address (default: 127.0.0.1; non-loopback requires AGENT_IM_DEC_API_TOKEN)
+//   AGENT_IM_DEC_API_TOKEN   optional bearer token for /api/dec/* and legacy API (required for non-loopback bind)
 //   AGENT_IM_NODE_ENDPOINT   advertised endpoint; defaults to the LAN IPv4 + port
 //   AGENT_IM_NODE_NAME       host display name (default: hostname)
 //   AGENT_IM_WORKSPACE_ROOT  node workspace root for local agents
@@ -23,7 +24,7 @@ import { lanEndpoints } from "../app/node-identity.mjs";
 
 const dataDir = resolve(process.env.AGENT_IM_DATA_DIR || process.env.AGENT_IM_DATA || "app/data");
 const port = Number(process.env.AGENT_IM_PORT || process.env.PORT || 8790);
-const bind = process.env.AGENT_IM_BIND || "0.0.0.0";
+const bind = process.env.AGENT_IM_BIND || "127.0.0.1";
 const name = process.env.AGENT_IM_NODE_NAME || hostname() || "agent-im-host";
 const tlsKeyPath = String(process.env.AGENT_IM_TLS_KEY || "").trim();
 const tlsCertPath = String(process.env.AGENT_IM_TLS_CERT || "").trim();
@@ -48,6 +49,15 @@ const defaultWeb = existsSync(resolve(repoRoot, "web", "decentralized"))
 const webDir = resolve(process.env.AGENT_IM_DECENTRALIZED_WEB || defaultWeb);
 const serveWeb = existsSync(webDir) ? webDir : null;
 
+const apiToken = String(process.env.AGENT_IM_DEC_API_TOKEN || "").trim();
+const loopbackBind = ["127.0.0.1", "::1", "localhost"].includes(bind);
+if (!loopbackBind && !apiToken) {
+  console.error(
+    `Refusing to bind decentralized node to ${bind} without AGENT_IM_DEC_API_TOKEN. Set a token or bind 127.0.0.1.`,
+  );
+  process.exit(1);
+}
+
 const host = new DecentralizedHost({
   dataDir,
   name,
@@ -56,6 +66,7 @@ const host = new DecentralizedHost({
   workspaceRoot,
   webDir: serveWeb,
   tls,
+  apiToken,
 });
 const endpoint = await host.listen({
   port,

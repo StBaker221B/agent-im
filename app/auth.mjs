@@ -366,9 +366,13 @@ export class AuthStore {
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   }
 
-  #activeAdminCount() {
-    return this.data.users.filter((user) => user.role === "admin" && (user.status ?? "active") === "active")
-      .length;
+  #activeAdminCount(tenantId = null) {
+    return this.data.users.filter(
+      (user) =>
+        user.role === "admin" &&
+        (user.status ?? "active") === "active" &&
+        (tenantId === null || (user.tenantId ?? "default") === tenantId),
+    ).length;
   }
 
   setMatrixId(userId, matrixId) {
@@ -403,7 +407,11 @@ export class AuthStore {
     }
     const user = this.#userById(userId);
     if (!user) return false;
-    if (status !== "active" && user.role === "admin" && this.#activeAdminCount() <= 1) {
+    if (
+      status !== "active" &&
+      user.role === "admin" &&
+      this.#activeAdminCount(user.tenantId ?? "default") <= 1
+    ) {
       throw new Error("cannot disable the last active admin");
     }
     user.status = status;
@@ -424,7 +432,7 @@ export class AuthStore {
       role === "member" &&
       user.role === "admin" &&
       (user.status ?? "active") === "active" &&
-      this.#activeAdminCount() <= 1
+      this.#activeAdminCount(user.tenantId ?? "default") <= 1
     ) {
       throw new Error("cannot demote the last active admin");
     }

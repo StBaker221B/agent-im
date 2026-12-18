@@ -16,6 +16,7 @@
 import "../engine/src/config.mjs";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { FileSecretStore } from "../app/secrets.mjs";
 import {
   buildHostFederationConfig,
   ensureFederationAssets,
@@ -47,9 +48,19 @@ if (!registrationToken) {
   try {
     const state = JSON.parse(readFileSync(join(dataDir, "state.json"), "utf8"));
     registrationToken = String(state.registrationToken ?? "").trim();
+    if (!registrationToken && state.registrationTokenRef && existsSync(join(dataDir, "secrets.json"))) {
+      const secrets = new FileSecretStore({ path: join(dataDir, "secrets.json") });
+      registrationToken = String(secrets.get(state.registrationTokenRef) ?? "").trim();
+    }
   } catch {
     // fresh deployment: token is provided by flag/env
   }
+}
+if (!registrationToken) {
+  console.error(
+    "[federation-setup] warning: no registration token found (--registration-token or data/secrets.json); " +
+      "Tuwunel config will disable registration. Run init-instance.mjs with --registration-token or pass the token explicitly.",
+  );
 }
 const config = buildHostFederationConfig({
   serverName: assets.serverName,

@@ -6,7 +6,7 @@ const TABS = [
   ["tasks", "任务"],
   ["agents", "Agents"],
   ["approvals", "审批"],
-  ["guests", "访客"],
+  ["guests", "访客（实验）"],
   ["audit", "审计 / 备份"],
 ];
 
@@ -18,12 +18,35 @@ function esc(value) {
     .replaceAll('"', "&quot;");
 }
 
+function decToken() {
+  try {
+    return localStorage.getItem("agentim_dec_token") || "";
+  } catch {
+    return "";
+  }
+}
+
 async function api(path, { method = "GET", body } = {}) {
+  const headers = {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const token = decToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(`/api/dec${path}`, {
     method,
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (res.status === 401 && !path.startsWith("/guest/")) {
+    const entered = window.prompt("此节点已启用访问令牌，请输入 AGENT_IM_DEC_API_TOKEN：");
+    if (entered) {
+      try {
+        localStorage.setItem("agentim_dec_token", entered.trim());
+      } catch {
+        // ignore storage errors
+      }
+      return api(path, { method, body });
+    }
+  }
   const text = await res.text();
   let data = null;
   try {
@@ -382,6 +405,7 @@ function renderTasks(view, data) {
               <button type="button" class="secondary" data-task-action="claim" data-task-id="${esc(t.id)}">Claim</button>
               <button type="button" class="secondary" data-task-action="complete" data-task-id="${esc(t.id)}">完成</button>
               <button type="button" class="secondary" data-task-action="verify" data-task-id="${esc(t.id)}">验证通过</button>
+              <button type="button" class="secondary" data-task-action="verify-fail" data-task-id="${esc(t.id)}">验证失败</button>
               <button type="button" class="danger" data-task-action="cancel" data-task-id="${esc(t.id)}">取消</button>
             </div>
           </div>`,
@@ -426,10 +450,19 @@ function renderTasks(view, data) {
       const body = {};
       if (action === "assign") body.agentId = select?.value;
       else if (action === "claim") body.agentId = select?.value;
-      else if (action === "complete") body.summary = window.prompt("完成摘要", "done") ?? "";
-      else if (action === "verify") {
-        body.passed = true;
-        body.evidence = [];
+      else if (action === "complete") {
+        const summary = window.prompt("完成摘要", "done");
+        if (summary === null) return;
+        body.summary = summary;
+      } else if (action === "verify" || action === "verify-fail") {
+        body.passed = action === "verify";
+        if (action === "verify") {
+          const evidence = window.prompt("验证证据（可选）", "");
+          if (evidence === null) return;
+          body.evidence = evidence.trim() ? [{ note: evidence.trim() }] : [];
+        } else {
+          body.evidence = [];
+        }
       } else if (action === "cancel") body.reason = window.prompt("取消原因", "") ?? "";
       run(
         () =>
@@ -582,7 +615,7 @@ function renderGuests(view, data) {
         <select name="orgId">${orgOptions}</select>
         <button type="submit">授权</button>
       </form>
-      <p class="muted">不提供匿名 guest；访客用 master 私钥对挑战 nonce 签名后通过 /api/dec/guest/login 登录。</p>
+      <p class="muted">实验功能：仅完成签名登录验证，scope 授权尚未接入业务访问；不提供匿名 guest。</p>
     </div>
     <div class="card"><h3>已授权 Guests</h3>
       <ul class="list">${data.guests.map((g) => `<li><strong>${esc(g.displayName || g.userId)}</strong> <span class="muted">${esc(g.userId)} · scope ${esc(JSON.stringify(g.scope))}</span> <button type="button" class="danger" data-guest-revoke="${esc(g.userId)}">撤销</button></li>`).join("") || '<li class="muted">暂无</li>'}</ul>
@@ -624,7 +657,6 @@ function renderAudit(view, data) {
       <div class="card"><h3>备份 / 恢复</h3>
         <div class="row">
           <button id="export-btn" type="button">导出备份（不含身份私钥）</button>
-          <button id="export-keys-btn" type="button" class="danger">导出含身份私钥备份</button>
         </div>
         <form id="import-form" class="inline" style="margin-top:8px">
           <input type="file" id="import-file" accept="application/json" />
@@ -634,8 +666,11 @@ function renderAudit(view, data) {
       </div>
     </div>
   `;
-  const download = async (includeIdentities) => {
-    const res = await fetch(`/api/dec/export${includeIdentities ? "?identities=1" : ""}`);
+  const download = async () => {
+    const headers = {};
+    const token = decToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`/api/dec/export`, { headers });
     if (!res.ok) throw new Error(`export failed: ${res.status}`);
     const body = await res.json();
     const blob = new Blob([JSON.stringify(body, null, 2)], { type: "application/json" });
@@ -645,18 +680,28 @@ function renderAudit(view, data) {
     a.click();
     URL.revokeObjectURL(a.href);
   };
-  view.querySelector("#export-btn").addEventListener("click", () => run(() => download(false), "导出完成"));
-  view.querySelector("#export-keys-btn").addEventListener("click", () => {
-    if (!window.confirm("备份将包含 host/master 私钥，请妥善保管。继续？")) return;
-    run(() => download(true), "导出完成");
-  });
-  bindForm(view, "#import-form", async () => {
-    const file = view.querySelector("#import-file").files?.[0];
-    if (!file) throw new Error("请选择备份文件");
-    const backup = JSON.parse(await file.text());
-    const result = await run(() => api("/import", { method: "POST", body: backup }), "导入完成");
-    if (result) view.querySelector("#backup-result").textContent = JSON.stringify(result, null, 2);
-  });
+  view.querySelector("#export-btn").addEventListener("click", () => run(() => download(), "导出完成"));
+  bindForm(
+    view,
+    "#import-form",
+    async () => {
+      const file = view.querySelector("#import-file").files?.[0];
+      if (!file) {
+        toast("请选择备份文件");
+        return;
+      }
+      let backup;
+      try {
+        backup = JSON.parse(await file.text());
+      } catch {
+        toast("备份文件不是合法 JSON");
+        return;
+      }
+      const result = await run(() => api("/import", { method: "POST", body: backup }), "导入完成");
+      if (result) view.querySelector("#backup-result").textContent = JSON.stringify(result, null, 2);
+    },
+    { onError: (err) => toast(String(err?.message || err)) },
+  );
 }
 
 document

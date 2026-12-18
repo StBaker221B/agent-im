@@ -38,6 +38,8 @@ export default function ProfileModal({
   profile,
   auth,
   notifications = false,
+  peers = [],
+  orgHosts = [],
   onToggleNotifications,
   onUpdateProfile,
   onOpenSettings,
@@ -155,7 +157,7 @@ export default function ProfileModal({
                   </div>
                   <div>
                     <dt>运行位置</dt>
-                    <dd>{agentLocationLabel(profile)}</dd>
+                    <dd>{agentLocationLabel(profile, peers, orgHosts)}</dd>
                   </div>
                   {profile.visibility && (
                     <div>

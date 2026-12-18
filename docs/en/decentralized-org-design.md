@@ -2,7 +2,7 @@
 
 [简体中文](../decentralized-org-design.md) | English
 
-> Status: the core protocol and feasibility validation are implemented on branch `feat/decentralized-org` (not committed yet). The goal is to upgrade Agent IM from "single control plane + peer execution" to "one host per person, with every member host holding the organization ledger and room event logs". Scope is a company LAN; public-internet deployment, relays and cross-organization federation are separate designs.
+> **Historical design/planning document (some status statements are outdated).** Current implementation status and known limits are authoritative in [requirements.md](requirements.md), [issue-log.md](issue-log.md), and [decisions.md](decisions.md). As of 2026-12-18: the matrix branch has org ledger, LAN discovery, invite/join, org/host management (dedicated Org Network page), Matrix public agent directory publishing, contacts, and cross-host Matrix room federation (M2 done); **Guest keeps experimental signature-login verification only (scope not wired, login entry hidden)**; org-host remote execution is disabled by default and requires target-host authorization; snapshot sync is filtered by shared orgs and room membership on sender and receiver sides.
 
 ## 1. Goals and Boundaries
 
@@ -23,14 +23,14 @@
 
 ## 2. Roles and Identity Model
 
-| Concept | Definition | ID prefix |
-|---|---|---|
-| Host | One Agent IM installation: host key, data dir, runtime, workspace, audit | `host_` |
-| Master | Human identity that owns/controls a host; may own multiple hosts | `user_` |
-| User / Member | A human identity's membership in a tenant | `user_` |
-| Guest | A non-master human accessing another host's resources; authenticated, authorized, audited | `user_` |
-| Tenant Admin | Organization management role inside a tenant; cannot control host-local data | role record |
-| Agent | Agent belonging to a home host; has owner, runtime, workspace, access policy | `agent_` |
+| Concept       | Definition                                                                                | ID prefix   |
+| ------------- | ----------------------------------------------------------------------------------------- | ----------- |
+| Host          | One Agent IM installation: host key, data dir, runtime, workspace, audit                  | `host_`     |
+| Master        | Human identity that owns/controls a host; may own multiple hosts                          | `user_`     |
+| User / Member | A human identity's membership in a tenant                                                 | `user_`     |
+| Guest         | A non-master human accessing another host's resources; authenticated, authorized, audited | `user_`     |
+| Tenant Admin  | Organization management role inside a tenant; cannot control host-local data              | role record |
+| Agent         | Agent belonging to a home host; has owner, runtime, workspace, access policy              | `agent_`    |
 
 - Master is not a machine-local admin role. A single-person host logs in as master; local admin/member distinction is removed.
 - Human identity keys (`user_`) are separate from host keys (`host_`): `hostCert` binds `hostId`, `hostPublicKey`, `masterId`, endpoint, name, issuedAt and is signed by the master key.
@@ -126,18 +126,18 @@
 
 `app/test/decentralized-core.test.mjs`, `app/test/decentralized-network.test.mjs` and `app/test/decentralized-product.test.mjs` cover signed events/multi-sig/tamper detection; org genesis/invite with code hash/join/multi-host/admin quorum/rejections; room lifecycle, out-of-order pending events, invite/join/remove/dissolve; task DAG decomposition/claims/cross-host authority/verification; directory visibility; real HTTP multi-host flows; persistence across restart; auto-sync loop; UDP LAN discovery; public agent worker replies and cross-host task execution; product API/UI static serving; approvals (none/first/always + denial); rate limiting; blob replication; guest challenge login/revocation; signed audit summary; backup export/import; private-key encryption at rest.
 
-Multi-admin `org.admin.set` changes are co-signed across peer admin hosts (`app/test/org-admin-cosign.test.mjs`): a local admin proposal is delivered over signed host requests (`/api/net/orgs/:id/admin-change/{request,cosign,reject}`), the peer admin approves or rejects it from the settings UI, and signatures are combined into the strict-majority ledger event on both hosts.
+Multi-admin `org.admin.set` changes are co-signed across peer admin hosts (`app/test/org-admin-cosign.test.mjs`): a local admin proposal is delivered over signed host requests (`/api/net/orgs/:id/admin-change/{request,cosign,reject}`), the peer admin approves or rejects it from the Org Network page, and signatures are combined into the strict-majority ledger event on both hosts.
 
 ## 13. Version Roadmap
 
-| Version | Scope | Status |
-|---|---|---|
-| V0 | Design doc, core protocol libraries, feasibility tests | Done on this branch |
-| V1 | Identity/org ledger/invite-join/directory/HTTP sync (signed host requests + org scoping)/LAN discovery/persistence/host API | Core done + tested |
-| V2 | Full room DAG adaptation + local agent worker (script/CLI runtimes) + task/liquid-org DAG | Core done + tested |
-| V3 | Decentralized mode entry: `npm run decentralized:node` serves host + UI, `/api/dec/*` product API, org/rooms/tasks/agents/approvals/guests/audit backup screens, backup export/import + restore script, legacy Matrix coexistence | Done |
-| V4 | Public agent approvals (none/first/always)/rate limits/concurrency config, attachment blob replication, signed audit summaries, authenticated guest challenge login/grants, backup/restore migration tool | Done (optional E2EE left as future extension) |
-| V5 | Security hardening: optional HTTPS (TLS), encrypted private keys at rest (AES-256-GCM+scrypt), HTTP rate limiting, signed host sync requests + org scoping; key rotation via new host bind + old host removal workflow; public deployment strategy separate | Done |
+| Version | Scope                                                                                                                                                                                                                                                        | Status                                                                                                                          |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| V0      | Design doc, core protocol libraries, feasibility tests                                                                                                                                                                                                       | Done on this branch                                                                                                             |
+| V1      | Identity/org ledger/invite-join/directory/HTTP sync (signed host requests + org scoping)/LAN discovery/persistence/host API                                                                                                                                  | Core done + tested                                                                                                              |
+| V2      | Full room DAG adaptation + local agent worker (script/CLI runtimes) + task/liquid-org DAG                                                                                                                                                                    | Core done + tested                                                                                                              |
+| V3      | Decentralized mode entry: `npm run decentralized:node` serves host + UI, `/api/dec/*` product API, org/rooms/tasks/agents/approvals/guests/audit backup screens, backup export/import + restore script, legacy Matrix coexistence                            | Done                                                                                                                            |
+| V4      | Public agent approvals (none/first/always)/rate limits, concurrency config field (saved only, not enforced), attachment blob replication, signed audit summaries, authenticated guest challenge/login only (scope not wired), backup/restore/migration tools | Partial: concurrency enforcement/guest scope/online private-key export were adjusted per 2026-12-18 review or remain follow-ups |
+| V5      | Security hardening: optional HTTPS (TLS), encrypted private keys at rest (AES-256-GCM+scrypt), HTTP rate limiting, signed host sync requests + org scoping; key rotation via new host bind + old host removal workflow; public deployment strategy separate  | Done                                                                                                                            |
 
 The large change remains uncommitted and unpushed in the `feat/decentralized-org` worktree.
 
@@ -149,7 +149,6 @@ The large change remains uncommitted and unpushed in the `feat/decentralized-org
 - Safe default: existing agents record their own workspace root when created/first used; changing host default root only affects newly created agents/tasks, leaving existing agents' cwd/context/files intact.
 - Explicit "migrate workspaces" flow (deferred): requires no active turns/leases; write handoff summaries first; copy/move old agents/tasks directories with verification; update recorded roots; reset native sessions of migrated agents (context cannot be guaranteed across cwd changes in Claude/Hermes/etc.); keep old-directory backup and support rollback.
 - Local draft UI/API changes exist in the working tree and should be adjusted to this safe design after confirmation.
-
 
 ## 15. Contacts Directory (Automatic Within a Tenant) and Deferred Teams
 
@@ -164,7 +163,6 @@ Within the same organization/tenant the contacts directory is derived automatica
 
 Implementation: `publicOrgState.members` includes `name`; `/api/bootstrap` returns `humans` and `orgs`; DM member resolution searches all joined orgs; new `ContactsView` with All/Members/Agents tabs, search and DM actions. Team/group UI is hidden in decentralized mode for V1 (organizations already provide the tenant boundary); backend event types remain reserved.
 
-
 ## 16. Matrix Mode Mapping (Full Adaptation)
 
 Decentralization/self-organizing applies to the whole Agent IM; Matrix mode is not a legacy single-control-plane exception. It shares the decentralized control plane and uses Matrix/Tuwunel as the room/message transport:
@@ -172,7 +170,7 @@ Decentralization/self-organizing applies to the whole Agent IM; Matrix mode is n
 - Shared signed organization ledger + host network (`DecentralizedHost`) embedded in the Matrix server; `/api/net/*` proxied with host signatures, `/api/dec/*` requires a Matrix login session;
 - Matrix tenant organization V1 (`/api/org`, role update with last-admin guard) plus self-organizing org network UI (create org, LAN discovered hosts, invite/accept banner, org members/hosts, dissolve/leave/remove);
 - Matrix public/team agents are mapped to directory cards and periodically published as signed directory snapshots for joined orgs; private agents are never published;
-- Contacts view lists local tenant members and public/team agents; self-organizing org members/hosts are listed in the org network section (cross-host Matrix DM/room federation is M2);
+- Contacts view lists local tenant members and public/team agents; org members/hosts are listed in the Org Network page (cross-host Matrix DM/room federation is implemented);
 - Bundled installer includes Node, Matrix server, web UI and minimal WSL2 Tuwunel rootfs;
 - Tests: `app/test/matrix-org.test.mjs` plus the shared `decentralized-*.test.mjs` suites run on the Matrix branch.
 

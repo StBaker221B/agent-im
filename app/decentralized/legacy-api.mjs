@@ -1462,6 +1462,9 @@ export async function handleLegacyApi(host, req, res, url) {
       const map = fullNameMap(host);
       if (method === "PATCH" && parts.length === 3) {
         const body = await readJson(req);
+        // Local-authority writes must happen BEFORE assignment; assigning to a
+        // remote homeHost transfers task authority and any later local update
+        // would be rejected ("not task authority") after a half-commit.
         if (body.status === "done" && task.status !== "done") {
           host.completeTask(roomId, taskId, { summary: body.summary ?? "done" });
         } else if (body.status === "cancelled" && task.status !== "cancelled") {
@@ -1469,6 +1472,11 @@ export async function handleLegacyApi(host, req, res, url) {
         } else if (["awaiting", "blocked", "failed"].includes(body.status)) {
           host.setTaskStatus(roomId, taskId, body.status, body.summary ?? "");
         }
+        const patch = {};
+        for (const key of ["title", "description", "acceptance", "dependsOn"]) {
+          if (body[key] !== undefined) patch[key] = body[key];
+        }
+        if (Object.keys(patch).length) host.updateTask(roomId, taskId, patch);
         if (body.owner !== undefined) {
           let homeHost = host.hostId;
           if (!host.agents?.has?.(body.owner)) {
@@ -1479,11 +1487,6 @@ export async function handleLegacyApi(host, req, res, url) {
           }
           if (body.owner) host.assignTask(roomId, taskId, { agentId: body.owner, homeHost });
         }
-        const patch = {};
-        for (const key of ["title", "description", "acceptance", "dependsOn"]) {
-          if (body[key] !== undefined) patch[key] = body[key];
-        }
-        if (Object.keys(patch).length) host.updateTask(roomId, taskId, patch);
         host.processAgents().catch(() => {});
         const updated = findTask(host, taskId);
         send(res, 200, {

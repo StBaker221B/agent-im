@@ -2,7 +2,7 @@
 
 简体中文 | [English](en/matrix-federation-research.md)
 
-> 分支：`research/matrix-federation`（从 `main` 切出）。与 `feat/decentralized-org` 的自研事件同步路线并行评估，暂不合并。
+> **本文档为历史调研/决策记录（分支与部分缺口描述已过时）**。当前实现已在 `matrix` 分支主线落地并合并；最新状态与限制以 [requirements.md](requirements.md)、[issue-log.md](issue-log.md)、[decisions.md](decisions.md) 为准（M2 Matrix 联邦已完成；组织管理在独立「组织网络」页；Guest 仅实验性签名登录、scope 未接入；独立去中心化模式默认 loopback + API token；组织远程执行默认关闭、需目标主机授权）。
 
 ## 1. 目标
 
@@ -68,6 +68,7 @@
 不能“直接”互通。lite 的 host 不是 Matrix homeserver，也不是 Matrix client：身份是 `user_...` Ed25519、事件是自研 JSON DAG、同步走 `/api/net/*`；Matrix 需要 `@localpart:server_name`、Matrix 事件格式、room DAG 与 federation API。
 
 可选桥接方式（都需要额外组件，不是原生互通）：
+
 1. **Matrix Application Service/桥接器**：在组织内某个 host（带 Tuwunel）上运行 bridge，把 lite room/message 与 Matrix room/message 双向映射；需要维护 ghost 用户、房间映射、消息幂等与附件映射；桥接器故障会造成断链。
 2. **lite 实现 Matrix Client-Server API 适配器**：把 lite 房间映射成远端 homeserver 上的 Matrix room，由 Matrix 负责其他主机房间同步；仍依赖 homeserver，并失去纯 P2P。
 3. **双栈**：lite 节点内部同时维护 lite 事件和 Matrix 事件，成本最高，不建议。
@@ -77,17 +78,20 @@
 ## 9. 完整目标架构（Matrix 分支）
 
 ### 9.1 每台 host 的角色
+
 - `host` 进程：本地控制面（原 Web UI、Agent 运行时、组织账本/目录/任务 DAG、UDP 发现、host 网络同步）；
 - 内嵌 Tuwunel：只服务本机，使用固定 `server_name`（首次启动生成，不以 `localhost`/IP 作为身份）；绑定 LAN/overlay 地址；
 - 旧单控制面模式继续保留，用于已有数据与回退。
 
 ### 9.2 组织与账号
+
 - 组织账本、admin 多数签名、邀请/加入/退出/解散沿用已验证的签名事件模型；
 - 人类身份仍以 `user_` 为主键；加入矩阵层时映射到本机 Tuwunel 的 Matrix 用户（本地 part 可由 user id 派生）；是否把主身份迁移为 Matrix 账号是单独迁移决策；
 - Agent 由 host 登录本机 Tuwunel 的专用 Matrix 用户，加入 Matrix 房间后由原 Agent runtime 处理消息；
 - guest 保持 org/host 侧授权，不自动成为 Matrix 联邦成员。
 
 ### 9.3 发现、DNS、TLS
+
 - UDP 发现保留，用于“有哪些 host + 组织邀请/加入”；beacon 增加 `matrixServerName`、`matrixEndpoint`、证书指纹；
 - 组织账本 host 记录增加 `matrixServerName` / `matrixEndpoint` / 证书指纹；
 - LAN DNS 方案二选一：
@@ -97,6 +101,7 @@
 - `server_name` 绑定进 host 身份证书/组织 host 记录，发现后自动解析联邦地址；IP 变化只更新账本 endpoint，不改 server_name。
 
 ### 9.4 房间与消息
+
 - 人类群聊/私聊、Agent 房间使用 Matrix room；创建时 `m.federate=true`；成员邀请由本地 host 以用户身份发起；
 - 组织内 public Agent 可被邀请进任意成员房间；跨 host Agent 由其 home host 上 Tuwunel 用户加入房间；
 - 消息/编辑/撤回/reaction/已读/附件优先用 Matrix 原生事件与媒体仓库；
@@ -104,10 +109,12 @@
 - 离线同步依赖 Matrix sync token；各 host Tuwunel 负责重试投递。
 
 ### 9.5 任务/审批/工作区
+
 - 任务 DAG、authority host、claim/lease、审批策略、workspace root 仍走 lite 已验证的签名事件层（可复用 `engine/src/decentralized/task-ledger.mjs` 与 host 同步接口），不用 Matrix 事件表达以避免受房间成员边界限制；
 - 任务与 Matrix room 通过 roomId 关联；Agent 在房间收到消息后可创建/认领任务。
 
 ### 9.6 通讯录与组织管理
+
 - 人类通讯录：组织账本 active 成员投影；同一 tenant 内自动可联系，不跨租户；
 - Agent 通讯录：host 签名目录快照，仅 public（以及按需 team）；private 不发布；
 - Matrix 模式下账号联系人可额外显示 Matrix 用户 id/在线状态，但权威成员名单仍以组织账本为准；
@@ -125,7 +132,7 @@
 - **M0（已完成文档/spike 规划）**：双 Tuwunel 局域网联邦连通性验证脚本 `scripts/setup-node-federation.mjs`；
 - **M1（已完成）**：单 host 内嵌 Tuwunel 生命周期管理 + Web UI 经 Matrix 收发消息；
 - **M2（已完成，见 `docs/deployment.md` §15）**：每个 host 唯一稳定 `server_name` + 自签 CA/证书、org 账本分发 `matrixServerName`/`matrixCaCert`、内置局域网 DNS（Linux）/dnsmasq hosts（WSL）、Tuwunel federation 配置自动生成与 CA bundle 变化自动重启、WSL 联邦端口透传代理；双 host 发现 → 邀请加入 → 联邦房间双向消息已实测通过；
-- **M3（核心已实现）**：组织成员/公开 Agent 的 Matrix ID 进入通讯录；跨主机人类 DM、Agent DM、群聊（含远端人类 + 远端 Agent）与 @ 远程 Agent；人类/Agent 自动接受组织成员邀请（含加入竞态重试）；跨主机任务 owner 与 done/failed/blocked 回写；Matrix 显示名改动回写组织账本；同一 tenant 显示名唯一与冲突安全的 @ 解析。仍缺：guest 登录界面、多 host 同 master 绑定、组织管理完整 UI（API 已支持）、审批仅保留在 Agent 所属 host（host 主权设计）；
+- **M3（核心已实现）**：组织成员/公开 Agent 的 Matrix ID 进入通讯录；跨主机人类 DM、Agent DM、群聊（含远端人类 + 远端 Agent）与 @ 远程 Agent；人类/Agent 自动接受组织成员邀请（含加入竞态重试）；跨主机任务 owner 与 done/failed/blocked 回写；Matrix 显示名改动回写组织账本；同一 tenant 显示名唯一与冲突安全的 @ 解析；多 host 同 master 绑定、「组织网络」独立管理 UI 已实现；Guest 仅实验性签名登录（scope 未接入、登录入口已下线）。
 - **M4（部分）**：现有 `docs/deployment.md` 提供 Linux systemd/迁移到新 `server_name` 的重新初始化流程；旧 `localhost` 数据自动迁移工具、Linux 安装包、升级/备份自动化、资源与安全审计仍待完成。
 
 ## 12. 主线建议

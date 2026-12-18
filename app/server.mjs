@@ -1693,6 +1693,10 @@ function displayOf(id) {
   return localpart(id);
 }
 
+function isHumanId(id) {
+  return id === store.human.id || kinds.get(id) === "human" || remoteUserDirectory.has(id) || false;
+}
+
 function mentionDisplayName(id) {
   if (orgHost) {
     const { humans, agents } = orgDmTargets();
@@ -1897,9 +1901,7 @@ async function roomSummary(room, viewer = null) {
     if (peer) {
       roomName = peer.displayName || peer.name;
     } else {
-      const humans = (room.humanMemberIds ?? room.memberIds ?? []).filter(
-        (id) => kinds.get(id) === "human" || id === store.human.id,
-      );
+      const humans = (room.humanMemberIds ?? room.memberIds ?? []).filter((id) => isHumanId(id));
       const other = humans.find((id) => id !== viewerId);
       if (other) roomName = displayOf(other);
     }
@@ -1918,11 +1920,11 @@ async function roomSummary(room, viewer = null) {
       id,
       name: nameOf.get(id) ?? localpart(id),
       displayName: displayOf(id),
-      kind: kinds.get(id) === "human" || id === store.human.id ? "human" : "agent",
+      kind: isHumanId(id) ? "human" : "agent",
       role: store.agent(id)?.role ?? null,
       isSelf: id === viewerId,
     })),
-    humanless: !(room.memberIds ?? []).some((id) => kinds.get(id) === "human" || id === store.human.id),
+    humanless: !(room.memberIds ?? []).some((id) => isHumanId(id)),
     leaderName: room.leaderId
       ? (store.agent(room.leaderId)?.displayName ??
         auth.listUsers().find((item) => item.id === room.leaderId)?.displayName ??
@@ -2041,6 +2043,9 @@ function orgView(user = null) {
 }
 
 async function bootstrap(user = null) {
+  // Refresh remote org humans before summarizing rooms so room members carry
+  // the correct kind (human vs agent) and the latest display name.
+  const remoteUsers = await remoteOrgUsers().catch(() => []);
   const rooms = await Promise.all(
     store.rooms
       .filter((room) => !authEnabled || canAccessRoom(user, room))
@@ -2085,7 +2090,6 @@ async function bootstrap(user = null) {
   // (the embedded decentralized org ledger) into the Matrix bootstrap payload.
   const orgs = [];
   const orgAgents = [];
-  const remoteUsers = await remoteOrgUsers().catch(() => []);
   const knownHumanIds = new Set(humans.map((human) => human.id));
   for (const remoteUser of remoteUsers) {
     if (!remoteUser?.id || knownHumanIds.has(remoteUser.id) || knownHumanIds.has(remoteUser.matrixId))
@@ -5825,7 +5829,13 @@ async function remoteOrgUsers() {
       }
     }
   }
-  for (const entry of out.values()) remoteUserDirectory.set(entry.matrixId, entry);
+  for (const entry of out.values()) {
+    remoteUserDirectory.set(entry.matrixId, entry);
+    // Remote humans are human members, not agents: keep kind/name registries
+    // updated so room summaries / profiles don't misclassify them as agents.
+    kinds.set(entry.matrixId, "human");
+    nameOf.set(entry.matrixId, entry.username || localpart(entry.matrixId));
+  }
   return [...out.values()];
 }
 

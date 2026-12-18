@@ -117,3 +117,5 @@
 - **OPS-13 设置页登录会话列表过长**：会话列表从设置页移至「我的资料 → 登录会话」弹窗（可撤销单个/登出所有设备），设置页仅留说明；设置页整体信息架构重设计记入 `requirements.md`。
 - **权限核实**：`PATCH /api/users/:id` 路由 `requireAdmin`（非管理员 403，实机 bob 验证），前端仅 admin 显示角色调整按钮；联邦组织管理员变更走 `/api/dec/orgs/:id/admins` + 多签协同，普通成员只读。
 - **决策记录**：默认权限保持宽松（不收紧，`fullAccess=true`）；飞书双向交互（机器人回调/审批卡片）记为后续需求；i18n、复合角色、设置/界面重设计继续在路线中。
+
+- **IM-16 远端人类成员被当成 Agent、改名不更新**：Ubuntu 打开 Windows 用户 DM 资料时显示“类型 Agent / Runtime 未知 / 角色模板 通用 / 状态 未知 / 运行位置 本机”，且 Windows 管理员已改名为 win-user1 仍显示 admin。根因：`kinds` Map 只登记本机用户/Agent，远端组织人类不在其中，`roomSummary.members` 将未知 kind 一律归为 agent；`bootstrap` 先算 rooms 再刷新 `remoteOrgUsers()`（one-call 滞后），且 `remoteOrgUsers` 未写入 `kinds/nameOf`，`displayOf` 取到旧的 `remoteUserDirectory`。修复：新增 `isHumanId()`（同时识别 `remoteUserDirectory`）；`remoteOrgUsers` 写入 `kinds`/`nameOf` 并刷新目录；`bootstrap` 先刷新远端用户再构造房间摘要。验证：Ubuntu API room.members 中 `@admin:wdpc...` 变为 `kind:"human"`、`displayName:"win-user1"`；ProfileModal 显示人类账号资料。

@@ -185,17 +185,19 @@ export default function NewAgentModal({ templates, peers = [], busy, error, onCl
               </select>
             </label>
 
-            <label className="field">
-              <span>运行位置</span>
-              <select name="hostId" value={hostId} onChange={(e) => setHostId(e.target.value)}>
-                <option value="local">本机</option>
-                {peers.map((peer) => (
-                  <option key={peer.nodeId} value={`peer:${peer.nodeId}`}>
-                    节点：{peer.name} ({peer.nodeId})
-                  </option>
-                ))}
-              </select>
-            </label>
+            {peers.length > 0 ? (
+              <label className="field">
+                <span>执行位置（仅已配对节点；归属仍是当前创建者）</span>
+                <select name="hostId" value={hostId} onChange={(e) => setHostId(e.target.value)}>
+                  <option value="local">本机执行</option>
+                  {peers.map((peer) => (
+                    <option key={peer.nodeId} value={`peer:${peer.nodeId}`}>
+                      已配对节点：{peer.name} ({peer.nodeId})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
 
             <label className="field">
               <span>标签（逗号分隔，仅展示）</span>
@@ -222,8 +224,11 @@ export default function NewAgentModal({ templates, peers = [], busy, error, onCl
 
             <p className="form-note">
               角色卡、角色知识包和私有 knowledge 会在运行时拼接；创建后自动开私聊。公开 agent
-              同租户成员都能看到、私聊并邀请进房间；私有仅创建者可见。选择已配对节点时，运行时和 workspace
-              在该节点上执行/创建。
+              同租户成员都能看到、私聊并邀请进房间；私有仅创建者可见。Agent
+              始终创建在当前主机，归属当前创建者（owner）；
+              {peers.length > 0
+                ? "选择已配对节点时，仅运行时与 workspace 在该节点执行/创建，Matrix 身份、房间、任务与审计仍归本机。"
+                : "当前没有已配对节点，只在本地执行；联邦组织里的其他主机不会出现在可选项中，不能在别人电脑上创建 Agent。"}
             </p>
             <button type="submit" className="primary wide" disabled={!canSubmit}>
               {busy ? "创建中…" : "创建并私聊"}

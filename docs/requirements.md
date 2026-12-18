@@ -31,6 +31,7 @@
 - **认证**：默认开启；无内置默认密码；HttpOnly session cookie + Bearer 脚本调用；登录失败限流；登录会话管理（撤销单设备/登出所有设备）位于「我的资料 → 登录会话」弹窗，改密码在本机租户/安全设置；保留当前会话。
 - **用户管理**：管理员可创建/启用停用/重置密码/改角色/软删除用户；禁止降级最后一个活跃管理员；拥有 agent 的用户停用/删除前必须转移 agent；同租户 `displayName` 与 `username` 唯一（避免 @ 歧义）。
 - **角色变更权限**：只有本机 `admin` 可修改租户用户角色（`PATCH /api/users/:id` 对普通成员 403）；只有联邦组织管理员可修改联邦组织成员/管理员身份（`/api/dec/orgs/:id/admins`，多管理员需跨主机协同签名）；普通成员只能查看，无权改变其他成员身份。
+- **Agent 归属与执行位置**：Agent 始终在当前控制面主机创建，`ownerId` 是当前创建者、`tenantId` 继承创建者；`hostId` 仅表示执行位置（`local` 本机 / `peer:<nodeId>` 已配对可信节点 / `host_*` 通过 API 登记的远程 Runtime Host），不代表归属转移；新建表单只在存在已配对节点时展示“执行位置”，不提供向联邦组织其他主机创建 Agent。
 - **Agent 归属与可见性**：已登录成员可创建 agent（owner/tenant 继承创建者）；`private`（owner/授权可见）、`team`（按 `teamIds` 交集）、`public`（同租户共享）；权限 grants：`view/dm/invite/use/admin` 同租户用户；仅 owner/admin/`admin` grant 可管理。
 - **房间权限**：私聊/群聊成员边界；`visibility=private|public`（public 可出现在房间目录，遵循成员规则）；`invitePolicy=owner|members`；owner/admin 才能改房间设置/leader/预算；agent 只能退出/被移除，不能越权。
 - **组织权限**：组织账本 `org.admin.set` 需要当前管理员集合严格多数（`floor(n/2)+1`）多签；多管理员时必须走**跨主机协同签名**（见 §4.4）；本地 `/api/dec/*` 控制面只有本地 admin 可写，普通 member 只能读 `/api/dec/bootstrap`。

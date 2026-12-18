@@ -226,10 +226,19 @@ function createUnavailableRuntime(message, peerNodeId = null) {
     async ensureSession(ctx = {}) {
       return { key: `unavailable:${ctx.roomId ?? ""}/${ctx.threadId ?? "main"}` };
     },
-    // Throwing surfaces a normal turn_error in the gateway instead of crashing
-    // the host (for example when a peer node is offline/removed on restart).
-    async *send() {
-      throw new Error(message);
+    // Rejecting surfaces a normal turn_error in the gateway instead of
+    // crashing the host (for example when a peer node is offline/removed on
+    // restart). Returning an async iterator avoids generator lint warnings.
+    send() {
+      return {
+        [Symbol.asyncIterator]() {
+          return {
+            async next() {
+              throw new Error(message);
+            },
+          };
+        },
+      };
     },
     async resetSessions() {
       return false;

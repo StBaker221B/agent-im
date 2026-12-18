@@ -110,3 +110,11 @@
 
 - 修 bug 时：先在 [requirements.md](requirements.md) 判断是否需求/设计行为；在本文追加条目（现象/根因/处理/验证/commit）；同步更新受影响的 `architecture.md`/`security.md`/`runtimes.md`/`deployment.md`/`knowledge-management.md`/`matrix-vs-lite.md`；必要时新增 ADR；补自动化回归或实机脚本。
 - 当前验证基线：`npm run verify`（app 552 / engine 168 / lint / prettier / web build）+ `t1_im.mjs` 27/27 + `t2_perms.mjs` 23/23 + 双机实机矩阵/Lite/打包/通知/OS 通知。
+
+
+## 后续补充（同步自 matrix 分支 2026-12-18，待 lite 评估/回移）
+
+- **IM-14 提到我列表已读自动清理**：matrix 分支 `/api/mentions` 默认只返回未读（`?all=1` 查历史），已读后自动消失；lite 分支待回移。
+- **IM-15 本机租户 vs 联邦组织**：matrix 分支把联邦组织从设置拆成独立「组织网络」页（`#/org`），租户区改名「本机租户（Tenant）」，并明确仅管理员可改成员角色（`PATCH /api/users/:id` 非管理员 403）；详见 matrix 分支 `docs/roles-and-teams.md` §6 与 ADR-022。
+- **OPS-13 设置页登录会话**：matrix 分支把登录会话移到「我的资料 → 登录会话」弹窗；设置页整体重设计列入路线。
+- **决策**：默认权限保持宽松（不收紧，`fullAccess=true`，ADR-021）；飞书双向交互为后续需求；i18n、复合角色、界面重设计仍在路线中。

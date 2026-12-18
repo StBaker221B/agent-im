@@ -106,3 +106,11 @@
 
 - Add an entry for every bug/behavior discovery (symptom/root cause/fix/verification/commit); update affected docs and add regression tests; add ADRs for design decisions.
 - Current baseline: `npm run verify` (app 552 / engine 168 / lint / prettier / web build), `t1_im.mjs` 27/27, `t2_perms.mjs` 23/23, plus live two-host Matrix/Lite/packaging/notifications/OS-notification checks.
+
+
+## Addendum (synced from matrix branch 2026-12-18; lite backport pending)
+
+- **IM-14 Read mentions auto-clear**: matrix branch `/api/mentions` defaults to unread only (`?all=1` for history); lite backport pending.
+- **IM-15 Local tenant vs federated org**: matrix branch moved org network out of Settings to a dedicated `#/org` page, renamed Settings tenant section to Local Tenant, and verified only admins can change roles (`PATCH /api/users/:id` non-admin 403); see matrix `docs/roles-and-teams.md` §6 and ADR-022.
+- **OPS-13 Login sessions in Settings**: matrix branch moved sessions to Profile → Login Sessions modal; full Settings redesign is on the roadmap.
+- **Decisions**: keep loose permissions by default (no tightening, `fullAccess=true`, ADR-021); two-way Feishu interaction is a future requirement; i18n, composite roles and UI redesign remain on the roadmap.

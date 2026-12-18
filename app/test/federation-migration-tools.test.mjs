@@ -26,7 +26,10 @@ test("linux systemd unit generator renders federation-aware units", () => {
   assert.match(rendered.agentImUnit, /Environment=AGENT_IM_NODE_DISCOVERY=disabled/);
   assert.match(rendered.agentImUnit, /Environment=AGENT_IM_ALLOWED_ORIGINS=http:\/\/192\.168\.1\.20:8790/);
   assert.match(rendered.agentImUnit, /Environment=AGENT_IM_NODE_ENDPOINTS=http:\/\/192\.168\.1\.20:8790/);
-  assert.match(rendered.agentImUnit, /Environment=AGENT_IM_TUWUNEL_RESTART_CMD=sudo -n \/usr\/bin\/systemctl restart tuwunel/);
+  assert.match(
+    rendered.agentImUnit,
+    /Environment=AGENT_IM_TUWUNEL_RESTART_CMD=sudo -n \/usr\/bin\/systemctl restart tuwunel/,
+  );
   assert.match(rendered.agentImUnit, /ExecStart=\/usr\/bin\/node server\.mjs/);
   assert.match(rendered.sudoersLine, /^agent ALL=\(root\) NOPASSWD:/);
 });
@@ -46,13 +49,7 @@ test("clone-master-identity copies only master.json + org ledger, never host.jso
     );
     const run = spawnSync(
       process.execPath,
-      [
-        script("scripts", "clone-master-identity.mjs"),
-        "--from-data-dir",
-        dirA,
-        "--to-data-dir",
-        dirB,
-      ],
+      [script("scripts", "clone-master-identity.mjs"), "--from-data-dir", dirA, "--to-data-dir", dirB],
       { encoding: "utf8" },
     );
     assert.equal(run.status, 0, run.stderr);
@@ -86,7 +83,13 @@ test("migrate-to-federation archives a legacy localhost data dir and prepares fe
         serverName: "localhost",
         human: { id: "@admin:localhost", name: "admin", displayName: "Admin" },
         agents: [
-          { id: "@helper:localhost", name: "helper", displayName: "Helper", runtime: "script", visibility: "public" },
+          {
+            id: "@helper:localhost",
+            name: "helper",
+            displayName: "Helper",
+            runtime: "script",
+            visibility: "public",
+          },
         ],
         rooms: [],
       }),

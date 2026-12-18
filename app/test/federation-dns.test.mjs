@@ -101,7 +101,10 @@ test("FederationDnsServer answers A queries over UDP and forwards non-local name
     const parsed = decodeDnsQuery(message);
     const reply =
       parsed.name === "example.test"
-        ? buildDnsResponse(message, { records: { "example.test": "203.0.113.7" }, localSuffix: "example.test" })
+        ? buildDnsResponse(message, {
+            records: { "example.test": "203.0.113.7" },
+            localSuffix: "example.test",
+          })
         : buildDnsResponse(message, { records: {}, localSuffix: "example.test" });
     upstream.send(reply, rinfo.port, rinfo.address);
   });

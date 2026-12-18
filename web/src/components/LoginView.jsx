@@ -116,8 +116,8 @@ export default function LoginView({ onSuccess }) {
         {mode === "guest" ? (
           <>
             <p className="login-sub">
-              实名访客登录：使用本机管理员已授权的组织身份（<code>user_…</code>）对挑战签名后登录；访客会话不占用本机
-              master/admin 身份。
+              实名访客登录：使用本机管理员已授权的组织身份（<code>user_…</code>
+              ）对挑战签名后登录；访客会话不占用本机 master/admin 身份。
             </p>
             {guestSession ? (
               <div className="settings-section" style={{ textAlign: "left" }}>

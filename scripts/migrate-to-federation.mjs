@@ -47,7 +47,9 @@ if (!existsSync(statePath)) {
 }
 const state = JSON.parse(readFileSync(statePath, "utf8"));
 if (state.serverName && state.serverName !== "localhost" && !flag("force")) {
-  console.error(`instance server_name is already "${state.serverName}" (not localhost); pass --force to migrate anyway`);
+  console.error(
+    `instance server_name is already "${state.serverName}" (not localhost); pass --force to migrate anyway`,
+  );
   process.exit(1);
 }
 
@@ -80,9 +82,9 @@ if (token) {
       const members = await matrixGet(`/_matrix/client/v3/rooms/${encoded}/joined_members`)
         .then((res) => Object.keys(res.joined ?? {}))
         .catch(() => []);
-      const page = await matrixGet(
-        `/_matrix/client/v3/rooms/${encoded}/messages?dir=b&limit=500`,
-      ).catch(() => ({ chunk: [] }));
+      const page = await matrixGet(`/_matrix/client/v3/rooms/${encoded}/messages?dir=b&limit=500`).catch(
+        () => ({ chunk: [] }),
+      );
       const messages = (page.chunk ?? [])
         .filter((ev) => ev.type === "m.room.message")
         .map((ev) => ({

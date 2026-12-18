@@ -72,14 +72,16 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
       if (!orgMembers.some((item) => item.id === member.id)) orgMembers.push(member);
     }
   }
-  const selectedGuestMember = orgMembers.find((member) => member.id === guestMemberId) ?? orgMembers[0] ?? null;
+  const selectedGuestMember =
+    orgMembers.find((member) => member.id === guestMemberId) ?? orgMembers[0] ?? null;
 
   return (
     <div className="settings-section">
       <h3>自组网 / 组织账本（Matrix 主机）</h3>
       <p className="settings-note">
         在局域网自动发现其他 Agent IM 主机；创建组织后可一键邀请对方，对方确认后自动加入并同步组织账本（成员与
-        Hosts）。组织内主机使用各自的 Matrix server_name 经局域网 DNS/私有 CA 自动联邦：成员/公开 Agent 出现在通讯录，可直接私聊、建群、@ 远程 Agent 与派发任务；组织关系继续由签名账本同步。
+        Hosts）。组织内主机使用各自的 Matrix server_name 经局域网 DNS/私有 CA 自动联邦：成员/公开 Agent
+        出现在通讯录，可直接私聊、建群、@ 远程 Agent 与派发任务；组织关系继续由签名账本同步。
       </p>
 
       <div className="user-list">
@@ -254,9 +256,7 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
             </strong>
             <p className="settings-note">组织 ID：{org.orgId}</p>
             {(() => {
-              const pending = (boot.pendingAdminChanges ?? []).filter(
-                (change) => change.orgId === org.orgId,
-              );
+              const pending = (boot.pendingAdminChanges ?? []).filter((change) => change.orgId === org.orgId);
               if (!pending.length) return null;
               return (
                 <div className="card" style={{ marginBottom: 10 }}>
@@ -286,9 +286,7 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
                                     { method: "POST", body: {} },
                                   ),
                                 (res) =>
-                                  res?.finalized
-                                    ? "已批准并提交管理员变更"
-                                    : "已签名并发送给发起管理员",
+                                  res?.finalized ? "已批准并提交管理员变更" : "已签名并发送给发起管理员",
                               )
                             }
                           >
@@ -365,14 +363,17 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
                           );
                         }}
                       >
-                        {org.public?.admins?.some((admin) => admin.id === member.id) ? "设为成员" : "设为管理员"}
+                        {org.public?.admins?.some((admin) => admin.id === member.id)
+                          ? "设为成员"
+                          : "设为管理员"}
                       </button>
                       {!org.public?.admins?.some((admin) => admin.id === member.id) ? (
                         <button
                           type="button"
                           className="danger small"
                           onClick={() => {
-                            if (!window.confirm(`将成员「${member.displayName || member.id}」移出组织？`)) return;
+                            if (!window.confirm(`将成员「${member.displayName || member.id}」移出组织？`))
+                              return;
                             act(
                               () =>
                                 decApi(
@@ -454,7 +455,11 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
                   className="primary small"
                   onClick={() =>
                     act(
-                      () => decApi(`/orgs/${encodeURIComponent(org.orgId)}/hosts/bind`, { method: "POST", body: {} }),
+                      () =>
+                        decApi(`/orgs/${encodeURIComponent(org.orgId)}/hosts/bind`, {
+                          method: "POST",
+                          body: {},
+                        }),
                       "已绑定本机 Host 到组织",
                     )
                   }
@@ -529,87 +534,91 @@ export default function OrgNetworkSection({ canAdmin = true } = {}) {
         <>
           <div className="settings-subhead">访客授权（Guest，{guests.length}）</div>
           <p className="settings-note">
-            实名访客：从组织成员中选择一位，授权其 user_ 身份以挑战签名方式登录本机（无需本机账号）。访客在登录页选择
+            实名访客：从组织成员中选择一位，授权其 user_
+            身份以挑战签名方式登录本机（无需本机账号）。访客在登录页选择
             「实名访客登录（Guest）」，用自己身份私钥签名 nonce（可用 scripts/guest-sign.mjs 生成签名）。
           </p>
-      <div className="user-list">
-        {guests.map((guest) => (
-          <div className="user-row" key={guest.userId}>
-            <div className="user-meta">
-              <strong>{guest.displayName || guest.userId}</strong>
-              <span style={{ wordBreak: "break-all" }}>
-                {guest.userId} · 范围 {JSON.stringify(guest.scope || {})} · 到期{" "}
-                {guest.expiresAt ? new Date(guest.expiresAt).toLocaleString() : "长期"}
-              </span>
-            </div>
-            <div className="row-actions">
-              <button
-                type="button"
-                className="danger small"
-                onClick={() =>
-                  act(
-                    () => decApi(`/guests/${encodeURIComponent(guest.userId)}`, { method: "DELETE" }),
-                    "已撤销访客授权",
-                  )
-                }
-              >
-                撤销
-              </button>
-            </div>
+          <div className="user-list">
+            {guests.map((guest) => (
+              <div className="user-row" key={guest.userId}>
+                <div className="user-meta">
+                  <strong>{guest.displayName || guest.userId}</strong>
+                  <span style={{ wordBreak: "break-all" }}>
+                    {guest.userId} · 范围 {JSON.stringify(guest.scope || {})} · 到期{" "}
+                    {guest.expiresAt ? new Date(guest.expiresAt).toLocaleString() : "长期"}
+                  </span>
+                </div>
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="danger small"
+                    onClick={() =>
+                      act(
+                        () => decApi(`/guests/${encodeURIComponent(guest.userId)}`, { method: "DELETE" }),
+                        "已撤销访客授权",
+                      )
+                    }
+                  >
+                    撤销
+                  </button>
+                </div>
+              </div>
+            ))}
+            {!guests.length ? <p className="settings-note">暂无访客授权。</p> : null}
           </div>
-        ))}
-        {!guests.length ? <p className="settings-note">暂无访客授权。</p> : null}
-      </div>
-      {orgMembers.length > 0 ? (
-        <form
-          className="inline-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const member = selectedGuestMember;
-            if (!member) return;
-            const hours = Number(guestHours);
-            act(
-              () =>
-                decApi("/guests", {
-                  method: "POST",
-                  body: {
-                    userId: member.id,
-                    publicKey: member.publicKey,
-                    displayName: member.displayName || member.name || member.id,
-                    scope: { orgIds: orgs.filter((item) => item.member).map((item) => item.orgId) },
-                    expiresAt: Number.isFinite(hours) && hours > 0 ? Date.now() + hours * 3600000 : null,
-                  },
-                }),
-              "已添加访客授权",
-            );
-          }}
-        >
-          <label className="field compact">
-            <span>组织成员</span>
-            <select value={selectedGuestMember?.id || ""} onChange={(event) => setGuestMemberId(event.target.value)}>
-              {orgMembers.map((member) => (
-                <option key={member.id} value={member.id}>
-                  {member.displayName || member.name || member.id} · {member.id}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field compact">
-            <span>有效小时（0 为长期）</span>
-            <input
-              type="number"
-              min="0"
-              value={guestHours}
-              onChange={(event) => setGuestHours(event.target.value)}
-            />
-          </label>
-          <button type="submit" className="primary small">
-            授权访客
-          </button>
-        </form>
-      ) : (
-        <p className="settings-note">加入组织并拥有成员后才能授权访客。</p>
-      )}
+          {orgMembers.length > 0 ? (
+            <form
+              className="inline-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const member = selectedGuestMember;
+                if (!member) return;
+                const hours = Number(guestHours);
+                act(
+                  () =>
+                    decApi("/guests", {
+                      method: "POST",
+                      body: {
+                        userId: member.id,
+                        publicKey: member.publicKey,
+                        displayName: member.displayName || member.name || member.id,
+                        scope: { orgIds: orgs.filter((item) => item.member).map((item) => item.orgId) },
+                        expiresAt: Number.isFinite(hours) && hours > 0 ? Date.now() + hours * 3600000 : null,
+                      },
+                    }),
+                  "已添加访客授权",
+                );
+              }}
+            >
+              <label className="field compact">
+                <span>组织成员</span>
+                <select
+                  value={selectedGuestMember?.id || ""}
+                  onChange={(event) => setGuestMemberId(event.target.value)}
+                >
+                  {orgMembers.map((member) => (
+                    <option key={member.id} value={member.id}>
+                      {member.displayName || member.name || member.id} · {member.id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field compact">
+                <span>有效小时（0 为长期）</span>
+                <input
+                  type="number"
+                  min="0"
+                  value={guestHours}
+                  onChange={(event) => setGuestHours(event.target.value)}
+                />
+              </label>
+              <button type="submit" className="primary small">
+                授权访客
+              </button>
+            </form>
+          ) : (
+            <p className="settings-note">加入组织并拥有成员后才能授权访客。</p>
+          )}
         </>
       ) : null}
       {message ? <p className="settings-saved">{message}</p> : null}

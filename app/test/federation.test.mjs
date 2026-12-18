@@ -31,9 +31,11 @@ function fakeOpenssl() {
     const key = keyIndex >= 0 ? args[keyIndex + 1] : null;
     if (key) writeFileSync(key, `FAKE KEY ${args[0]}\n`);
     if (out) {
-      if (args[0] === "req" && args.includes("-x509")) writeFileSync(out, "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n");
+      if (args[0] === "req" && args.includes("-x509"))
+        writeFileSync(out, "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n");
       else if (args[0] === "req") writeFileSync(out, "FAKE CSR\n");
-      else if (args[0] === "x509") writeFileSync(out, "-----BEGIN CERTIFICATE-----\nLEAF\n-----END CERTIFICATE-----\n");
+      else if (args[0] === "x509")
+        writeFileSync(out, "-----BEGIN CERTIFICATE-----\nLEAF\n-----END CERTIFICATE-----\n");
     }
     return { status: 0, stdout: "", stderr: "" };
   };
@@ -56,7 +58,12 @@ test("ensureFederationAssets creates CA + leaf once and reuses them", () => {
   const dir = mkdtempSync(join(tmpdir(), "agentim-fed-"));
   try {
     const openssl = fakeOpenssl();
-    const first = ensureFederationAssets({ dir, serverName: "node-a.agentim.test", openssl, now: () => 1000 });
+    const first = ensureFederationAssets({
+      dir,
+      serverName: "node-a.agentim.test",
+      openssl,
+      now: () => 1000,
+    });
     assert.equal(existsSync(first.caCert), true);
     assert.equal(existsSync(first.nodeCert), true);
     assert.equal(existsSync(first.fullchain), true);
@@ -64,7 +71,12 @@ test("ensureFederationAssets creates CA + leaf once and reuses them", () => {
     assert.match(readFileSync(first.fullchain, "utf8"), /LEAF[\s\S]*CA/);
     const callCount = openssl.calls.length;
     assert.equal(callCount, 3);
-    const second = ensureFederationAssets({ dir, serverName: "node-a.agentim.test", openssl, now: () => 2000 });
+    const second = ensureFederationAssets({
+      dir,
+      serverName: "node-a.agentim.test",
+      openssl,
+      now: () => 2000,
+    });
     assert.equal(openssl.calls.length, callCount);
     assert.equal(second.caFingerprint, first.caFingerprint);
     const meta = JSON.parse(readFileSync(second.metaPath, "utf8"));
@@ -114,7 +126,12 @@ test("org host records produce DNS records and peer CA list", () => {
       matrixServerName: "node-b.agentim.lan",
       matrixCaCert: pem("CA-B"),
     },
-    { hostId: "host_c", status: "removed", endpoint: "http://192.168.1.30:8790", matrixServerName: "node-c.agentim.lan" },
+    {
+      hostId: "host_c",
+      status: "removed",
+      endpoint: "http://192.168.1.30:8790",
+      matrixServerName: "node-c.agentim.lan",
+    },
     { hostId: "host_d", status: "active", endpoint: "http://192.168.1.40:8790" },
   ];
   const records = dnsRecordsFromHosts(hosts);
@@ -158,11 +175,17 @@ test("host federation config enables federation, TLS dual protocol, DNS and LAN 
 });
 
 test("WSL path translation and dnsmasq hosts formatting", () => {
-  assert.equal(toWslPath("D:\\agent-im\\app\\data\\federation\\cert.pem"), "/mnt/d/agent-im/app/data/federation/cert.pem");
+  assert.equal(
+    toWslPath("D:\\agent-im\\app\\data\\federation\\cert.pem"),
+    "/mnt/d/agent-im/app/data/federation/cert.pem",
+  );
   assert.equal(toWslPath("C:/work/ca.crt"), "/mnt/c/work/ca.crt");
   assert.equal(toWslPath("/var/lib/tuwunel"), "/var/lib/tuwunel");
   assert.equal(pathForTuwunel("D:\\x\\y.pem", { wsl: false }), "D:\\x\\y.pem");
-  assert.equal(formatDnsHosts({ "node-b.agentim.lan": "192.168.1.20", "node-a.agentim.lan": "192.168.1.10" }), "192.168.1.10 node-a.agentim.lan\n192.168.1.20 node-b.agentim.lan\n");
+  assert.equal(
+    formatDnsHosts({ "node-b.agentim.lan": "192.168.1.20", "node-a.agentim.lan": "192.168.1.10" }),
+    "192.168.1.10 node-a.agentim.lan\n192.168.1.20 node-b.agentim.lan\n",
+  );
   assert.equal(formatDnsHosts({}), "");
   const dir = mkdtempSync(join(tmpdir(), "agentim-dns-hosts-"));
   try {

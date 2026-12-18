@@ -1082,11 +1082,10 @@ export class DecentralizedHost {
     const endpoint = requesterHost?.endpoint ? String(requesterHost.endpoint).replace(/\/+$/, "") : "";
     if (endpoint && request.fromHostId !== this.host.id) {
       try {
-        await this.#signedFetch(
-          endpoint,
-          `/api/net/orgs/${encodeURIComponent(orgId)}/admin-change/reject`,
-          { method: "POST", body: { requestId } },
-        );
+        await this.#signedFetch(endpoint, `/api/net/orgs/${encodeURIComponent(orgId)}/admin-change/reject`, {
+          method: "POST",
+          body: { requestId },
+        });
       } catch {
         // Best effort notification; the requester prunes stale requests anyway.
       }

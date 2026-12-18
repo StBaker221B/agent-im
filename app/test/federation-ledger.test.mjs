@@ -36,7 +36,10 @@ test("org ledger host bind/join carry Matrix federation metadata", () => {
   assert.equal(state.hosts[hostA.id].matrixPort, 8448);
   assert.equal(state.hosts[hostA.id].matrixCaCert, CA_A.trim());
   assert.equal(state.hosts[hostA.id].masterMatrixId, "@alice:node-a.agentim.lan");
-  assert.equal(publicOrgState(state).hosts.find((h) => h.hostId === hostA.id).matrixServerName, "node-a.agentim.lan");
+  assert.equal(
+    publicOrgState(state).hosts.find((h) => h.hostId === hostA.id).matrixServerName,
+    "node-a.agentim.lan",
+  );
 
   const invite = createInviteEvent(alice, state, publicIdentity(bob));
   state = reduceOrg([genesis, bind, invite]);

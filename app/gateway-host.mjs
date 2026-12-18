@@ -214,15 +214,7 @@ export function buildRoomContext({
 
 function createRuntime(
   agent,
-  {
-    dataDir,
-    log,
-    remoteTurnBroker = null,
-    hostStore = null,
-    toolGate = null,
-    peers = null,
-    localNodeId = null,
-  },
+  { log, remoteTurnBroker = null, hostStore = null, toolGate = null, peers = null, localNodeId = null },
 ) {
   if (agent.hostId && String(agent.hostId).startsWith("peer:")) {
     const peerNodeId = String(agent.hostId).slice("peer:".length);

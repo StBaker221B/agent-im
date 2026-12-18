@@ -1542,6 +1542,16 @@ for (const binding of hostTurns.hostBindings()) {
 let killed = false;
 const pausedBeforeKill = new Map();
 
+async function refreshPeerAgentRuntimes(peerNodeId) {
+  const target = `peer:${peerNodeId}`;
+  for (const agent of store.agents) {
+    if (agent.status === "deleted" || agent.hostId !== target) continue;
+    await host
+      .updateAgent(agent)
+      .catch((err) => log(`[app] refresh peer runtime ${agent.name} failed: ${err.message}`));
+  }
+}
+
 async function setKilled(kill) {
   if (kill) {
     if (killed) return { killed: true };
@@ -7636,6 +7646,7 @@ async function handleApi(req, res, url) {
       by: "peer",
     });
     log(`[app] peer paired ${result.peerNodeId} (${result.peerName})`);
+    await refreshPeerAgentRuntimes(result.peerNodeId);
     return json(res, 200, result.response);
   }
 
@@ -7681,12 +7692,7 @@ async function handleApi(req, res, url) {
     log(`[app] paired with ${peer.nodeId} (${peer.name}) at ${peer.endpoint}`);
     // Agents hosted on this peer may have been created while it was offline
     // (unavailable stub runtime); rebuild their runtimes now that it is paired.
-    for (const agent of store.agents) {
-      if (agent.status === "deleted" || agent.hostId !== `peer:${peer.nodeId}`) continue;
-      await host
-        .updateAgent(agent)
-        .catch((err) => log(`[app] refresh peer runtime ${agent.name} failed: ${err.message}`));
-    }
+    await refreshPeerAgentRuntimes(peer.nodeId);
     return json(res, 200, { peer });
   }
 

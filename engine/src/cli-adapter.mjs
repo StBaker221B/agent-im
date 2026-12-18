@@ -5,9 +5,17 @@
 import "./config.mjs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, mkdtempSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  renameSync,
+  unlinkSync,
+  mkdtempSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { buildAgentPrompt } from "./reply.mjs";
 
 // Generic pre-tool approval bridge, generated only when a runtime profile
@@ -85,6 +93,49 @@ function quoteArg(arg) {
   const s = String(arg);
   if (!/[\s"]/u.test(s)) return s;
   return `"${s.replace(/"/g, '""')}"`;
+}
+
+/**
+ * On Windows an npm-installed CLI (codex/openclaw/...) is often a .cmd shim
+ * that forwards %* through a second cmd.exe parse. Hook config arguments
+ * contain embedded quotes/TOML; that second parse mangles them. When the
+ * shim just invokes a local JS entry with node, bypass it and spawn node
+ * directly with the args array (libuv does the quoting once).
+ */
+export function resolveWindowsCommandShim(command, env = process.env) {
+  if (process.platform !== "win32") return null;
+  const raw = String(command ?? "").trim();
+  if (!raw) return null;
+  const candidates = [];
+  if (/[\\/]/.test(raw)) {
+    candidates.push(raw);
+    if (!/\.[A-Za-z0-9]+$/.test(raw)) candidates.push(`${raw}.cmd`, `${raw}.bat`, `${raw}.exe`);
+  } else {
+    const pathext = String(env.PATHEXT || ".COM;.EXE;.BAT;.CMD")
+      .split(";")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const dirs = String(env.PATH || "")
+      .split(delimiter)
+      .map((item) => item.replace(/^"+|"+$/g, ""))
+      .filter(Boolean);
+    for (const ext of pathext) {
+      for (const dir of dirs) candidates.push(join(dir, raw + ext.toLowerCase()));
+    }
+  }
+  const found = candidates.find((item) => existsSync(item));
+  if (!found || !/\.(cmd|bat)$/i.test(found)) return null;
+  let text = "";
+  try {
+    text = readFileSync(found, "utf8");
+  } catch {
+    return null;
+  }
+  const match = /(?:%dp0%|%~dp0)[\\/]([^"\r\n]+\.(?:mjs|cjs|js))/i.exec(text);
+  if (!match) return null;
+  const script = join(dirname(found), match[1]);
+  if (!existsSync(script)) return null;
+  return { command: process.execPath, argsPrefix: [script], shim: found };
 }
 
 function createQueue() {
@@ -361,8 +412,17 @@ export class CliAdapter {
   }
 
   #spawn(args, session, turn, execution = null) {
-    const command = this.profile.command;
-    const useShell = process.platform === "win32" && this.profile.shell !== false;
+    let command = this.profile.command;
+    let spawnArgs = args;
+    let useShell = process.platform === "win32" && this.profile.shell !== false;
+    if (useShell) {
+      const shim = resolveWindowsCommandShim(command, this.env);
+      if (shim) {
+        command = shim.command;
+        spawnArgs = [...shim.argsPrefix, ...args];
+        useShell = false;
+      }
+    }
     const cwd = execution?.cwd ?? this.cwd;
     const child = useShell
       ? this.spawnFn(
@@ -375,10 +435,11 @@ export class CliAdapter {
             windowsHide: true,
           },
         )
-      : this.spawnFn(command, args, {
+      : this.spawnFn(command, spawnArgs, {
           cwd,
           env: this.env,
           stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
         });
 
     session.exited = false;

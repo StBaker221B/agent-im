@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CliAdapter } from "../src/cli-adapter.mjs";
+import { CliAdapter, resolveWindowsCommandShim } from "../src/cli-adapter.mjs";
 
 test("CliAdapter spawns the turn in execution.cwd and uses the effective role", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agentim-cli-exec-"));
@@ -73,3 +73,67 @@ test("CliAdapter spawns the turn in execution.cwd and uses the effective role", 
     }
   }
 });
+
+test(
+  "windows npm .cmd shim is bypassed so args with embedded quotes survive",
+  { skip: process.platform !== "win32" },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "agentim-cli-shim-"));
+    try {
+      const entry = join(dir, "entry.mjs");
+      const shim = join(dir, "fake-cli.cmd");
+      writeFileSync(
+        entry,
+        'process.stdout.write(JSON.stringify({type:"final",text:process.argv[2]}) + "\\n");\n',
+        "utf8",
+      );
+      writeFileSync(shim, '@ECHO off\nnode "%dp0%\\entry.mjs" %*\n', "utf8");
+      const resolved = resolveWindowsCommandShim(shim);
+      assert.equal(resolved.command, process.execPath);
+      assert.deepEqual(resolved.argsPrefix, [entry]);
+      const quotedArg = 'hooks.PreToolUse=[{matcher=".*",command="\\"C:\\\\x y\\\\n.exe\\""}]';
+      const profile = {
+        name: "fake",
+        command: shim,
+        promptMode: "stdin",
+        buildArgs: () => [quotedArg],
+        parseLine: (line) => {
+          const ev = JSON.parse(line);
+          return ev.type === "final" ? [{ type: "turn_end", text: ev.text }] : [];
+        },
+      };
+      const adapter = new CliAdapter(profile, {
+        agentId: "@fake:localhost",
+        agentName: "fake",
+        cwd: dir,
+        promptDir: dir,
+      });
+      const session = await adapter.ensureSession({ roomId: "r1", threadId: "main" });
+      const events = [];
+      for await (const ev of adapter.send(session, {
+        message: {
+          roomId: "r1",
+          threadId: "main",
+          sender: "human",
+          senderKind: "human",
+          mentions: [],
+          text: "hi",
+          createdAt: Date.now(),
+        },
+        recentMessages: [],
+        attention: "direct_mention",
+      })) {
+        events.push(ev);
+      }
+      await adapter.close();
+      assert.equal(events.at(-1).type, "turn_end");
+      assert.equal(events.at(-1).text, quotedArg);
+    } finally {
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch {
+        // Windows may hold the child's cwd briefly; the temp dir is disposable.
+      }
+    }
+  },
+);

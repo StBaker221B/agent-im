@@ -3,7 +3,15 @@ import Icon from "./Icon";
 import { useDialogFocus } from "../useDialogFocus";
 import { RUNTIME_OPTIONS } from "../runtime";
 
-export default function NewAgentModal({ templates, peers = [], busy, error, onClose, onCreateAgent }) {
+export default function NewAgentModal({
+  templates,
+  peers = [],
+  orgHosts = [],
+  busy,
+  error,
+  onClose,
+  onCreateAgent,
+}) {
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [templateId, setTemplateId] = useState("generic");
@@ -185,11 +193,16 @@ export default function NewAgentModal({ templates, peers = [], busy, error, onCl
               </select>
             </label>
 
-            {peers.length > 0 ? (
+            {peers.length > 0 || orgHosts.length > 0 ? (
               <label className="field">
-                <span>执行位置（仅已配对节点；归属仍是当前创建者）</span>
+                <span>执行位置（仅执行 runtime/workspace；归属仍是当前创建者）</span>
                 <select name="hostId" value={hostId} onChange={(e) => setHostId(e.target.value)}>
                   <option value="local">本机执行</option>
+                  {orgHosts.map((host) => (
+                    <option key={host.hostId} value={`org:${host.hostId}`}>
+                      组织节点：{host.name} ({host.matrixServerName || host.hostId})
+                    </option>
+                  ))}
                   {peers.map((peer) => (
                     <option key={peer.nodeId} value={`peer:${peer.nodeId}`}>
                       已配对节点：{peer.name} ({peer.nodeId})
@@ -226,9 +239,9 @@ export default function NewAgentModal({ templates, peers = [], busy, error, onCl
               角色卡、角色知识包和私有 knowledge 会在运行时拼接；创建后自动开私聊。公开 agent
               同租户成员都能看到、私聊并邀请进房间；私有仅创建者可见。Agent
               始终创建在当前主机，归属当前创建者（owner）；
-              {peers.length > 0
-                ? "选择已配对节点时，仅运行时与 workspace 在该节点执行/创建，Matrix 身份、房间、任务与审计仍归本机。"
-                : "当前没有已配对节点，只在本地执行；联邦组织里的其他主机不会出现在可选项中，不能在别人电脑上创建 Agent。"}
+              {peers.length > 0 || orgHosts.length > 0
+                ? "选择组织节点或已配对节点时，仅运行时与 workspace 在该主机执行/创建，Matrix 身份、房间、任务与审计仍归本机创建者；组织网络只负责通信，不集中执行 Agent。"
+                : "当前没有其他可用节点，只在本地执行。"}
             </p>
             <button type="submit" className="primary wide" disabled={!canSubmit}>
               {busy ? "创建中…" : "创建并私聊"}

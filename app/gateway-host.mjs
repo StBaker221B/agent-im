@@ -20,6 +20,7 @@ import { getTemplate } from "./role-templates.mjs";
 import { mergeToolArgs, toolArgsFor } from "./tool-policy.mjs";
 import { RemoteHostRuntime } from "./remote-runtime.mjs";
 import { PeerRuntime } from "./peer-runtime.mjs";
+import { OrgHostRuntime } from "./org-host-runtime.mjs";
 import { budgetStatus } from "./budget.mjs";
 
 /**
@@ -252,7 +253,15 @@ function createUnavailableRuntime(message, peerNodeId = null) {
 
 function createRuntime(
   agent,
-  { log, remoteTurnBroker = null, hostStore = null, toolGate = null, peers = null, localNodeId = null },
+  {
+    log,
+    remoteTurnBroker = null,
+    hostStore = null,
+    toolGate = null,
+    peers = null,
+    localNodeId = null,
+    getOrgHost = null,
+  },
 ) {
   if (agent.hostId && String(agent.hostId).startsWith("peer:")) {
     const peerNodeId = String(agent.hostId).slice("peer:".length);
@@ -268,6 +277,15 @@ function createRuntime(
       peer,
       agentConfig: { ...remoteAgentConfig(agent), cwd: null },
       toolGate: toolGate ? { url: toolGate.peerUrl ?? toolGate.url, token: toolGate.token } : null,
+      log,
+    });
+  }
+  if (agent.hostId && String(agent.hostId).startsWith("org:")) {
+    return new OrgHostRuntime({
+      agentId: agent.id,
+      targetHostId: String(agent.hostId).slice("org:".length),
+      getOrgHost,
+      agentConfig: { ...remoteAgentConfig(agent), cwd: null },
       log,
     });
   }
@@ -433,6 +451,7 @@ export async function createHost({
   hostStore = null,
   peers = null,
   localNodeId = null,
+  getOrgHost = null,
   toolGate = null,
   audit = null,
   busMode = process.env.AGENT_IM_BUS === "1",
@@ -496,7 +515,16 @@ export async function createHost({
     );
     runtimes.set(
       agent.id,
-      createRuntime(agent, { dataDir, log, remoteTurnBroker, hostStore, toolGate, peers, localNodeId }),
+      createRuntime(agent, {
+        dataDir,
+        log,
+        remoteTurnBroker,
+        hostStore,
+        toolGate,
+        peers,
+        localNodeId,
+        getOrgHost,
+      }),
     );
   }
 
@@ -697,6 +725,7 @@ export async function createHost({
           toolGate,
           peers,
           localNodeId,
+          getOrgHost,
         });
         runtimes.set(agent.id, runtime);
         await gateway.replaceRuntime?.(agent.id, runtime, current ?? null);
@@ -722,6 +751,7 @@ export async function createHost({
         toolGate,
         peers,
         localNodeId,
+        getOrgHost,
       });
       await gateway.addAgent({
         agentId: agent.id,
@@ -741,6 +771,7 @@ export async function createHost({
         toolGate,
         peers,
         localNodeId,
+        getOrgHost,
       });
       runtimes.set(agent.id, runtime);
       const replaced = await gateway.replaceRuntime?.(agent.id, runtime, old ?? null);

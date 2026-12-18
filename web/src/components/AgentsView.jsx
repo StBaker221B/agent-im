@@ -15,6 +15,7 @@ const STATUS = {
 export default function AgentsView({
   agents,
   peers = [],
+  orgHosts = [],
   isAdmin = false,
   onNew,
   onNewTeam,
@@ -41,6 +42,7 @@ export default function AgentsView({
         visibilityLabel(agent),
         agent.remoteHostName ?? "",
         agent.orgName ?? "",
+        agent.hostName ?? "",
       ]
         .join(" ")
         .toLowerCase()
@@ -126,10 +128,12 @@ export default function AgentsView({
                   title={
                     agent.remote
                       ? `运行在远端主机 ${agent.remoteHostName || agent.remoteHostId || agent.orgName || ""}（只读目录；设置请在所属主机管理）`
-                      : "运行位置"
+                      : String(agent.hostId ?? "").startsWith("org:")
+                        ? `运行时与 workspace 在组织节点 ${agent.hostName || agent.hostId} 执行；Agent 归属本机创建者`
+                        : "运行位置"
                   }
                 >
-                  {agentLocationLabel(agent, peers)}
+                  {agentLocationLabel(agent, peers, orgHosts)}
                 </span>
                 {agent.remote && agent.orgName ? (
                   <span className="chip-role" title="所属组织">

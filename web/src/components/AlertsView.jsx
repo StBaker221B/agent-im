@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import Icon from "./Icon";
+import IssueDetailModal from "./IssueDetailModal";
 
 const USD = new Intl.NumberFormat("zh-CN", {
   style: "currency",
@@ -36,6 +37,7 @@ export default function AlertsView({
   const [error, setError] = useState("");
   const [approvalChoices, setApprovalChoices] = useState({});
   const [grants, setGrants] = useState([]);
+  const [issueDetail, setIssueDetail] = useState(null);
 
   const load = async () => {
     try {
@@ -274,7 +276,21 @@ export default function AlertsView({
               系统问题 <span className="alert-count">{issues.length}</span>
             </h3>
             {issues.map((issue) => (
-              <div className="alert-card" key={issue.id}>
+              <div
+                className="alert-card alert-card-clickable"
+                key={issue.id}
+                role="button"
+                tabIndex={0}
+                title="点击查看系统问题详情"
+                onClick={() => setIssueDetail(issue)}
+                onKeyDown={(event) => {
+                  if (event.target !== event.currentTarget) return;
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    setIssueDetail(issue);
+                  }
+                }}
+              >
                 <div className="alert-card-top">
                   <span className={`alert-severity ${issue.severity}`}>{issue.severity}</span>
                   <time>{timeOf(issue.lastSeen)}</time>
@@ -285,7 +301,10 @@ export default function AlertsView({
                     出现 {issue.count} 次 · 来源 {issue.source} · {issue.id}
                   </span>
                 </p>
-                <div className="alert-actions">
+                <div className="alert-actions" onClick={(event) => event.stopPropagation()}>
+                  <button type="button" className="ghost" onClick={() => setIssueDetail(issue)}>
+                    查看详情
+                  </button>
                   <button
                     type="button"
                     className="primary small"
@@ -658,6 +677,16 @@ export default function AlertsView({
           </section>
         )}
       </div>
+      {issueDetail ? (
+        <IssueDetailModal
+          issue={issueDetail}
+          onClose={() => setIssueDetail(null)}
+          onStatusChange={async () => {
+            await load();
+            setIssueDetail(null);
+          }}
+        />
+      ) : null}
     </section>
   );
 }

@@ -58,8 +58,12 @@ Matrix homeserver (default 127.0.0.1:8008, e.g. Tuwunel)
 | `app/admin-*.mjs` | Admin console: room list/details/members/pause/dissolve, read-only Oversight |
 | `app/issues.mjs` / `app/log-patrol.mjs` / `app/notify.mjs` / `app/smtp.mjs` | Feedback/issue collection, log patrol, notifications (desktop/email) |
 | `app/backups.mjs` / `app/audit-log.mjs` | Backups (optional AES encryption) and audit log rotation |
-| `web/src/` | Single-page UI: chat, workbench, Agents, tasks, settings, search, admin console |
-| `scripts/` | Ops/initialization/packaging/smoke and E2E scripts |
+| `app/decentralized/` | Embedded decentralized host: signed org ledger, room/task DAGs, LAN sync, guest, approvals, backup, product API (`/api/dec`) and legacy API compatibility; embedded in Matrix mode |
+| `app/federation.mjs` / `app/federation-dns.mjs` / `app/node-federation.mjs` | Matrix LAN federation: Tuwunel config/private CA/leaf certs/CA bundle/DNS records, in-app UDP DNS responder, WSL ingress configuration |
+| `app/peer-runtime.mjs` / `app/host-turns.mjs` / `app/peer-events.mjs` | Peer-hosted execution (`/api/peer/turn`), remote Runtime Host protocol (`/api/hosts/*`), peer event outbox/inbox mirroring |
+| `web/src/` | Single-page UI: chat, workbench, Agents, tasks, settings, search, admin console, org network, guests, approvals |
+| `web/decentralized/` | Lightweight static UI for standalone decentralized host (orgs/rooms/tasks/agents/approvals/guests/audit/backup) |
+| `scripts/` | Ops/init/federation/migration/Lite standalone/packaging (server, matrix, decentralized)/smoke and E2E scripts |
 
 ## 3. Data model
 
@@ -132,3 +136,30 @@ See [protocol.md](protocol.md) and [runtimes.md](runtimes.md) for details.
 - All paths (data directory, agent home, worktree, team workspace, snapshots, runtime executables) are configurable via `agent-im.config.json` or `AGENT_IM_*` environment variables, not hardcoded in the code.
 - No E2E encryption; not a hard OS sandbox; the tool gate hook is only an application-layer constraint; local JSON + single writer, suitable for single-machine/intranet scale.
 - Before exposing to the public internet or untrusted networks, additional TLS, rate limiting, retention/DLP, and container isolation are needed. See [security.md](security.md) for details.
+
+
+## 10. Runtime Modes
+
+See [matrix-vs-lite.md](matrix-vs-lite.md) for the full comparison:
+
+- **Matrix mode**: `app/server.mjs` control plane + gateway + React UI (`web/src`), with Matrix/Tuwunel as chat/identity source of truth; embedded `DecentralizedHost` supplies org ledger/LAN invites/directory; multi-host Matrix federation through Tuwunel.
+- **Standalone decentralized / Lite mode**: `scripts/decentralized-node.mjs` runs one `DecentralizedHost` (no Matrix/Tuwunel) with `/api/dec/*`, signed event logs (org/room/task DAGs), LAN discovery/sync, and `web/decentralized` UI (lite branch: portable React UI + packagers).
+- **Remote Runtime Host**: external process registers at `POST /api/hosts`, polls host/turn protocol without Matrix tokens.
+- **Peer nodes**: another install executes `hostId=peer:<nodeId>` agents via `/api/peer/turn`; Matrix identity/rooms/tasks stay on the control plane.
+
+## 11. Runtime & Node Lifecycle Invariants
+
+1. **Prompt assembly & knowledge injection**: `composeSystemPrompt(agent)` runs only at runtime construction (startup, `host.updateAgent`, `resume`, handoff rebuild). Editing private/role/identity knowledge requires rebuilding the runtime; handoff/compact writes `knowledge/handoff-latest.md` and immediately rebuilds the runtime (audit `reloaded`). See [knowledge-management.md](knowledge-management.md).
+2. **Live config updates**: runtime-affecting PATCH calls `host.updateAgent`, creating a new runtime and replacing the shared `runtimes` Map entry while closing only the old runtime. Because host and gateway share the Map, `Gateway.replaceRuntime(agentId, runtime, previousRuntime)` must receive the explicit old runtime and check `old !== runtime`, otherwise it closes the new runtime (`adapter closed`).
+3. **Peer runtime availability**: a missing/offline `peer:<nodeId>` yields `UnavailableRuntime` instead of throwing (startup never crashes; turn reports `peer node unavailable`); successful pairing on both active (`/api/peers/pair`) and passive (`/api/node/pair`) sides refreshes existing agents hosted on that peer.
+4. **Hard-kill/resume serialization**: `setKilled` transitions run through a promise queue; concurrent kill/resume cannot invert state via stale `killed` flags.
+5. **Org control-plane permissions**: embedded `/api/dec/*` (except guest challenge/login/me) requires local admin; members may only read `/api/dec/bootstrap`; multi-admin `org.admin.set` uses cross-host pending/sign/merge with strict majority.
+6. **Tool policy and ToolGate**: platform shell names normalized (Windows PowerShell / elsewhere Bash; gate accepts Bash/PowerShell/Shell aliases); Windows npm `.cmd` shims resolved to node + JS entry with argv array (`resolveWindowsCommandShim`) to avoid quote mangling; Codex hook uses `timeout` (seconds). See [runtimes.md](runtimes.md).
+7. **Limits & state**: write API 120/min/IP, login 5 failures/10min; tasks/approvals/turns/gateway-state persistent; federation redelivery, hard-kill/restart recovery.
+
+## 12. Configuration, Packaging & Release
+
+- **server package**: `scripts/package-server.mjs` bundles server/gateway/init + web/dist + role-knowledge + tool-gate hook with `checksums.sha256`; `verify-package.mjs` verifies.
+- **Matrix package**: `scripts/package-matrix.mjs` bundles Node runtime + server bundle + web/dist + Tuwunel WSL2 rootfs + launcher/WSL helpers; `package-matrix-installer.ps1` builds `agent-im-matrix-setup.exe` via Inno Setup.
+- **Lite/decentralized package**: lite branch `package-decentralized.mjs` + installer; matrix branch ships `decentralized-node.mjs` and `decentralized-restore.mjs`.
+- Config/env reference: [deployment.md](deployment.md); issue history: [issue-log.md](issue-log.md).

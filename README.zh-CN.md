@@ -43,7 +43,9 @@ flowchart LR
 - 工作区：本地文件夹、git worktree、文件夹工作区、Orca worktree、只读/写入认领与租约。
 - 审批与工具门禁：协作式工具请求，以及 Claude Code 和 Codex 的执行前钩子；管理员监督控制台；审计日志与导出。
 - 角色与团队：21 个内置角色模板（含知识包）、5 个团队模板、需求顾问。
-- 运维：备份、审计轮转、issue/steward 存储、日志巡检、SMTP 通知、用于远程运行时主机的 host/turn 协议、进程模式网关。
+- Matrix/局域网协作：可选每主机 Tuwunel + 内嵌组织账本/自组网（多主机组织、通讯录、管理员协同签名、实名访客、CA/DNS 自动维护）、节点配对与 peer 执行、远程 runtime host。
+- 运维：备份、审计轮转、issue/steward 存储、日志巡检、SMTP（465 / 587 STARTTLS / 明文）+ Webhook（generic/feishu）+ 房间通知、用于远程运行时主机的 host/turn 协议、进程模式网关。
+- 知识库：内置角色知识包、每 agent 私有知识/身份文件、确定性交接快照（见 `docs/knowledge-management.md`）；内置 standalone 去中心化/Lite host（`npm run decentralized:node`、`web/decentralized`，lite 分支提供便携界面与打包器）。
 - 内置三个自包含任务的基准测试运行器（`bench/`）。
 
 ## 环境要求
@@ -134,7 +136,11 @@ npm --prefix engine test       # 协议引擎 + 传输层 + 适配器测试
 ## 文档
 
 - [docs/README.md](docs/README.md) — 文档索引（中英双语；中文文档位于 `docs/`，英文文档位于 `docs/en/`，英文索引见 [docs/en/README.md](docs/en/README.md)）
-- [docs/architecture.md](docs/architecture.md) — 组件、数据模型、请求/智能体流程、工作台、多租户
+- [docs/requirements.md](docs/requirements.md) — 当前需求基线、角色权限、验收口径与边界
+- [docs/issue-log.md](docs/issue-log.md) — 问题与修复台账 / 经验教训
+- [docs/matrix-vs-lite.md](docs/matrix-vs-lite.md) — Matrix 版与 Lite（去中心化）版对照
+- [docs/knowledge-management.md](docs/knowledge-management.md) — 知识库来源、拼装、预算、热更新与路线
+- [docs/architecture.md](docs/architecture.md) — 组件、数据模型、请求/智能体流程、工作台、多租户、运行模式与生命周期
 - [docs/protocol.md](docs/protocol.md) — 消息信封、唤醒/投递/floor、标记、任务协议、watchdog
 - [docs/runtimes.md](docs/runtimes.md) — 运行时适配器、配置、审批、会话处理
 - [docs/api-reference.md](docs/api-reference.md) — HTTP API

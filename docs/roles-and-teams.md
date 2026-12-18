@@ -18,7 +18,9 @@ Agent 创建时选择角色模板（template）；模板决定系统提示中的
 
 ## 2. 角色知识包
 
-`app/role-knowledge/<id>.md` 是 markdown 方法论/检查清单，会拼入 agent 系统提示；另有 `role-routing.md` 描述何时找哪个角色。agent 自己的 `knowledge/` 目录（`app/data/agents/<name>/knowledge/`）中的文件也会在每轮拼入 system prompt，可用于私有资料/交接摘要。
+`app/role-knowledge/<id>.md` 是 markdown 方法论/检查清单，随角色模板 `knowledgePacks` 拼入系统提示；`role-routing.md` 对所有 agent 共享。agent 自己的 `app/data/agents/<name>/knowledge/`（`.md`/`.txt`，按文件名排序，约 12,000 字符预算）与身份文件（`AGENTS.md`/`SOUL.md`/`IDENTITY.md`/`USER.md`/`MEMORY.md`，每个 4,000 / 总 10,000 字符）也在 runtime 构建时拼入系统提示；handoff 快照 `handoff-latest.md` 属于私有知识的一部分。
+
+> 知识来源、拼装顺序、热更新/重建语义、备份与改进路线详见 [knowledge-management.md](knowledge-management.md)。修改知识文件后需要重建 runtime（重启服务或保存影响 runtime 的 agent 设置；handoff/compact 会自动重建 runtime）。
 
 ## 3. 工具模式与权限
 

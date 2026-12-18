@@ -43,7 +43,9 @@ One process is both the control plane and the gateway host; the browser only tal
 - Workspaces: local folders, git worktrees, folder workspaces, Orca worktrees, read-only/write claims and leases.
 - Approvals and tool gates: cooperative tool requests plus pre-execution hooks for Claude Code and Codex; admin oversight console; audit log and exports.
 - Roles and teams: 21 built-in role templates with knowledge packs, 5 team templates, intake advisor.
-- Operations: backups, audit rotation, issue/steward store, log patrol, SMTP notifications, host/turn protocol for remote runtime hosts, process-mode gateway.
+- Matrix/LAN collaboration: optional per-host Tuwunel + embedded org-network ledger (multi-host orgs, contacts, co-signed org admin changes, guests, CA/DNS automation), peer node pairing/execution, remote runtime hosts.
+- Operations: backups, audit rotation, issue/steward store, log patrol, SMTP (465/587 STARTTLS/plain) + webhook (generic/feishu) + room notifications, host/turn protocol for remote runtime hosts, process-mode gateway.
+- Knowledge base: built-in role knowledge packs, per-agent private knowledge/identity files, deterministic handoff snapshots (`knowledge-management.md`); standalone decentralized/Lite host (`npm run decentralized:node`, `web/decentralized`; lite branch portable packaging).
 - Benchmark runner with three self-contained tasks (`bench/`).
 
 ## Requirements
@@ -136,7 +138,11 @@ The app is designed for dependency-free tests using temporary data directories; 
 Documentation is bilingual: English in [`docs/en/`](docs/en/README.md), Chinese in [`docs/`](docs/README.md).
 
 - [docs/en/README.md](docs/en/README.md) — documentation index (English) · [中文索引](docs/README.md)
-- [docs/en/architecture.md](docs/en/architecture.md) — components, data model, request/agent flow, workbench, tenancy
+- [docs/en/requirements.md](docs/en/requirements.md) — current requirements baseline, roles/permissions, acceptance, boundaries
+- [docs/en/issue-log.md](docs/en/issue-log.md) — issue & fix log / lessons learned
+- [docs/en/matrix-vs-lite.md](docs/en/matrix-vs-lite.md) — Matrix mode vs Lite/decentralized mode comparison
+- [docs/en/knowledge-management.md](docs/en/knowledge-management.md) — knowledge sources, prompt assembly, budgets, reload, roadmap
+- [docs/en/architecture.md](docs/en/architecture.md) — components, data model, request/agent flow, workbench, tenancy, runtime modes & lifecycle
 - [docs/en/protocol.md](docs/en/protocol.md) — message envelope, wake/delivery/floor, markers, task protocol, watchdog
 - [docs/en/runtimes.md](docs/en/runtimes.md) — runtime adapters, configuration, approvals, session handling
 - [docs/en/api-reference.md](docs/en/api-reference.md) — HTTP API

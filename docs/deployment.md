@@ -127,7 +127,7 @@ npm --prefix web run build
 | `AGENT_IM_BACKUP_KEY` | — | 64 位 hex，启用备份 AES-256-GCM 加密 |
 | `AGENT_IM_AUDIT_MAX_BYTES` | 50MB | `audit.jsonl` 轮转阈值（保留 3 份） |
 | `AGENT_IM_TLS_CERT` / `AGENT_IM_TLS_KEY` | — | 直接启用 HTTPS（可选；通常由反代终止 TLS） |
-| `AGENT_IM_SMTP_*` | — | 邮件通知（HOST/PORT/USER/PASS/FROM/TO/SECURE） |
+| `AGENT_IM_SMTP_*` | — | 邮件通知（HOST/PORT/USER/PASS/FROM/TO/SECURE/TIMEOUT_MS）；支持 465 隐式 TLS、587 STARTTLS（自动升级）、内网明文中继与 AUTH LOGIN；凭据仅 env，不落盘/日志 |
 | `AGENT_IM_CLAUDE_BIN` / `AGENT_IM_CODEX_BIN` / `AGENT_IM_HERMES_BIN` / `AGENT_IM_OPENCLAW_BIN` / `AGENT_IM_DSH_BIN` | 各 runtime 命令名 | runtime 可执行文件覆盖（见 [runtimes.md](runtimes.md)） |
 | `AGENT_IM_DSH_EXE` / `AGENT_IM_DSH_CLI` / `AGENT_IM_DSH_PROVIDER` | — / `deepseek-official` | DSH Desktop 路径 / DSH 默认 provider（model patch） |
 | `AGENT_IM_DEFAULT_MODEL` | —（不设则不默认） | 非 Claude runtime 未指定 model 时的默认模型 |
@@ -263,3 +263,46 @@ node scripts/init-instance.mjs --server-name node-a.agentim.lan \
 - 配套脚本：`scripts/clone-master-identity.mjs`（同一 master 绑定多台 host：复制 master 身份与组织账本，不复制 host 密钥，
   目标 host 启动后点击「绑定本机 Host」）、`scripts/migrate-to-federation.mjs`（旧 `localhost` 实例导出归档并生成新联邦资产）、
   `scripts/install-linux-service.mjs`（生成/安装 systemd 单元，`--install` 写入 `/etc/systemd/system`）。
+
+
+## 16. Lite / standalone 去中心化模式与打包
+
+Matrix 分支内置 standalone 去中心化 host 的启动与恢复入口（正式 Lite 便携发行使用 `lite` 分支的 UI/打包器；完整对照见 [matrix-vs-lite.md](matrix-vs-lite.md)）：
+
+```bash
+# 启动 standalone host（无需 Matrix/Tuwunel）
+node scripts/decentralized-node.mjs      # 或 npm run decentralized:node
+# 可选环境变量：
+#   AGENT_IM_DATA_DIR（默认 app/data）、AGENT_IM_PORT/PORT（默认 8790）、AGENT_IM_BIND（默认 0.0.0.0）
+#   AGENT_IM_NODE_ENDPOINT、AGENT_IM_NODE_NAME、AGENT_IM_WORKSPACE_ROOT
+#   AGENT_IM_SYNC_MS（默认 2000；0 关闭自动同步）、AGENT_IM_DISCOVERY=0（关闭 UDP 发现）
+#   AGENT_IM_TLS_KEY + AGENT_IM_TLS_CERT（HTTPS）、AGENT_IM_KEY_PASSPHRASE（私钥落盘加密）
+#   AGENT_IM_DECENTRALIZED_WEB（默认 web/decentralized）
+
+# 备份与恢复（也可用 /api/dec/export?identities=1 与 /api/dec/import）
+node scripts/decentralized-restore.mjs --backup backup.json --data-dir app/data [--identities]
+```
+
+- UI：默认托管 `web/decentralized`（组织/房间/任务/Agents/审批/访客/审计备份）；lite 分支打包后使用适配过的 React `web/dist` 便携 UI。
+- 数据目录：`<dataDir>/decentralized/`（master/host 身份、state.json、org/room/task 事件、blob、audit）；备份整个数据目录或使用导出，勿与 Matrix 模式数据目录混用。
+- 知识库：`app/role-knowledge/` 随包分发；Matrix app 的 per-agent `agents/<name>/knowledge` 机制不适用于 standalone host（见 [knowledge-management.md](knowledge-management.md)）。
+
+### 打包与校验
+
+| 命令/脚本 | 产物 | 说明 |
+|---|---|---|
+| `node scripts/package-server.mjs --out dist/server-xxx [--no-node]` + `scripts/verify-package.mjs --dir ...` | `dist/server-xxx`（34+ 文件 checksums） | 单 server 包：rolldown 打包 server/gateway/init、web/dist、role-knowledge、tool-gate hook；`verify:package` 校验 sha256 |
+| `npm run package:matrix`（`package-matrix.mjs --out dist/matrix-node --rootfs dist/matrix-build/tuwunel-rootfs.tar.gz`） | `dist/matrix-node`（含 checksums/package-manifest） | 含 Node runtime、server bundle、web/dist、Tuwunel WSL2 rootfs、start/stop/enable-wsl 脚本 |
+| `npm run package:matrix-installer` | `dist/agent-im-matrix-setup.exe`（约 80MB） | Inno Setup 6 编译；未签名；构建前要求 package 的 `app/data` 为空 |
+| lite 分支 `npm run package:decentralized` / `package:decentralized-installer` | `dist/decentralized-node` / `agent-im-decentralized-setup.exe` | 去中心化便携包（bundle `decentralized-node.mjs` + web + role-knowledge + 可选 Node） |
+
+## 17. 通知与告警运维
+
+- 触发源：`/api/feedback` 创建 high/critical issue、LogPatrol 高严重度日志问题、任务阻塞/等待/失败、Runtime Host 上下线等通过 `OperatorNotifier` 发送（`app/notify.mjs`）。
+- 配置（管理员设置页「运营 / 通知」或 `PATCH /api/settings` → `policy.operator`）：
+  - `roomId`：在指定房间发 `[severity] title\ntext` 消息；
+  - `webhookUrl` + `webhookType`：`generic` 发送 `{source:"agent-im",title,text,severity,issueId,at}` JSON；`feishu` 发送 `{msg_type:"text",content:{text}}`；
+  - `email`：SMTP 邮件（需 `AGENT_IM_SMTP_*` env）。
+- SMTP：465 隐式 TLS / 587 STARTTLS / 明文内网中继；`AUTH LOGIN`（USER/PASS 可选）；凭据只在服务 env，不进状态/日志/提示；发送失败不阻塞 issue 创建（notifier 捕获并返回 attempts）；验证方式：本地/远端 SMTP sink + 真实 Ethereal 587 STARTTLS + IMAP 收件确认。
+- 桌面通知是浏览器端能力（用户授权 + 设置页开关 + localStorage）；后台标签有未读消息时调用浏览器 `Notification`（操作系统弹窗由浏览器/OS 控制）。
+- 故障排查：`/api/issues` 查看 issue、日志巡检与 runtime 状态（`server.log`/`server.err.log` 行数）、`/api/health`、`GET /api/alerts`。

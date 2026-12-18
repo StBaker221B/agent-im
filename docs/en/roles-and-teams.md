@@ -18,7 +18,9 @@ Each template includes: name/role/mission, responsibilities and authority bounda
 
 ## 2. Role Knowledge Packs
 
-`app/role-knowledge/<id>.md` files are markdown methodology/checklists that are concatenated into the agent system prompt; there is also `role-routing.md`, which describes when to consult which role. Files in an agent's own `knowledge/` directory (`app/data/agents/<name>/knowledge/`) are also concatenated into the system prompt on every turn, and can be used for private materials/handoff summaries.
+`app/role-knowledge/<id>.md` files are markdown methodology/checklists injected via template `knowledgePacks`; `role-routing.md` is shared by all agents. Files in an agent's own `app/data/agents/<name>/knowledge/` (`.md`/`.txt`, sorted by filename, ~12,000-char budget) and identity files (`AGENTS.md`/`SOUL.md`/`IDENTITY.md`/`USER.md`/`MEMORY.md`, 4,000 chars each / 10,000 total) are also injected when the runtime's system prompt is built; the handoff snapshot `handoff-latest.md` is part of private knowledge.
+
+> See [knowledge-management.md](knowledge-management.md) for sources, assembly order, reload/rebuild semantics, backup and roadmap. Editing knowledge files requires rebuilding the runtime (restart or save runtime-affecting agent settings; handoff/compact rebuild automatically).
 
 ## 3. Tool Modes and Permissions
 

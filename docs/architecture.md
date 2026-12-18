@@ -58,8 +58,12 @@ Matrix homeserver（默认 127.0.0.1:8008，如 Tuwunel）
 | `app/admin-*.mjs` | 管理台：房间列表/详情/成员/暂停/解散、Oversight 只读 |
 | `app/issues.mjs` / `app/log-patrol.mjs` / `app/notify.mjs` / `app/smtp.mjs` | 反馈/问题收集、日志巡检、通知（桌面/邮件） |
 | `app/backups.mjs` / `app/audit-log.mjs` | 备份（可选 AES 加密）与审计日志轮转 |
-| `web/src/` | 单页界面：聊天、工作台、Agents、任务、设置、搜索、管理台 |
-| `scripts/` | 运维/初始化/打包/冒烟与 E2E 脚本 |
+| `app/decentralized/` | 内嵌去中心化 host：签名组织账本、房间/任务 DAG、LAN 同步、guest、审批、备份、产品 API（`/api/dec`）与 legacy API 兼容层；Matrix 模式下由 app 内嵌运行 |
+| `app/federation.mjs` / `app/federation-dns.mjs` / `app/node-federation.mjs` | Matrix 局域网联邦：Tuwunel 配置/私有 CA/leaf 证书/CA bundle/DNS 记录/内置 UDP DNS 应答器/WSL ingress 配置 |
+| `app/peer-runtime.mjs` / `app/host-turns.mjs` / `app/peer-events.mjs` | 配对节点执行（`/api/peer/turn`）、远程 Runtime Host 协议（`/api/hosts/*`）与 peer 事件 outbox/inbox 镜像 |
+| `web/src/` | 单页界面：聊天、工作台、Agents、任务、设置、搜索、管理台、组织网络、访客、审批 |
+| `web/decentralized/` | standalone 去中心化 host 的轻量静态 UI（组织/房间/任务/Agents/审批/访客/审计备份） |
+| `scripts/` | 运维/初始化/联邦/迁移/Lite standalone/打包（server、matrix、decentralized）/冒烟与 E2E 脚本 |
 
 ## 3. 数据模型
 
@@ -132,3 +136,32 @@ Matrix homeserver（默认 127.0.0.1:8008，如 Tuwunel）
 - 所有路径（数据目录、agent home、worktree、团队工作区、快照、runtime 可执行文件）都可以通过 `agent-im.config.json` 或 `AGENT_IM_*` 环境变量配置，不写死在代码里。
 - 无 E2E 加密；不是硬 OS 沙箱；工具门禁 hook 只是应用层约束；本地 JSON + 单写者，适合单机/内网规模。
 - 面向公网或不可信网络前需要额外的 TLS、限流、retention/DLP 与容器隔离。详见 [security.md](security.md)。
+
+
+## 10. 运行模式
+
+Agent IM 支持多种部署形态，详细对照见 [matrix-vs-lite.md](matrix-vs-lite.md)：
+
+- **Matrix 模式**：`app/server.mjs` 控制面 + gateway + React UI（`web/src`），以 Matrix/Tuwunel 为聊天历史/身份真相来源；可内嵌 `DecentralizedHost` 作为组织账本/局域网邀请/目录来源，并通过 Tuwunel 进行多主机 Matrix 联邦。
+- **standalone 去中心化 / Lite 模式**：`scripts/decentralized-node.mjs` 启动单个 `DecentralizedHost`（无 Matrix/Tuwunel），提供 `/api/dec/*` 产品 API、签名事件日志（org/room/task DAG）、LAN 发现/同步与 `web/decentralized` UI（lite 分支为便携 React UI + 打包器）。
+- **远程 Runtime Host**：外部进程通过 `POST /api/hosts` 注册，轮询 host/turn 协议执行 agent，不接触 Matrix token。
+- **Peer 节点**：另一台安装实例通过 `/api/peer/turn` 执行 `hostId=peer:<nodeId>` 的 agent；Matrix 身份/房间/任务仍在控制面。
+
+## 11. 运行时与节点生命周期（稳定不变式）
+
+以下约束是多次实测/修复后必须保持的行为：
+
+1. **系统提示拼装与知识注入**：`composeSystemPrompt(agent)` 只在 runtime 构建时调用（启动、`host.updateAgent`、`resume`、handoff 重建）。私有知识/角色知识/身份文件修改后需重建 runtime；handoff/compact 写 `knowledge/handoff-latest.md` 后立即重建 runtime 以注入下一轮（`reloaded` 审计字段）。详见 [knowledge-management.md](knowledge-management.md)。
+2. **在线配置更新**：影响 runtime 的 PATCH 字段触发 `host.updateAgent`：创建新 runtime、替换 Gateway/控制面共享 `runtimes` Map 中的实例，并**只关闭旧 runtime**。由于 host 与 gateway 共享同一 Map，调用 `Gateway.replaceRuntime(agentId, runtime, previousRuntime)` 时必须显式传入旧实例并判断 `old !== runtime`，否则会误关新 runtime（实测 `adapter closed`）。
+3. **Peer runtime 可用性**：`peer:<nodeId>` 节点缺失/离线时，`createRuntime` 返回 `UnavailableRuntime`（不抛异常、不阻塞启动），turn 报 `peer node unavailable`；配对成功（主动 /api/peers/pair 与被动 /api/node/pair 两侧）都会刷新该 peer 上现有 agent 的 runtime。
+4. **Hard kill / resume 串行化**：`setKilled` 通过 promise 队列串行执行；并发 kill/resume 不会因旧 `killed` 标志产生状态反转。
+5. **组织控制面权限**：内嵌 `/api/dec/*` 除 guest challenge/login/me 外仅本地 admin 可调用，普通 member 只读 `/api/dec/bootstrap`；多管理员组织的 `org.admin.set` 走跨主机 pending 请求/签名/合并（严格多数）。
+6. **工具策略与 ToolGate**：平台 shell 工具名归一化（Windows PowerShell / 其他 Bash，gate 接受 Bash/PowerShell/Shell 别名）；Windows CLI 的 npm `.cmd` shim 由 `resolveWindowsCommandShim` 解析为 node + JS 入口直接 argv 启动，避免引号二次解析；Codex hook 使用 `timeout` 字段（秒）。详见 [runtimes.md](runtimes.md)。
+7. **限流与状态**：写 API 120/min/IP、登录 5 次/10 分钟失败限流；任务/审批/turn/gateway-state 持久化；联邦补投递、硬 kill/重启后状态恢复。
+
+## 12. 配置、打包与发布
+
+- **server package**：`scripts/package-server.mjs` 用 rolldown 打包 server/gateway/init + web/dist + role-knowledge + tool-gate hook，生成 `checksums.sha256`，`verify-package.mjs` 校验。
+- **Matrix package**：`scripts/package-matrix.mjs` 打包 Node runtime + server bundle + web/dist + Tuwunel WSL2 rootfs + 启动/WSL 辅助脚本；`package-matrix-installer.ps1` 用 Inno Setup 生成 `agent-im-matrix-setup.exe`。
+- **Lite/decentralized package**：lite 分支 `package-decentralized.mjs` + `package-decentralized-installer.ps1`；matrix 分支提供 `scripts/decentralized-node.mjs` 与 `decentralized-restore.mjs` 作为 standalone 启动/恢复入口。
+- 所有路径/端口/环境变量配置见 [deployment.md](deployment.md)；问题与修复历史见 [issue-log.md](issue-log.md)。

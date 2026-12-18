@@ -387,13 +387,16 @@ export default function ChatView({
 
   if (!room) return null;
 
-  const peer = room.kind === "dm" ? room.members.find((m) => m.kind === "agent") : null;
+  const peer = room.kind === "dm" ? (room.members.find((m) => m.id !== human.id) ?? human) : null;
   const peerAgent = peer ? agentsById.get(peer.id) : null;
+  const peerIsHuman = Boolean(peer && peer.kind === "human" && !peerAgent);
   const subtitle =
     room.kind === "dm" && peer
-      ? `@${peer.name} · ${runtimeLabel(peerAgent?.runtime)} · ${
-          peerAgent?.status === "working" ? "思考中" : "在线"
-        }`
+      ? peerIsHuman
+        ? `@${peer.name} · 人类`
+        : `@${peer.name} · ${runtimeLabel(peerAgent?.runtime)} · ${
+            peerAgent?.status === "working" ? "思考中" : "在线"
+          }`
       : `${room.members.length} 位成员 · ${members
           .filter((m) => m.id !== human.id)
           .map((m) => m.displayName)
@@ -583,7 +586,7 @@ export default function ChatView({
         <div className="chat-title">
           <h2>{room.kind === "dm" ? peer?.displayName || room.name : room.name}</h2>
           <p>
-            {room.kind === "dm" && (
+            {room.kind === "dm" && peer && !peerIsHuman && (
               <span
                 className={`status-dot ${
                   peerAgent?.status === "working"

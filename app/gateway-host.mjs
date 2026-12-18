@@ -677,7 +677,7 @@ export async function createHost({
         if (agent.status === "deleted") continue;
         const current = runtimes.get(agent.id);
         if (current && !current.unavailableForPeer) {
-          await gateway.replaceRuntime?.(agent.id, current);
+          await gateway.replaceRuntime?.(agent.id, current, null);
           continue;
         }
         const runtime = createRuntime(agent, {
@@ -690,7 +690,7 @@ export async function createHost({
           localNodeId,
         });
         runtimes.set(agent.id, runtime);
-        await gateway.replaceRuntime?.(agent.id, runtime);
+        await gateway.replaceRuntime?.(agent.id, runtime, current ?? null);
       }
       await gateway.start();
       log("[gateway] resumed");
@@ -734,7 +734,7 @@ export async function createHost({
         localNodeId,
       });
       runtimes.set(agent.id, runtime);
-      const replaced = await gateway.replaceRuntime?.(agent.id, runtime);
+      const replaced = await gateway.replaceRuntime?.(agent.id, runtime, old ?? null);
       if (!replaced) {
         try {
           await old?.close?.();

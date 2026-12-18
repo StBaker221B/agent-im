@@ -17,12 +17,13 @@
 
 ## 2. 部署形态
 
-| 形态                            | 说明                                                                                                                                                                                                             | 文档                                                               |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| **Matrix 模式（matrix 分支）**  | 内嵌/外部 Matrix homeserver（推荐 Tuwunel）+ React Web UI + 可选双机/Tuwunel 矩阵联邦；支持真实多人类、组织账本、内嵌 org-network、访客、完整工作台、peer 节点、runtime host                                     | [architecture.md](architecture.md)、[deployment.md](deployment.md) |
-| **Lite / 去中心化模式**         | 不依赖 Matrix/Tuwunel 的单进程去中心化 host（`npm run decentralized:node`）：签名组织账本、房间 DAG、任务 DAG、LAN 发现/同步、`web/decentralized` UI、备份导出/恢复；lite 分支另含专用便携 UI 与去中心化打包脚本 | [matrix-vs-lite.md](matrix-vs-lite.md)                             |
-| **节点网络（节点 = 安装实例）** | 同安装包即节点；UDP 发现、一次性配对码、peer-hosted agent 执行、节点 workspace root、peer 事件镜像                                                                                                               | [node-network-design.md](node-network-design.md)                   |
-| **远程 Runtime Host**           | 控制面登记 host（token 只显示一次），host 通过 HTTP 拉 turn/上报事件，不接触 Matrix token；支持 echo/runtime 模式                                                                                                | [deployment.md](deployment.md) §12                                 |
+| 形态                                           | 说明                                                                                                                                                                                                             | 文档                                                               |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| **Matrix 模式（matrix 分支）**                 | 内嵌/外部 Matrix homeserver（推荐 Tuwunel）+ React Web UI + 可选双机/Tuwunel 矩阵联邦；支持真实多人类、组织账本、内嵌 org-network、访客、完整工作台、peer 节点、runtime host                                     | [architecture.md](architecture.md)、[deployment.md](deployment.md) |
+| **Lite / 去中心化模式**                        | 不依赖 Matrix/Tuwunel 的单进程去中心化 host（`npm run decentralized:node`）：签名组织账本、房间 DAG、任务 DAG、LAN 发现/同步、`web/decentralized` UI、备份导出/恢复；lite 分支另含专用便携 UI 与去中心化打包脚本 | [matrix-vs-lite.md](matrix-vs-lite.md)                             |
+| **节点网络（节点 = 安装实例）**                | 同安装包即节点；UDP 发现、一次性配对码、peer-hosted agent 执行、节点 workspace root、peer 事件镜像                                                                                                               | [node-network-design.md](node-network-design.md)                   |
+| **远程 Runtime Host**                          | 控制面登记 host（token 只显示一次），host 通过 HTTP 拉 turn/上报事件，不接触 Matrix token；支持 echo/runtime 模式                                                                                                | [deployment.md](deployment.md) §12                                 |
+| **Matrix 中枢 / 层级联邦（后续规划，待设计）** | 在现有零散自组网（LAN UDP 发现 + 主机间签名账本/直连同步）之外，支持指定 Matrix 中枢/多级中枢形成“网络之网络”，用于大型组织/多分支/节点数过多场景；当前尚未实现，详见 §7                                         | 本文档 §7                                                          |
 
 ## 3. 角色与权限需求
 
@@ -150,3 +151,8 @@
 - **Matrix 联邦**：Tuwunel `server_name` 不可变，迁移需重新初始化；联邦依赖 LAN DNS/证书；Matrix 房间历史删除/编辑受 Matrix API 限制。
 - **Lite 分支**：未包含 Matrix 联邦与完整组织控制面；两分支数据/身份不直接互通（见 [matrix-vs-lite.md](matrix-vs-lite.md)）。
 - **需求变更流程**：变更需求先更新本文并关联 [issue-log.md](issue-log.md)/[decisions.md](decisions.md)/测试；破坏兼容的变更需新增 ADR 与迁移/回滚说明。
+- **大规模部署与 Matrix 中枢 / 层级联邦（后续需求，待设计；2026-12-18 记录）**：
+  - **现状边界**：当前去中心化自组网面向小规模同级局域网（UDP 组播发现、不跨 VLAN/无中继）；每台主机跑自己的 Tuwunel，组织账本/目录/用户/任务在主机间直接同步与拉取，呈扁平 mesh；节点数增大后，全量账本扇出、逐主机目录/用户拉取（`/api/net/users` 15s 缓存）、DNS/私有 CA 逐节点分发、Matrix 联邦连接数、presence/任务同步时效都会成为瓶颈；Matrix 协议本身支持 homeserver 间联邦与中心/分支拓扑，但当前 Agent IM 组织控制面并非“天然支持”中枢，需要专门设计。
+  - **双形态兼容**：零散/小团队继续使用自组网（免中心、即装即用）；大型组织可选择 **Matrix 中枢模式**——中心节点承载 Matrix homeserver（房间/消息/联邦中枢）+ 组织注册/目录/账本快照/中继（relay）与缓存；边缘节点可轻量接入（复用中枢 homeserver 或自有 homeserver 经中枢联邦），支持多级中枢（总部→分支→小组）组成网络之网络，并允许跨组织/跨中枢联邦与按需回退直连。
+  - **需设计的关键点**：中枢发现/地址配置与邀请（取代/补充 UDP）、权威或准权威组织账本/目录快照与增量同步/压缩、目录/用户/presence 缓存与批量拉取、消息与任务事件中继/离线队列/幂等/冲突与一致性、Matrix `server_name`/DNS/CA（中心 CA/委托）/Tuwunel 部署拓扑、多租户中枢（一个中心服务多个公司/组织，复用/重审 `tenantId` 隔离与每租户密钥/配额/管理员）、权限与信任模型（中枢被攻陷/不可信中枢/签名链）、中枢高可用/备份/迁移、分级限流与可观测性、规模目标与压测基线（节点数/群数/消息/同步延迟）。
+  - **验收方向**：同一套 Agent/房间/任务/知识库语义在自组网与中枢模式一致；支持从自组网迁移到中枢/从单体拆分；兼容现有 lite/matrix 数据导出与备份；提供模式选择文档与部署/压测脚本。

@@ -116,3 +116,9 @@
 - **Decisions**: keep loose permissions by default (no tightening, `fullAccess=true`, ADR-021); two-way Feishu interaction is a future requirement; i18n, composite roles and UI redesign remain on the roadmap.
 
 - **RT-15 (matrix branch) new agents could not see org hosts after networking**: matrix branch now supports `hostId=org:<hostId>` executing locally on org hosts via signed `/api/net/exec/turn` (owner stays local creator; `AGENT_IM_ORG_REMOTE_EXEC=0` disables); lite branch has no Matrix federation/org-host execution—reference only.
+
+
+## Review remediation sync (2026-12-18, from matrix branch)
+
+- The matrix branch addressed both 2026-12-18 review reports: standalone defaults to loopback + `AGENT_IM_DEC_API_TOKEN` required for non-loopback, redacted online export with no private keys, fail-closed corrupt state preserved as `.corrupt-*`, sender/receiver shared-org and room-membership sync filtering (removed hosts cut off at exit event), open-room join actor binding/invitePolicy whitelist, org remote execution disabled by default with target-host opt-in allowlist + config whitelist + concurrency cap, Guest downgraded to experimental with login entry removed, standalone tasks default `createdBy=master`/claim release + bounded retries/expired-lease reclaim, directory pruning for removed hosts, signed org events/invitations with nonce+query requests, tenant user checks, WSL per-address proxy, script/frontend fixes; see matrix `docs/issue-log.md` "Review remediation (2026-12-18)". **These fixes are not yet backported to shared code on the lite branch**; future backports must be verified against matrix tests/docs and recorded here.
+- **Record-keeping rule (from 2026-12-18)**: every change/fix/requirement/decision/test/deploy must be written into issue-log/requirements/decisions and related docs (bilingual; see matrix `docs/development.md` Documentation & Record-Keeping Rules); unresolved items must be listed explicitly.

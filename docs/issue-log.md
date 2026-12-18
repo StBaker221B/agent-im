@@ -120,3 +120,9 @@
 - **决策**：默认权限保持宽松（不收紧，`fullAccess=true`，ADR-021）；飞书双向交互为后续需求；i18n、复合角色、界面重设计仍在路线中。
 
 - **RT-15（matrix 分支）组网后新建 Agent 看不到组织节点**：matrix 分支已支持 `hostId=org:<hostId>` 通过签名 `/api/net/exec/turn` 在组织节点本地执行（owner 仍本机创建者，`AGENT_IM_ORG_REMOTE_EXEC=0` 可关）；lite 分支无 Matrix 联邦/组织节点执行，仅作参考。
+
+
+## 审查整改记录同步（2026-12-18，自 matrix 分支）
+
+- matrix 分支已按两份 2026-12-18 审查报告完成整改：独立模式默认 loopback + 非 loopback 必须 `AGENT_IM_DEC_API_TOKEN`、在线导出脱敏/不返回私钥、损坏 state fail-closed 保留 `.corrupt-*`、同步发送端/接收端共享组织与房间成员过滤（移除后截止到退出事件）、开放房间 join 绑定 actor/邀请策略白名单、组织节点远程执行默认关闭+目标主机授权 allowlist+配置白名单+并发上限、Guest 降级实验性并撤登录入口、独立任务默认 `createdBy=master`/失败释放 claim+有限重试/过期 lease 回收、目录清理移除 Host 快照、组织事件/邀请/请求 nonce+query 签名、租户用户管理校验、WSL 多地址代理、脚本与前端杂项修复；详见 matrix 分支 `docs/issue-log.md`「审查整改（2026-12-18）」。**lite 分支共享代码尚未回移这批修复**，后续修改/回移需按 matrix 的测试与文档核对并在此记录。
+- **记录规则（2026-12-18 起）**：所有修改/修复/需求/决策/测试/部署都要写入 issue-log / requirements / decisions 与对应文档（中英双语；详见 matrix 分支 `docs/development.md`「文档记录规则」）；未完成项显式列入后续清单，不隐瞒。

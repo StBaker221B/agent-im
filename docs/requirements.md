@@ -146,4 +146,5 @@
 - **公网安全**：无 E2E 加密、无 OS 沙箱、无 DLP/保留期策略；公网部署需 TLS/WAF/隔离。
 - **Matrix 联邦**：Tuwunel `server_name` 不可变，迁移需重新初始化；联邦依赖 LAN DNS/证书；Matrix 房间历史删除/编辑受 Matrix API 限制。
 - **Lite 分支**：未包含 Matrix 联邦与完整组织控制面；两分支数据/身份不直接互通（见 [matrix-vs-lite.md](matrix-vs-lite.md)）。
+- **大规模部署与 Matrix 中枢 / 层级联邦（后续需求，待设计；2026-12-18 记录）**：零散/小团队继续用自组网；大型组织/多分支/节点过多场景计划支持 Matrix 中枢（中心 homeserver + 组织注册/目录/账本快照/中继/缓存）与多级中枢（网络之网络）；当前去中心化自组网是扁平 LAN mesh（UDP 发现、主机直连同步、逐主机目录拉取、各自 Tuwunel），Matrix 协议天然支持中枢联邦，但 Agent IM 组织控制面需专门设计（双形态兼容、目录缓存/增量同步、迁移、权限/信任、中枢 HA、多租户中枢、规模与压测目标）。详细需求见 matrix 分支 `docs/requirements.md` §7；lite 分支继续专注零散自组网，Matrix 中枢主要由 matrix 分支承载。
 - **需求变更流程**：变更需求先更新本文并关联 [issue-log.md](issue-log.md)/[decisions.md](decisions.md)/测试；破坏兼容的变更需新增 ADR 与迁移/回滚说明。

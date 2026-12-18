@@ -2123,12 +2123,16 @@ async function bootstrap(user = null) {
           const fallback = String(member.id)
             .replace(/^user_/, "")
             .slice(0, 8);
+          const freshProfile =
+            (member.hosts ?? [])
+              .map((hostId) => remoteUserDirectory.get(hostMatrixIds.get(hostId)))
+              .find(Boolean) ?? null;
           entry = {
             id: member.id,
             kind: "human",
-            name: member.name || member.displayName || fallback,
-            username: member.name || member.displayName || fallback,
-            displayName: member.displayName || member.name || fallback,
+            name: freshProfile?.username || member.name || member.displayName || fallback,
+            username: freshProfile?.username || member.name || member.displayName || fallback,
+            displayName: freshProfile?.displayName || member.displayName || member.name || fallback,
             role: "member",
             isAdmin: false,
             orgIds: [],
@@ -5798,7 +5802,33 @@ async function remoteOrgUsers() {
         if (users.length) break;
       }
       for (const u of users) {
-        if (!u?.matrixId || (host.masterMatrixId && u.matrixId === host.masterMatrixId)) continue;
+        if (!u?.matrixId) continue;
+        // The remote host master is represented in org members by its user_ id;
+        // still keep its Matrix profile (kind + fresh display name) in the
+        // directory so room members / message senders are classified as human
+        // and renames propagate without waiting for org-ledger sync.
+        if (host.masterMatrixId && u.matrixId === host.masterMatrixId) {
+          const masterFallback = localpart(u.matrixId) || u.matrixId;
+          const masterProfile = {
+            id: u.matrixId,
+            matrixId: u.matrixId,
+            kind: "human",
+            name: u.username || masterFallback,
+            username: u.username || masterFallback,
+            displayName: u.displayName || u.username || masterFallback,
+            role: u.role ?? "admin",
+            isAdmin: u.role === "admin",
+            remote: true,
+            orgIds: [org.orgId],
+            orgNames: [pub.name || org.name],
+            hosts: [host.hostId],
+            hostNames: [host.name || host.hostId],
+          };
+          remoteUserDirectory.set(u.matrixId, masterProfile);
+          kinds.set(u.matrixId, "human");
+          nameOf.set(u.matrixId, masterProfile.username || localpart(u.matrixId));
+          continue;
+        }
         let entry = out.get(u.matrixId);
         if (!entry) {
           const fallback = localpart(u.matrixId) || u.matrixId;

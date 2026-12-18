@@ -10,7 +10,6 @@ import dgram from "node:dgram";
 import { readFileSync } from "node:fs";
 
 const TYPE_A = 1;
-const TYPE_AAAA = 28;
 const CLASS_IN = 1;
 
 export function encodeDnsQuery({ id = 0x1234, name, type = TYPE_A } = {}) {

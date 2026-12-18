@@ -274,8 +274,14 @@ export function createMemberUpdateEvent(master, state, { displayName, name, ts }
   const member = state?.members?.[master.id];
   if (!member || member.status !== "active") throw new Error("active member required");
   const data = { memberId: master.id };
-  if (displayName !== undefined) data.displayName = String(displayName ?? "").trim().slice(0, 120);
-  if (name !== undefined) data.name = String(name ?? "").trim().slice(0, 64);
+  if (displayName !== undefined)
+    data.displayName = String(displayName ?? "")
+      .trim()
+      .slice(0, 120);
+  if (name !== undefined)
+    data.name = String(name ?? "")
+      .trim()
+      .slice(0, 64);
   if (data.displayName === undefined && data.name === undefined) {
     throw new Error("displayName or name required");
   }
@@ -652,10 +658,14 @@ function applyEvent(state, event) {
       const target = state.members[memberId];
       if (!target || target.status !== "active") throw new Error("member not active");
       if (event.data?.displayName !== undefined) {
-        target.displayName = String(event.data.displayName ?? "").trim().slice(0, 120);
+        target.displayName = String(event.data.displayName ?? "")
+          .trim()
+          .slice(0, 120);
       }
       if (event.data?.name !== undefined) {
-        target.name = String(event.data.name ?? "").trim().slice(0, 64);
+        target.name = String(event.data.name ?? "")
+          .trim()
+          .slice(0, 64);
       }
       const adminRecord = state.admins[memberId];
       if (adminRecord) adminRecord.displayName = target.displayName;

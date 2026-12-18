@@ -935,7 +935,9 @@ export class Gateway {
           attempts: pending.attempts,
           error: String(err?.message ?? err),
         });
-        this.log(`[gateway] ${agentId} join ${roomId} failed after ${pending.attempts} attempts: ${err.message}`);
+        this.log(
+          `[gateway] ${agentId} join ${roomId} failed after ${pending.attempts} attempts: ${err.message}`,
+        );
         return;
       }
       if (pending.attempts === 1) {
@@ -946,14 +948,14 @@ export class Gateway {
           error: String(err?.message ?? err),
         });
       }
-      this.log(`[gateway] ${agentId} join ${roomId} failed (attempt ${pending.attempts}); retrying: ${err.message}`);
+      this.log(
+        `[gateway] ${agentId} join ${roomId} failed (attempt ${pending.attempts}); retrying: ${err.message}`,
+      );
       const delay = Math.min(5000, 400 * 2 ** (pending.attempts - 1));
       pending.timer = setTimeout(() => {
         pending.timer = null;
         if (!this.running || !this.clients.has(agentId)) return;
-        void this.#enqueue(() =>
-          this.#handleInvite(agentId, client, { roomId, sender: pending.sender }),
-        );
+        void this.#enqueue(() => this.#handleInvite(agentId, client, { roomId, sender: pending.sender }));
       }, delay);
       pending.timer.unref?.();
     }
@@ -2840,10 +2842,7 @@ export class Gateway {
   #resolveMentions(text, selfId) {
     return parseMentionIds(text, [...this.engine.agents.keys()], {
       excludeId: selfId,
-      localpartOf: (id) =>
-        String(id)
-          .replace(/^@/, "")
-          .split(":")[0],
+      localpartOf: (id) => String(id).replace(/^@/, "").split(":")[0],
       displayNameOf: (id) => this.engine.agents.get(id)?.displayName ?? "",
       agentOf: (id) => this.engine.agents.get(id),
     });

@@ -83,15 +83,6 @@ export function writeDnsHosts(path, records = {}) {
   return writeCaBundle(path, formatDnsHosts(records));
 }
 
-function writePrivate(path, text) {
-  writeFileSync(path, text, "utf8");
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    // Windows may not support POSIX modes; local ACLs still apply.
-  }
-}
-
 export function createOpenSslRunner(bin = process.env.AGENT_IM_OPENSSL_BIN || "openssl") {
   return (args) => {
     const result = spawnSync(bin, args, { encoding: "utf8", windowsHide: true });
@@ -144,7 +135,18 @@ export function ensureFederationAssets({
     const csr = join(dir, "req.csr");
     const san = join(dir, "san.cnf");
     writeFileSync(san, `subjectAltName=DNS:${name}\n`, "utf8");
-    openssl(["req", "-newkey", "rsa:2048", "-nodes", "-keyout", nodeKey, "-out", csr, "-subj", `/CN=${name}`]);
+    openssl([
+      "req",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      nodeKey,
+      "-out",
+      csr,
+      "-subj",
+      `/CN=${name}`,
+    ]);
     openssl([
       "x509",
       "-req",
@@ -186,7 +188,10 @@ export function ensureFederationAssets({
     version: 1,
     serverName: name,
     caFingerprint,
-    createdAt: previous?.serverName === name && previous?.createdAt ? previous.createdAt : new Date(now()).toISOString(),
+    createdAt:
+      previous?.serverName === name && previous?.createdAt
+        ? previous.createdAt
+        : new Date(now()).toISOString(),
   };
   writeFileSync(metaPath, JSON.stringify(meta, null, 2) + "\n", "utf8");
   return {

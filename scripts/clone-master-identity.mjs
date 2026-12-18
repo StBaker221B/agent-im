@@ -25,7 +25,9 @@ const from = resolve(String(value("from-data-dir", "")).trim());
 const to = resolve(String(value("to-data-dir", "")).trim());
 const force = flag("force");
 if (!value("from-data-dir") || !value("to-data-dir")) {
-  console.error("usage: node scripts/clone-master-identity.mjs --from-data-dir <A> --to-data-dir <B> [--force]");
+  console.error(
+    "usage: node scripts/clone-master-identity.mjs --from-data-dir <A> --to-data-dir <B> [--force]",
+  );
   process.exit(2);
 }
 const srcDir = join(from, "org-network", "decentralized");

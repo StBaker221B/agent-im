@@ -38,7 +38,21 @@ const READONLY_PS_CMDLETS = new Set([
 const PS_SAFE_ARG = /^[A-Za-z0-9_.\\/:*?,"'-]+$/;
 
 const READONLY_BASH_CMDS = new Set([
-  "ls", "cat", "head", "tail", "pwd", "find", "grep", "rg", "wc", "stat", "file", "echo", "which", "uname", "date",
+  "ls",
+  "cat",
+  "head",
+  "tail",
+  "pwd",
+  "find",
+  "grep",
+  "rg",
+  "wc",
+  "stat",
+  "file",
+  "echo",
+  "which",
+  "uname",
+  "date",
 ]);
 
 /** Read-only templates may run simple read-only POSIX shell commands only. */

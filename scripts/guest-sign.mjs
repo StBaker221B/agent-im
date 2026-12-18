@@ -17,7 +17,8 @@ const value = (name, fallback = "") => {
   return index >= 0 ? args[index + 1] : fallback;
 };
 const identityDir = String(value("identity-dir", "")).trim();
-const masterJson = String(value("master-json", "")).trim() || (identityDir ? join(identityDir, "master.json") : "");
+const masterJson =
+  String(value("master-json", "")).trim() || (identityDir ? join(identityDir, "master.json") : "");
 const nonce = String(value("nonce", "")).trim();
 const userId = String(value("userId", "")).trim();
 if (!masterJson || !nonce || !userId) {
@@ -28,7 +29,9 @@ if (!masterJson || !nonce || !userId) {
 }
 const master = JSON.parse(readFileSync(masterJson, "utf8"));
 if (!master?.privateKey) {
-  console.error("master.json has no plaintext privateKey (encrypted identities are not supported by this helper)");
+  console.error(
+    "master.json has no plaintext privateKey (encrypted identities are not supported by this helper)",
+  );
   process.exit(1);
 }
 if (master.id !== userId) {

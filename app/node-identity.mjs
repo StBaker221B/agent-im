@@ -121,8 +121,7 @@ const LINK_LOCAL = /^169\.254\./;
 // multicast from a VirtualBox guest is only delivered to the Windows host over
 // the host-only link, so discovery must join that adapter to see VM peers.
 // (Do not use a bare "Virtual" token: it would also match "VirtualBox".)
-const WINDOWS_VIRTUAL_DESCRIPTION =
-  /Hyper-V|WSL|Loopback|VMware|Docker|Bluetooth|TAP-Windows|VPN/i;
+const WINDOWS_VIRTUAL_DESCRIPTION = /Hyper-V|WSL|Loopback|VMware|Docker|Bluetooth|TAP-Windows|VPN/i;
 
 function windowsVirtualAdapterNames() {
   if (process.platform !== "win32") return new Set();

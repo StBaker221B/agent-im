@@ -1688,7 +1688,13 @@ async function roomMessagesPage(
     .filter((event) => event.kind !== "edit" && event.kind !== "redaction")
     .map((event) => {
       if (redactions.has(event.id)) {
-        return { ...event, text: "", mentions: [], redacted: true, redactedAt: redactions.get(event.id).createdAt };
+        return {
+          ...event,
+          text: "",
+          mentions: [],
+          redacted: true,
+          redactedAt: redactions.get(event.id).createdAt,
+        };
       }
       const edit = edits.get(event.id);
       return edit
@@ -2030,7 +2036,8 @@ async function bootstrap(user = null) {
   const remoteUsers = await remoteOrgUsers().catch(() => []);
   const knownHumanIds = new Set(humans.map((human) => human.id));
   for (const remoteUser of remoteUsers) {
-    if (!remoteUser?.id || knownHumanIds.has(remoteUser.id) || knownHumanIds.has(remoteUser.matrixId)) continue;
+    if (!remoteUser?.id || knownHumanIds.has(remoteUser.id) || knownHumanIds.has(remoteUser.matrixId))
+      continue;
     knownHumanIds.add(remoteUser.id);
     humans.push(remoteUser);
   }
@@ -2057,7 +2064,9 @@ async function bootstrap(user = null) {
         if (!member?.id || member.id === orgHost.masterId) continue;
         let entry = humanById.get(member.id);
         if (!entry) {
-          const fallback = String(member.id).replace(/^user_/, "").slice(0, 8);
+          const fallback = String(member.id)
+            .replace(/^user_/, "")
+            .slice(0, 8);
           entry = {
             id: member.id,
             kind: "human",
@@ -2436,7 +2445,12 @@ async function createAgent(body, actor = null) {
     ...(hostId !== "local" ? { hostId } : {}),
     role: template.role,
     templateId,
-    script: runtime === "script" ? (builtinScripts[String(body.script ?? "")] ? String(body.script) : "reviewer") : undefined,
+    script:
+      runtime === "script"
+        ? builtinScripts[String(body.script ?? "")]
+          ? String(body.script)
+          : "reviewer"
+        : undefined,
     roles,
     domains: [],
     systemPrompt:
@@ -5672,9 +5686,7 @@ function orgDmTargets() {
     for (const member of pub.members ?? []) {
       if (!member?.id || member.id === orgHost.masterId) continue;
       const matrixId =
-        (member.hosts ?? [])
-          .map((hostId) => hostById.get(hostId)?.masterMatrixId)
-          .find(Boolean) || "";
+        (member.hosts ?? []).map((hostId) => hostById.get(hostId)?.masterMatrixId).find(Boolean) || "";
       if (!matrixId) continue;
       const target = {
         id: member.id,
@@ -7044,7 +7056,6 @@ let federationRefreshTimer = null;
 let userInviteSince = new Map();
 let humanInviteWatchBusy = false;
 let roomDiscoveryBusy = false;
-let federationProxy = null;
 let federationProxyWslIp = null;
 let remoteTaskWatchBusy = false;
 const remoteTaskSeen = new Map();
@@ -10190,7 +10201,8 @@ function federatedInviterAllowed(sender) {
   // is inside the organization trust boundary (covers ordinary local users,
   // not just each host's master identity).
   const text = String(sender);
-  const domain = text.startsWith("@") && text.includes(":") ? text.slice(text.lastIndexOf(":") + 1).toLowerCase() : "";
+  const domain =
+    text.startsWith("@") && text.includes(":") ? text.slice(text.lastIndexOf(":") + 1).toLowerCase() : "";
   if (!domain) return false;
   return currentFederationHosts().some(
     (host) => String(host.matrixServerName ?? "").toLowerCase() === domain,
@@ -10298,7 +10310,9 @@ async function discoverJoinedRoomsFor(viewer) {
     } catch (err) {
       log(`[rooms] attach discovered room ${roomId} failed: ${err.message}`);
     }
-    log(`[rooms] discovered joined room ${roomId} (${kind}) for ${viewer.matrixId} members=${members.length}`);
+    log(
+      `[rooms] discovered joined room ${roomId} (${kind}) for ${viewer.matrixId} members=${members.length}`,
+    );
   }
 }
 
@@ -10410,7 +10424,9 @@ async function acceptHumanInvitesFor(viewer) {
   let joinedAny = false;
   for (const invite of result?.invites ?? []) {
     if (!federatedInviterAllowed(invite.sender)) {
-      log(`[federation] ${viewer.matrixId}: ignored invite to ${invite.roomId} from unknown sender ${invite.sender ?? "?"}`);
+      log(
+        `[federation] ${viewer.matrixId}: ignored invite to ${invite.roomId} from unknown sender ${invite.sender ?? "?"}`,
+      );
       continue;
     }
     try {
@@ -10448,7 +10464,8 @@ function federationServerName() {
     .trim()
     .toLowerCase();
   const serverName = String(store.serverName ?? "");
-  if (["0", "false", "off", "disabled"].includes(raw)) return { enabled: false, reason: "AGENT_IM_FEDERATION disabled" };
+  if (["0", "false", "off", "disabled"].includes(raw))
+    return { enabled: false, reason: "AGENT_IM_FEDERATION disabled" };
   if (!isFederationServerName(serverName)) {
     return { enabled: false, reason: `server_name "${serverName}" is not federation-capable` };
   }
@@ -10600,7 +10617,6 @@ function startWslFederationProxy({ addresses, port, distro }) {
       log(`[federation] ingress proxy ${address}:${port} -> WSL ${federationProxyWslIp}:${port}`);
     });
   }
-  federationProxy = server;
 }
 
 function refreshFederationCaBundle() {
@@ -10801,7 +10817,9 @@ server.listen(port, hostName, () => {
   log(`agents       ${store.agents.map((a) => a.name).join(", ")}`);
   log(`rooms        ${store.rooms.length}`);
   if (federationState) {
-    log(`federation   server_name=${federationState.serverName} ca=${federationState.assets.caFingerprint.slice(0, 16)}`);
+    log(
+      `federation   server_name=${federationState.serverName} ca=${federationState.assets.caFingerprint.slice(0, 16)}`,
+    );
   }
   startPeerPings();
   for (const nodeId of peerOutbox.peersWithPending()) schedulePeerOutboxFlush(nodeId);

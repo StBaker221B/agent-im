@@ -34,9 +34,8 @@ export function allowedToolsFor(template, mode, approvedTools = [], fullAccess =
   if (mode === "off") return [];
   if (fullAccess) return [...new Set(FULL_TOOL_LIST.map(platformToolName))];
   const roleTools = (template?.tools?.allow ?? []).map(platformToolName);
-  const approved = (template?.readOnly
-    ? approvedTools.filter((tool) => !["Edit", "Write"].includes(tool))
-    : approvedTools
+  const approved = (
+    template?.readOnly ? approvedTools.filter((tool) => !["Edit", "Write"].includes(tool)) : approvedTools
   ).map(platformToolName);
   return [...new Set([...roleTools, ...approved])];
 }
@@ -50,13 +49,7 @@ export function toolArgsFor(template, mode, runtime, approvedTools = [], fullAcc
 
 export function normalizeApprovedTools(input) {
   if (!Array.isArray(input)) return [];
-  return [
-    ...new Set(
-      input
-        .map(platformToolName)
-        .filter((tool) => FULL_TOOL_LIST.includes(tool)),
-    ),
-  ];
+  return [...new Set(input.map(platformToolName).filter((tool) => FULL_TOOL_LIST.includes(tool)))];
 }
 
 /** Keep non-tool extra args, but always apply the current tool policy. */

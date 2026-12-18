@@ -1208,7 +1208,7 @@ function hostExecutionProvider({ agentId, roomId, taskId = null } = {}) {
     return { execution: null, claimantAgentId: null, blocker: null };
   }
   const template = getTemplate(agent.templateId) ?? getTemplate(agent.role) ?? getTemplate("generic");
-  return resolveExecution({
+  const resolved = resolveExecution({
     agentId: agent.id,
     roomId,
     taskId,
@@ -1218,6 +1218,21 @@ function hostExecutionProvider({ agentId, roomId, taskId = null } = {}) {
     fullAccess: Boolean(agent.fullAccess),
     runtime: agent.runtime,
   });
+  // Org-host execution runs on the target host's filesystem/environment. A
+  // task bound to a control-plane workspace path cannot be executed there:
+  // fail explicitly instead of silently running in an empty remote workspace.
+  if (String(agent.hostId ?? "").startsWith("org:") && resolved?.execution?.workspaceId) {
+    return {
+      execution: null,
+      claimantAgentId: resolved.claimantAgentId ?? null,
+      blocker: {
+        code: "remote_workspace_unsupported",
+        message:
+          "组织节点执行无法访问本机 workspace 路径；请使用不绑定 workspace 的任务（由执行节点本地创建任务工作区），或改为在本机执行",
+      },
+    };
+  }
+  return resolved;
 }
 
 function renewTaskLease({ taskId, agentId, claimEpoch = null, now = Date.now() } = {}) {

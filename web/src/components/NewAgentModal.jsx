@@ -211,6 +211,12 @@ export default function NewAgentModal({
                 </select>
               </label>
             ) : null}
+            {String(hostId).startsWith("org:") ? (
+              <p className="form-note">
+                执行节点使用它自己的 CLI 登录/API Key、工具与文件系统，token/额度计入执行节点；workspace
+                与相对路径在执行节点本地创建，不共享本机文件；任务与环境应按执行节点准备，引用本机绝对路径会失败。
+              </p>
+            ) : null}
 
             <label className="field">
               <span>标签（逗号分隔，仅展示）</span>

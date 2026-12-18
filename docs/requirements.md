@@ -17,12 +17,12 @@
 
 ## 2. 部署形态
 
-| 形态 | 说明 | 文档 |
-|---|---|---|
-| **Matrix 模式（matrix 分支）** | 内嵌/外部 Matrix homeserver（推荐 Tuwunel）+ React Web UI + 可选双机/Tuwunel 矩阵联邦；支持真实多人类、组织账本、内嵌 org-network、访客、完整工作台、peer 节点、runtime host | [architecture.md](architecture.md)、[deployment.md](deployment.md) |
-| **Lite / 去中心化模式** | 不依赖 Matrix/Tuwunel 的单进程去中心化 host（`npm run decentralized:node`）：签名组织账本、房间 DAG、任务 DAG、LAN 发现/同步、`web/decentralized` UI、备份导出/恢复；lite 分支另含专用便携 UI 与去中心化打包脚本 | [matrix-vs-lite.md](matrix-vs-lite.md) |
-| **节点网络（节点 = 安装实例）** | 同安装包即节点；UDP 发现、一次性配对码、peer-hosted agent 执行、节点 workspace root、peer 事件镜像 | [node-network-design.md](node-network-design.md) |
-| **远程 Runtime Host** | 控制面登记 host（token 只显示一次），host 通过 HTTP 拉 turn/上报事件，不接触 Matrix token；支持 echo/runtime 模式 | [deployment.md](deployment.md) §12 |
+| 形态                            | 说明                                                                                                                                                                                                             | 文档                                                               |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| **Matrix 模式（matrix 分支）**  | 内嵌/外部 Matrix homeserver（推荐 Tuwunel）+ React Web UI + 可选双机/Tuwunel 矩阵联邦；支持真实多人类、组织账本、内嵌 org-network、访客、完整工作台、peer 节点、runtime host                                     | [architecture.md](architecture.md)、[deployment.md](deployment.md) |
+| **Lite / 去中心化模式**         | 不依赖 Matrix/Tuwunel 的单进程去中心化 host（`npm run decentralized:node`）：签名组织账本、房间 DAG、任务 DAG、LAN 发现/同步、`web/decentralized` UI、备份导出/恢复；lite 分支另含专用便携 UI 与去中心化打包脚本 | [matrix-vs-lite.md](matrix-vs-lite.md)                             |
+| **节点网络（节点 = 安装实例）** | 同安装包即节点；UDP 发现、一次性配对码、peer-hosted agent 执行、节点 workspace root、peer 事件镜像                                                                                                               | [node-network-design.md](node-network-design.md)                   |
+| **远程 Runtime Host**           | 控制面登记 host（token 只显示一次），host 通过 HTTP 拉 turn/上报事件，不接触 Matrix token；支持 echo/runtime 模式                                                                                                | [deployment.md](deployment.md) §12                                 |
 
 ## 3. 角色与权限需求
 
@@ -105,7 +105,8 @@
 
 - 视图：登录/注册/实名 Guest 登录；工作台、聊天（含线程、活动面板、TurnTrace、决策/审批/房间请求）；Agents（创建/卡片/暂停/设置/私聊/需求评估/创建小队）；通讯录；任务；待办/告警；管理台；设置（系统/组织/Tenant 成员/组织网络/管理/账号安全/运营通知/Teams/节点网络/Runtime hosts/Workspaces/备份/自治/自动恢复/审批/通知/全局控制/用量/已删除 agent/房间预算/房间 leader）；搜索；提到我；Agent 设置/Profile/Security 设置。
 - 移动端响应式：窄屏隐藏侧栏、主区域单栏、返回会话列表按钮。
-- 现有 UI 文案为中文；i18n/英文界面为待评估需求（见 §5）。
+- Agent 卡片与资料页显示运行位置（本机/配对节点/远端·主机名）、可见性（公开/私有/团队）与组织；远端目录 Agent 只读展示（隐藏暂停/设置，保留私聊），并提示到所属主机管理。
+- 现有 UI 文案为中文；**i18n/英文界面已排期靠后（以后做，见 §7）**。
 
 ### 4.9 打包、部署与运行环境
 
@@ -116,15 +117,15 @@
 
 ## 5. 非功能需求
 
-| 类别 | 要求 |
-|---|---|
-| 安全 | 默认 auth on；无默认密码；secrets 文件 0600/ACL；admin/member/tenant/org/guest 权限服务端校验；toolGate 是应用层门禁非 OS 沙箱；公网暴露需额外 TLS/隔离/retention |
-| 可靠 | 服务重启持久化 state/task/turn/approval/gateway-state；重启/断网后联邦补投递；硬 kill/恢复不竞态；peer 离线不导致启动崩溃；日志/审计轮转；备份可恢复 |
-| 跨平台 | Windows/Linux Node 代码；Windows 处理 npm `.cmd` shim/命名/路径差异；Ubuntu 服务（systemd + Tuwunel + DNS）；可打包便携/Msi/EXE |
-| 可测试 | 单测不依赖真实 Matrix/LLM；`npm run verify`（app + engine + ESLint + Prettier + web build）要求全绿；E2E/实机双机验证脚本 |
-| 性能/规模 | 面向本地/小团队/内网（单进程 JSON 写者）；并发同 agent coalescing、agent 链上限、队列上限、日预算/房间预算、stuck watchdog、写限流 |
-| 兼容 | Tuwunel 2.0.0、Claude CLI/Codex CLI 等版本差异（Codex 0.175 hook `timeout` 等）；配置向后兼容旧状态字段 |
-| 可运维性 | 备份/恢复、审计导出、issue/feedback/log patrol、用量、通知、硬 kill、host/peer 状态可见 |
+| 类别      | 要求                                                                                                                                                              |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 安全      | 默认 auth on；无默认密码；secrets 文件 0600/ACL；admin/member/tenant/org/guest 权限服务端校验；toolGate 是应用层门禁非 OS 沙箱；公网暴露需额外 TLS/隔离/retention |
+| 可靠      | 服务重启持久化 state/task/turn/approval/gateway-state；重启/断网后联邦补投递；硬 kill/恢复不竞态；peer 离线不导致启动崩溃；日志/审计轮转；备份可恢复              |
+| 跨平台    | Windows/Linux Node 代码；Windows 处理 npm `.cmd` shim/命名/路径差异；Ubuntu 服务（systemd + Tuwunel + DNS）；可打包便携/Msi/EXE                                   |
+| 可测试    | 单测不依赖真实 Matrix/LLM；`npm run verify`（app + engine + ESLint + Prettier + web build）要求全绿；E2E/实机双机验证脚本                                         |
+| 性能/规模 | 面向本地/小团队/内网（单进程 JSON 写者）；并发同 agent coalescing、agent 链上限、队列上限、日预算/房间预算、stuck watchdog、写限流                                |
+| 兼容      | Tuwunel 2.0.0、Claude CLI/Codex CLI 等版本差异（Codex 0.175 hook `timeout` 等）；配置向后兼容旧状态字段                                                           |
+| 可运维性  | 备份/恢复、审计导出、issue/feedback/log patrol、用量、通知、硬 kill、host/peer 状态可见                                                                           |
 
 ## 6. 验收基线（当前）
 
@@ -135,7 +136,10 @@
 
 ## 7. 已知边界与后续路线
 
-- **i18n**：当前 UI/错误/角色卡主要中文；是否加入英文界面见 README/决策讨论；若需要，建议 i18n 资源化 + 语言切换 + 关键 API 错误码，不逐句机器翻译。
+- **i18n（已确认以后要做，优先级靠后）**：当前 UI/错误/角色卡主要中文；后续按 i18n 资源化 + 语言切换（zh-CN/en-US）+ 关键 API 错误码推进，不逐句机器翻译；文档已先行双语。
+- **复合角色（多角色模板）**：当前 agent 为单一主模板 `templateId` + 额外 `roles` 标签；需求：支持多选角色模板/复合角色（合并角色卡、知识包、工具与只读规则，并明确冲突/优先级），待实现。
+- **界面信息架构优化**：页签/导航划分（设置、管理台、工作台等）与呈现方式需要专项优化：信息层级、分组、密度、空状态、移动端、Agent 卡片（位置/可见性/权限姿态）统一设计。
+- **ToolGate/权限默认值体验**：新 agent 默认 `fullAccess=true`（跳过 toolGate），因此默认几乎无审批；后续可评估默认收紧策略/更明显展示“完全权限/门禁开/关”，避免误以为门禁默认生效。
 - **知识库管理**：文件级管理可用但缺少 UI/API CRUD、runtime 热重载、按 agent 预算显示/版本历史与知识搜索（见 [knowledge-management.md](knowledge-management.md) §6）。
 - **远程 runtime host**：toolGate 未支持；peer 不支持 interrupt 传播/审批 always-allow 控制面代理；peer RPC 为局域网明文 HTTP + token（受信 LAN 前提）。
 - **公网安全**：无 E2E 加密、无 OS 沙箱、无 DLP/保留期策略；公网部署需 TLS/WAF/隔离。

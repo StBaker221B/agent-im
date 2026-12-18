@@ -3,9 +3,10 @@ import Avatar from "./Avatar";
 import Icon from "./Icon";
 import { api } from "../api";
 import { runtimeLabel } from "../runtime";
+import { agentLocationLabel, visibilityLabel } from "../agent-meta";
 import { useDialogFocus } from "../useDialogFocus";
 
-const STATUS = { idle: "空闲", working: "思考中", paused: "已暂停", offline: "离线" };
+const STATUS = { idle: "空闲", working: "思考中", paused: "已暂停", offline: "离线", remote: "远端" };
 const WAKE = {
   human_all: "每条人类消息都会判断",
   mention_only: "只被 @ 时回复",
@@ -56,7 +57,7 @@ export default function ProfileModal({
   useEffect(() => {
     let alive = true;
     setCard(null);
-    if (!profile?.id || profile.kind !== "agent") return () => {};
+    if (!profile?.id || profile.kind !== "agent" || profile.remote) return () => {};
     api
       .agentCard(profile.id)
       .then((res) => {
@@ -66,7 +67,7 @@ export default function ProfileModal({
     return () => {
       alive = false;
     };
-  }, [profile?.id, profile?.kind]);
+  }, [profile?.id, profile?.kind, profile?.remote]);
 
   useEffect(() => {
     setNameDraft(profile?.displayName || profile?.name || "");
@@ -152,6 +153,22 @@ export default function ProfileModal({
                     <dd>{STATUS[profile.status] ?? profile.status ?? "未知"}</dd>
                   </div>
                   <div>
+                    <dt>运行位置</dt>
+                    <dd>{agentLocationLabel(profile)}</dd>
+                  </div>
+                  {profile.visibility && (
+                    <div>
+                      <dt>可见性</dt>
+                      <dd>{visibilityLabel(profile)}</dd>
+                    </div>
+                  )}
+                  {profile.remote && profile.orgName && (
+                    <div>
+                      <dt>所属组织</dt>
+                      <dd>{profile.orgName}</dd>
+                    </div>
+                  )}
+                  <div>
                     <dt>唤醒</dt>
                     <dd>{WAKE[profile.wakePolicy] ?? profile.wakePolicy ?? "—"}</dd>
                   </div>
@@ -169,6 +186,12 @@ export default function ProfileModal({
                   )}
                 </dl>
                 {profile.mission && <p className="profile-note">{profile.mission}</p>}
+                {profile.remote && (
+                  <p className="profile-note">
+                    这是来自组织目录的远端 Agent；设置/暂停/会话管理请在所属主机（
+                    {profile.remoteHostName || profile.remoteHostId || profile.orgName || "远端节点"}）进行。
+                  </p>
+                )}
                 <p className="profile-note">
                   这个 agent 在群聊和私聊共享同一份记忆，但会把私聊内容留在私聊。
                 </p>
@@ -216,14 +239,14 @@ export default function ProfileModal({
                 </div>
               )}
 
-              {(onDm || onConfigure || onResetSession) && (
+              {(onDm || (!profile.remote && (onConfigure || onResetSession))) && (
                 <div className="profile-actions">
-                  {onConfigure && (
+                  {onConfigure && !profile.remote && (
                     <button type="button" className="ghost" onClick={() => onConfigure(profile.id)}>
                       设置
                     </button>
                   )}
-                  {onResetSession && (
+                  {onResetSession && !profile.remote && (
                     <button
                       type="button"
                       className="ghost"

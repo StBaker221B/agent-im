@@ -187,6 +187,7 @@ import {
   publicNodeInfo,
 } from "./node-identity.mjs";
 import { buildMatrixAgentCards, buildOrgView, normalizeOrgName } from "./matrix-org.mjs";
+import { remoteOrgAgentEntry } from "./org-directory-view.mjs";
 import { DecentralizedHost } from "./decentralized/host.mjs";
 import { publicOrgState } from "../engine/src/decentralized/org-ledger.mjs";
 import {
@@ -2147,24 +2148,14 @@ async function bootstrap(user = null) {
       for (const card of orgHost.directoryAgents(org.orgId)) {
         if (!card?.agentId || seenAgents.has(card.agentId)) continue;
         seenAgents.add(card.agentId);
-        orgAgents.push({
-          id: card.agentId,
-          kind: "agent",
-          matrixId: card.agentId,
-          name: card.name || card.agentId,
-          displayName: card.displayName || card.name || card.agentId,
-          visibility: card.visibility ?? "public",
-          runtime: card.runtime ?? "script",
-          model: card.model ?? null,
-          ownerId: card.ownerId ?? null,
-          ownerName: humanById.get(card.ownerId)?.displayName ?? null,
-          role: "agent",
-          templateId: "generic",
-          roles: [],
-          mission: "",
-          remote: true,
-          readOnly: true,
-        });
+        orgAgents.push(
+          remoteOrgAgentEntry(card, {
+            orgId: org.orgId,
+            orgName: pub.name || org.name,
+            hostNames,
+            ownerName: humanById.get(card.ownerId)?.displayName ?? null,
+          }),
+        );
       }
     }
   }

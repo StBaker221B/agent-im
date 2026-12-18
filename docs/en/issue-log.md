@@ -114,3 +114,5 @@
 - **IM-15 Local tenant vs federated org**: matrix branch moved org network out of Settings to a dedicated `#/org` page, renamed Settings tenant section to Local Tenant, and verified only admins can change roles (`PATCH /api/users/:id` non-admin 403); see matrix `docs/roles-and-teams.md` §6 and ADR-022.
 - **OPS-13 Login sessions in Settings**: matrix branch moved sessions to Profile → Login Sessions modal; full Settings redesign is on the roadmap.
 - **Decisions**: keep loose permissions by default (no tightening, `fullAccess=true`, ADR-021); two-way Feishu interaction is a future requirement; i18n, composite roles and UI redesign remain on the roadmap.
+
+- **RT-15 (matrix branch) new agents could not see org hosts after networking**: matrix branch now supports `hostId=org:<hostId>` executing locally on org hosts via signed `/api/net/exec/turn` (owner stays local creator; `AGENT_IM_ORG_REMOTE_EXEC=0` disables); lite branch has no Matrix federation/org-host execution—reference only.

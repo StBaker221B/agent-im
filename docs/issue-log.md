@@ -118,3 +118,5 @@
 - **IM-15 本机租户 vs 联邦组织**：matrix 分支把联邦组织从设置拆成独立「组织网络」页（`#/org`），租户区改名「本机租户（Tenant）」，并明确仅管理员可改成员角色（`PATCH /api/users/:id` 非管理员 403）；详见 matrix 分支 `docs/roles-and-teams.md` §6 与 ADR-022。
 - **OPS-13 设置页登录会话**：matrix 分支把登录会话移到「我的资料 → 登录会话」弹窗；设置页整体重设计列入路线。
 - **决策**：默认权限保持宽松（不收紧，`fullAccess=true`，ADR-021）；飞书双向交互为后续需求；i18n、复合角色、界面重设计仍在路线中。
+
+- **RT-15（matrix 分支）组网后新建 Agent 看不到组织节点**：matrix 分支已支持 `hostId=org:<hostId>` 通过签名 `/api/net/exec/turn` 在组织节点本地执行（owner 仍本机创建者，`AGENT_IM_ORG_REMOTE_EXEC=0` 可关）；lite 分支无 Matrix 联邦/组织节点执行，仅作参考。

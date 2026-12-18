@@ -17,13 +17,13 @@
 
 ## 2. 部署形态
 
-| 形态                                           | 说明                                                                                                                                                                                                             | 文档                                                               |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| **Matrix 模式（matrix 分支）**                 | 内嵌/外部 Matrix homeserver（推荐 Tuwunel）+ React Web UI + 可选双机/Tuwunel 矩阵联邦；支持真实多人类、组织账本、内嵌 org-network、访客、完整工作台、peer 节点、runtime host                                     | [architecture.md](architecture.md)、[deployment.md](deployment.md) |
-| **Lite / 去中心化模式**                        | 不依赖 Matrix/Tuwunel 的单进程去中心化 host（`npm run decentralized:node`）：签名组织账本、房间 DAG、任务 DAG、LAN 发现/同步、`web/decentralized` UI、备份导出/恢复；lite 分支另含专用便携 UI 与去中心化打包脚本 | [matrix-vs-lite.md](matrix-vs-lite.md)                             |
-| **节点网络（节点 = 安装实例）**                | 同安装包即节点；UDP 发现、一次性配对码、peer-hosted agent 执行、节点 workspace root、peer 事件镜像                                                                                                               | [node-network-design.md](node-network-design.md)                   |
-| **远程 Runtime Host**                          | 控制面登记 host（token 只显示一次），host 通过 HTTP 拉 turn/上报事件，不接触 Matrix token；支持 echo/runtime 模式                                                                                                | [deployment.md](deployment.md) §12                                 |
-| **Matrix 中枢 / 层级联邦（后续规划，待设计）** | 在现有零散自组网（LAN UDP 发现 + 主机间签名账本/直连同步）之外，支持指定 Matrix 中枢/多级中枢形成“网络之网络”，用于大型组织/多分支/节点数过多场景；当前尚未实现，详见 §7                                         | 本文档 §7                                                          |
+| 形态                                               | 说明                                                                                                                                                                                                                                          | 文档                                                               |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| **Matrix 模式（matrix 分支）**                     | 内嵌/外部 Matrix homeserver（推荐 Tuwunel）+ React Web UI + 可选双机/Tuwunel 矩阵联邦；支持真实多人类、组织账本、内嵌 org-network、访客、完整工作台、peer 节点、runtime host                                                                  | [architecture.md](architecture.md)、[deployment.md](deployment.md) |
+| **Lite / 去中心化模式**                            | 不依赖 Matrix/Tuwunel 的单进程去中心化 host（`npm run decentralized:node`）：签名组织账本、房间 DAG、任务 DAG、LAN 发现/同步、`web/decentralized` UI、备份导出/恢复；lite 分支另含专用便携 UI 与去中心化打包脚本                              | [matrix-vs-lite.md](matrix-vs-lite.md)                             |
+| **节点网络（节点 = 安装实例）**                    | 同安装包即节点；UDP 发现、一次性配对码、peer-hosted agent 执行、节点 workspace root、peer 事件镜像                                                                                                                                            | [node-network-design.md](node-network-design.md)                   |
+| **远程 Runtime Host**                              | 控制面登记 host（token 只显示一次），host 通过 HTTP 拉 turn/上报事件，不接触 Matrix token；支持 echo/runtime 模式                                                                                                                             | [deployment.md](deployment.md) §12                                 |
+| **Matrix 通信中枢 / 层级联邦（后续规划，待设计）** | 在现有零散自组网（LAN UDP 发现 + 主机间签名账本/直连同步）之外，支持指定 Matrix **通信中枢**/多级中枢形成“网络之网络”，用于大型组织/多分支/节点数过多场景；中枢只承载 IM 消息/状态/联邦/中继，Agent 仍在各主机部署执行；当前尚未实现，详见 §7 | 本文档 §7                                                          |
 
 ## 3. 角色与权限需求
 
@@ -31,7 +31,7 @@
 - **认证**：默认开启；无内置默认密码；HttpOnly session cookie + Bearer 脚本调用；登录失败限流；登录会话管理（撤销单设备/登出所有设备）位于「我的资料 → 登录会话」弹窗，改密码在本机租户/安全设置；保留当前会话。
 - **用户管理**：管理员可创建/启用停用/重置密码/改角色/软删除用户；禁止降级最后一个活跃管理员；拥有 agent 的用户停用/删除前必须转移 agent；同租户 `displayName` 与 `username` 唯一（避免 @ 歧义）。
 - **角色变更权限**：只有本机 `admin` 可修改租户用户角色（`PATCH /api/users/:id` 对普通成员 403）；只有联邦组织管理员可修改联邦组织成员/管理员身份（`/api/dec/orgs/:id/admins`，多管理员需跨主机协同签名）；普通成员只能查看，无权改变其他成员身份。
-- **Agent 归属与执行位置**：Agent 始终在当前控制面主机创建，`ownerId` 是当前创建者、`tenantId` 继承创建者；`hostId` 仅表示执行位置（`local` 本机 / `peer:<nodeId>` 已配对可信节点 / `host_*` 通过 API 登记的远程 Runtime Host），不代表归属转移；新建表单只在存在已配对节点时展示“执行位置”，不提供向联邦组织其他主机创建 Agent。
+- **Agent 归属与执行位置**：Agent 始终在当前控制面主机创建，`ownerId` 是当前创建者、`tenantId` 继承创建者；`hostId` 仅表示执行位置（`local` 本机 / `peer:<nodeId>` 已配对可信节点 / `org:<hostId>` 同一联邦组织内的活跃组织节点 / `host_*` 通过 API 登记的远程 Runtime Host），不代表归属转移；新建/编辑表单列出本机、同组织活跃节点与已配对节点；组织网络只负责通信与状态，Agent 的 runtime 与 workspace 在各执行主机本地运行，不集中到某个服务节点。
 - **Agent 归属与可见性**：已登录成员可创建 agent（owner/tenant 继承创建者）；`private`（owner/授权可见）、`team`（按 `teamIds` 交集）、`public`（同租户共享）；权限 grants：`view/dm/invite/use/admin` 同租户用户；仅 owner/admin/`admin` grant 可管理。
 - **房间权限**：私聊/群聊成员边界；`visibility=private|public`（public 可出现在房间目录，遵循成员规则）；`invitePolicy=owner|members`；owner/admin 才能改房间设置/leader/预算；agent 只能退出/被移除，不能越权。
 - **组织权限**：组织账本 `org.admin.set` 需要当前管理员集合严格多数（`floor(n/2)+1`）多签；多管理员时必须走**跨主机协同签名**（见 §4.4）；本地 `/api/dec/*` 控制面只有本地 admin 可写，普通 member 只能读 `/api/dec/bootstrap`。
@@ -55,7 +55,7 @@
 ### 4.2 Agent 运行时与会话
 
 - 支持 runtime：`claude`、`codex`、`hermes`、`openclaw`、`dsh`、`script`（确定性测试/演示）；真实 CLI 适配（streaming/工具事件/session 续跑）。
-- Agent 配置：显示名、角色模板 + 额外 roles 标签、wakePolicy、triage（冷却/每小时上限/skipAcks）、toolsMode（template/full/off）、toolGate、fullAccess、workspaceOnly、dailyBudgetUsd、contextWindow、autoHandoff/autoHandoffPercent、model、hermesProfile/dshProfile、sessionScope（room/agent）、visibility、teamIds、hostId（local / `peer:<nodeId>` / `host_...`）、allowPeerDm、ownerId、grants、systemPrompt。
+- Agent 配置：显示名、角色模板 + 额外 roles 标签、wakePolicy、triage（冷却/每小时上限/skipAcks）、toolsMode（template/full/off）、toolGate、fullAccess、workspaceOnly、dailyBudgetUsd、contextWindow、autoHandoff/autoHandoffPercent、model、hermesProfile/dshProfile、sessionScope（room/agent）、visibility、teamIds、hostId（local / `peer:<nodeId>` / `org:<hostId>` / `host_...`）、allowPeerDm、ownerId、grants、systemPrompt。
 - 生命周期：创建（自动注册 Matrix 用户与 agent home）/暂停恢复/软删除/恢复/重置会话/交接快照（handoff）/确定性压缩（compact）/自动上下文 handoff 与会话轮换/中断停止/全局暂停恢复/硬 kill 恢复。
 - **在线配置更新**：通过 PATCH/UI 保存影响 runtime 的字段（模板、工具、model、cwd、sessionScope、toolGate、fullAccess、hostId、systemPrompt）时，必须替换正在使用的 runtime（关闭旧实例且不能误关新实例），无需重启进程。
 - **ToolGate（Claude/Codex）**：
@@ -63,6 +63,7 @@
   - 高风险工具（Bash/PowerShell/Write/Edit/NotebookEdit/Agent/Task）经 `ApprovalStore` 进入待办，支持允许/拒绝/暂停/本次房间内总是允许/always-allow TTL 撤销/超时策略（pause/deny）；`mode=off|high_risk|all`；`highRiskApprover`/`requesterFallback`/`alwaysAllowScope`。
   - `fullAccess=true` 时跳过 toolGate；`workspaceOnly` 限制路径与 shell；gate 不是 OS 沙箱，文档需明确边界。
 - **Peer 节点执行**：`hostId=peer:<nodeId>` 的 agent 在配对节点执行；节点离线/未配对时网关必须优雅失败（不崩溃启动）；重新配对时刷新 runtime；peer 断开/重配后可用；支持跨节点任务。
+- **组织节点执行（解耦 IM 与执行）**：`hostId=org:<hostId>` 的 agent 控制面/Matrix 身份/房间/任务/审计仍在本机创建者主机，runtime、session 与 workspace 通过签名 `/api/net/exec/turn` 在目标组织节点本地执行/创建；目标节点校验发送方为其同组织活跃 host，写 `org_host_exec_turn` 审计，工作区位于执行节点 `AGENT_IM_WORKSPACE_ROOT/org-hosts/<发起节点>/`（未设置时 `<dataDir>/org-exec-hosts/<发起节点>/`）；可用 `AGENT_IM_ORG_REMOTE_EXEC=0` 关闭节点远程执行；组织节点暂不支持 toolGate；native session 保存在执行节点，切换执行位置不迁移。
 - **远程 Runtime Host**：注册 host token、心跳、拉 turn、上报事件、control-events、agent 分配、吊销；echo/runtime 模式；`host_*` agent 经由 broker 执行。
 - **自测 Agent**：支持用真实 Agent（如 Claude，cwd 指向仓库副本）运行测试并修改代码，验证 Agent IM 自身可承载自测/自动化开发流程。
 
@@ -152,8 +153,8 @@
 - **Matrix 联邦**：Tuwunel `server_name` 不可变，迁移需重新初始化；联邦依赖 LAN DNS/证书；Matrix 房间历史删除/编辑受 Matrix API 限制。
 - **Lite 分支**：未包含 Matrix 联邦与完整组织控制面；两分支数据/身份不直接互通（见 [matrix-vs-lite.md](matrix-vs-lite.md)）。
 - **需求变更流程**：变更需求先更新本文并关联 [issue-log.md](issue-log.md)/[decisions.md](decisions.md)/测试；破坏兼容的变更需新增 ADR 与迁移/回滚说明。
-- **大规模部署与 Matrix 中枢 / 层级联邦（后续需求，待设计；2026-12-18 记录）**：
+- **大规模部署与 Matrix 通信中枢 / 层级联邦（后续需求，待设计；2026-12-18 记录，已按“中枢仅指 IM 通信”澄清）**：
   - **现状边界**：当前去中心化自组网面向小规模同级局域网（UDP 组播发现、不跨 VLAN/无中继）；每台主机跑自己的 Tuwunel，组织账本/目录/用户/任务在主机间直接同步与拉取，呈扁平 mesh；节点数增大后，全量账本扇出、逐主机目录/用户拉取（`/api/net/users` 15s 缓存）、DNS/私有 CA 逐节点分发、Matrix 联邦连接数、presence/任务同步时效都会成为瓶颈；Matrix 协议本身支持 homeserver 间联邦与中心/分支拓扑，但当前 Agent IM 组织控制面并非“天然支持”中枢，需要专门设计。
-  - **双形态兼容**：零散/小团队继续使用自组网（免中心、即装即用）；大型组织可选择 **Matrix 中枢模式**——中心节点承载 Matrix homeserver（房间/消息/联邦中枢）+ 组织注册/目录/账本快照/中继（relay）与缓存；边缘节点可轻量接入（复用中枢 homeserver 或自有 homeserver 经中枢联邦），支持多级中枢（总部→分支→小组）组成网络之网络，并允许跨组织/跨中枢联邦与按需回退直连。
-  - **需设计的关键点**：中枢发现/地址配置与邀请（取代/补充 UDP）、权威或准权威组织账本/目录快照与增量同步/压缩、目录/用户/presence 缓存与批量拉取、消息与任务事件中继/离线队列/幂等/冲突与一致性、Matrix `server_name`/DNS/CA（中心 CA/委托）/Tuwunel 部署拓扑、多租户中枢（一个中心服务多个公司/组织，复用/重审 `tenantId` 隔离与每租户密钥/配额/管理员）、权限与信任模型（中枢被攻陷/不可信中枢/签名链）、中枢高可用/备份/迁移、分级限流与可观测性、规模目标与压测基线（节点数/群数/消息/同步延迟）。
+  - **双形态兼容（通信与执行严格解耦）**：零散/小团队继续使用自组网（免中心、即装即用）；大型组织可选择 **Matrix 通信中枢模式**——中枢**只指 IM 通信中枢**：承载 Matrix homeserver（房间/消息/状态/在线/联邦/中继/目录快照缓存），不承载 Agent 执行；**Agent 始终部署并运行在各个主机上**，runtime/workspace/session 都在主机本地，IM 服务只负责消息与状态传递；边缘节点可轻量接入通信中枢（复用中枢 homeserver 或自有 homeserver 经中枢联邦），支持多级中枢（总部→分支→小组）组成网络之网络，并允许跨组织/跨中枢联邦与按需回退直连；执行位置仍由各主机独立提供，不经中枢集中调度执行。
+  - **需设计的关键点**：中枢发现/地址配置与邀请（取代/补充 UDP）、权威或准权威组织账本/目录快照与增量同步/压缩、目录/用户/presence 缓存与批量拉取、消息与状态/任务事件中继/离线队列/幂等/冲突与一致性、Matrix `server_name`/DNS/CA（中心 CA/委托）/Tuwunel 部署拓扑、多租户中枢（一个中心服务多个公司/组织，复用/重审 `tenantId` 隔离与每租户密钥/配额/管理员）、权限与信任模型（中枢被攻陷/不可信中枢/签名链）、中枢高可用/备份/迁移、分级限流与可观测性、规模目标与压测基线（节点数/群数/消息/同步延迟）；明确禁止把 Agent runtime/workspace/执行集中到中枢。
   - **验收方向**：同一套 Agent/房间/任务/知识库语义在自组网与中枢模式一致；支持从自组网迁移到中枢/从单体拆分；兼容现有 lite/matrix 数据导出与备份；提供模式选择文档与部署/压测脚本。

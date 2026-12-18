@@ -6,14 +6,14 @@ Agent IM 当前面向**本地单机或受信任内网**，不是公网加固产�
 
 ## 1. 资产与信任边界
 
-| 资产 | 位置 | 保护方式 |
-|---|---|---|
+| 资产                       | 位置                                             | 保护方式                                                            |
+| -------------------------- | ------------------------------------------------ | ------------------------------------------------------------------- |
 | Matrix access token / 密码 | `app/data/secrets.json`（或迁移前 `state.json`） | 文件权限（0600/ACL）、目录 gitignored；不进客户端、不进备份以外路径 |
-| 应用用户与 session | `app/data/auth.json` | 密码哈希、session token 哈希、HttpOnly cookie / Bearer |
-| 消息与房间内容 | Matrix homeserver（默认 loopback） | Matrix 账号权限；无 E2E 加密（服务端可读） |
-| 审计日志 | `app/data/audit.jsonl` | 仅 admin 可读/导出；按租户过滤 |
-| 审批/任务/工作区数据 | `app/data/*.json`、`workspaces/` | 控制面单写者；工作区路径边界检查 |
-| 备份 | `app/data/backups/` | 可选 AES-256-GCM 加密（`AGENT_IM_BACKUP_KEY`） |
+| 应用用户与 session         | `app/data/auth.json`                             | 密码哈希、session token 哈希、HttpOnly cookie / Bearer              |
+| 消息与房间内容             | Matrix homeserver（默认 loopback）               | Matrix 账号权限；无 E2E 加密（服务端可读）                          |
+| 审计日志                   | `app/data/audit.jsonl`                           | 仅 admin 可读/导出；按租户过滤                                      |
+| 审批/任务/工作区数据       | `app/data/*.json`、`workspaces/`                 | 控制面单写者；工作区路径边界检查                                    |
+| 备份                       | `app/data/backups/`                              | 可选 AES-256-GCM 加密（`AGENT_IM_BACKUP_KEY`）                      |
 
 信任边界：
 
@@ -24,18 +24,18 @@ Agent IM 当前面向**本地单机或受信任内网**，不是公网加固产�
 
 ## 2. 威胁与现状
 
-| # | 威胁 | 当前状态 |
-|---|---|---|
-| T1 | 未授权 API 访问 | 默认 auth on；仅公开入口（health、auth config/me/login、按配置开放的注册、`/api/dec/guest/{challenge,login,me}` 等）免 session；其余 `/api/*` 需 session/角色校验；Host/Origin 限制 loopback/5173，可用 `AGENT_IM_ALLOWED_ORIGINS` 扩展 |
-| T2 | 凭据/备份泄漏 | secrets 文件权限保护；备份可选加密；日志/审计不写 token；无内置默认管理员密码（首次启动需显式提供或由 init-instance 创建） |
-| T3 | Session 劫持/CSRF/XSS | HttpOnly cookie、session 支持撤销/过期（可选）；写 API 限流；`AGENT_IM_SECURE_COOKIES=1` 用于 HTTPS 反代 |
-| T4 | 跨 tenant/房间数据泄漏 | 所有可见性 helper 按 tenant 收口；跨 tenant 返回 403/404；SSE 逐连接按可见性过滤；管理台只读 Oversight 有独立审计 |
-| T5 | Agent 工具滥用/prompt injection | 角色工具策略 + 工具模式 + 审批/工具门禁（Claude/Codex 可阻断）；**不是硬沙箱** |
-| T6 | 恶意/被攻陷 agent | agent 只能通过 Matrix 与 API 行动；管理面有 owner/grant 与审计；但同机进程权限相同，没有 OS 级隔离 |
-| T7 | 权限提升/越权管理 | admin/owner/grant 检查；绑定人类或拥有 agent 的账号不能直接停用/删除；跨租户拒绝 |
-| T8 | 成本/资源 DoS | 日预算 `dailyBudgetUsd`、链上限、队列深度、规则 triage、写 API 限流、登录限流 |
-| T9 | 数据外发/供应商边界 | 无自动 DLP；发送给 runtime/模型的上下文由使用方自行评估；默认不把 Matrix token 交给 runtime |
-| T10 | 备份/迁移/升级 | 启动自动备份（24h）、保留 7 份、可选加密；恢复流程见 [deployment.md](deployment.md) |
+| #   | 威胁                            | 当前状态                                                                                                                                                                                                                                |
+| --- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T1  | 未授权 API 访问                 | 默认 auth on；仅公开入口（health、auth config/me/login、按配置开放的注册、`/api/dec/guest/{challenge,login,me}` 等）免 session；其余 `/api/*` 需 session/角色校验；Host/Origin 限制 loopback/5173，可用 `AGENT_IM_ALLOWED_ORIGINS` 扩展 |
+| T2  | 凭据/备份泄漏                   | secrets 文件权限保护；备份可选加密；日志/审计不写 token；无内置默认管理员密码（首次启动需显式提供或由 init-instance 创建）                                                                                                              |
+| T3  | Session 劫持/CSRF/XSS           | HttpOnly cookie、session 支持撤销/过期（可选）；写 API 限流；`AGENT_IM_SECURE_COOKIES=1` 用于 HTTPS 反代                                                                                                                                |
+| T4  | 跨 tenant/房间数据泄漏          | 所有可见性 helper 按 tenant 收口；跨 tenant 返回 403/404；SSE 逐连接按可见性过滤；管理台只读 Oversight 有独立审计                                                                                                                       |
+| T5  | Agent 工具滥用/prompt injection | 角色工具策略 + 工具模式 + 审批/工具门禁（Claude/Codex 可阻断）；**不是硬沙箱**                                                                                                                                                          |
+| T6  | 恶意/被攻陷 agent               | agent 只能通过 Matrix 与 API 行动；管理面有 owner/grant 与审计；但同机进程权限相同，没有 OS 级隔离                                                                                                                                      |
+| T7  | 权限提升/越权管理               | admin/owner/grant 检查；绑定人类或拥有 agent 的账号不能直接停用/删除；跨租户拒绝                                                                                                                                                        |
+| T8  | 成本/资源 DoS                   | 日预算 `dailyBudgetUsd`、链上限、队列深度、规则 triage、写 API 限流、登录限流                                                                                                                                                           |
+| T9  | 数据外发/供应商边界             | 无自动 DLP；发送给 runtime/模型的上下文由使用方自行评估；默认不把 Matrix token 交给 runtime                                                                                                                                             |
+| T10 | 备份/迁移/升级                  | 启动自动备份（24h）、保留 7 份、可选加密；恢复流程见 [deployment.md](deployment.md)                                                                                                                                                     |
 
 ## 3. 认证、租户与可见性
 
@@ -46,6 +46,7 @@ Agent IM 当前面向**本地单机或受信任内网**，不是公网加固产�
 - **房间可见性**：`public` / `team` / `private` 目录规则；私聊内容不进入普通目录搜索；管理台 Oversight 仅限 group 且含 agent 成员，且打开即写审计。
 - **媒体**：媒体代理当前仅 admin 可用（成员级 room↔mxc 映射未完成）。
 - **节点网络**：UDP 发现广播不自动建立信任；配对需要管理员生成的一次性码 + Ed25519 proof，配对后每方向 token 存在 `peers.json`；`/api/peer/*` 仅接受已配对节点，`cwd` 强制由执行节点本地解析；peer `toolGate`（claude/codex）由执行节点回调控制面 `api/agent-tools/gate`，控制面地址需对已配对节点可达；`node.json`（私钥）和 `peers.json`（token）需与 `app/data` 一起保护。peer 缺失/离线时使用 unavailable runtime 占位，不崩溃启动；重新配对会刷新对应 agent runtime 并更换 token。
+- **组织节点远程执行**：`/api/net/exec/turn|info` 只接受同一联邦组织内活跃 host 的 Ed25519 签名请求（`X-AgentIM-Host/Ts/Sig`，10 分钟时间窗，`sharedOrgIds(sender)` 非空），执行端校验 `agentConfig` 且 `cwd` 强制为 null（执行节点本地解析 workspace）；`AGENT_IM_ORG_REMOTE_EXEC=0` 可关闭；每次执行写 `org_host_exec_turn` 审计；toolGate 暂不支持，控制面拒绝开启；组织成员 host 属于受信管理面，不要把不可信主机拉入组织。
 - **组织网络控制面（内嵌 `/api/dec/*`）**：除 guest challenge/login/me 外必须本地 admin session（普通 member 仅可 GET `/api/dec/bootstrap`），防止普通成员创建/解散组织、授权访客、导出备份或触发同步；组织账本 `org.admin.set` 需要当前管理员严格多数签名，多管理员变更走跨主机签名请求/批准/cosign 合并流程，单机 master 无法单签改管理员集合。
 - **组织内跨主机信任**：Matrix 联邦邀请仅接受与本组织活跃 host `matrixServerName` 域匹配的发送者，或配置的联邦 host master；远端普通用户/Agent 需属于组织目录。组织内联邦证书/CA/DNS 由嵌入 org-network 自动生成与刷新，私钥/CA 文件位于 `app/data/federation/`，需与数据目录一起保护。
 - **访客（Guest）**：管理员按组织成员 `user_` 公钥授权并设 scope/到期；登录需对一次性 nonce 签名，nonce 单次有效；撤销授权立即清除其 guest session；guest 不占用本机 admin/master 身份，只能访问授权的 org/room/agent scope。

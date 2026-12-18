@@ -6,14 +6,14 @@ Agent IM is currently intended for **local single-machine or trusted intranet** 
 
 ## 1. Assets and Trust Boundaries
 
-| Asset | Location | Protection |
-|---|---|---|
+| Asset                           | Location                                                | Protection                                                                                          |
+| ------------------------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | Matrix access token / passwords | `app/data/secrets.json` (or pre-migration `state.json`) | File permissions (0600/ACL), directory gitignored; not sent to clients, not written outside backups |
-| App users and sessions | `app/data/auth.json` | Password hashes, session token hashes, HttpOnly cookie / Bearer |
-| Message and room content | Matrix homeserver (loopback by default) | Matrix account permissions; no E2E encryption (readable server-side) |
-| Audit logs | `app/data/audit.jsonl` | Readable/exportable by admins only; filtered by tenant |
-| Approval/task/workspace data | `app/data/*.json`, `workspaces/` | Single writer on the control plane; workspace path boundary checks |
-| Backups | `app/data/backups/` | Optional AES-256-GCM encryption (`AGENT_IM_BACKUP_KEY`) |
+| App users and sessions          | `app/data/auth.json`                                    | Password hashes, session token hashes, HttpOnly cookie / Bearer                                     |
+| Message and room content        | Matrix homeserver (loopback by default)                 | Matrix account permissions; no E2E encryption (readable server-side)                                |
+| Audit logs                      | `app/data/audit.jsonl`                                  | Readable/exportable by admins only; filtered by tenant                                              |
+| Approval/task/workspace data    | `app/data/*.json`, `workspaces/`                        | Single writer on the control plane; workspace path boundary checks                                  |
+| Backups                         | `app/data/backups/`                                     | Optional AES-256-GCM encryption (`AGENT_IM_BACKUP_KEY`)                                             |
 
 Trust boundaries:
 
@@ -24,18 +24,18 @@ Trust boundaries:
 
 ## 2. Threats and Current Status
 
-| # | Threat | Current Status |
-|---|---|---|
-| T1 | Unauthorized API access | Auth on by default; only public entry points (health, auth config/me/login, registration when enabled, `/api/dec/guest/{challenge,login,me}`, etc.) skip session; other `/api/*` require session/role checks; Host/Origin restricted to loopback/5173, extendable with `AGENT_IM_ALLOWED_ORIGINS` |
-| T2 | Credential/backup leakage | Secrets file permission protection; optional backup encryption; logs/audit never write tokens; no built-in default administrator password (first start requires one to be provided explicitly or created by init-instance) |
-| T3 | Session hijacking/CSRF/XSS | HttpOnly cookie, sessions support revocation/expiry (optional); write API rate limiting; `AGENT_IM_SECURE_COOKIES=1` for HTTPS reverse proxies |
-| T4 | Cross-tenant/room data leakage | All visibility helpers are scoped by tenant; cross-tenant returns 403/404; SSE filtered per connection by visibility; admin read-only Oversight has separate auditing |
-| T5 | Agent tool abuse/prompt injection | Role tool policies + tool modes + approvals/tool gate (enforceable for Claude/Codex); **not a hard sandbox** |
-| T6 | Malicious/compromised agent | Agents can only act through Matrix and the API; the control plane has owner/grants and auditing; however, processes on the same host have the same OS permissions, with no OS-level isolation |
-| T7 | Privilege escalation/unauthorized administration | admin/owner/grant checks; accounts bound to a human or owning agents cannot be directly disabled/deleted; cross-tenant rejected |
-| T8 | Cost/resource DoS | Daily budget `dailyBudgetUsd`, chain limits, queue depth, rule triage, write API rate limiting, login rate limiting |
-| T9 | Data egress/provider boundary | No automatic DLP; context sent to runtimes/models is left for the operator to assess; Matrix tokens are not handed to runtimes by default |
-| T10 | Backup/migration/upgrade | Automatic backup on startup (24h), 7 copies retained, optional encryption; see [deployment.md](deployment.md) for the restore procedure |
+| #   | Threat                                           | Current Status                                                                                                                                                                                                                                                                                    |
+| --- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T1  | Unauthorized API access                          | Auth on by default; only public entry points (health, auth config/me/login, registration when enabled, `/api/dec/guest/{challenge,login,me}`, etc.) skip session; other `/api/*` require session/role checks; Host/Origin restricted to loopback/5173, extendable with `AGENT_IM_ALLOWED_ORIGINS` |
+| T2  | Credential/backup leakage                        | Secrets file permission protection; optional backup encryption; logs/audit never write tokens; no built-in default administrator password (first start requires one to be provided explicitly or created by init-instance)                                                                        |
+| T3  | Session hijacking/CSRF/XSS                       | HttpOnly cookie, sessions support revocation/expiry (optional); write API rate limiting; `AGENT_IM_SECURE_COOKIES=1` for HTTPS reverse proxies                                                                                                                                                    |
+| T4  | Cross-tenant/room data leakage                   | All visibility helpers are scoped by tenant; cross-tenant returns 403/404; SSE filtered per connection by visibility; admin read-only Oversight has separate auditing                                                                                                                             |
+| T5  | Agent tool abuse/prompt injection                | Role tool policies + tool modes + approvals/tool gate (enforceable for Claude/Codex); **not a hard sandbox**                                                                                                                                                                                      |
+| T6  | Malicious/compromised agent                      | Agents can only act through Matrix and the API; the control plane has owner/grants and auditing; however, processes on the same host have the same OS permissions, with no OS-level isolation                                                                                                     |
+| T7  | Privilege escalation/unauthorized administration | admin/owner/grant checks; accounts bound to a human or owning agents cannot be directly disabled/deleted; cross-tenant rejected                                                                                                                                                                   |
+| T8  | Cost/resource DoS                                | Daily budget `dailyBudgetUsd`, chain limits, queue depth, rule triage, write API rate limiting, login rate limiting                                                                                                                                                                               |
+| T9  | Data egress/provider boundary                    | No automatic DLP; context sent to runtimes/models is left for the operator to assess; Matrix tokens are not handed to runtimes by default                                                                                                                                                         |
+| T10 | Backup/migration/upgrade                         | Automatic backup on startup (24h), 7 copies retained, optional encryption; see [deployment.md](deployment.md) for the restore procedure                                                                                                                                                           |
 
 ## 3. Authentication, Tenants, and Visibility
 
@@ -46,6 +46,7 @@ Trust boundaries:
 - **Room visibility**: `public` / `team` / `private` directory rules; private chat content is excluded from general directory search; admin Oversight is limited to group rooms with agent members, and opening it writes an audit event.
 - **Media**: the media proxy is currently admin-only (member-level room↔mxc mapping is incomplete).
 - **Node network**: UDP discovery beacons do not establish trust; pairing requires an admin-generated one-time code + Ed25519 proof, and directional tokens are stored in `peers.json` after pairing. `/api/peer/*` only accepts paired nodes and forces `cwd` to resolve locally on the executing node; peer `toolGate` (claude/codex) calls back the control plane's `api/agent-tools/gate`, so its address must be reachable from paired peers; protect `node.json` (private key) and `peers.json` (tokens) together with `app/data`. Missing/offline peers use an unavailable runtime stub (startup never crashes); re-pairing refreshes runtimes and rotates tokens.
+- **Org-host remote execution**: `/api/net/exec/turn|info` only accepts Ed25519-signed requests (`X-AgentIM-Host/Ts/Sig`, 10-minute window) from an active host sharing an org (`sharedOrgIds(sender)` non-empty); the executing host validates `agentConfig` and forces `cwd: null` (workspace resolved locally); `AGENT_IM_ORG_REMOTE_EXEC=0` disables it; each execution writes `org_host_exec_turn` audit; toolGate is rejected for now by the control plane. Org member hosts are trusted control-plane peers—do not admit untrusted hosts into an org.
 - **Organization control plane (embedded `/api/dec/*`)**: except guest challenge/login/me, requires a local admin session; ordinary members may only GET `/api/dec/bootstrap`, preventing them from creating/dissolving orgs, granting guests, exporting backups, or triggering sync. Ledger `org.admin.set` requires a strict majority of current org admins; multi-admin changes use cross-host signed request/approval/cosign merging—a lone master cannot change the admin set unilaterally.
 - **Cross-host org trust**: Matrix federation invites are accepted only from senders whose MXID domain matches an active org host `matrixServerName` (or configured host master); remote ordinary users/agents come from the org directory. Federation certs/CA/DNS are generated/refreshed by the embedded org-network; protect `app/data/federation/` with the data directory.
 - **Guests**: admins grant an org member `user_` public key with scope/expiry; login requires signing a single-use nonce; revoking a grant immediately clears guest sessions; guests do not use the local admin/master identity and only access granted org/room/agent scope.

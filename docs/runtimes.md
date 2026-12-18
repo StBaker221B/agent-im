@@ -6,14 +6,14 @@ Agent IM 不拥有 prompt/上下文/session，只通过薄 adapter 把 agent 的
 
 ## 1. 支持的 runtime
 
-| runtime id | 名称 | 适配器 | 默认命令 | 说明 |
-|---|---|---|---|---|
-| `claude` | Claude Code | `engine/src/claude-adapter.mjs` | `claude` | stream-json，长活会话/续跑，工具审批 hook |
-| `codex` | Codex | `CliAdapter` + `cli-runtimes.mjs` | `codex` | `codex exec --json`，每轮一个进程，按 thread 持久 session id |
-| `hermes` | Hermes | `CliAdapter` | `hermes` | `hermes chat --query-file - --oneshot --format stream-json` |
-| `openclaw` | OpenClaw | `CliAdapter` | `openclaw` | 非流式 `--json` 输出，`--timeout 240` |
-| `dsh` | DeepSeek Harness | `CliAdapter` | `dsh` | `--json` 流式事件，支持 read-only/workspace-write 权限模式 |
-| `script` | Script Peer | `engine/src/script-peer.mjs` | — | 确定性测试用（reviewer 等），无 LLM 成本 |
+| runtime id | 名称             | 适配器                            | 默认命令   | 说明                                                         |
+| ---------- | ---------------- | --------------------------------- | ---------- | ------------------------------------------------------------ |
+| `claude`   | Claude Code      | `engine/src/claude-adapter.mjs`   | `claude`   | stream-json，长活会话/续跑，工具审批 hook                    |
+| `codex`    | Codex            | `CliAdapter` + `cli-runtimes.mjs` | `codex`    | `codex exec --json`，每轮一个进程，按 thread 持久 session id |
+| `hermes`   | Hermes           | `CliAdapter`                      | `hermes`   | `hermes chat --query-file - --oneshot --format stream-json`  |
+| `openclaw` | OpenClaw         | `CliAdapter`                      | `openclaw` | 非流式 `--json` 输出，`--timeout 240`                        |
+| `dsh`      | DeepSeek Harness | `CliAdapter`                      | `dsh`      | `--json` 流式事件，支持 read-only/workspace-write 权限模式   |
+| `script`   | Script Peer      | `engine/src/script-peer.mjs`      | —          | 确定性测试用（reviewer 等），无 LLM 成本                     |
 
 ## 2. 配置
 
@@ -42,14 +42,14 @@ Agent IM 不拥有 prompt/上下文/session，只通过薄 adapter 把 agent 的
 
 ## 3. 每个 runtime 的能力差异
 
-| 能力 | claude | codex | hermes | openclaw | dsh |
-|---|---|---|---|---|---|
-| 流式文本 | 是（partial `text_delta`） | message 事件（非逐字） | `text` 事件 | 否（整段 JSON） | `text` 事件 |
-| 工具进度事件 | `tool_use` / `tool_result` | `tool_use`（`item.started`） | `tool_use` / `tool_result` | 无 | `tool_use` / `tool_result` |
-| 推理/心跳 `progress` | `thinking_delta` | item 更新 | — | — | `thinking` |
-| session 续跑 | `--resume` + 持久 session | thread id | `--resume` | session-key | `--session-id` |
-| 执行前审批 hook | 支持（PreToolUse，opt-in） | 支持（PreToolUse，auto-wire） | 需要手动 wiring（`pre_tool_call`） | 不支持（依赖 host exec 策略） | 不支持（仅权限模式） |
-| 权限模式 | `--allowedTools` / 只读工具集 | `sandbox_mode=read-only\|workspace-write\|danger-full-access` | 由 Hermes 配置决定 | 由 OpenClaw 配置决定 | `--permission-mode read-only\|workspace-write\|danger-full-access` |
+| 能力                 | claude                        | codex                                                         | hermes                             | openclaw                      | dsh                                                                |
+| -------------------- | ----------------------------- | ------------------------------------------------------------- | ---------------------------------- | ----------------------------- | ------------------------------------------------------------------ |
+| 流式文本             | 是（partial `text_delta`）    | message 事件（非逐字）                                        | `text` 事件                        | 否（整段 JSON）               | `text` 事件                                                        |
+| 工具进度事件         | `tool_use` / `tool_result`    | `tool_use`（`item.started`）                                  | `tool_use` / `tool_result`         | 无                            | `tool_use` / `tool_result`                                         |
+| 推理/心跳 `progress` | `thinking_delta`              | item 更新                                                     | —                                  | —                             | `thinking`                                                         |
+| session 续跑         | `--resume` + 持久 session     | thread id                                                     | `--resume`                         | session-key                   | `--session-id`                                                     |
+| 执行前审批 hook      | 支持（PreToolUse，opt-in）    | 支持（PreToolUse，auto-wire）                                 | 需要手动 wiring（`pre_tool_call`） | 不支持（依赖 host exec 策略） | 不支持（仅权限模式）                                               |
+| 权限模式             | `--allowedTools` / 只读工具集 | `sandbox_mode=read-only\|workspace-write\|danger-full-access` | 由 Hermes 配置决定                 | 由 OpenClaw 配置决定          | `--permission-mode read-only\|workspace-write\|danger-full-access` |
 
 ### 进度事件与看门狗
 
@@ -66,6 +66,7 @@ ToolGate 是针对运行时**执行前**的应用层门禁：CLI 在真正执行
 - **Hermes**：支持 `pre_tool_call` shell hook，但需要操作者在 `HERMES_HOME/config.yaml` 中手动把 hook 命令指向生成的桥接脚本并接受 hook 信任；适配器不改写 `HERMES_HOME`。
 - **OpenClaw / DSH**：没有可阻断的逐工具回调；以各自权限模式/执行策略为准，平台审批只是合作式约束。
 - **远程/peer**：远程 Runtime Host 暂不支持 toolGate；`peer:` hosted agent 的 claude/codex toolGate 回调控制面 gate（需控制面 `/api/agent-tools/gate` 对执行节点可达）。
+  - 组织节点（`hostId=org:<hostId>`）同样通过签名 `/api/net/exec/turn` 在执行节点本地运行 runtime，暂不支持 toolGate（创建/编辑时拒绝开启），执行节点离线时 turn 报错。
 - **限制**：这些 hook 是应用层门禁，不是 OS 沙箱；hook token 在子进程环境中，被批准执行任意 shell 的 agent 理论上可以读取并伪造请求；Claude non-bare 会加载用户配置/插件。详见 [security.md](security.md)。
 
 ## 4. 会话生命周期

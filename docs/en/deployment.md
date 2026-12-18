@@ -6,11 +6,11 @@ This document covers: Matrix homeserver (Tuwunel recommended), first-time initia
 
 ## 1. Components and Ports
 
-| Component | Default location | Port | Description |
-|---|---|---|---|
-| Matrix homeserver (Tuwunel) | WSL2 / Docker / Linux host | `127.0.0.1:8008` | Source of truth for chat history and identity |
-| Agent IM app | `app/server.mjs` (Node ≥ 22) | `127.0.0.1:8790` | Control plane + gateway + runtime + static Web |
-| Web dev server (optional) | `web/` (Vite) | `127.0.0.1:5173` | Development only, proxies `/api` to 8790 |
+| Component                   | Default location             | Port             | Description                                    |
+| --------------------------- | ---------------------------- | ---------------- | ---------------------------------------------- |
+| Matrix homeserver (Tuwunel) | WSL2 / Docker / Linux host   | `127.0.0.1:8008` | Source of truth for chat history and identity  |
+| Agent IM app                | `app/server.mjs` (Node ≥ 22) | `127.0.0.1:8790` | Control plane + gateway + runtime + static Web |
+| Web dev server (optional)   | `web/` (Vite)                | `127.0.0.1:5173` | Development only, proxies `/api` to 8790       |
 
 - Binds to loopback only by default (a safe default). For LAN access from other hosts: set `AGENT_IM_HOST=0.0.0.0` (or a specific interface IP) and add the browser URL to `AGENT_IM_ALLOWED_ORIGINS` (e.g. `http://192.168.1.12:8790`, comma-separated); matching Host headers are allowed too. Browsers only contact the app on 8790; Tuwunel on 8008 only needs to be reachable by the app on this host and does not need to be exposed.
 - For intranet access, put it behind a TLS-terminating reverse proxy; do not expose 8790/8008 directly to the public internet.
@@ -103,44 +103,44 @@ After changing code, prefer pausing agents / waiting for in-flight turns to fini
 
 ## 6. Common Environment Variables
 
-| Variable | Default | Description |
-|---|---|---|
-| `PORT` | `8790` | Control plane/API port (also `--port`/config `server.port`) |
-| `AGENT_IM_HOST` | `127.0.0.1` | Listen address (config `server.host`) |
-| `AGENT_IM_CONFIG` | — | Optional JSON config file path (defaults to looking for `./agent-im.config.json`) |
-| `AGENT_IM_WEB_DIST` | `web/dist` | Static Web build directory |
-| `AGENT_IM_DATA_DIR` | `app/data` | Data directory (state/secrets/tokens, etc.) |
-| `AGENT_IM_WORKSPACE_ROOT` | — (unset keeps the existing agentHome/workspace behavior) | Node-level workspace root (config `paths.workspaceRoot`): agent default `<root>/agents/<name>/`, non-recurring tasks auto-create `<root>/tasks/<taskId>/`; also applies to remote runtime hosts |
-| `AGENT_IM_BUS` | `0` (startup script sets `1`) | `1` enables bus mode (mention-only, per-agent parallel) |
-| `AGENT_IM_AUTH` | enabled | `disabled`/`0` disables authentication (local single-user only) |
-| `AGENT_IM_SECRETS` | enabled | `disabled` disables the file secret store |
-| `AGENT_IM_ADMIN_USER` | — (required, or created by init-instance) | Username for creating the admin on first start when auth is enabled and no users exist |
-| `AGENT_IM_ADMIN_PASSWORD` | — (required, or created by init-instance) | Password for creating the admin on first start; no built-in default password |
-| `AGENT_IM_SESSION_TTL_HOURS` | `0` (no expiry) | Login session expiry in hours (max 720) |
-| `AGENT_IM_REGISTRATION` | `open` | `invite`/`closed` controls self-registration |
-| `AGENT_IM_REGISTRATION_CODE` | — | Invitation code for invite mode |
-| `AGENT_IM_ALLOWED_ORIGINS` | — | Extends allowed Origins and matching Host headers (comma-separated, e.g. `http://192.168.1.12:8790`) |
-| `AGENT_IM_SECURE_COOKIES` | `0` | Set to `1` behind an HTTPS reverse proxy |
-| `AGENT_IM_WRITE_RATE_LIMIT` | `120`/minute/IP | Write API rate limit |
-| `AGENT_IM_STUCK_MS` | `360000` (6 minutes) | Stuck watchdog threshold (no progress) |
-| `AGENT_IM_TURN_TIMEOUT_MS` | `0` (unlimited) | Per-turn wall-clock limit (overridable per agent) |
-| `AGENT_IM_BACKUP_KEY` | — | 64 hex chars, enables backup AES-256-GCM encryption |
-| `AGENT_IM_AUDIT_MAX_BYTES` | 50MB | `audit.jsonl` rotation threshold (keeps 3 files) |
-| `AGENT_IM_TLS_CERT` / `AGENT_IM_TLS_KEY` | — | Enable HTTPS directly (optional; TLS is usually terminated by a reverse proxy) |
-| `AGENT_IM_SMTP_*` | — | Email notifications (HOST/PORT/USER/PASS/FROM/TO/SECURE/TIMEOUT_MS); supports 465 implicit TLS, 587 STARTTLS (auto-upgrade), plain internal relay, AUTH LOGIN; env-only secrets |
-| `AGENT_IM_CLAUDE_BIN` / `AGENT_IM_CODEX_BIN` / `AGENT_IM_HERMES_BIN` / `AGENT_IM_OPENCLAW_BIN` / `AGENT_IM_DSH_BIN` | each runtime command name | Runtime executable overrides (see [runtimes.md](runtimes.md)) |
-| `AGENT_IM_DSH_EXE` / `AGENT_IM_DSH_CLI` / `AGENT_IM_DSH_PROVIDER` | — / `deepseek-official` | DSH Desktop path / DSH default provider (model patch) |
-| `AGENT_IM_DEFAULT_MODEL` | — (no default if unset) | Default model for non-Claude runtimes when no model is specified |
-| `AGENT_IM_AGENTS_DIR` / `AGENT_IM_WORKTREES_DIR` / `AGENT_IM_TEAMS_DIR` / `AGENT_IM_SNAPSHOTS_DIR` | `<dataDir>/agents` etc. | Agent home, worktree, team workspace, and workspace snapshot directories |
-| `AGENT_IM_ORCA_CLI` | `orca` | Command used by the Orca workspace provider |
-| `AGENT_IM_NODE_NAME` | hostname | Node display name (stored in `<dataDir>/node.json` when first generated) |
-| `AGENT_IM_NODE_ENDPOINT` | first non-virtual IPv4 + `PORT` | Address other nodes use to reach this node, e.g. `http://192.168.1.12:8790` (set explicitly on multi-NIC/tunneled hosts) |
-| `AGENT_IM_NODE_DISCOVERY` | enabled | `disabled`/`0` disables UDP multicast node discovery |
-| `AGENT_IM_DISCOVERY_ADDRESS` | `239.255.42.99` | Node discovery multicast address |
-| `AGENT_IM_DISCOVERY_PORT` | `47890` | Node discovery UDP port (must be allowed by the firewall) |
-| `AGENT_IM_DISCOVERY_INTERVAL_MS` | `5000` | Beacon interval |
-| `AGENT_IM_DISCOVERY_TTL_MS` | `15000` | Time without heartbeat before a peer is considered offline |
-| `AGENT_IM_PEER_PING_MS` | `15000` | Paired-peer health check interval (`0`/`disabled` turns off); failures mark the peer `offline`, inbound calls or a successful ping restore `active` |
+| Variable                                                                                                            | Default                                                   | Description                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PORT`                                                                                                              | `8790`                                                    | Control plane/API port (also `--port`/config `server.port`)                                                                                                                                     |
+| `AGENT_IM_HOST`                                                                                                     | `127.0.0.1`                                               | Listen address (config `server.host`)                                                                                                                                                           |
+| `AGENT_IM_CONFIG`                                                                                                   | —                                                         | Optional JSON config file path (defaults to looking for `./agent-im.config.json`)                                                                                                               |
+| `AGENT_IM_WEB_DIST`                                                                                                 | `web/dist`                                                | Static Web build directory                                                                                                                                                                      |
+| `AGENT_IM_DATA_DIR`                                                                                                 | `app/data`                                                | Data directory (state/secrets/tokens, etc.)                                                                                                                                                     |
+| `AGENT_IM_WORKSPACE_ROOT`                                                                                           | — (unset keeps the existing agentHome/workspace behavior) | Node-level workspace root (config `paths.workspaceRoot`): agent default `<root>/agents/<name>/`, non-recurring tasks auto-create `<root>/tasks/<taskId>/`; also applies to remote runtime hosts |
+| `AGENT_IM_BUS`                                                                                                      | `0` (startup script sets `1`)                             | `1` enables bus mode (mention-only, per-agent parallel)                                                                                                                                         |
+| `AGENT_IM_AUTH`                                                                                                     | enabled                                                   | `disabled`/`0` disables authentication (local single-user only)                                                                                                                                 |
+| `AGENT_IM_SECRETS`                                                                                                  | enabled                                                   | `disabled` disables the file secret store                                                                                                                                                       |
+| `AGENT_IM_ADMIN_USER`                                                                                               | — (required, or created by init-instance)                 | Username for creating the admin on first start when auth is enabled and no users exist                                                                                                          |
+| `AGENT_IM_ADMIN_PASSWORD`                                                                                           | — (required, or created by init-instance)                 | Password for creating the admin on first start; no built-in default password                                                                                                                    |
+| `AGENT_IM_SESSION_TTL_HOURS`                                                                                        | `0` (no expiry)                                           | Login session expiry in hours (max 720)                                                                                                                                                         |
+| `AGENT_IM_REGISTRATION`                                                                                             | `open`                                                    | `invite`/`closed` controls self-registration                                                                                                                                                    |
+| `AGENT_IM_REGISTRATION_CODE`                                                                                        | —                                                         | Invitation code for invite mode                                                                                                                                                                 |
+| `AGENT_IM_ALLOWED_ORIGINS`                                                                                          | —                                                         | Extends allowed Origins and matching Host headers (comma-separated, e.g. `http://192.168.1.12:8790`)                                                                                            |
+| `AGENT_IM_SECURE_COOKIES`                                                                                           | `0`                                                       | Set to `1` behind an HTTPS reverse proxy                                                                                                                                                        |
+| `AGENT_IM_WRITE_RATE_LIMIT`                                                                                         | `120`/minute/IP                                           | Write API rate limit                                                                                                                                                                            |
+| `AGENT_IM_STUCK_MS`                                                                                                 | `360000` (6 minutes)                                      | Stuck watchdog threshold (no progress)                                                                                                                                                          |
+| `AGENT_IM_TURN_TIMEOUT_MS`                                                                                          | `0` (unlimited)                                           | Per-turn wall-clock limit (overridable per agent)                                                                                                                                               |
+| `AGENT_IM_BACKUP_KEY`                                                                                               | —                                                         | 64 hex chars, enables backup AES-256-GCM encryption                                                                                                                                             |
+| `AGENT_IM_AUDIT_MAX_BYTES`                                                                                          | 50MB                                                      | `audit.jsonl` rotation threshold (keeps 3 files)                                                                                                                                                |
+| `AGENT_IM_TLS_CERT` / `AGENT_IM_TLS_KEY`                                                                            | —                                                         | Enable HTTPS directly (optional; TLS is usually terminated by a reverse proxy)                                                                                                                  |
+| `AGENT_IM_SMTP_*`                                                                                                   | —                                                         | Email notifications (HOST/PORT/USER/PASS/FROM/TO/SECURE/TIMEOUT_MS); supports 465 implicit TLS, 587 STARTTLS (auto-upgrade), plain internal relay, AUTH LOGIN; env-only secrets                 |
+| `AGENT_IM_CLAUDE_BIN` / `AGENT_IM_CODEX_BIN` / `AGENT_IM_HERMES_BIN` / `AGENT_IM_OPENCLAW_BIN` / `AGENT_IM_DSH_BIN` | each runtime command name                                 | Runtime executable overrides (see [runtimes.md](runtimes.md))                                                                                                                                   |
+| `AGENT_IM_DSH_EXE` / `AGENT_IM_DSH_CLI` / `AGENT_IM_DSH_PROVIDER`                                                   | — / `deepseek-official`                                   | DSH Desktop path / DSH default provider (model patch)                                                                                                                                           |
+| `AGENT_IM_DEFAULT_MODEL`                                                                                            | — (no default if unset)                                   | Default model for non-Claude runtimes when no model is specified                                                                                                                                |
+| `AGENT_IM_AGENTS_DIR` / `AGENT_IM_WORKTREES_DIR` / `AGENT_IM_TEAMS_DIR` / `AGENT_IM_SNAPSHOTS_DIR`                  | `<dataDir>/agents` etc.                                   | Agent home, worktree, team workspace, and workspace snapshot directories                                                                                                                        |
+| `AGENT_IM_ORCA_CLI`                                                                                                 | `orca`                                                    | Command used by the Orca workspace provider                                                                                                                                                     |
+| `AGENT_IM_NODE_NAME`                                                                                                | hostname                                                  | Node display name (stored in `<dataDir>/node.json` when first generated)                                                                                                                        |
+| `AGENT_IM_NODE_ENDPOINT`                                                                                            | first non-virtual IPv4 + `PORT`                           | Address other nodes use to reach this node, e.g. `http://192.168.1.12:8790` (set explicitly on multi-NIC/tunneled hosts)                                                                        |
+| `AGENT_IM_NODE_DISCOVERY`                                                                                           | enabled                                                   | `disabled`/`0` disables UDP multicast node discovery                                                                                                                                            |
+| `AGENT_IM_DISCOVERY_ADDRESS`                                                                                        | `239.255.42.99`                                           | Node discovery multicast address                                                                                                                                                                |
+| `AGENT_IM_DISCOVERY_PORT`                                                                                           | `47890`                                                   | Node discovery UDP port (must be allowed by the firewall)                                                                                                                                       |
+| `AGENT_IM_DISCOVERY_INTERVAL_MS`                                                                                    | `5000`                                                    | Beacon interval                                                                                                                                                                                 |
+| `AGENT_IM_DISCOVERY_TTL_MS`                                                                                         | `15000`                                                   | Time without heartbeat before a peer is considered offline                                                                                                                                      |
+| `AGENT_IM_PEER_PING_MS`                                                                                             | `15000`                                                   | Paired-peer health check interval (`0`/`disabled` turns off); failures mark the peer `offline`, inbound calls or a successful ping restore `active`                                             |
 
 Full list can be found by searching the code for `AGENT_IM_`.
 
@@ -169,19 +169,19 @@ Full list can be found by searching the code for `AGENT_IM_`.
 
 ## 10. Troubleshooting
 
-| Symptom | Check |
-|---|---|
-| 401 unauthorized | Whether you are logged in / session expired; `/api/auth/me`; log in again or check `auth.json` |
-| 429 | Login 5 times/10 minutes; write API rate limit; check `Retry-After` |
-| gateway not running | `server.log`/`server.err.log`; whether the Matrix token is valid; whether Tuwunel 8008 is reachable |
-| Duplicate replies | Whether multiple apps are syncing at once; keep only one |
-| secrets missing | Restore from `secrets.json` or a backup; do not edit state.json by hand |
-| Media 403 | The media proxy is currently admin-only |
-| workspace 400 | The workspace path must be an existing absolute directory |
-| Tasks not dispatched | Whether the owner is paused, whether dependencies are complete, `dueAt` time, blocked/needsAttention |
-| Approvals don't block tools | Only Claude/Codex have pre-execution hooks wired; other runtimes are cooperative (see [runtimes.md](runtimes.md)) |
+| Symptom                              | Check                                                                                                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| 401 unauthorized                     | Whether you are logged in / session expired; `/api/auth/me`; log in again or check `auth.json`                                        |
+| 429                                  | Login 5 times/10 minutes; write API rate limit; check `Retry-After`                                                                   |
+| gateway not running                  | `server.log`/`server.err.log`; whether the Matrix token is valid; whether Tuwunel 8008 is reachable                                   |
+| Duplicate replies                    | Whether multiple apps are syncing at once; keep only one                                                                              |
+| secrets missing                      | Restore from `secrets.json` or a backup; do not edit state.json by hand                                                               |
+| Media 403                            | The media proxy is currently admin-only                                                                                               |
+| workspace 400                        | The workspace path must be an existing absolute directory                                                                             |
+| Tasks not dispatched                 | Whether the owner is paused, whether dependencies are complete, `dueAt` time, blocked/needsAttention                                  |
+| Approvals don't block tools          | Only Claude/Codex have pre-execution hooks wired; other runtimes are cooperative (see [runtimes.md](runtimes.md))                     |
 | Agent interrupted after long silence | Check `turn_stalled` in `audit.jsonl` and `server.log`; confirm whether the runtime emits progress events; adjust `AGENT_IM_STUCK_MS` |
-| Backup failure | Disk permissions/space; check startup logs |
+| Backup failure                       | Disk permissions/space; check startup logs                                                                                            |
 
 ## 11. Upgrades
 
@@ -208,6 +208,12 @@ Every installer can serve as a local control plane/UI and as an execution node c
 4. When creating/editing an agent, choose the **run location** (local / paired node): with `hostId=peer:<nodeId>`, the control plane keeps Matrix identity, rooms, tasks, and audit; each turn executes on the peer via `POST /api/peer/turn`. The peer creates `<root>/peers/<initiator>/agents/<agent>/` using its own `AGENT_IM_WORKSPACE_ROOT` (fallback `<dataDir>/peer-hosts/<initiator>/`) and never accepts the initiator's local absolute path; turns carrying a `taskId` use `<root>/peers/<initiator>/tasks/<taskId>/`.
 5. Limits: an offline peer's agents/turns are unavailable (tasks stay pending/blocked); peer agents support `toolGate` for `claude`/`codex` (the executing node calls back the control plane's `peerUrl/api/agent-tools/gate`, so the control plane must be reachable from the peer and approvals remain in the control-plane UI/ApprovalStore); explicit workspace-lease tasks remain local runtime host only; native sessions live on the executing node and do not migrate when switching run location.
 6. Cross-node task/approval events: `task_*`/`approval_*`/`tool_gate` audit events related to peer-hosted agents are queued in `peer-outbox.json` and delivered via `POST /api/peer/events` into the peer's `peer-inbox.json` (idempotent by event id). Events stay queued while the peer is offline/restarting and flush on peer ping recovery, server startup, or inbound peer calls. Admins can inspect received events via `GET /api/peer/events`.
+
+### 13.1 Org-host Execution (`hostId=org:<hostId>`)
+
+- Active hosts in the same federated org appear in the create/edit Agent "execution location" selector (`bootstrap.orgHosts`). The agent is still created on the current host (owner = creator); runtime/workspace execute/create locally on the target host via signed `POST /api/net/exec/turn`.
+- The target verifies `X-AgentIM-Host/Ts/Sig` and shared-org membership (`sharedOrgIds`), forces `cwd:null`, and creates workspaces under `AGENT_IM_WORKSPACE_ROOT/org-hosts/<sender>/agents/<agent>/` (or `<dataDir>/org-exec-hosts/<sender>/agents/<agent>/` if unset); every turn writes `org_host_exec_turn` audit.
+- `AGENT_IM_ORG_REMOTE_EXEC=0` disables accepting remote execution on the host; toolGate is not yet supported on org hosts; offline execution host fails the turn without blocking other agents; the org network is communication/state only and never centralizes agent execution.
 
 ## 14. Node Federation Provisioning Helper (optional)
 
@@ -244,7 +250,6 @@ node scripts/federation-setup.mjs --data-dir /srv/agent-im/data \
 - The settings page exposes org admin actions (promote/demote admin, remove member, remove host, bind local host), real-name guest authorization, and the login page offers a guest challenge login (sign with `scripts/guest-sign.mjs`). `scripts/clone-master-identity.mjs` clones a master identity + org ledger to a second host for multi-host-per-master; `scripts/migrate-to-federation.mjs` exports a legacy `localhost` instance and prepares federation assets; `scripts/install-linux-service.mjs` generates/installs the systemd units.
 - Limits: `server_name` is fixed after first start (`localhost` instances must be re-initialized; the migration helper archives history/users/agents and requires recreating accounts with new passwords); E2EE and push notifications remain optional future extensions.
 
-
 ## 16. Lite / Standalone Decentralized Mode & Packaging
 
 The matrix branch includes the standalone decentralized host launcher/restore entry (formal Lite portable releases use the `lite` branch UI/packagers; see [matrix-vs-lite.md](matrix-vs-lite.md)):
@@ -263,12 +268,12 @@ node scripts/decentralized-restore.mjs --backup backup.json --data-dir app/data 
 
 ### Packaging & Verification
 
-| Command/Script | Output | Notes |
-|---|---|---|
-| `node scripts/package-server.mjs --out dist/server-xxx [--no-node]` + `verify-package.mjs --dir ...` | `dist/server-xxx` (34+ file checksums) | Bundled server/gateway/init, web/dist, role-knowledge, tool-gate hook; sha256 verification |
-| `npm run package:matrix` | `dist/matrix-node` (checksums + manifest) | Bundled Node runtime, server bundle, web/dist, Tuwunel WSL2 rootfs, start/stop/enable-wsl scripts |
-| `npm run package:matrix-installer` | `dist/agent-im-matrix-setup.exe` (~80MB) | Inno Setup 6 compile; unsigned; package `app/data` must be empty |
-| lite branch `package:decentralized` / `package:decentralized-installer` | `dist/decentralized-node` / `agent-im-decentralized-setup.exe` | Portable decentralized package (bundle `decentralized-node.mjs` + web + role-knowledge + optional Node) |
+| Command/Script                                                                                       | Output                                                         | Notes                                                                                                   |
+| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `node scripts/package-server.mjs --out dist/server-xxx [--no-node]` + `verify-package.mjs --dir ...` | `dist/server-xxx` (34+ file checksums)                         | Bundled server/gateway/init, web/dist, role-knowledge, tool-gate hook; sha256 verification              |
+| `npm run package:matrix`                                                                             | `dist/matrix-node` (checksums + manifest)                      | Bundled Node runtime, server bundle, web/dist, Tuwunel WSL2 rootfs, start/stop/enable-wsl scripts       |
+| `npm run package:matrix-installer`                                                                   | `dist/agent-im-matrix-setup.exe` (~80MB)                       | Inno Setup 6 compile; unsigned; package `app/data` must be empty                                        |
+| lite branch `package:decentralized` / `package:decentralized-installer`                              | `dist/decentralized-node` / `agent-im-decentralized-setup.exe` | Portable decentralized package (bundle `decentralized-node.mjs` + web + role-knowledge + optional Node) |
 
 ## 17. Notifications & Alerts Operations
 

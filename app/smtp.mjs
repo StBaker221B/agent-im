@@ -1,6 +1,6 @@
 // Minimal SMTP client for operator email notifications.
-// Supports implicit TLS (usually port 465) or plain SMTP (internal relay).
-// STARTTLS (port 587 upgrade) is not implemented; use 465/implicit TLS.
+// Supports implicit TLS (usually port 465), plain SMTP (internal relay), and
+// STARTTLS upgrade on port 587 when the server advertises it after EHLO.
 // Credentials are server env only; agents never receive them.
 
 import { connect as netConnect } from "node:net";
@@ -48,13 +48,14 @@ export class SmtpClient {
 
   async send({ subject, text, to = null }) {
     const config = this.config;
-    const socket = config.secure
+    let socket = config.secure
       ? tlsConnect({ host: config.host, port: config.port, servername: config.host })
       : netConnect({ host: config.host, port: config.port });
     socket.setTimeout(config.timeoutMs);
     let buffer = "";
     let waiting = null;
     let failure = null;
+    let lastResponseText = "";
 
     const processResponse = () => {
       if (!waiting) return;
@@ -62,28 +63,35 @@ export class SmtpClient {
       const index = lines.findIndex((line) => /^\d{3} /.test(line));
       if (index < 0) return;
       const code = Number(lines[index].slice(0, 3));
+      lastResponseText = lines.slice(0, index + 1).join("\n");
       buffer = lines.slice(index + 1).join("\r\n");
       const resolve = waiting;
       waiting = null;
       resolve(code);
     };
 
-    socket.on("data", (chunk) => {
+    const onData = (chunk) => {
       buffer += chunk.toString("utf8");
       processResponse();
-    });
-    socket.on("timeout", () => {
+    };
+    const onTimeout = () => {
       failure = new Error("SMTP timeout");
       socket.destroy();
-    });
-    socket.on("error", (err) => {
+    };
+    const onError = (err) => {
       failure = err;
       if (waiting) {
         const reject = waiting;
         waiting = null;
         reject(err);
       }
-    });
+    };
+    const attach = (target) => {
+      target.on("data", onData);
+      target.on("timeout", onTimeout);
+      target.on("error", onError);
+    };
+    attach(socket);
 
     const read = (expected) =>
       new Promise((resolve, reject) => {
@@ -103,6 +111,25 @@ export class SmtpClient {
       await read([220]);
       write(`EHLO ${config.host}`);
       await read([250]);
+      if (!config.secure && /(?:^|\n)250[ -]STARTTLS\b/i.test(lastResponseText)) {
+        write("STARTTLS");
+        await read([220]);
+        socket.removeListener("data", onData);
+        socket.removeListener("timeout", onTimeout);
+        socket.removeListener("error", onError);
+        const plainSocket = socket;
+        const secured = await new Promise((resolve, reject) => {
+          const tlsSocket = tlsConnect({ socket: plainSocket, servername: config.host });
+          tlsSocket.once("secureConnect", () => resolve(tlsSocket));
+          tlsSocket.once("error", reject);
+        });
+        socket = secured;
+        socket.setTimeout(config.timeoutMs);
+        buffer = "";
+        attach(socket);
+        write(`EHLO ${config.host}`);
+        await read([250]);
+      }
       if (config.user) {
         write("AUTH LOGIN");
         await read([334]);

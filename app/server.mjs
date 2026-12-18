@@ -1552,7 +1552,19 @@ async function refreshPeerAgentRuntimes(peerNodeId) {
   }
 }
 
-async function setKilled(kill) {
+let killTransition = Promise.resolve();
+
+// Serialize hard-kill transitions: gateway.stop() can take a few seconds with
+// many runtimes. A resume issued while kill is still closing must run after it
+// completes, otherwise both observe the old `killed` flag and the state can
+// end up inverted (kill finishes last and leaves the app stopped).
+function setKilled(kill) {
+  const run = killTransition.then(() => applyKilled(kill));
+  killTransition = run.catch(() => {});
+  return run;
+}
+
+async function applyKilled(kill) {
   if (kill) {
     if (killed) return { killed: true };
     pausedBeforeKill.clear();

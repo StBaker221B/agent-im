@@ -9,7 +9,7 @@ export function visibilityLabel(agent) {
   return VISIBILITY_LABELS[agent?.visibility] ?? "未知";
 }
 
-export function agentLocationLabel(agent, peers = []) {
+export function agentLocationLabel(agent, peers = [], orgHosts = []) {
   if (agent?.remote) {
     const host = agent.remoteHostName || agent.remoteHostId;
     if (host) return `远端 · ${host}`;
@@ -20,6 +20,11 @@ export function agentLocationLabel(agent, peers = []) {
   if (String(id).startsWith("peer:")) {
     const nodeId = String(id).slice("peer:".length);
     return `节点 ${peers.find((peer) => peer.nodeId === nodeId)?.name ?? nodeId}`;
+  }
+  if (String(id).startsWith("org:")) {
+    const hostId = String(id).slice("org:".length);
+    const host = (orgHosts ?? []).find((item) => item.hostId === hostId);
+    return `组织节点 ${agent?.hostName || host?.name || hostId}`;
   }
   return id;
 }

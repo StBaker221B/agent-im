@@ -53,7 +53,7 @@ function Hint({ children }) {
   return <small className="field-hint">{children}</small>;
 }
 
-export default function AgentSettings({ agent, templates, peers = [], onSave }) {
+export default function AgentSettings({ agent, templates, peers = [], orgHosts = [], onSave }) {
   const [displayName, setDisplayName] = useState(agent.displayName ?? "");
   const [templateId, setTemplateId] = useState(agent.templateId ?? "generic");
   const [roles, setRoles] = useState((agent.roles ?? []).filter((r) => r !== agent.templateId).join(", "));
@@ -476,10 +476,20 @@ export default function AgentSettings({ agent, templates, peers = [], onSave }) 
             {hostId &&
             hostId !== "local" &&
             !hostId.startsWith("host_") &&
+            !hostId.startsWith("org:") &&
             !peers.some((peer) => `peer:${peer.nodeId}` === hostId) ? (
               <option value={hostId}>{hostId}</option>
             ) : null}
             {agent.hostId?.startsWith("host_") ? <option value={agent.hostId}>{agent.hostId}</option> : null}
+            {agent.hostId?.startsWith("org:") &&
+            !orgHosts.some((host) => `org:${host.hostId}` === agent.hostId) ? (
+              <option value={agent.hostId}>组织节点：{agent.hostName || agent.hostId.slice(4)}</option>
+            ) : null}
+            {orgHosts.map((host) => (
+              <option key={host.hostId} value={`org:${host.hostId}`}>
+                组织节点：{host.name} ({host.matrixServerName || host.hostId})
+              </option>
+            ))}
             {peers.map((peer) => (
               <option key={peer.nodeId} value={`peer:${peer.nodeId}`}>
                 节点：{peer.name} ({peer.nodeId})

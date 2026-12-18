@@ -18,6 +18,15 @@ test("agent location distinguishes local, peer nodes and remote org directory ag
   assert.equal(agentLocationLabel({ remote: true, remoteHostId: "host_x" }, []), "远端 · host_x");
   assert.equal(agentLocationLabel({ remote: true, orgName: "lan-org" }, []), "远端 · lan-org");
   assert.equal(agentLocationLabel({ remote: true }, []), "远端");
+  assert.equal(
+    agentLocationLabel({ hostId: "org:host_ubuntu" }, [], [{ hostId: "host_ubuntu", name: "ubuntu-server" }]),
+    "组织节点 ubuntu-server",
+  );
+  assert.equal(
+    agentLocationLabel({ hostId: "org:host_ubuntu", hostName: "ubuntu-server" }, []),
+    "组织节点 ubuntu-server",
+  );
+  assert.equal(agentLocationLabel({ hostId: "org:host_missing" }, []), "组织节点 host_missing");
 });
 
 test("remote org directory agents carry host/org/visibility metadata and no local hostId", () => {

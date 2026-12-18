@@ -335,6 +335,9 @@ function hostStatusFor(agent) {
     if (!peer) return "unknown";
     return peer.status === "active" ? "online" : "offline";
   }
+  if (String(hostId).startsWith("org:")) {
+    return orgHost?.sharedHost(String(hostId).slice("org:".length)) ? "online" : "offline";
+  }
   return hosts.get(hostId)?.status ?? "unknown";
 }
 
@@ -353,6 +356,19 @@ function normalizeAgentHostId(raw) {
       throw Object.assign(new Error(`peer node not found: ${nodeId}`), { status: 400 });
     }
     return `peer:${nodeId}`;
+  }
+  if (value.startsWith("org:")) {
+    const targetHostId = value.slice("org:".length).trim();
+    if (!orgHost) throw Object.assign(new Error("org network is not available"), { status: 400 });
+    if (!targetHostId || targetHostId === orgHost.hostId) {
+      throw Object.assign(new Error("bad org hostId"), { status: 400 });
+    }
+    if (!orgHost.sharedHost(targetHostId)) {
+      throw Object.assign(new Error(`org host not available in a shared organization: ${targetHostId}`), {
+        status: 400,
+      });
+    }
+    return `org:${targetHostId}`;
   }
   if (value.startsWith("host_")) {
     const host = hosts.get(value);
@@ -412,6 +428,109 @@ async function peerRuntimeFor(peer, agentConfig, taskId = null, toolGate = null)
   peerRuntimes.set(key, { type: agentConfig.runtime, runtime });
   return runtime;
 }
+const orgExecRuntimes = new Map();
+
+async function orgExecRuntimeFor(senderHostId, agentConfig, taskId = null) {
+  const safeSender =
+    String(senderHostId || "unknown")
+      .replace(/[^a-zA-Z0-9._-]/g, "-")
+      .slice(0, 80) || "unknown";
+  const configHash = createHash("sha256")
+    .update(JSON.stringify({ config: agentConfig }))
+    .digest("hex")
+    .slice(0, 16);
+  const key = `${safeSender}:${agentConfig.id ?? agentConfig.name ?? "agent"}:${taskId ?? ""}:${configHash}`;
+  const existing = orgExecRuntimes.get(key);
+  if (existing && existing.type === agentConfig.runtime) return existing.runtime;
+  try {
+    await existing?.runtime?.close?.();
+  } catch {
+    // best effort
+  }
+  const hostData = join(dataDir, "org-exec-hosts", safeSender);
+  const nodeRoot = workspaceRootFromEnv();
+  const workspaceRoot = nodeRoot ? join(nodeRoot, "org-hosts", safeSender) : null;
+  const runtime = await createLocalRuntime(agentConfig, {
+    hostData,
+    workspaceRoot,
+    taskId,
+    toolGate: null,
+    log: (...args) => log(`[org-exec:${safeSender}]`, ...args),
+  });
+  if (orgExecRuntimes.size >= 200) {
+    const [oldestKey, oldest] = orgExecRuntimes.entries().next().value ?? [];
+    if (oldestKey) {
+      orgExecRuntimes.delete(oldestKey);
+      try {
+        await oldest?.runtime?.close?.();
+      } catch {
+        // best effort
+      }
+    }
+  }
+  orgExecRuntimes.set(key, { type: agentConfig.runtime, runtime });
+  return runtime;
+}
+
+function sendOrgExecJson(res, status, payload) {
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(JSON.stringify(payload));
+}
+
+async function handleOrgHostExecRequest({ res, rawBody, senderHostId }) {
+  let body;
+  try {
+    body = rawBody?.trim() ? JSON.parse(rawBody) : {};
+  } catch {
+    sendOrgExecJson(res, 400, { error: "invalid JSON body" });
+    return;
+  }
+  const config = body?.agentConfig;
+  if (!config || typeof config !== "object" || typeof config.runtime !== "string") {
+    sendOrgExecJson(res, 400, { error: "agentConfig required" });
+    return;
+  }
+  if (config.toolGate) {
+    sendOrgExecJson(res, 400, { error: "org host execution does not support toolGate yet" });
+    return;
+  }
+  const safeConfig = { ...config, cwd: null };
+  const taskId = String(body?.taskId ?? body?.envelope?.message?.taskId ?? "").trim() || null;
+  let runtime;
+  try {
+    runtime = await orgExecRuntimeFor(senderHostId, safeConfig, taskId);
+  } catch (err) {
+    sendOrgExecJson(res, 400, { error: err.message });
+    return;
+  }
+  writeAudit({
+    kind: "org_host_exec_turn",
+    senderHostId,
+    agentId: safeConfig.id ?? null,
+    runtime: safeConfig.runtime,
+    ...(taskId ? { taskId } : {}),
+  });
+  res.writeHead(200, {
+    "Content-Type": "application/x-ndjson; charset=utf-8",
+    "Cache-Control": "no-cache",
+  });
+  try {
+    const session = await runtime.ensureSession({
+      roomId: body?.envelope?.message?.roomId ?? "!unknown",
+      threadId: body?.envelope?.message?.threadId ?? "main",
+    });
+    for await (const event of runtime.send(session, body?.envelope ?? {})) {
+      res.write(`${JSON.stringify(event)}\n`);
+    }
+  } catch (err) {
+    res.write(`${JSON.stringify({ type: "error", error: err.message ?? String(err) })}\n`);
+  }
+  res.end();
+}
+
 if (authEnabled) {
   if (auth.userCount === 0) {
     const password = String(process.env.AGENT_IM_ADMIN_PASSWORD ?? "");
@@ -1253,6 +1372,7 @@ const host =
         hostStore: hosts,
         peers: peerStore,
         localNodeId: nodeIdentity.nodeId,
+        getOrgHost: () => orgHost,
         toolGate: {
           url: `http://127.0.0.1:${port}/api/agent-tools/gate`,
           peerUrl: `${nodeEndpoint}/api/agent-tools/gate`,
@@ -2046,6 +2166,16 @@ async function bootstrap(user = null) {
   // Refresh remote org humans before summarizing rooms so room members carry
   // the correct kind (human vs agent) and the latest display name.
   const remoteUsers = await remoteOrgUsers().catch(() => []);
+  const orgHosts = orgHost
+    ? orgHost.sharedHosts().map((host) => ({
+        hostId: host.hostId,
+        name: host.name,
+        matrixServerName: host.matrixServerName || "",
+        orgIds: host.orgIds,
+        orgNames: host.orgNames,
+      }))
+    : [];
+  const orgHostNameById = new Map(orgHosts.map((host) => [`org:${host.hostId}`, host.name]));
   const rooms = await Promise.all(
     store.rooms
       .filter((room) => !authEnabled || canAccessRoom(user, room))
@@ -2064,6 +2194,9 @@ async function bootstrap(user = null) {
       status: host.agentStatus(agent.id),
       paused: agent.status === "paused",
       hostStatus: hostStatusFor(agent),
+      ...(agent.hostId && orgHostNameById.has(agent.hostId)
+        ? { hostName: orgHostNameById.get(agent.hostId) }
+        : {}),
       security: runtimeSecurity(agent.runtime, agent),
     }));
   const viewer = user ?? store.human;
@@ -2187,6 +2320,7 @@ async function bootstrap(user = null) {
     rooms,
     policy: store.policy,
     node: publicNodeInfo(nodeIdentity, { endpoint: nodeEndpoint }),
+    orgHosts,
     nodePeers: peerStore.list().map((peer) => ({
       nodeId: peer.nodeId,
       name: peer.name,
@@ -10846,6 +10980,12 @@ async function initOrgNetwork() {
           }
         : {}),
     });
+    const remoteExecFlag = String(process.env.AGENT_IM_ORG_REMOTE_EXEC ?? "")
+      .trim()
+      .toLowerCase();
+    if (!["0", "false", "off", "disabled"].includes(remoteExecFlag)) {
+      orgHost.setNetExecHandler(handleOrgHostExecRequest);
+    }
     try {
       orgHost.updateMasterProfile({
         displayName: store.human.displayName || store.human.name || "管理员",

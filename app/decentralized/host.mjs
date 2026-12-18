@@ -199,6 +199,7 @@ export class DecentralizedHost {
     identityPassphrase = process.env.AGENT_IM_KEY_PASSPHRASE || null,
     tls = null,
     matrix = null,
+    netExecHandler = null,
     now = Date.now,
     fetchImpl = globalThis.fetch,
   } = {}) {
@@ -228,6 +229,7 @@ export class DecentralizedHost {
     this.identityPassphrase = identityPassphrase || null;
     this.tls = tls || null;
     this.httpRateBuckets = new Map();
+    this.netExecHandler = typeof netExecHandler === "function" ? netExecHandler : null;
     this.now = now;
     this.fetchImpl = fetchImpl;
     this.server = null;
@@ -414,7 +416,13 @@ export class DecentralizedHost {
       },
       hostCert: this.hostCert,
       orgs: this.listOrgs(),
+      execution: { remoteAgents: Boolean(this.netExecHandler) },
     };
+  }
+
+  setNetExecHandler(handler) {
+    this.netExecHandler = typeof handler === "function" ? handler : null;
+    return Boolean(this.netExecHandler);
   }
 
   #matrixFields() {
@@ -1757,6 +1765,78 @@ export class DecentralizedHost {
   }
 
   // --------------------------------------------------------------------- sync
+
+  /** Active peer hosts sharing at least one joined org with this host. */
+  sharedHosts() {
+    const out = new Map();
+    for (const orgId of this.orgEvents.keys()) {
+      const state = this.#orgState(orgId);
+      if (!state || state.dissolved) continue;
+      if (state.hosts?.[this.host.id]?.status !== "active") continue;
+      for (const [hostId, host] of Object.entries(state.hosts ?? {})) {
+        if (hostId === this.host.id || host?.status !== "active") continue;
+        const entry = out.get(hostId) ?? {
+          hostId,
+          name: host.name || hostId,
+          endpoint: host.endpoint || "",
+          endpoints: [],
+          matrixServerName: host.matrixServerName || "",
+          masterMatrixId: host.masterMatrixId || "",
+          orgIds: [],
+          orgNames: [],
+        };
+        for (const endpoint of [host.endpoint, ...(host.endpoints ?? [])].filter(Boolean)) {
+          const clean = String(endpoint).replace(/\/+$/, "");
+          if (clean && !entry.endpoints.includes(clean)) entry.endpoints.push(clean);
+        }
+        if (!entry.endpoint && entry.endpoints[0]) entry.endpoint = entry.endpoints[0];
+        if (host.name && (entry.name === hostId || !entry.name)) entry.name = host.name;
+        if (!entry.matrixServerName && host.matrixServerName) entry.matrixServerName = host.matrixServerName;
+        if (!entry.masterMatrixId && host.masterMatrixId) entry.masterMatrixId = host.masterMatrixId;
+        if (!entry.orgIds.includes(orgId)) {
+          entry.orgIds.push(orgId);
+          entry.orgNames.push(state.name || orgId);
+        }
+        out.set(hostId, entry);
+      }
+    }
+    return [...out.values()];
+  }
+
+  sharedHost(hostId) {
+    return this.sharedHosts().find((host) => host.hostId === hostId) ?? null;
+  }
+
+  /** Signed host-to-host request to an active peer in a shared org. */
+  async signedFetchTo(hostId, path, { method = "POST", body = null, signal = undefined } = {}) {
+    const target = this.sharedHost(hostId);
+    if (!target) throw Object.assign(new Error(`org host unavailable: ${hostId}`), { status: 404 });
+    const bodyText = body === null || body === undefined ? "" : JSON.stringify(body);
+    const ts = String(this.now());
+    const sig = signText(this.host.privateKey, this.#requestSignature(method, path, bodyText, ts));
+    const headers = {
+      ...JSON_HEADERS,
+      "X-AgentIM-Host": this.host.id,
+      "X-AgentIM-Ts": ts,
+      "X-AgentIM-Sig": sig,
+    };
+    let lastErr = null;
+    for (const endpoint of target.endpoints) {
+      try {
+        return await this.fetchImpl(`${endpoint}${path}`, {
+          method,
+          headers,
+          ...(bodyText ? { body: bodyText } : {}),
+          ...(signal ? { signal } : {}),
+        });
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw Object.assign(new Error(`org host request failed: ${lastErr?.message ?? "no endpoint"}`), {
+      status: 502,
+    });
+  }
 
   /** Orgs where `hostId` is an active host according to local org ledgers. */
   sharedOrgIds(hostId) {
@@ -3651,6 +3731,34 @@ ${task.description}`
       this.importSnapshot(body, { fromHostId: sender });
       res.writeHead(200, JSON_HEADERS);
       res.end(JSON.stringify(this.exportSnapshot({ forHostId: sender })));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/net/exec/info") {
+      const sender = this.#verifySignedRequest(req, url.pathname, "");
+      if (!this.sharedOrgIds(sender).size) {
+        throw Object.assign(new Error("sender has no shared org"), { status: 403 });
+      }
+      res.writeHead(200, JSON_HEADERS);
+      res.end(
+        JSON.stringify({
+          ok: true,
+          hostId: this.host.id,
+          name: this.name,
+          remoteExecution: Boolean(this.netExecHandler),
+        }),
+      );
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/net/exec/turn") {
+      const raw = await readRawBody(req);
+      const sender = this.#verifySignedRequest(req, url.pathname, raw);
+      if (!this.sharedOrgIds(sender).size) {
+        throw Object.assign(new Error("sender has no shared org"), { status: 403 });
+      }
+      if (!this.netExecHandler) {
+        throw Object.assign(new Error("remote execution disabled on this host"), { status: 403 });
+      }
+      await this.netExecHandler({ req, res, rawBody: raw, senderHostId: sender });
       return;
     }
     if (this.webDir && req.method === "GET" && !url.pathname.startsWith("/api/")) {

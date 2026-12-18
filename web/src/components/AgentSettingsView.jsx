@@ -6,6 +6,7 @@ export default function AgentSettingsView({
   agent,
   templates = [],
   peers = [],
+  orgHosts = [],
   onSave,
   onCreateWorktree,
   onMergeWorktree,
@@ -48,7 +49,13 @@ export default function AgentSettingsView({
       </header>
 
       <div className="settings-section">
-        <AgentSettings agent={agent} templates={templates} peers={peers} onSave={onSave} />
+        <AgentSettings
+          agent={agent}
+          templates={templates}
+          peers={peers}
+          orgHosts={orgHosts}
+          onSave={onSave}
+        />
       </div>
 
       <div className="settings-section">

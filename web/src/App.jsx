@@ -1421,6 +1421,7 @@ export default function App() {
             agent={settingsAgentId ? agentsById.get(settingsAgentId) : null}
             templates={templates}
             peers={data?.nodePeers ?? []}
+            orgHosts={data?.orgHosts ?? []}
             onSave={saveAgent}
             onCreateWorktree={createWorktree}
             onMergeWorktree={mergeWorktree}
@@ -1470,6 +1471,7 @@ export default function App() {
           <AgentsView
             agents={data?.agents ?? []}
             peers={data?.nodePeers ?? []}
+            orgHosts={data?.orgHosts ?? []}
             isAdmin={!auth?.enabled || auth.user?.role === "admin"}
             onNew={() => openModal("agent")}
             onNewTeam={() => openModal("team")}
@@ -1590,6 +1592,7 @@ export default function App() {
         <NewAgentModal
           templates={templates}
           peers={data?.nodePeers ?? []}
+          orgHosts={data?.orgHosts ?? []}
           busy={busy}
           error={modalError}
           onClose={() => {

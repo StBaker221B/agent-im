@@ -2,23 +2,15 @@ import { useMemo, useState } from "react";
 import Avatar from "./Avatar";
 import Icon from "./Icon";
 import { runtimeLabel } from "../runtime";
+import { agentLocationLabel, visibilityLabel } from "../agent-meta";
 
 const STATUS = {
   idle: "空闲",
   working: "思考中",
   paused: "已暂停",
   offline: "离线",
+  remote: "远端",
 };
-
-function hostLabel(hostId, peers) {
-  const id = hostId ?? "local";
-  if (id === "local") return "本机";
-  if (id.startsWith("peer:")) {
-    const nodeId = id.slice("peer:".length);
-    return `节点 ${peers.find((peer) => peer.nodeId === nodeId)?.name ?? nodeId}`;
-  }
-  return id;
-}
 
 export default function AgentsView({
   agents,
@@ -39,7 +31,17 @@ export default function AgentsView({
     const needle = query.trim().toLowerCase();
     if (!needle) return agents;
     return agents.filter((agent) =>
-      [agent.name, agent.displayName, agent.templateName, agent.mission, agent.role, ...(agent.roles ?? [])]
+      [
+        agent.name,
+        agent.displayName,
+        agent.templateName,
+        agent.mission,
+        agent.role,
+        ...(agent.roles ?? []),
+        visibilityLabel(agent),
+        agent.remoteHostName ?? "",
+        agent.orgName ?? "",
+      ]
         .join(" ")
         .toLowerCase()
         .includes(needle),
@@ -119,11 +121,26 @@ export default function AgentsView({
               </div>
               <div className="agent-meta">
                 <span className={`chip-runtime ${agent.runtime}`}>{runtimeLabel(agent.runtime)}</span>
-                <span className="chip-role" title="运行位置">
-                  {hostLabel(agent.hostId, peers)}
+                <span
+                  className="chip-role"
+                  title={
+                    agent.remote
+                      ? `运行在远端主机 ${agent.remoteHostName || agent.remoteHostId || agent.orgName || ""}（只读目录；设置请在所属主机管理）`
+                      : "运行位置"
+                  }
+                >
+                  {agentLocationLabel(agent, peers)}
+                </span>
+                {agent.remote && agent.orgName ? (
+                  <span className="chip-role" title="所属组织">
+                    {agent.orgName}
+                  </span>
+                ) : null}
+                <span className={`chip-role visibility-${agent.visibility ?? "private"}`} title="可见性">
+                  {visibilityLabel(agent)}
                 </span>
                 {agent.templateName && <span className="chip-role">{agent.templateName}</span>}
-                {agent.roles
+                {(agent.roles ?? [])
                   .filter((role) => role !== agent.templateId)
                   .map((role) => (
                     <span className="chip-role" key={role}>
@@ -137,7 +154,7 @@ export default function AgentsView({
               {STATUS[agent.status] ?? agent.status}
             </div>
             <div className="agent-actions">
-              {onTogglePause && (
+              {!agent.remote && onTogglePause && (
                 <button
                   type="button"
                   className={`ghost${agent.paused ? " agent-resume" : ""}`}
@@ -148,10 +165,17 @@ export default function AgentsView({
                   {agent.paused ? "启用" : "暂停"}
                 </button>
               )}
-              <button type="button" className="ghost" onClick={() => onConfigure(agent.id)}>
-                设置
-              </button>
-              <button type="button" className="ghost" onClick={() => onDm(agent.id)}>
+              {!agent.remote && (
+                <button type="button" className="ghost" onClick={() => onConfigure(agent.id)}>
+                  设置
+                </button>
+              )}
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => onDm(agent.id)}
+                title={agent.remote ? "向远端 Agent 发起私聊/发送消息" : undefined}
+              >
                 私聊
               </button>
             </div>

@@ -134,8 +134,17 @@ export function decideToolGate({
       message: "只读角色只允许简单只读 shell 命令",
     };
   }
-  if (agent.approvedTools?.includes(tool)) return { allow: true, reason: "tool_allowlisted" };
-  if (!allowedToolsFor(template, toolsMode, agent.approvedTools ?? []).includes(tool)) {
+  // Claude exposes PowerShell on Windows while Codex's PreToolUse hook always
+  // reports "Bash" for its shell tool (and Claude/other CLIs may send "Shell").
+  // Treat the shell aliases as the same capability for allowlist checks.
+  const shellLike = (name) => ["Bash", "PowerShell", "Shell"].includes(String(name ?? ""));
+  const approvedTools = agent.approvedTools ?? [];
+  const approvedMatch =
+    approvedTools.includes(tool) || (shellLike(tool) && approvedTools.some((name) => shellLike(name)));
+  if (approvedMatch) return { allow: true, reason: "tool_allowlisted" };
+  const allowed = allowedToolsFor(template, toolsMode, approvedTools);
+  const allowedMatch = allowed.includes(tool) || (shellLike(tool) && allowed.some((name) => shellLike(name)));
+  if (!allowedMatch) {
     return { allow: false, reason: "tool_not_available", message: `${tool} 不在本 agent 的工具权限内` };
   }
   const risk = toolRisk(tool);

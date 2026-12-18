@@ -36,7 +36,7 @@
 
 ## ADR-006 Context 用 handoff+restart，不假装 native compact
 
-- 决策：turn 结束达到 `autoHandoffPercent`（默认 0.9）时写 `knowledge/handoff-latest.md` 并 reset native session；可关；冷却 30 分钟。提供手动 `/session/compact` 走同一路径。
+- 决策：turn 结束达到 `autoHandoffPercent`（默认 0.9）时写 `knowledge/handoff-latest.md` 并 reset native session；可关；冷却 30 分钟。提供手动 `/session/compact` 走同一路径。写入快照并 reset 后会立即重建 runtime（`host.updateAgent`，审计 `reloaded`），使下一轮系统提示真正注入交接摘要（2026-12-18 修复；此前仅在下次重启/重建时生效）。
 - 理由：不同 runtime 的 compact 能力不一致；markdown 快照跨 runtime 一致、可审计。
 - 代价：不是无损 compact；handoff 文件占用 knowledge 预算。
 
@@ -87,3 +87,47 @@
 - 决策：V1 多节点协作采用“共享控制面的 Matrix 房间/任务/审批/审计 + 配对节点执行 runtime”模式。节点通过 UDP 发现和一次性配对码组网；agent 通过 `hostId=peer:<nodeId>` 在配对节点执行，执行节点用自身 workspace root 创建 agent/task 子空间，`claude`/`codex` 的 toolGate 回调控制面 gate；peer 连接由定时 ping 维护在线状态；与 peer-hosted agent 相关的 `task_*`/`approval_*`/`tool_gate` 事件写入持久 `peer-outbox.json` 并通过 `POST /api/peer/events` 幂等镜像到对方 `peer-inbox.json`，离线/重启后自动补发。双 Tuwunel 局域网联邦能力和证书/配置生成脚本（`scripts/setup-node-federation.mjs`）作为可选辅助保留，不作为 V1 默认的房间/任务传输层。
 - 理由：完整覆盖单安装包节点、自动发现、配对、高性能机执行、节点工作区隔离、任务/审批事件同步与离线恢复；复用现有 Matrix/任务台账单写者模型，避免每节点独立 homeserver 带来的 MXID 迁移、多控制面一致性和证书/DNS 运维复杂度。
 - 代价：多节点默认共享同一控制面的 Matrix homeserver（跨 homeserver 的房间/任务自动复制不在 V1）；若部署独立 homeserver，可用联邦辅助脚本并等待后续跨服复制扩展；peer 任务 workspace 使用 task 子空间，显式 workspace 租约任务仍仅本机 runtime host。
+
+
+## ADR-015 内嵌组织网络控制面仅本地 admin 可写
+
+- 决策：`/api/dec/*` 除访客登录挑战（`guest/challenge`、`guest/login`、`guest/me`）外，必须本地 admin session；普通 member 只允许 `GET /api/dec/bootstrap`；UI 按 `auth.user.role` 隐藏组织管理/访客/解散/导出等入口。
+- 理由：内嵌 org-network host 以本机 master 身份签名/操作；若任何登录 member 都能调用 `/api/dec/*`，成员可越权创建/解散组织、授权访客、导出备份或触发同步。
+- 代价：组织管理必须有本地 admin（多管理员组织再通过账本多签协同）；普通成员看不到组织管理按钮，只读组织概览。
+
+## ADR-016 组织管理员变更跨主机协同签名
+
+- 决策：`org.admin.set` 保持账本严格多数多签规则；当当前管理员数 ≥2 时，发起主机生成确定性 unsigned 事件 + requestId，签名后通过签名 peer 请求 `/api/net/orgs/:id/admin-change/request` 发给其他管理员主机；接收方在设置页「待批准的管理员变更」批准/拒绝。批准时本地签名并通过 `/api/net/orgs/:id/admin-change/cosign` 回传；任一方在签名数达到 `orgAdminThreshold` 时合并同一多签事件并持久化；拒绝走 `/reject`。pending 请求存入 host state，15 分钟或 org epoch 变化时自动清理。
+- 理由：修复“提升第二管理员后无法再变更管理员集合”的死锁，同时保持账本 quorum 安全属性；单管理员时仍走本地直接落账。
+- 代价：管理员变更需要其他管理员主机在线/批准；跨主机签名请求依赖已登记 host endpoint 与签名校验；UI/产品 API 需暴露 pending 列表与批准/拒绝。
+
+## ADR-017 Runtime 生命周期不变式（热更新 / peer 可用性 / 硬 kill 串行化）
+
+- 决策：
+  1. 影响 runtime 的 Agent 配置更新必须调用 `host.updateAgent`，构建新 runtime 并通过 `Gateway.replaceRuntime(agentId, runtime, oldRuntime)` 原子替换共享 `runtimes` Map 中的实例，只关闭旧 runtime；由于 host 与 gateway 共享同一 Map，旧引用必须显式传入并以 `old !== runtime` 防误关。
+  2. `peer:` hosted agent 找不到活跃 peer 时返回 `UnavailableRuntime`（turn 报明确错误），启动不崩溃；任一方向配对成功都刷新该 peer 上 agent 的 runtime，替换旧 token。
+  3. `setKilled` 通过 promise 队列串行化，禁止并发 kill/resume 基于旧 `killed` 标志反转状态。
+- 理由：这些是多次实机故障（配置不热生效、`adapter closed`、启动崩溃、重配对 401、硬 kill 竞态）的直接教训；不变量确保服务在配置变更/节点状态变化/管理操作下保持可用。
+- 代价：host 与 gateway 必须遵守同一 Map 约定；peer 断线时 turn 失败但不再阻塞控制面；硬 kill/resume 操作需等待前一转换完成。
+
+## ADR-018 跨平台 CLI 适配规则（shell 工具名 / Windows .cmd shim / Codex hook）
+
+- 决策：
+  1. 平台 shell 工具统一由 `platformShellTool()` 表达（Windows `PowerShell`，其他 `Bash`）；模板 allow / approvedTools / normalizeApprovedTools 按平台归一；gate 判断把 `Bash/PowerShell/Shell` 视为同一 shell 能力；只读模板分别提供 PowerShell/Bash 简单命令白名单。
+  2. Windows 上 CLI 命令若解析到 npm `.cmd/.bat` shim 且脚本是简单 node JS 入口（如 codex），`CliAdapter` 直接以 `process.execPath` + JS 路径 + argv 数组启动（单层 libuv 转义），避免 `cmd.exe` 二次解析破坏带引号的 hook 配置；非 JS shim 回退 cmd.exe。
+  3. Codex hook 配置使用 `timeout=<秒>`（Codex 0.175 schema；`timeoutSec` 为未知字段）；hook 仍通过 `-c hooks.PreToolUse` + `--dangerously-bypass-hook-trust` 自动接线。
+  4. Claude hook 使用 module-relative 脚本路径与结构化 exec 形式 `command: process.execPath, args: [hook]`，不依赖 dataDir 相对布局或 Git Bash。
+- 理由：跨 Windows/Linux 实测发现工具名、shell 执行器、npm shim 与 CLI 版本 schema 差异都会导致 toolGate 或基础运行失败；将平台规则集中到 `tool-policy.mjs` / `cli-adapter.mjs` / `cli-runtimes.mjs` 并加回归测试。
+- 代价：新增 CLI runtime/工具时需明确平台名与 shim 行为；`fullAccess=true` 仍绕过 toolGate。
+
+## ADR-019 通知渠道与 SMTP STARTTLS
+
+- 决策：Operator 通知支持三条并行渠道：operator 房间消息、Webhook（`generic` JSON / `feishu` text，`policy.operator.webhookType` 校验并持久化）、SMTP 邮件。SMTP 支持 465 隐式 TLS、587 STARTTLS（EHLO 看到 STARTTLS 后升级 TLS 并重新 EHLO + AUTH LOGIN）、内网明文；凭据仅来自 `AGENT_IM_SMTP_*` env，不进入状态/日志/提示；通知失败不阻塞 issue/任务主流程。
+- 理由：管理员不总盯着 Web UI；告警需要进入已有协作渠道/邮箱；标准 587 中继（如 Ethereal/企业 SMTP）要求 STARTTLS，旧实现无法投递；同时明确外发边界与凭据管理边界。
+- 代价：Webhook 目标由管理员配置，可能指向公网，需管理员自行评估数据外发；SMTP 不实现入站邮件/IMAP/STARTTLS 证书固定；通知 attempt 目前仅返回内部结果/不做持久重试队列（issue 本身持久）。
+
+## ADR-020 Matrix 与 Lite（去中心化）双模式并存
+
+- 决策：Matrix 分支作为主线，提供 Matrix/Tuwunel 模式 + 内嵌 org-network + 完整 React UI + 管理/运维/peer/runtime-host；同时在 matrix 分支保留 standalone `scripts/decentralized-node.mjs`、`scripts/decentralized-restore.mjs` 与 `web/decentralized` 轻量 UI，默认托管 `web/decentralized`。lite 分支维护去中心化便携 React UI 与 `package:decentralized`/安装器；两模式通过 [matrix-vs-lite.md](matrix-vs-lite.md) 明确能力/数据/选型边界，不直接混用数据目录。
+- 理由：同时满足“完整 Matrix 组织协作平台”和“零依赖便携去中心化节点”两类使用场景；文档与维护按模式区分，避免把 Matrix 能力误写到 Lite 或把 Lite 打包脚本缺失当作隐藏行为。
+- 代价：共享代码（协议/知识库/runtime/toolgate）改动需考虑两边验证；两套 UI（React vs static decentralized）与数据模型存在差异，迁移需按模式备份/恢复。

@@ -8,7 +8,7 @@
 agent-im/
   engine/  # protocol engine + Matrix transport + gateway + runtime adapters + protocol tests + config loading (no third-party dependencies)
   app/     # control plane + gateway host + Web API + various stores / workbench / admin surface
-  web/     # React 19 + Vite 8 product UI
+  web/     # React 19 + Vite 8 product UI; web/decentralized is the lightweight standalone decentralized UI
   bench/   # team benchmark runner + built-in task fixtures
   scripts/ # initialization, operations, packaging, smoke/E2E scripts
   docs/    # documentation
@@ -43,6 +43,10 @@ npm run smoke:post               # post-restart smoke
 npm run soak                     # session soak script
 npm run init-instance -- --help  # see scripts/init-instance.mjs
 npm run backup:drill             # backup drill
+node scripts/decentralized-node.mjs   # standalone decentralized host (or npm run decentralized:node)
+node scripts/decentralized-restore.mjs --backup <file> --data-dir <dir> [--identities]
+node scripts/package-server.mjs --out dist/server-test --no-node && node scripts/verify-package.mjs --dir dist/server-test
+npm run package:matrix && npm run package:matrix-installer   # needs dist/matrix-build/tuwunel-rootfs.tar.gz and Inno Setup
 node bench/run.mjs --task date-window --arms single,pair --dry-run
 ```
 
@@ -55,7 +59,10 @@ PowerShell convenience scripts live in `scripts/` (start/restart/backup/restore/
 - **E2E scripts**: `scripts/multi-human-e2e.mjs`, `scripts/browser-*.mjs`, etc. require a running app and Tuwunel; browser scripts are driven via CDP (`--remote-debugging-port`) on local Chrome/Edge, with no Playwright/Puppeteer needed.
 - For protocol behavior changes (`engine/src/scheduler.mjs` / `gateway.mjs` / `reply.mjs` / `cli-runtimes.mjs`), write tests in `engine/test/` first.
 - After UI changes, run `npm --prefix web run build`.
-- Before committing, run `npm run verify`.
+- Docs/tests: add unit or live tests for new APIs/permissions/fixes; `docs/README.md` and `docs/en/README.md` are the indexes—new docs must be linked in both languages.
+- Before committing, run `npm run verify` (current baseline: app 552 pass, engine 168 pass, ESLint/Prettier/Web build all green).
+- Cross-platform notes: Windows CLIs may be npm `.cmd` shims (`CliAdapter` resolves them to direct node+JS spawn); shell tool names normalize per platform (PowerShell on Windows, Bash elsewhere); locate module resources via `import.meta.url`, not dataDir-relative paths.
+- Bug fixes must update [issue-log.md](issue-log.md); requirement changes update [requirements.md](requirements.md); architecture decisions update [decisions.md](decisions.md) and related design docs; knowledge/deployment/Lite comparisons update their docs.
 
 ## CI
 

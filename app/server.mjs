@@ -819,8 +819,33 @@ async function performAgentHandoff(agent, { reason = "manual", percent = null } 
   writeFileAtomic(path, markdown);
   const reset = await host.resetAgentSession(agent.id);
   if (reset) sessionLifecycle.delete(agent.id);
-  writeAudit({ kind: "session_handoff", agentId: agent.id, path, reset, reason, percent });
-  return { path, reset: Boolean(reset), rooms: rooms.map((room) => room.id), tasks: openTasks.length };
+  // The handoff summary lives in knowledge/handoff-latest.md and is only read
+  // when composeSystemPrompt() builds a runtime, so rebuild the runtime now
+  // (after the old session store was cleared) to inject it into the next turn.
+  let reloaded = false;
+  try {
+    await host.updateAgent(agent);
+    reloaded = true;
+  } catch (err) {
+    writeAudit({ kind: "session_handoff_reload_error", agentId: agent.id, error: String(err) });
+    log(`[app] handoff runtime reload failed ${agent.id}: ${err.message}`);
+  }
+  writeAudit({
+    kind: "session_handoff",
+    agentId: agent.id,
+    path,
+    reset,
+    reloaded,
+    reason,
+    percent,
+  });
+  return {
+    path,
+    reset: Boolean(reset),
+    reloaded,
+    rooms: rooms.map((room) => room.id),
+    tasks: openTasks.length,
+  };
 }
 
 async function maybeAutoHandoff({ agentId, usage } = {}) {

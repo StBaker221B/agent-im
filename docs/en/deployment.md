@@ -127,7 +127,7 @@ After changing code, prefer pausing agents / waiting for in-flight turns to fini
 | `AGENT_IM_BACKUP_KEY` | — | 64 hex chars, enables backup AES-256-GCM encryption |
 | `AGENT_IM_AUDIT_MAX_BYTES` | 50MB | `audit.jsonl` rotation threshold (keeps 3 files) |
 | `AGENT_IM_TLS_CERT` / `AGENT_IM_TLS_KEY` | — | Enable HTTPS directly (optional; TLS is usually terminated by a reverse proxy) |
-| `AGENT_IM_SMTP_*` | — | Email notifications (HOST/PORT/USER/PASS/FROM/TO/SECURE) |
+| `AGENT_IM_SMTP_*` | — | Email notifications (HOST/PORT/USER/PASS/FROM/TO/SECURE/TIMEOUT_MS); supports 465 implicit TLS, 587 STARTTLS (auto-upgrade), plain internal relay, AUTH LOGIN; env-only secrets |
 | `AGENT_IM_CLAUDE_BIN` / `AGENT_IM_CODEX_BIN` / `AGENT_IM_HERMES_BIN` / `AGENT_IM_OPENCLAW_BIN` / `AGENT_IM_DSH_BIN` | each runtime command name | Runtime executable overrides (see [runtimes.md](runtimes.md)) |
 | `AGENT_IM_DSH_EXE` / `AGENT_IM_DSH_CLI` / `AGENT_IM_DSH_PROVIDER` | — / `deepseek-official` | DSH Desktop path / DSH default provider (model patch) |
 | `AGENT_IM_DEFAULT_MODEL` | — (no default if unset) | Default model for non-Claude runtimes when no model is specified |
@@ -243,3 +243,40 @@ node scripts/federation-setup.mjs --data-dir /srv/agent-im/data \
 - After both hosts run: create an org on one host, invite the discovered peer and accept on the other. CA bundle + DNS update automatically; contacts then allow federated DMs, group rooms, @mentions of remote agents, and tasks owned by remote agents (done/failed/blocked replies are mirrored back to the owning host's task ledger; tool approvals stay on the agent's home host).
 - The settings page exposes org admin actions (promote/demote admin, remove member, remove host, bind local host), real-name guest authorization, and the login page offers a guest challenge login (sign with `scripts/guest-sign.mjs`). `scripts/clone-master-identity.mjs` clones a master identity + org ledger to a second host for multi-host-per-master; `scripts/migrate-to-federation.mjs` exports a legacy `localhost` instance and prepares federation assets; `scripts/install-linux-service.mjs` generates/installs the systemd units.
 - Limits: `server_name` is fixed after first start (`localhost` instances must be re-initialized; the migration helper archives history/users/agents and requires recreating accounts with new passwords); E2EE and push notifications remain optional future extensions.
+
+
+## 16. Lite / Standalone Decentralized Mode & Packaging
+
+The matrix branch includes the standalone decentralized host launcher/restore entry (formal Lite portable releases use the `lite` branch UI/packagers; see [matrix-vs-lite.md](matrix-vs-lite.md)):
+
+```bash
+node scripts/decentralized-node.mjs      # or npm run decentralized:node
+# Env: AGENT_IM_DATA_DIR / AGENT_IM_PORT / AGENT_IM_BIND / AGENT_IM_NODE_ENDPOINT /
+#      AGENT_IM_NODE_NAME / AGENT_IM_WORKSPACE_ROOT / AGENT_IM_SYNC_MS / AGENT_IM_DISCOVERY=0 /
+#      AGENT_IM_TLS_KEY + AGENT_IM_TLS_CERT / AGENT_IM_KEY_PASSPHRASE / AGENT_IM_DECENTRALIZED_WEB
+node scripts/decentralized-restore.mjs --backup backup.json --data-dir app/data [--identities]
+```
+
+- UI defaults to `web/decentralized`; the `lite` branch packages the adapted React `web/dist` portable UI.
+- Data dir: `<dataDir>/decentralized/` (master/host identities, state.json, org/room/task events, blobs, audit); back up the whole dir or export via `/api/dec/export?identities=1`; do not mix with Matrix-mode data.
+- Knowledge: `app/role-knowledge/` ships with packages; Matrix per-agent `agents/<name>/knowledge` does not apply to standalone host (see [knowledge-management.md](knowledge-management.md)).
+
+### Packaging & Verification
+
+| Command/Script | Output | Notes |
+|---|---|---|
+| `node scripts/package-server.mjs --out dist/server-xxx [--no-node]` + `verify-package.mjs --dir ...` | `dist/server-xxx` (34+ file checksums) | Bundled server/gateway/init, web/dist, role-knowledge, tool-gate hook; sha256 verification |
+| `npm run package:matrix` | `dist/matrix-node` (checksums + manifest) | Bundled Node runtime, server bundle, web/dist, Tuwunel WSL2 rootfs, start/stop/enable-wsl scripts |
+| `npm run package:matrix-installer` | `dist/agent-im-matrix-setup.exe` (~80MB) | Inno Setup 6 compile; unsigned; package `app/data` must be empty |
+| lite branch `package:decentralized` / `package:decentralized-installer` | `dist/decentralized-node` / `agent-im-decentralized-setup.exe` | Portable decentralized package (bundle `decentralized-node.mjs` + web + role-knowledge + optional Node) |
+
+## 17. Notifications & Alerts Operations
+
+- Triggers: `/api/feedback` high/critical issues, LogPatrol high-severity log issues, blocked/waiting/failed tasks, Runtime Host online/offline transitions → `OperatorNotifier` (`app/notify.mjs`).
+- Config (Settings → Operations / Notifications or `PATCH /api/settings` → `policy.operator`):
+  - `roomId`: posts `[severity] title\ntext` to the room;
+  - `webhookUrl` + `webhookType`: `generic` sends `{source:"agent-im",title,text,severity,issueId,at}` JSON; `feishu` sends `{msg_type:"text",content:{text}}`;
+  - `email`: SMTP email (requires `AGENT_IM_SMTP_*` env).
+- SMTP: 465 implicit TLS / 587 STARTTLS / plain internal relay; `AUTH LOGIN` (USER/PASS optional); credentials only in server env, never state/logs/prompts; failures don't block issue creation; verified with local/remote SMTP sinks, a real Ethereal 587 STARTTLS account and IMAP receipt.
+- Desktop notification is browser-side (permission + settings toggle + localStorage); background unread tabs call browser `Notification` (OS toast governed by browser/OS).
+- Troubleshooting: `/api/issues`, log patrol/runtime status, `/api/health`, `GET /api/alerts`.

@@ -2,22 +2,43 @@
 
 [简体中文](../README.md) | English
 
-Public documentation for users and contributors. Chinese versions are in [docs/](../README.md).
+Public documentation for users, operators, and contributors. Chinese versions live in `docs/` (see [中文索引](../README.md)). Suggested reading order: requirements & versions → architecture/protocol/runtimes → deployment/operations/troubleshooting.
+
+## Requirements & Traceability
 
 | Document | Contents |
 |---|---|
-| [architecture.md](architecture.md) | Components, process model, data model, message/agent flows, multi-tenancy, workbench, and storage |
-| [protocol.md](protocol.md) | Message envelope, delivery/wake-up, floor and bus modes, marker protocol, task protocol, watchdog |
-| [runtimes.md](runtimes.md) | Runtime adapters (Claude Code / Codex / Hermes / OpenClaw / DSH), configuration, approval hooks, sessions |
-| [api-reference.md](api-reference.md) | HTTP API, authentication, permissions, and general limits |
-| [deployment.md](deployment.md) | Deployment: Matrix homeserver, new instance initialization, environment variables, operations, backup, and troubleshooting |
-| [development.md](development.md) | Repository layout, commands, tests, code conventions, extension points |
-| [security.md](security.md) | Threat model, auth/tenant/visibility, approvals, privacy baseline, known limitations |
-| [workbench.md](workbench.md) | Workbench: work graph, tasks, workspaces/leases, artifacts, verification |
-| [roles-and-teams.md](roles-and-teams.md) | Role templates, knowledge packs, tool modes, team templates |
-| [glossary.md](glossary.md) | Glossary |
+| [requirements.md](requirements.md) | **Current requirements baseline**: goals/principles, deployment modes, roles/permissions, functional & non-functional requirements, verification baseline, known boundaries & roadmap |
+| [issue-log.md](issue-log.md) | **Issue & fix log**: federation/IM/runtime ToolGate/tasks/ops/packaging issues with root causes, fixes, verification, maintenance lessons |
 | [decisions.md](decisions.md) | Architecture Decision Records (ADRs) |
-| [references.md](references.md) | External research and reference links |
-| [node-network-design.md](node-network-design.md) | Draft node network design: single-installer nodes, LAN discovery, Matrix federation, task ownership, node workspace root |
-| [decentralized-org-design.md](decentralized-org-design.md) | Decentralized personal-host organization network design and Matrix mode mapping |
-| [matrix-federation-research.md](matrix-federation-research.md) | Matrix/Tuwunel route research and milestones |
+| [glossary.md](glossary.md) | Glossary (agent home, floor/bus, handoff, peer, guest, org…) |
+| [references.md](references.md) | External research and links |
+
+## Core Design
+
+| Document | Contents |
+|---|---|
+| [architecture.md](architecture.md) | Components/process model, code layout, data model, message/agent flows, scheduling, long-running operation, multi-tenancy, workbench, security posture, runtime modes & lifecycle |
+| [protocol.md](protocol.md) | Message envelope, delivery/wake-up, floor/bus, reply markers, task protocol, watchdog |
+| [runtimes.md](runtimes.md) | Runtime adapters (Claude/Codex/Hermes/OpenClaw/DSH/script), configuration, capability matrix, ToolGate approvals, session lifecycle |
+| [security.md](security.md) | Threat model, auth/tenant/visibility, org/guest/peer permissions, tool & execution safety, privacy/retention, explicit non-goals |
+| [workbench.md](workbench.md) | Workbench: work graph, task lifecycle, workspaces/leases, artifacts/acceptance/verification |
+| [roles-and-teams.md](roles-and-teams.md) | 21 role templates, knowledge packs, tool modes, 5 team templates |
+| [knowledge-management.md](knowledge-management.md) | **Knowledge base management**: role packs, private knowledge, identity/rule files, handoff snapshot, assembly order, budgets, reload, backup & roadmap |
+
+## Deployment, Network & Versions
+
+| Document | Contents |
+|---|---|
+| [matrix-vs-lite.md](matrix-vs-lite.md) | **Matrix mode vs Lite (decentralized) mode**: capability matrix, launch/packaging, data differences, selection & branch maintenance |
+| [deployment.md](deployment.md) | Deployment & ops: Matrix/Tuwunel, init, env vars, auth/secrets, backup/restore, audit, troubleshooting, remote runtime hosts, LAN node network, Matrix LAN federation, Lite/standalone, packaging, notifications |
+| [node-network-design.md](node-network-design.md) | Node network design: single-installer nodes, discovery/pairing, peer execution, event mirroring, node workspace root |
+| [decentralized-org-design.md](decentralized-org-design.md) | Decentralized org network design: org ledger, members/multi-sig, room/task DAGs, guests, backup/restore, Matrix mapping |
+| [matrix-federation-research.md](matrix-federation-research.md) | Matrix/Tuwunel research and milestones (M1–M4 status) |
+
+## API & Development
+
+| Document | Contents |
+|---|---|
+| [api-reference.md](api-reference.md) | HTTP API, auth, permissions, general limits, recent corrected/added endpoints |
+| [development.md](development.md) | Repository layout, commands, test strategy, CI, conventions, debugging, extension points, docs maintenance |

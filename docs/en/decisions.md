@@ -87,3 +87,47 @@ Records key adopted architecture decisions; new decisions are appended, and hist
 - Decision: V1 multi-node collaboration uses "shared control-plane Matrix rooms/tasks/approvals/audit + paired-node runtime execution". Nodes join via UDP discovery and one-time pairing codes; agents use `hostId=peer:<nodeId>` to run on a paired node, which creates agent/task subspaces under its own workspace root and routes `claude`/`codex` toolGate callbacks to the control-plane gate. Periodic pings track peer liveness; `task_*`/`approval_*`/`tool_gate` events for peer-hosted agents are queued in durable `peer-outbox.json` and idempotently mirrored via `POST /api/peer/events` into the peer's `peer-inbox.json`, flushing after offline/restart recovery. Two-Tuwunel LAN federation and the certificate/config helper (`scripts/setup-node-federation.mjs`) remain optional tooling rather than the default V1 room/task transport.
 - Rationale: fully covers single-installer nodes, discovery, pairing, high-performance execution, node workspace isolation, task/approval event sync, and offline catch-up while reusing the existing single-writer Matrix/task ledger and avoiding per-node homeserver MXID migration, multi-control-plane consistency, and certificate/DNS operational complexity.
 - Trade-off: nodes share the control plane's Matrix homeserver by default (automatic cross-homeserver room/task replication is out of V1); independent-homeserver deployments can use the federation helper and wait for a later cross-homeserver replication extension; peer task workspaces use task subspaces, while explicit workspace-lease tasks remain local runtime host only.
+
+
+## ADR-015 Embedded Org-Network Control Plane Is Local-Admin Only
+
+- Decision: `/api/dec/*` (except guest `challenge`/`login`/`me`) requires a local admin session; ordinary members may only `GET /api/dec/bootstrap`. UI hides org management/guest/dissolve/export controls based on `auth.user.role`.
+- Rationale: the embedded org host signs/acts as the local master; allowing any logged-in member to call `/api/dec/*` let them create/dissolve orgs, grant guests, export backups, or trigger sync.
+- Cost: org administration requires a local admin (multi-admin orgs then use ledger co-signing); members see read-only org overview.
+
+## ADR-016 Cross-Host Co-Signed Org Admin Changes
+
+- Decision: keep the ledger's strict-majority rule for `org.admin.set`. With ≥2 admins, the initiator builds deterministic unsigned event + requestId, signs it, and sends a signed peer request to `/api/net/orgs/:id/admin-change/request` on other admin hosts. Peers approve/reject in Settings → pending admin changes; on approve they sign locally and post `/api/net/orgs/:id/admin-change/cosign` back; whichever side reaches `orgAdminThreshold` merges the same multi-signature event and persists it; reject uses `/reject`. Pending requests persist in host state and are pruned after 15 minutes or an epoch change.
+- Rationale: fixes the deadlock where promoting a second admin locked the admin set, while preserving quorum safety; single-admin orgs still finalize locally.
+- Cost: admin changes require other admin hosts online/approving; depends on registered host endpoints and signature verification; product API/UI must expose pending list and approve/reject.
+
+## ADR-017 Runtime Lifecycle Invariants (live update / peer availability / hard-kill serialization)
+
+- Decision:
+  1. Runtime-affecting agent updates call `host.updateAgent`, build a new runtime, and atomically replace the shared `runtimes` Map entry via `Gateway.replaceRuntime(agentId, runtime, oldRuntime)`, closing only the old runtime. Because host and gateway share the Map, the old reference must be passed explicitly and guarded by `old !== runtime`.
+  2. `peer:` agents with missing/inactive peers get an `UnavailableRuntime` (turns fail clearly) instead of crashing startup; successful pairing on either side refreshes runtimes for agents on that peer with new tokens.
+  3. `setKilled` transitions are serialized through a promise queue so concurrent kill/resume cannot invert state using stale `killed` flags.
+- Rationale: direct lessons from live failures (config not hot-applied, `adapter closed`, startup crash, re-pair 401, hard-kill race).
+- Cost: host/gateway must honor shared-Map rules; offline peers fail turns gracefully; hard-kill/resume waits for the previous transition.
+
+## ADR-018 Cross-Platform CLI Rules (shell tool names / Windows .cmd shim / Codex hook)
+
+- Decision:
+  1. Platform shell tool is `platformShellTool()` (PowerShell on Windows, Bash elsewhere); templates/approvedTools/allowlists normalize per platform; the gate treats `Bash/PowerShell/Shell` as one shell capability; read-only templates have simple PowerShell/Bash command allowlists.
+  2. On Windows, when a CLI command resolves to an npm `.cmd/.bat` shim that simply runs a node JS entry, `CliAdapter` spawns `process.execPath` + JS path + argv array directly (single libuv quoting layer), avoiding cmd.exe double-parsing of quoted hook TOML; non-JS shims fall back to cmd.exe.
+  3. Codex hook config emits `timeout=<seconds>` (Codex 0.175 schema; `timeoutSec` is rejected).
+  4. Claude hook uses a module-relative script path and exec form `command: process.execPath, args:[hook]`, independent of dataDir layout or Git Bash.
+- Rationale: live Windows/Linux tests exposed tool-name, shell runner, npm shim, and CLI schema differences breaking ToolGate/basic runs; centralize rules in `tool-policy.mjs`/`cli-adapter.mjs`/`cli-runtimes.mjs` with tests.
+- Cost: new CLI runtimes/tools must define platform naming/shim behavior; `fullAccess=true` still bypasses ToolGate.
+
+## ADR-019 Notification Channels & SMTP STARTTLS
+
+- Decision: Operator notifications support room message, webhook (`generic` JSON / `feishu` text; `policy.operator.webhookType` validated/persisted), and SMTP email. SMTP supports 465 implicit TLS, 587 STARTTLS (upgrade after EHLO, re-EHLO + AUTH LOGIN), and plain internal relay; credentials only from `AGENT_IM_SMTP_*` env, never state/logs/prompts; notification failures do not block issue/task flows.
+- Rationale: admins don't watch Web UI constantly; alerts should reach existing channels/mailboxes; standard 587 relays require STARTTLS; clarify outbound boundary and credential handling.
+- Cost: webhook targets are admin-configured (may be public; admin evaluates egress); no inbound mail/IMAP/cert pinning; attempts are not a persistent retry queue (issues themselves are persistent).
+
+## ADR-020 Matrix and Lite (Decentralized) Modes Coexist
+
+- Decision: matrix branch is the main line with Matrix/Tuwunel mode + embedded org-network + full React UI + admin/ops/peer/runtime-host; it also keeps standalone `scripts/decentralized-node.mjs`, `decentralized-restore.mjs`, and `web/decentralized` UI (default web dir for standalone). The lite branch maintains the decentralized portable React UI and `package:decentralized`/installer. Capability/data/selection boundaries are documented in [matrix-vs-lite.md](matrix-vs-lite.md); data directories are not mixed.
+- Rationale: serve both full Matrix collaboration and zero-dependency portable decentralized nodes; keep docs/maintenance mode-specific.
+- Cost: shared code changes need cross-mode verification; two UIs/data models exist and migration uses per-mode backup/restore.

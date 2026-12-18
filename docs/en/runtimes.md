@@ -55,13 +55,18 @@ For non-Claude runtimes, when `model` is not set, no default model is hardcoded 
 
 All adapters translate observable activity into platform events: `text_delta`, `tool_use`, `tool_result`, `progress`. These events refresh the last-activity time of the stuck-turn watchdog (default 6 minutes), preventing long turns that only run tools from being falsely flagged as stuck; `progress` is not shown to users and is not written into reply text. OpenClaw currently produces non-streaming output, so there are no progress events mid-turn; it is bounded by the CLI's own `--timeout 240` (below the 6-minute watchdog threshold).
 
-### Approvals and Tool Gating
+### Approvals and Tool Gating (ToolGate)
 
-- **Claude Code**: when the agent has `toolGate` set, a PreToolUse hook is injected via `--settings`; before executing a tool, it requests permission from the control plane at `POST /api/agent-tools/gate` (the request carries tool name/arguments/toolUseId), and if not approved returns `permissionDecision=deny`. Approvals can be allow/deny/pause in the room/task, or always-allow (agent+room+tool, 7 days by default).
-- **Codex**: injects the hook command via `-c hooks.PreToolUse=[...]`; automatically writes an approval bridge script that calls the same callback endpoint.
-- **Hermes**: supports the `pre_tool_call` shell hook, but the operator must manually point the hook command in `HERMES_HOME/config.yaml` to the generated bridge script and accept hook trust; the adapter does not rewrite `HERMES_HOME`.
-- **OpenClaw / DSH**: no per-tool callback that can block; their respective permission modes/execution policies govern, and platform approvals are only cooperative constraints. Without approvals, the default policy is determined by role and `fullAccess`.
-- **Limitation**: these hooks are application-layer gates, not an OS sandbox; the hook token is in the process environment, so an agent approved to execute arbitrary shell can theoretically read it and forge requests. See [security.md](security.md) for details.
+ToolGate is an application-level **pre-execution** gate: before running a tool, the CLI calls `/api/agent-tools/gate`, which returns allow/deny/pending approval. Only `claude`/`codex` auto-wire; `fullAccess=true` (default for new agents) bypasses the gate; `workspaceOnly` additionally rejects paths outside the workspace and shell; `mode=off|high_risk|all`, `highRiskApprover`, `timeoutAction=pause|deny`, `alwaysAllowTtlMs` are configured in Settings → Approval. Approval UI lives in Alerts (allow/deny/pause/always-allow-in-room) and in-room decision cards.
+
+- **Claude Code**: when `toolGate` is on (and `fullAccess=false`), `gateway-host` writes `tool-gate-settings.json` (PreToolUse hook) and passes `--settings`. The hook is configured in **exec form** `command: process.execPath, args: [<module-relative scripts/claude-tool-gate.mjs>]`, independent of Git Bash/shell, and resolved relative to `gateway-host.mjs` (not dataDir-relative). It calls `/api/agent-tools/gate`; denial returns `permissionDecision=deny`; after approval the control plane wakes the agent with “已批准工具 …”, `consumeApproved` allows one execution, and always-allow persists per agent+room+tool with revocation.
+- **Codex**: `CliAdapter` generates `approval-hook.mjs` in `promptDir` and injects `-c hooks.PreToolUse=[{matcher=".*",hooks=[{type="command",command=...,timeout=N}]}]` plus `--dangerously-bypass-hook-trust` (Codex 0.175 uses `timeout` seconds and rejects `timeoutSec` as unknown). On **Windows**, `codex` is usually an npm `codex.cmd` shim; `CliAdapter` resolves the `%dp0%\...js` entry and spawns `node.exe` directly with an argv array to avoid cmd.exe double-parsing of quoted hook TOML; non-JS `.cmd/.bat` still fall back to cmd.exe.
+- **Shell tool aliases**: Claude exposes `PowerShell` on Windows, the Codex hook reports `Bash` on every platform, and some CLIs may send `Shell`. Tool policy/approvals/read-only checks treat `Bash`/`PowerShell`/`Shell` as one shell capability (platform-normalized templates; alias matching in gate allowlist/approvedTools). Other tools match by exact name.
+- **Read-only templates**: reviewer/verifier etc. in non-full mode only allow simple read-only shell commands (PowerShell cmdlet allowlist; POSIX read-only command allowlist on non-Windows); `fullAccess` unlocks write tools/full shell.
+- **Hermes**: supports `pre_tool_call` shell hooks, but operators must manually point `HERMES_HOME/config.yaml` at the generated bridge and accept hook trust.
+- **OpenClaw / DSH**: no blocking per-tool callback; governed by their permission/execution policies.
+- **Remote/peer**: remote Runtime Host does not support toolGate yet; `peer:` claude/codex toolGate calls back to the control plane gate (must be reachable from the executing node).
+- **Limits**: application-layer gate, not an OS sandbox; hook token is in the child env and an agent approved for arbitrary shell could forge requests; Claude non-bare loads user settings/plugins. See [security.md](security.md).
 
 ## 4. Session Lifecycle
 
@@ -75,7 +80,9 @@ All adapters translate observable activity into platform events: `text_delta`, `
 
 - Non-Claude CLI runtimes start one process per turn (prompt passed via stdin, stdout parsed as JSON/JSONL) and exit when done; interruption/timeout kills the process tree (`taskkill /T` on Windows).
 - The Claude adapter uses a long-lived process mode, resuming as needed; interruption is done by killing the child process.
-- The agent home's `workspace/`, `knowledge/`, and `sessions/` are initialized when the agent is first created; markdown files inside `knowledge/` are concatenated into the system prompt.
+- The agent home's `workspace/`, `knowledge/`, and `sessions/` are initialized when the agent is first created; markdown files in `knowledge/` (and identity files) are concatenated when the runtime's system prompt is built (see [knowledge-management.md](knowledge-management.md)).
+- **Live config updates**: saving runtime-affecting fields triggers `host.updateAgent` → new runtime → `Gateway.replaceRuntime(agentId, runtime, oldRuntime)` without process restart (see [architecture.md](architecture.md) §11).
+- **Handoff/compact**: writes `knowledge/handoff-latest.md`, clears the native session, and rebuilds the runtime so the next turn's system prompt includes the summary.
 
 ## 6. Testing and Mocks
 

@@ -8,7 +8,7 @@
 agent-im/
   engine/  # 协议引擎 + Matrix 传输 + gateway + runtime adapter + 协议测试 + 配置加载（无第三方依赖）
   app/     # 控制面 + gateway 宿主 + Web API + 各类 store / 工作台 / 管理面
-  web/     # React 19 + Vite 8 产品 UI
+  web/     # React 19 + Vite 8 产品 UI；web/decentralized 为 standalone 去中心化轻量 UI
   bench/   # 团队 benchmark runner + 内置任务 fixture
   scripts/ # 初始化、运维、打包、冒烟/E2E 脚本
   docs/    # 文档
@@ -43,6 +43,10 @@ npm run smoke:post               # 重启后冒烟
 npm run soak                     # 会话 soak 脚本
 npm run init-instance -- --help  # 见 scripts/init-instance.mjs
 npm run backup:drill             # 备份演练
+node scripts/decentralized-node.mjs   # standalone 去中心化 host（或 npm run decentralized:node）
+node scripts/decentralized-restore.mjs --backup <file> --data-dir <dir> [--identities]
+node scripts/package-server.mjs --out dist/server-test --no-node && node scripts/verify-package.mjs --dir dist/server-test
+npm run package:matrix && npm run package:matrix-installer   # 需 dist/matrix-build/tuwunel-rootfs.tar.gz 与 Inno Setup
 node bench/run.mjs --task date-window --arms single,pair --dry-run
 ```
 
@@ -55,7 +59,10 @@ PowerShell 便捷脚本位于 `scripts/`（启动/重启/备份/恢复/打包/�
 - **E2E 脚本**：`scripts/multi-human-e2e.mjs`、`scripts/browser-*.mjs` 等需要运行中的 app 和 Tuwunel；浏览器脚本通过本机 Chrome/Edge 的 CDP（`--remote-debugging-port`）驱动，无需 Playwright/Puppeteer。
 - 改动协议行为（`engine/src/scheduler.mjs` / `gateway.mjs` / `reply.mjs` / `cli-runtimes.mjs`）先在 `engine/test/` 写测试。
 - 改动 UI 后跑 `npm --prefix web run build`。
-- 提交前跑 `npm run verify`。
+- 文档与测试：新增接口/权限/修复优先补单测或实机脚本；`docs/README.md` 与 `docs/en/README.md` 是索引入口，新增文档需同时补齐中英文链接。
+- 提交前跑 `npm run verify`（当前基线：app 552 pass、engine 168 pass、ESLint/Prettier/Web build 全绿）。
+- 跨平台注意：Windows CLI 可能通过 npm `.cmd` shim 启动（`CliAdapter` 会解析为 node+JS 直接启动）；shell 工具名按平台归一（Windows PowerShell / 其他 Bash）；hook/路径相关代码用 `import.meta.url` 定位模块资源，不要依赖 dataDir 相对布局。
+- 问题修复必须同步更新 [issue-log.md](issue-log.md)；需求变化更新 [requirements.md](requirements.md)；架构决策更新 [decisions.md](decisions.md) 与相关设计文档；知识库/部署/Lite 对照更新对应文档。
 
 ## CI
 

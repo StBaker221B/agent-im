@@ -321,7 +321,7 @@ test("codex buildArgs only injects approval hook flags when explicitly configure
   const config = args.find((arg) => String(arg).startsWith("hooks.PreToolUse="));
   assert.match(config, /^hooks\.PreToolUse=\[\{matcher="\^Bash\$"/);
   assert.match(config, /hooks=\[\{type="command",command="node \\"C:\\\\hook dir\\\\approval-hook\.mjs\\""/);
-  assert.match(config, /timeoutSec=10\}\]\}\]$/);
+  assert.match(config, /timeout=10\}\]\}\]$/);
 });
 
 test("CliAdapter refuses approval hooks without a real auto-wirable mechanism", () => {

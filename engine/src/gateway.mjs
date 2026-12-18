@@ -550,14 +550,18 @@ export class Gateway {
   }
 
   /** Swap the runtime used by a live agent (after config updates or resume). */
-  async replaceRuntime(agentId, runtime) {
+  async replaceRuntime(agentId, runtime, previousRuntime = null) {
     const attached = this.clients.has(agentId);
-    const old = this.runtimes.get(agentId);
+    // Callers share the runtimes Map with the host, so by the time this runs
+    // the map may already point at `runtime`; take the caller's previous ref.
+    const old = previousRuntime ?? this.runtimes.get(agentId);
     if (attached) this.runtimes.set(agentId, runtime);
-    try {
-      await old?.close?.();
-    } catch (err) {
-      this.log(`[gateway] close replaced runtime ${agentId} failed: ${err.message}`);
+    if (old && old !== runtime) {
+      try {
+        await old.close?.();
+      } catch (err) {
+        this.log(`[gateway] close replaced runtime ${agentId} failed: ${err.message}`);
+      }
     }
     return attached;
   }

@@ -1160,6 +1160,27 @@ export default function App() {
     }
   }
 
+  async function dismissDecision(messageId, roomId = activeRoomId) {
+    if (!roomId) return;
+    try {
+      const res = await api.dismissDecision(roomId, messageId);
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              rooms: (prev.rooms ?? []).map((room) =>
+                room.id === roomId
+                  ? { ...room, dismissedDecisions: res.dismissedDecisions ?? room.dismissedDecisions ?? [] }
+                  : room,
+              ),
+            }
+          : prev,
+      );
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
   async function approveTool(agentId, tool, roomId = activeRoomId) {
     if (!roomId) return;
     try {
@@ -2032,6 +2053,7 @@ export default function App() {
                 onInterruptAgent={(agentId) => interruptAgent(activeRoom.id, agentId)}
                 onInvite={() => openModal("invite")}
                 onApproveTool={approveTool}
+                onDismissDecision={dismissDecision}
                 onApproveRoom={approveRoom}
                 onDenyTool={denyTool}
                 onDenyRoom={denyRoom}

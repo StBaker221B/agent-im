@@ -312,6 +312,11 @@ export const api = {
     }),
   clearRoomHistory: (roomId) =>
     request(`/api/rooms/${encodeURIComponent(roomId)}/clear`, { method: "POST", body: {} }),
+  dismissDecision: (roomId, messageId) =>
+    request(`/api/rooms/${encodeURIComponent(roomId)}/decisions/${encodeURIComponent(messageId)}/dismiss`, {
+      method: "POST",
+      body: {},
+    }),
   thread: (roomId, rootId, { from = null, limit = 100 } = {}) => {
     const params = new URLSearchParams({ limit: String(limit) });
     if (from) params.set("from", from);

@@ -242,6 +242,7 @@ export default function ChatView({
   onInterruptAgent,
   onInvite,
   onApproveTool,
+  onDismissDecision,
   onApproveRoom,
   onDenyTool,
   onDenyRoom,
@@ -343,10 +344,12 @@ export default function ChatView({
   const pendingDecisions = useMemo(() => {
     const answerFor = (message) =>
       messages.find((item) => item.sender === human.id && item.replyTo === message.id);
+    const dismissed = new Set(room?.dismissedDecisions ?? []);
     const proseWindowStart = (messages.at(-1)?.createdAt ?? 0) - 60 * 60_000;
     const pending = [];
     for (const message of messages) {
       if (message.sender === human.id) continue;
+      if (dismissed.has(message.id)) continue;
       if (answerFor(message)) continue;
       if (message.intent === "ask_human") {
         pending.push({ kind: "ask_human", message });
@@ -381,7 +384,7 @@ export default function ChatView({
       }
     }
     return pending;
-  }, [messages, human.id, agentsById]);
+  }, [messages, human.id, agentsById, room?.dismissedDecisions]);
   const mentionPattern = useMemo(() => {
     const names = members
       .flatMap((m) => [m.name, m.displayName, m.role === "generic" ? null : m.role])
@@ -1685,6 +1688,16 @@ export default function ChatView({
                               onClick={() => onSend("不回答", message.id)}
                             >
                               不回答
+                            </button>
+                          )}
+                          {onDismissDecision && (
+                            <button
+                              type="button"
+                              className="approve-tool ghost"
+                              title="忽略此卡片（不发送回复，只对自己隐藏）"
+                              onClick={() => onDismissDecision(message.id)}
+                            >
+                              忽略
                             </button>
                           )}
                         </>

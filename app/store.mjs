@@ -599,6 +599,11 @@ export class Store {
     if (patch.clearedAt !== undefined) {
       pref.clearedAt = Math.max(Number(pref.clearedAt) || 0, Number(patch.clearedAt) || Date.now());
     }
+    if (patch.dismissDecision) {
+      const id = String(patch.dismissDecision).slice(0, 200);
+      const list = Array.isArray(pref.dismissedDecisions) ? pref.dismissedDecisions : [];
+      if (id && !list.includes(id)) pref.dismissedDecisions = [...list, id].slice(-500);
+    }
     this.save();
     return pref;
   }

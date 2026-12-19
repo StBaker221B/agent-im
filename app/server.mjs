@@ -10123,7 +10123,7 @@ async function handleAgentApi(req, res, url, parts) {
       return agentApiError(res, 400, "text too long", "text_too_long");
     }
     const caption = captionRaw.trim();
-    if (body.threadId !== "main") {
+    if (body.threadId !== undefined && body.threadId !== "main") {
       return agentApiError(res, 400, "threadId must be main", "invalid_request");
     }
     const bytes = decodeAgentMediaBase64(body.data);

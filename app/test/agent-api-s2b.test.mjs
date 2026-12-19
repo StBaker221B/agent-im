@@ -708,13 +708,20 @@ test("external S2b: media attachments, download Range/permissions, upload valida
   assert.equal(readOnlyUpload.data.code, "insufficient_scope");
   assert.equal(readOnlyUpload.data.required, "agent:send");
   const smallData = Buffer.from("small").toString("base64");
-  const missingThread = await api(base, `/api/agent/v1/rooms/${encodeURIComponent(ROOM_A)}/media`, {
+  const omittedThread = await api(base, `/api/agent/v1/rooms/${encodeURIComponent(ROOM_A)}/media`, {
     method: "POST",
     token: alphaFull,
-    body: { filename: "a.txt", contentType: "text/plain", data: smallData },
+    body: {
+      filename: "default-thread.txt",
+      contentType: "text/plain",
+      data: smallData,
+    },
   });
-  assert.equal(missingThread.status, 400);
-  assert.equal(missingThread.data.code, "invalid_request");
+  assert.equal(omittedThread.status, 201, JSON.stringify(omittedThread.data));
+  assert.equal(omittedThread.data.threadId, "main");
+  const omittedMessage = await waitMessage(omittedThread.data.eventId);
+  assert.equal(omittedMessage.threadId, "main");
+  assert.equal(omittedMessage.attachments[0].name, "default-thread.txt");
   for (const [body, status, code] of [
     [{ contentType: "text/plain", data: smallData }, 400, "invalid_request"],
     [{ filename: "", contentType: "text/plain", data: smallData }, 400, "invalid_request"],
@@ -753,6 +760,26 @@ test("external S2b: media attachments, download Range/permissions, upload valida
       400,
       "invalid_request",
     ],
+    [
+      { filename: "a.txt", contentType: "text/plain", data: smallData, threadId: true },
+      400,
+      "invalid_request",
+    ],
+    [
+      {
+        filename: "a.txt",
+        contentType: "text/plain",
+        data: smallData,
+        threadId: { id: "main" },
+      },
+      400,
+      "invalid_request",
+    ],
+    [
+      { filename: "a.txt", contentType: "text/plain", data: smallData, threadId: ["main"] },
+      400,
+      "invalid_request",
+    ],
     [{ filename: "a.txt", contentType: "text/plain", data: "" }, 400, "empty_file"],
     [{ filename: "a.txt", contentType: "text/plain" }, 400, "empty_file"],
     [{ filename: "a.txt", contentType: "text/plain", data: "!!!!" }, 400, "invalid_request"],
@@ -771,7 +798,7 @@ test("external S2b: media attachments, download Range/permissions, upload valida
   });
   assert.equal(overUpload.status, 413);
   assert.equal(overUpload.data.code, "file_too_large");
-  assert.equal(matrix.roomEvents(ROOM_A).length, roomAEventsBeforeFailures);
+  assert.equal(matrix.roomEvents(ROOM_A).length, roomAEventsBeforeFailures + 1);
   const sendOnlyUpload = await upload(ROOM_A, alphaSendOnly, {
     filename: "sendonly.txt",
     contentType: "text/plain",

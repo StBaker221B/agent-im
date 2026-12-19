@@ -85,3 +85,16 @@ test("rooms default to lead speaking mode and keep explicit values", (t) => {
     "an explicit speakingMode survives reload",
   );
 });
+
+test("dismissed decision cards persist per user and cap the stored list", (t) => {
+  const { dir, store } = tempStore(t);
+  const first = store.updateRoomPref("@admin:localhost", "!r:localhost", { dismissDecision: "$m1" });
+  assert.deepEqual(first.dismissedDecisions, ["$m1"]);
+  const second = store.updateRoomPref("@admin:localhost", "!r:localhost", { dismissDecision: "$m1" });
+  assert.deepEqual(second.dismissedDecisions, ["$m1"]);
+  store.updateRoomPref("@admin:localhost", "!r:localhost", { dismissDecision: "$m2" });
+  assert.deepEqual(store.roomPref("@admin:localhost", "!r:localhost").dismissedDecisions, ["$m1", "$m2"]);
+  assert.equal(store.roomPref("@alice:localhost", "!r:localhost"), null);
+  const reopened = new Store({ dataDir: dir });
+  assert.deepEqual(reopened.roomPref("@admin:localhost", "!r:localhost").dismissedDecisions, ["$m1", "$m2"]);
+});

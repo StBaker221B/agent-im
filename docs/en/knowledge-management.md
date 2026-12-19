@@ -91,6 +91,17 @@
 - New agents default to `autoHandoff` enabled with model-derived `contextWindow` (default threshold 0.75); existing agents are not changed automatically (the four general test agents are handled later by admin). Auto handoff/compact/reset all generate and archive a handoff snapshot.
 - Remaining: automatic handoff fact/decision extraction, shared memory integration, version history, search/RAG, searchable old native session entry.
 
+### 4.7 Core knowledge packs, role skills and Agent Onboarding (implemented 2026-12-19)
+
+- **Layering**:
+  - Every agent loads the core knowledge packs `core-collaboration.md`, `core-privacy.md`, `core-quality.md`, plus `role-routing.md`.
+  - Role templates (`app/role-templates.mjs`, `ROLE_TEMPLATE_VERSION=2026-12-19.1`) declare only generic duties and relevant role packs; unrelated UI packs were removed from generic/facilitator/product-manager/reviewer/qa/verifier etc., and `steward` no longer duplicates `role-routing`.
+  - P3/P4 test commands, ports, branch/worktree/PR process and repo-specific redaction items are **team/deployment policy** and must not live in generic role packs; keep them in agentHome `AGENTS.md`, `knowledge/` or team docs maintained by admin/lead.
+- **Role skills**: `app/role-skills/*.md` (`privacy-redaction`, `evidence-handoff` are core; coder/reviewer/committer/qa/verifier/functional-verifier/security/toolsmith/steward also get `code-review`). Onboarding installs them to `<agentHome>/skills/<id>/SKILL.md` with hashes.
+- **Onboarding artifacts**: `onboarding.json` (template id/version, knowledge packs, installed/missing skills, status), `ONBOARDING.md` checklist; an initial `AGENTS.md` is generated if missing. `composeSystemPrompt` injects an onboarding reminder while `agent.onboarding.status !== "completed"`.
+- **API/UI/sync**: `GET /api/agents/:id/onboarding`, `POST .../onboarding/refresh`, `POST .../onboarding/complete`; Agent Settings shows status and refresh/complete actions; `scripts/sync-agent-onboarding.mjs --state <state.json> [--apply] [--agent <name>]` (`npm run sync:agent-onboarding`) syncs existing agents to current templates/skills (backs up state; preserves existing custom `AGENTS.md`).
+- **Machine constraints**: `scripts/check-public-redaction.mjs` (`npm run check:redaction`, CI step `Public redaction check`, scans added lines for personal paths/secrets/tokens/internal hostnames); `app/test/role-onboarding.test.mjs` verifies referenced packs/skills exist and generic role packs contain no P3/P4/deployment-specific markers; template changes go through versioning + tests + PR.
+
 ## 5. Isolation & Security
 
 - Private knowledge belongs to the agent's home and is not injected into other agents' prompts; however agents with shell/file tools or local processes can still read files—there is no OS isolation.

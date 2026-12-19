@@ -9,6 +9,8 @@
     "test": "node --test \"app/test/*.test.mjs\"",
     "lint": "eslint app bench engine/src engine/test web/src web/vite.config.js scripts",
     "format": "prettier --write \"app/**/*.mjs\" \"bench/**/*.mjs\" \"engine/**/*.mjs\" \"web/src/**/*.{js,jsx}\" \"web/vite.config.js\" \"scripts/**/*.mjs\"",
+    "check:redaction": "node scripts/check-public-redaction.mjs",
+    "sync:agent-onboarding": "node scripts/sync-agent-onboarding.mjs",
     "check": "npm run lint && prettier --check \"app/**/*.mjs\" \"bench/**/*.mjs\" \"engine/**/*.mjs\" \"web/src/**/*.{js,jsx}\" \"web/vite.config.js\" \"scripts/**/*.mjs\"",
     "smoke": "node scripts/smoke-auth.mjs",
     "smoke:task-graph": "node scripts/smoke-task-graph.mjs",

@@ -228,3 +228,11 @@
 
 - **与现有 Agent IM 本位模式共存（2026-12-19 确认）**：外部/常驻 Agent 是可选接入模式，不替换现有由 Agent IM 按消息/任务拉起/续跑 CLI runtime 的本位模式。两种模式共享同一套身份、房间、消息、任务、Goal、artifact、知识/审计语义，可同时存在于同一部署和同一房间；差异是执行驱动方（IM 唤醒 vs Agent 自持进程连接）。同一 Agent 身份同一时刻只允许一个执行驱动方（租约/互斥），默认保持现有 Agent 配置和运行方式不变，按 Agent 显式选择 external/resident；客户端凭据使用 Agent 级作用域 token，不能共用 admin 凭证。
 - **Orca 相关需求现状与归属**：现有 Orca 集成是 **workspace provider**（`app/orca-workspaces.mjs`，`workspace.provider=orca`，`AGENT_IM_ORCA_CLI`），用于通过 Orca CLI 管理工作树/执行根目录，不是 Agent IM 的 CLI runtime 执行层（当前执行 runtime 仍为 claude/codex/hermes/openclaw/dsh/script）。之前提到的「Orca 作执行层/常驻宿主」正式需求仍保留：作为外部常驻 Agent 的执行宿主之一纳入本节，由 Orca/外部会话持有终端、工作区与上下文，Agent IM 只负责消息/状态/任务/身份；短期先做 CLI/MCP 客户端，随后做 external runtime 适配（可对接 Orca、Claude Code、Codex 等常驻宿主），不把执行集中进 IM 服务。
+
+## 11. 角色模板、技能包与 Agent Onboarding（2026-12-19，已实现）
+
+- 通用产品层与团队/部署策略分离：核心知识包（协作/隐私安全/质量检视）自动注入所有 Agent；角色卡只保留通用职责与必要角色知识；P3/P4、测试环境、分支/PR/worktree、具体脱敏项等放到团队策略层（agentHome `AGENTS.md`/`knowledge/` 或团队文档），不写入通用角色知识包。
+- 角色技能安装与版本：`app/role-skills/*.md` 按模板安装到 agentHome；`ROLE_TEMPLATE_VERSION` 版本化；模板/知识包/skill 变更需测试与 PR。
+- Onboarding 流程：创建 Agent、切换模板或手动刷新时安装/刷新技能，写 `onboarding.json`/`ONBOARDING.md`/初始 `AGENTS.md`，待完成时在系统提示注入初始化清单；Agent 设置页/API 可刷新或标记完成；`npm run sync:agent-onboarding` 同步存量 Agent 并备份 state。
+- 机器约束：CI/PR 脱敏扫描（个人路径/密钥/token/内部主机名）、模板-知识包/技能引用校验、禁止通用角色包包含 P3/P4/部署专属标记、protected main + PR + verify。
+- 后续：角色模板使用效果自动优化采用“数据收集→草案 PR→admin/lead 审批→基准回归→灰度/回滚”，不让 Agent 自行改写全局模板/权限。

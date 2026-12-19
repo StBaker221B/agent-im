@@ -191,6 +191,7 @@ import { writeFileAtomic } from "../engine/src/atomic-write.mjs";
 import { FixedWindowLimiter, KeyedConcurrencyLimiter } from "./rate-limit.mjs";
 import { OrgExecRuntimePool, streamRuntimeTurn } from "./org-exec-runtimes.mjs";
 import { TEMPLATE_IDS, TEMPLATE_LIST, getTemplate, publicTemplate } from "./role-templates.mjs";
+import { completeAgentOnboarding, ensureAgentOnboarding } from "./agent-onboarding.mjs";
 import { canInviteInRoom } from "./room-invite-policy.mjs";
 
 import { TEAM_LIST, getTeamTemplate, publicTeam, shortRoleName } from "./team-templates.mjs";
@@ -3305,6 +3306,12 @@ async function createAgent(body, actor = null) {
     ...(cwd ? { cwd } : {}),
     createdAt: new Date().toISOString(),
   };
+  try {
+    agent.onboarding = ensureAgentOnboarding(agent, { home: agent.agentHome, reason: "create" });
+  } catch (err) {
+    log(`[app] onboarding install ${agent.id} failed: ${err.message}`);
+    agent.onboarding = { status: "pending", updatedAt: new Date().toISOString(), error: err.message };
+  }
   store.addAgent(agent);
   await host.attachAgent(agent);
   auditParallelism(agent, actor?.id ?? "local");
@@ -3613,6 +3620,20 @@ async function updateAgent(agentId, body, actor = null) {
     patch.triage = { ...(agent.triage ?? {}), ...normalizeTriage(body.triage) };
   }
   Object.assign(agent, patch);
+  if (templateChanged) {
+    try {
+      agent.onboarding = ensureAgentOnboarding(agent, { home: agent.agentHome, reason: "template_change" });
+      writeAudit({
+        kind: "agent_onboarding_refreshed",
+        agentId: agent.id,
+        templateId: agent.templateId,
+        reason: "template_change",
+      });
+    } catch (err) {
+      log(`[app] onboarding refresh ${agent.id} failed: ${err.message}`);
+      writeAudit({ kind: "agent_onboarding_error", agentId: agent.id, error: String(err) });
+    }
+  }
   if (patch.displayName) {
     for (const room of store.rooms) {
       if (room.kind === "dm" && room.peerId === agent.id) room.name = patch.displayName;
@@ -13315,6 +13336,51 @@ async function handleApi(req, res, url) {
     unlinkSync(path);
     writeAudit({ kind: "knowledge_deleted", agentId: agent.id, name, by: authUser?.id ?? "local" });
     return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "GET" && parts[1] === "agents" && parts[3] === "onboarding" && parts.length === 4) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    if (authEnabled && authUser && !canManageAgent(authUser, agent)) {
+      return json(res, 403, { error: "only the owner, an admin or an admin grant can view onboarding" });
+    }
+    return json(res, 200, { onboarding: agent.onboarding ?? null });
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "agents" &&
+    parts[3] === "onboarding" &&
+    parts[4] === "refresh" &&
+    parts.length === 5
+  ) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    agent.onboarding = ensureAgentOnboarding(agent, { home: agent.agentHome, reason: "manual_refresh" });
+    store.save();
+    await host.updateAgent(agent);
+    writeAudit({ kind: "agent_onboarding_refreshed", agentId: agent.id, by: authUser?.id ?? "local" });
+    return json(res, 200, { ok: true, onboarding: agent.onboarding });
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "agents" &&
+    parts[3] === "onboarding" &&
+    parts[4] === "complete" &&
+    parts.length === 5
+  ) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    try {
+      agent.onboarding = completeAgentOnboarding(agent, { home: agent.agentHome });
+      store.save();
+      await host.updateAgent(agent);
+      writeAudit({ kind: "agent_onboarding_completed", agentId: agent.id, by: authUser?.id ?? "local" });
+      return json(res, 200, { ok: true, onboarding: agent.onboarding });
+    } catch (err) {
+      return json(res, err.status ?? 500, { error: err.message });
+    }
   }
 
   if (

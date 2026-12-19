@@ -28,8 +28,8 @@ test("composeSystemPrompt includes shared role routing for every agent", () => {
   assert.match(prompt, /committer/);
 });
 
-test("generic/coder/verifier templates load the ui-implementation skill", () => {
-  for (const templateId of ["generic", "coder", "verifier"]) {
+test("all templates load core packs; only relevant roles load ui implementation", () => {
+  for (const templateId of ["generic", "coder", "verifier", "reviewer"]) {
     const prompt = composeSystemPrompt({
       templateId,
       systemPrompt: "base",
@@ -38,8 +38,11 @@ test("generic/coder/verifier templates load the ui-implementation skill", () => 
       toolsMode: "off",
       approvedTools: [],
     });
-    assert.match(prompt, /界面实现与视觉规范/);
-    assert.match(prompt, /界面与功能设计知识包/);
+    assert.match(prompt, /核心协作规范/);
+    assert.match(prompt, /核心隐私与安全规范/);
+    assert.match(prompt, /核心质量与检视规范/);
+    if (templateId === "coder") assert.match(prompt, /界面实现与视觉规范/);
+    else assert.doesNotMatch(prompt, /界面实现与视觉规范/);
   }
 });
 

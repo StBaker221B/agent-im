@@ -414,6 +414,17 @@ export const api = {
       method: "POST",
       body: {},
     }),
+  agentOnboarding: (agentId) => request(`/api/agents/${encodeURIComponent(agentId)}/onboarding`),
+  refreshAgentOnboarding: (agentId) =>
+    request(`/api/agents/${encodeURIComponent(agentId)}/onboarding/refresh`, {
+      method: "POST",
+      body: {},
+    }),
+  completeAgentOnboarding: (agentId) =>
+    request(`/api/agents/${encodeURIComponent(agentId)}/onboarding/complete`, {
+      method: "POST",
+      body: {},
+    }),
   search: (q, { cursor = null, limit = 50 } = {}) =>
     request(
       `/api/search?q=${encodeURIComponent(q)}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,

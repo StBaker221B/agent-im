@@ -93,6 +93,17 @@
 - 新建 Agent 默认开启 `autoHandoff`、按模型推导 `contextWindow`（默认阈值 0.75）；已有 Agent 不会自动修改（四个通用测试 Agent 由 admin 后续处理）。自动 handoff/compact/reset 前均生成 handoff + 归档。
 - 仍待：handoff 自动提炼事实/决策、shared memory 联动、版本历史、检索/RAG、旧 native session 检索入口。
 
+### 4.7 核心知识包、角色技能与 Agent Onboarding（2026-12-19 实现）
+
+- **分层**：
+  - 所有角色自动加载核心知识包：`core-collaboration.md`、`core-privacy.md`、`core-quality.md`，以及 `role-routing.md`。
+  - 角色模板（`app/role-templates.mjs`，`ROLE_TEMPLATE_VERSION=2026-12-19.1`）只声明通用职责和必要角色知识包；移除了 generic/facilitator/product-manager/reviewer/qa/verifier 等不相关的 UI 知识包，`steward` 不再重复 `role-routing`。
+  - P3/P4 测试命令、端口、分支/worktree/PR 流程、公开仓库具体脱敏项等属于**团队/部署策略**，不应写入通用角色知识包；放到 agentHome 的 `AGENTS.md`、`knowledge/` 或团队文档，由管理员/lead 维护。
+- **角色技能**：`app/role-skills/*.md`（`privacy-redaction`、`evidence-handoff` 为核心技能；coder/reviewer/committer/qa/verifier/functional-verifier/security/toolsmith/steward 额外含 `code-review`）。Onboarding 将技能安装到 `<agentHome>/skills/<id>/SKILL.md` 并记录哈希。
+- **Onboarding 产物**：`onboarding.json`（模板 id/版本、知识包、已安装/缺失技能、状态）、`ONBOARDING.md` 清单；如果缺少 `AGENTS.md` 会生成初始化版本。`composeSystemPrompt` 在 `agent.onboarding.status !== "completed"` 时注入「初始化 / Onboarding（待完成）」提示。
+- **API/UI/同步**：`GET /api/agents/:id/onboarding`、`POST .../onboarding/refresh`、`POST .../onboarding/complete`；Agent 设置页显示初始化状态并可刷新/标记完成；`scripts/sync-agent-onboarding.mjs --state <state.json> [--apply] [--agent <name>]`（`npm run sync:agent-onboarding`）把已有 Agent 同步到当前模板/技能清单（备份 state，不覆盖已有自定义 `AGENTS.md`）。
+- **机器约束**：`scripts/check-public-redaction.mjs`（`npm run check:redaction`，CI 步骤 `Public redaction check`，在 PR 的 added lines 上检查个人路径/密钥/token/内部主机名）；`app/test/role-onboarding.test.mjs` 校验模板引用的知识包/技能存在且通用角色包不含 P3/P4/部署专属标记；角色模板变更走版本号+测试+PR。
+
 ## 5. 隔离与安全
 
 - 私有知识仅属于对应 agent 的 home，其他 agent 不会通过系统提示看到；同机进程/有 shell 权限的 agent 仍可能直接读文件（应用层不提供 OS 隔离）。

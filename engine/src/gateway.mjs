@@ -1771,6 +1771,17 @@ export class Gateway {
     let replayed = 0;
     let undeliverable = 0;
     for (const record of candidates) {
+      if (
+        reason === "auto_replay" &&
+        (this.engine.agents.get(record.agentId)?.driver === "external" ||
+          record.reason === "external_driver" ||
+          record.reason === "pending_after_switch")
+      ) {
+        // Pending inbox rows formed while the external driver owned the agent
+        // (or parked by switching to external) must not auto-start turns when
+        // the agent switches back. Explicit/manual replay is still allowed.
+        continue;
+      }
       if (reason === "auto_retry" && (record.attempts ?? 0) >= this.maxAutoRetries) {
         this.#setInboxStatus(record.agentId, record.eventId, "failed", "retry_exhausted");
         continue;
@@ -2916,6 +2927,54 @@ export class Gateway {
     return { replayed: true, ...resolvedBase, attempts };
   }
 
+  /**
+   * Shared ACK marker semantics for gateway turns and external sends: write
+   * message_ack audit, emit the live ack event, mark delivery processed and
+   * close the agent act with PASS (no room message).
+   */
+  #acknowledgeMessage({
+    agentId,
+    roomId,
+    threadId,
+    messageId,
+    mentions = [],
+    fence = {},
+    turnId = null,
+    actKey = null,
+    deliveryEventId = null,
+  }) {
+    const ackId = String(messageId ?? "").trim();
+    if (!ackId) {
+      this.audit.write({ kind: "ack_invalid", agentId, roomId, threadId, turnId });
+      return { ok: false };
+    }
+    this.audit.write({
+      kind: "message_ack",
+      agentId,
+      roomId,
+      threadId,
+      messageId: ackId,
+      turnId,
+    });
+    this.onEvent?.({
+      type: "ack",
+      agentId,
+      roomId,
+      threadId,
+      messageId: ackId,
+      turnId: turnId ?? null,
+    });
+    if (deliveryEventId) this.#setDelivery(deliveryEventId, roomId, agentId, "processed");
+    const ackAct = this.engine.agentAct(roomId, threadId, agentId, {
+      id: `ack-${fnv1a(agentId + ":" + (actKey ?? turnId ?? ackId))}`,
+      type: "pass",
+      text: "",
+      mentions,
+      ...fence,
+    });
+    return { ok: true, ackId, ackAct };
+  }
+
   /** Acknowledge one inbox record without deleting or replaying it. */
   ackInbox(agentId, eventId, status) {
     const record = this.inbox.get(this.#inboxKey(agentId, eventId));
@@ -3046,13 +3105,20 @@ export class Gateway {
       createdAt: Date.now(),
     };
     if (outbound.type === "ack") {
-      this.audit.write({
-        kind: "message_ack",
+      const ack = this.#acknowledgeMessage({
         agentId,
         roomId: rid,
         threadId: tid,
-        messageId: String(outbound.messageId ?? ""),
+        messageId: outbound.messageId,
+        mentions,
+        fence: { bus: true },
+        turnId: null,
+        actKey: correlation,
+        deliveryEventId: outbound.messageId,
       });
+      if (ack.ok && this.inbox.has(this.#inboxKey(agentId, ack.ackId))) {
+        this.#setInboxStatus(agentId, ack.ackId, "processed");
+      }
       return result;
     }
     const body = String(outbound.text ?? "").trim();
@@ -5089,45 +5155,28 @@ export class Gateway {
     let messageId = `local-${fnv1a(agentId + ":" + triggerId)}`;
 
     if (outbound.type === "ack") {
-      const ackId = String(outbound.messageId ?? "").trim();
-      if (!ackId) {
-        this.audit.write({ kind: "ack_invalid", agentId, roomId, threadId, turnId: turn?.id });
-        return null;
-      }
-      this.audit.write({
-        kind: "message_ack",
+      const ack = this.#acknowledgeMessage({
         agentId,
         roomId,
         threadId,
-        messageId: ackId,
-        turnId: turn?.id,
-      });
-      this.onEvent?.({
-        type: "ack",
-        agentId,
-        roomId,
-        threadId,
-        messageId: ackId,
-        turnId: turn?.id ?? null,
-      });
-      this.#setDelivery(triggerId, roomId, agentId, "processed");
-      const ackAct = this.engine.agentAct(roomId, threadId, agentId, {
-        id: `ack-${fnv1a(agentId + ":" + triggerId)}`,
-        type: "pass",
-        text: "",
+        messageId: outbound.messageId,
         mentions,
-        ...fence,
+        fence,
+        turnId: turn?.id ?? null,
+        actKey: triggerId,
+        deliveryEventId: triggerId,
       });
-      if (ackAct?.accepted === false) {
+      if (!ack.ok) return null;
+      if (ack.ackAct?.accepted === false) {
         this.audit.write({
           kind: "stale_reply",
           agentId,
-          reason: ackAct.reason,
+          reason: ack.ackAct.reason,
           turnId: turn?.id,
         });
         this.turnStore?.update(turn.id, {
           status: "failed",
-          error: ackAct.reason ?? "stale ack",
+          error: ack.ackAct.reason ?? "stale ack",
           errorCode: "stale_reply",
         });
         return null;

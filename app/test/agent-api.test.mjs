@@ -146,6 +146,9 @@ async function startFakeMatrix() {
     }
     if (method === "PUT" && /^\/rooms\/[^/]+\/send\/m\.room\.message\//.test(path)) {
       const roomId = decodeURIComponent(path.split("/")[2]);
+      if (typeof body?.body === "string" && body.body.includes("concurrent idem")) {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 150));
+      }
       const ev = addEvent(roomId, { type: "m.room.message", sender: token ?? ADMIN, content: body });
       return reply(200, { event_id: ev.event_id });
     }
@@ -709,6 +712,27 @@ test("external S1 API end-to-end: tokens, isolation, driver, send, wait/ack, res
     body: { text: "two without key" },
   });
   assert.notEqual(noKey1.data.eventId, noKey2.data.eventId);
+  const [concurrent1, concurrent2] = await Promise.all([
+    api(base, `/api/agent/v1/rooms/${encodeURIComponent(roomId)}/messages`, {
+      method: "POST",
+      token,
+      headers: { "Idempotency-Key": "idem-concurrent" },
+      body: { text: "concurrent idem" },
+    }),
+    api(base, `/api/agent/v1/rooms/${encodeURIComponent(roomId)}/messages`, {
+      method: "POST",
+      token,
+      headers: { "Idempotency-Key": "idem-concurrent" },
+      body: { text: "concurrent idem" },
+    }),
+  ]);
+  assert.deepEqual(
+    [concurrent1.status, concurrent2.status].sort((a, b) => a - b),
+    [200, 201],
+    `${JSON.stringify(concurrent1.data)} / ${JSON.stringify(concurrent2.data)}`,
+  );
+  assert.equal(concurrent1.data.eventId, concurrent2.data.eventId);
+  assert.ok(concurrent1.data.eventId);
   const allAgentEvents = [];
   let readCursor = null;
   while (true) {
@@ -722,6 +746,7 @@ test("external S1 API end-to-end: tokens, isolation, driver, send, wait/ack, res
     readCursor = page.data.nextCursor;
   }
   assert.equal(allAgentEvents.filter((message) => message.text === "idempotent hello").length, 1);
+  assert.equal(allAgentEvents.filter((message) => message.text === "concurrent idem").length, 1);
   assert.equal(allAgentEvents.filter((message) => message.text === "two without key").length, 2);
 
   // T-E7 wait/ack and ack on another agent's inbox.
@@ -810,12 +835,33 @@ test("external S1 API end-to-end: tokens, isolation, driver, send, wait/ack, res
   const nextIds = waitNext.data.events.map((event) => event.eventId);
   assert.ok(nextIds.includes(mention4.data.eventId));
   assert.equal(nextIds.includes(mention2.data.eventId), false);
+  const ackMarkerSend = await api(base, `/api/agent/v1/rooms/${encodeURIComponent(roomId)}/messages`, {
+    method: "POST",
+    token,
+    body: { text: `ACK: ${mention4.data.eventId}` },
+  });
+  assert.equal(ackMarkerSend.status, 200, JSON.stringify(ackMarkerSend.data));
+  assert.equal(ackMarkerSend.data.action, "ack");
+  assert.equal(ackMarkerSend.data.sent, false);
+  assert.equal(ackMarkerSend.data.eventId, null);
+  const waitAfterAckMarker = await api(base, "/api/agent/v1/wait?timeout=0", { token });
+  assert.equal(
+    waitAfterAckMarker.data.events.find((event) => event.eventId === mention4.data.eventId)?.status,
+    "processed",
+    "external ACK marker closes the acknowledged inbox event",
+  );
   const otherTokenRes = await api(base, `/api/agents/${encodeURIComponent(agent2Id)}/tokens`, {
     method: "POST",
     token: adminToken,
     body: { name: "helper2" },
   });
   assert.equal(otherTokenRes.status, 201, JSON.stringify(otherTokenRes.data));
+  const otherExternal = await api(base, `/api/agents/${encodeURIComponent(agent2Id)}`, {
+    method: "PATCH",
+    token: adminToken,
+    body: { driver: "external" },
+  });
+  assert.equal(otherExternal.status, 200, JSON.stringify(otherExternal.data));
   const otherAck = await api(base, `/api/agent/v1/inbox/${encodeURIComponent(mention4.data.eventId)}/ack`, {
     method: "POST",
     token: otherTokenRes.data.token,
@@ -1102,6 +1148,18 @@ test("external S1 API end-to-end: tokens, isolation, driver, send, wait/ack, res
   assert.equal(mcpOut.includes(secondToken), false);
 
   // T-E12 regression spot check: gateways still deliver when driver=gateway.
+  const pendingMention = await api(base, `/api/rooms/${encodeURIComponent(roomId)}/messages`, {
+    method: "POST",
+    token: adminToken,
+    body: { text: "@helper switch back pending" },
+  });
+  assert.equal(pendingMention.status, 200, JSON.stringify(pendingMention.data));
+  await waitFor(async () => {
+    const res = await api(base, "/api/agent/v1/wait?timeout=1", { token: secondToken });
+    return res.data.events.some(
+      (event) => event.eventId === pendingMention.data.eventId && event.status === "pending",
+    );
+  }, "pending inbox before switching back to gateway");
   const backToGateway = await api(base, `/api/agents/${encodeURIComponent(agentId)}`, {
     method: "PATCH",
     token: aliceToken,
@@ -1109,6 +1167,21 @@ test("external S1 API end-to-end: tokens, isolation, driver, send, wait/ack, res
   });
   assert.equal(backToGateway.status, 200, JSON.stringify(backToGateway.data));
   assert.equal(backToGateway.data.driver, "gateway");
+  const gatewayAckBlocked = await api(
+    base,
+    `/api/agent/v1/inbox/${encodeURIComponent(pendingMention.data.eventId)}/ack`,
+    { method: "POST", token: secondToken, body: { status: "processed" } },
+  );
+  assert.equal(gatewayAckBlocked.status, 409, JSON.stringify(gatewayAckBlocked.data));
+  assert.equal(gatewayAckBlocked.data.code, "agent_driven_by_gateway");
+  const waitAfterGatewayAck = await api(base, "/api/agent/v1/wait?timeout=0", {
+    token: secondToken,
+  });
+  assert.equal(
+    waitAfterGatewayAck.data.events.find((event) => event.eventId === pendingMention.data.eventId)?.status,
+    "pending",
+    "gateway-driven ack must not modify the inbox",
+  );
 });
 
 test("agent API enforces per-token read/write rate limits and wait concurrency", async (t) => {

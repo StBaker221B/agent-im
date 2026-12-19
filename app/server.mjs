@@ -9549,6 +9549,9 @@ async function handleAgentApi(req, res, url, parts) {
     });
   }
   const isWrite = isAck || (isMessages && method === "POST");
+  if (isWrite && agentDriver(agent) !== "external") {
+    return agentApiError(res, 409, "agent is driven by gateway", "agent_driven_by_gateway");
+  }
   const limiter = isWrite ? agentApiWriteLimiter : agentApiReadLimiter;
   const rate = limiter.check(tokenRecord.id);
   if (!rate.allowed) {
@@ -9670,9 +9673,6 @@ async function handleAgentApi(req, res, url, parts) {
         hasMore,
       });
     }
-    if (agentDriver(agent) !== "external") {
-      return agentApiError(res, 409, "agent is driven by gateway", "agent_driven_by_gateway");
-    }
     const parsedBody = await readAgentJsonBody(req);
     if (!parsedBody.ok) {
       return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
@@ -9688,7 +9688,16 @@ async function handleAgentApi(req, res, url, parts) {
     const idemCacheKey = idemKey ? `${agent.id}\n${idemKey}` : null;
     if (idemCacheKey) {
       const cached = agentApiIdempotency.get(idemCacheKey);
-      if (cached && cached.expiresAt > Date.now()) return json(res, 200, cached.result);
+      if (cached && (cached.inFlight || cached.expiresAt > Date.now())) {
+        if (cached.inFlight) {
+          const settled = await cached.promise;
+          if (!settled.ok) {
+            return agentApiError(res, settled.status, settled.error, settled.code);
+          }
+          return json(res, 200, settled.result);
+        }
+        return json(res, 200, cached.result);
+      }
       if (cached) agentApiIdempotency.delete(idemCacheKey);
     }
     if (!text.trim()) return agentApiError(res, 400, "empty message", "empty_message");
@@ -9707,6 +9716,22 @@ async function handleAgentApi(req, res, url, parts) {
       if (!found) return agentApiError(res, 404, "reply target not found", "reply_target_not_found");
     }
     const taskId = body.taskId === undefined || body.taskId === null ? null : String(body.taskId);
+    // Claim the idempotency key before the first async side effect so concurrent
+    // duplicates wait for this request instead of sending twice.
+    let inflight = null;
+    if (idemCacheKey) {
+      let resolveInflight;
+      const promise = new Promise((resolve) => {
+        resolveInflight = resolve;
+      });
+      inflight = {
+        inFlight: true,
+        promise,
+        expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+        resolve: (settled) => resolveInflight(settled),
+      };
+      agentApiIdempotency.set(idemCacheKey, inflight);
+    }
     try {
       const sent = await host.gateway.externalSend(agent.id, {
         roomId: room.id,
@@ -9727,12 +9752,13 @@ async function handleAgentApi(req, res, url, parts) {
       if (idemCacheKey) {
         const nowMs = Date.now();
         for (const [key, entry] of agentApiIdempotency) {
-          if (entry.expiresAt <= nowMs) agentApiIdempotency.delete(key);
+          if (!entry.inFlight && entry.expiresAt <= nowMs) agentApiIdempotency.delete(key);
         }
         agentApiIdempotency.set(idemCacheKey, {
           expiresAt: nowMs + 24 * 60 * 60 * 1000,
           result,
         });
+        inflight?.resolve({ ok: true, result });
       }
       writeAudit({
         kind: "agent_api",
@@ -9747,6 +9773,10 @@ async function handleAgentApi(req, res, url, parts) {
     } catch (err) {
       const status = err.status ?? 502;
       const code = err.code ?? "agent_unavailable";
+      if (idemCacheKey) {
+        agentApiIdempotency.delete(idemCacheKey);
+        inflight?.resolve({ ok: false, status, error: err.message ?? "send failed", code });
+      }
       writeAudit({
         kind: "agent_api",
         tokenId: tokenRecord.id,

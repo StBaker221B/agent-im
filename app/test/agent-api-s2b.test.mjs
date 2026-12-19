@@ -471,7 +471,7 @@ test("external S2b: media attachments, download Range/permissions, upload valida
     api(base, `/api/agent/v1/rooms/${encodeURIComponent(roomId)}/media`, {
       method: "POST",
       token,
-      body,
+      body: { threadId: "main", ...body },
       headers,
     });
   const messagesOf = (token = alphaRead, roomId = ROOM_A, query = "") =>
@@ -708,6 +708,13 @@ test("external S2b: media attachments, download Range/permissions, upload valida
   assert.equal(readOnlyUpload.data.code, "insufficient_scope");
   assert.equal(readOnlyUpload.data.required, "agent:send");
   const smallData = Buffer.from("small").toString("base64");
+  const missingThread = await api(base, `/api/agent/v1/rooms/${encodeURIComponent(ROOM_A)}/media`, {
+    method: "POST",
+    token: alphaFull,
+    body: { filename: "a.txt", contentType: "text/plain", data: smallData },
+  });
+  assert.equal(missingThread.status, 400);
+  assert.equal(missingThread.data.code, "invalid_request");
   for (const [body, status, code] of [
     [{ contentType: "text/plain", data: smallData }, 400, "invalid_request"],
     [{ filename: "", contentType: "text/plain", data: smallData }, 400, "invalid_request"],
@@ -733,6 +740,16 @@ test("external S2b: media attachments, download Range/permissions, upload valida
     ],
     [
       { filename: "a.txt", contentType: "text/plain", data: smallData, threadId: " main " },
+      400,
+      "invalid_request",
+    ],
+    [
+      { filename: "a.txt", contentType: "text/plain", data: smallData, threadId: null },
+      400,
+      "invalid_request",
+    ],
+    [
+      { filename: "a.txt", contentType: "text/plain", data: smallData, threadId: 123 },
       400,
       "invalid_request",
     ],
@@ -975,4 +992,13 @@ test("external S2b: media attachments, download Range/permissions, upload valida
   const processDownload = await download(processUpload.data.url, { token: alphaRead });
   assert.equal(processDownload.status, 200);
   assert.deepEqual(processDownload.body, processBody);
+  const processEventsBeforeGateway = matrix.roomEvents(ROOM_A).length;
+  const processGatewayUpload = await upload(ROOM_A, gatewayFull, {
+    filename: "gw.txt",
+    contentType: "text/plain",
+    data: Buffer.from("gateway").toString("base64"),
+  });
+  assert.equal(processGatewayUpload.status, 409);
+  assert.equal(processGatewayUpload.data.code, "agent_driven_by_gateway");
+  assert.equal(matrix.roomEvents(ROOM_A).length, processEventsBeforeGateway);
 });

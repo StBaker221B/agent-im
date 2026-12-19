@@ -434,6 +434,38 @@ export async function startGatewayProcess({
           });
         }
         return await host.gateway.resolveToolGateTurn(params);
+      case "gateway.externalSend":
+        if (typeof host.gateway?.externalSend !== "function") {
+          throw Object.assign(new Error("agent unavailable"), {
+            status: 503,
+            code: "agent_unavailable",
+          });
+        }
+        return await host.gateway.externalSend(params.agentId, {
+          roomId: params.roomId,
+          threadId: params.threadId,
+          text: params.text,
+          taskId: params.taskId,
+          correlationId: params.correlationId,
+        });
+      case "gateway.externalSendMedia": {
+        if (typeof host.gateway?.externalSendMedia !== "function") {
+          throw Object.assign(new Error("agent unavailable"), {
+            status: 503,
+            code: "agent_unavailable",
+          });
+        }
+        const bytes = Buffer.from(String(params.bytes ?? ""), "base64");
+        return await host.gateway.externalSendMedia(params.agentId, {
+          roomId: params.roomId,
+          filename: params.filename,
+          contentType: params.contentType,
+          bytes,
+          caption: params.caption,
+          mentions: params.mentions,
+          correlationId: params.correlationId,
+        });
+      }
       case "gateway.auditWrite":
         if (!host.gateway?.audit?.write)
           throw Object.assign(new Error("audit unavailable"), { code: "unsupported" });

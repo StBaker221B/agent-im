@@ -120,6 +120,15 @@ export class GatewayClient {
       parallelismGateState: () => client.request("gateway.parallelismGateState"),
       drainForFallback: (params) => client.request("gateway.drainForFallback", params ?? {}),
       resolveToolGateTurn: (params) => client.request("gateway.resolveToolGateTurn", params ?? {}),
+      externalSend: (agentId, params = {}) => client.request("gateway.externalSend", { ...params, agentId }),
+      externalSendMedia: (agentId, params = {}) =>
+        client.request("gateway.externalSendMedia", {
+          ...params,
+          agentId,
+          bytes: (Buffer.isBuffer(params.bytes) ? params.bytes : Buffer.from(params.bytes ?? [])).toString(
+            "base64",
+          ),
+        }),
       deliveryFor: (eventId) => client.#deliveries.get(eventId) ?? null,
     };
 

@@ -2375,6 +2375,9 @@ export class Gateway {
       taskId: ev.taskId,
       taskOwner: ev.taskOwner,
       artifact: ev.artifact,
+      ...(ev.msgtype && ev.msgtype !== "m.text" ? { msgtype: ev.msgtype } : {}),
+      ...(ev.url ? { url: ev.url } : {}),
+      ...(ev.fileInfo ? { fileInfo: ev.fileInfo } : {}),
       // Keep the transport origin time: a new agent's first sync can replay
       // messages created before it joined, and the engine filters those.
       createdAt: ev.createdAt,
@@ -3173,6 +3176,130 @@ export class Gateway {
       correlationId: correlation,
     });
     return result;
+  }
+
+  /**
+   * Upload media bytes as an external agent and post one attachment message.
+   * Unlike reply turns this never resolves local image paths; bytes come from
+   * the caller. The attachment message is recorded in the local thread so
+   * agent GET /messages can project its attachments metadata immediately.
+   */
+  async externalSendMedia(
+    agentId,
+    {
+      roomId,
+      filename = "file",
+      contentType = "application/octet-stream",
+      bytes = null,
+      caption = "",
+      mentions = [],
+      correlationId = null,
+    } = {},
+  ) {
+    if (!this.running) {
+      throw Object.assign(new Error("gateway not running"), {
+        status: 503,
+        code: "agent_unavailable",
+      });
+    }
+    const profile = this.engine.agents.get(agentId);
+    if (!profile || profile.kind !== "agent") {
+      throw Object.assign(new Error("agent not found"), { status: 404, code: "agent_not_found" });
+    }
+    if (profile.driver !== "external") {
+      throw Object.assign(new Error("agent is driven by gateway"), {
+        status: 409,
+        code: "agent_driven_by_gateway",
+      });
+    }
+    const rid = String(roomId ?? "").trim();
+    const room = this.engine.rooms.get(rid);
+    if (!room) {
+      throw Object.assign(new Error("room not found"), { status: 404, code: "room_not_found" });
+    }
+    if (!room.members.includes(agentId)) {
+      throw Object.assign(new Error("not a room member"), {
+        status: 403,
+        code: "not_room_member",
+      });
+    }
+    const client = this.clients.get(agentId);
+    if (!client) {
+      throw Object.assign(new Error("agent client not available"), {
+        status: 503,
+        code: "agent_unavailable",
+      });
+    }
+    const payload = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes ?? []);
+    if (!this.engine.getThread(rid, "main")) {
+      this.engine.createThread({ roomId: rid, threadId: "main" });
+    }
+    const correlation =
+      String(correlationId ?? "").trim() ||
+      `ext-media-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const type = String(contentType ?? "").toLowerCase();
+    const msgtype = type.startsWith("image/")
+      ? "m.image"
+      : type.startsWith("audio/")
+        ? "m.audio"
+        : type.startsWith("video/")
+          ? "m.video"
+          : "m.file";
+    const info = { mimetype: contentType, size: payload.length, name: filename };
+    const text = caption || filename;
+    const mxc = await client.uploadMedia(payload, { contentType, filename });
+    const sent = await client.send(rid, {
+      threadId: "main",
+      msgtype,
+      text,
+      mentions: [...mentions],
+      url: mxc,
+      info,
+      schemaVersion: "1",
+      correlationId: correlation,
+      txnId: `ext-media-${fnv1a(agentId + ":" + correlation)}`,
+    });
+    this.processed.add(sent.eventId);
+    const act = this.engine.agentAct(rid, "main", agentId, {
+      id: sent.eventId,
+      type: "message",
+      text,
+      intent: "chat",
+      mentions: [...mentions],
+      msgtype,
+      url: mxc,
+      fileInfo: info,
+      bus: true,
+    });
+    if (act?.message) {
+      this.#initDelivery(act.message);
+      if (act.wake?.length) {
+        const targets = this.#filterWake(rid, { wake: act.wake, message: act.message });
+        for (const target of new Set(targets)) {
+          this.#scheduleBusTurn(target, rid, "main", act.message);
+        }
+      }
+    }
+    this.audit.write({
+      kind: "external_send",
+      agentId,
+      roomId: rid,
+      threadId: "main",
+      action: "media_upload",
+      sent: true,
+      eventId: sent.eventId,
+      correlationId: correlation,
+    });
+    return {
+      eventId: sent.eventId,
+      roomId: rid,
+      threadId: "main",
+      msgtype,
+      url: mxc,
+      fileInfo: info,
+      mentions: [...mentions],
+      createdAt: Date.now(),
+    };
   }
 
   /** External trigger for a volunteer turn (cron/script/demo). */

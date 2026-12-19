@@ -449,6 +449,9 @@ export class Engine {
       taskId: input.taskId,
       taskOwner: input.taskOwner,
       artifact: input.artifact,
+      ...(input.msgtype && input.msgtype !== "m.text" ? { msgtype: input.msgtype } : {}),
+      ...(input.url ? { url: input.url } : {}),
+      ...(input.fileInfo ? { fileInfo: input.fileInfo } : {}),
       createdAt: input.createdAt ?? this.now,
     };
 
@@ -769,6 +772,9 @@ export class Engine {
         proposalId: outbound.proposalId,
         taskId: outbound.taskId,
         artifact: outbound.artifact,
+        msgtype: outbound.msgtype,
+        url: outbound.url,
+        fileInfo: outbound.fileInfo,
         id: outId,
       },
       { bus },
@@ -1159,6 +1165,9 @@ export class Engine {
       proposalId: payload.proposalId,
       taskId: payload.taskId,
       artifact: payload.artifact,
+      ...(payload.msgtype && payload.msgtype !== "m.text" ? { msgtype: payload.msgtype } : {}),
+      ...(payload.url ? { url: payload.url } : {}),
+      ...(payload.fileInfo ? { fileInfo: payload.fileInfo } : {}),
       createdAt: this.now,
     };
     thread.version += 1;

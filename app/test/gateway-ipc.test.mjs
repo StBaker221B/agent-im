@@ -82,6 +82,23 @@ function makeFakeHost({ dataDir }) {
         slotId: params.slotId,
       };
     },
+    async externalSend(agentId, params) {
+      calls.push(["externalSend", agentId, params]);
+      return { action: "message", sent: true, eventId: "$ext1", roomId: params.roomId };
+    },
+    async externalSendMedia(agentId, params) {
+      calls.push(["externalSendMedia", agentId, params]);
+      return {
+        eventId: "$media1",
+        roomId: params.roomId,
+        threadId: "main",
+        msgtype: "m.image",
+        url: "mxc://localhost/m1",
+        fileInfo: { mimetype: params.contentType, size: params.bytes.length, name: params.filename },
+        mentions: params.mentions ?? [],
+        createdAt: 123,
+      };
+    },
   };
   const calls = [];
   const host = {
@@ -577,5 +594,39 @@ test("child execution and lease callbacks round-trip through the parent", async 
     { ok: true, taskId: "task-1" },
   );
 
+  await ctx.client.close();
+});
+
+test("facade bridges external send and media upload over IPC with base64 bytes", async (t) => {
+  const ctx = await setup(t);
+  await ctx.client.start();
+  const sent = await ctx.client.gateway.externalSend(AGENT_ID, {
+    roomId: ROOM_ID,
+    threadId: "main",
+    text: "hello",
+    taskId: null,
+    correlationId: "c1",
+  });
+  assert.equal(sent.eventId, "$ext1");
+  const media = await ctx.client.gateway.externalSendMedia(AGENT_ID, {
+    roomId: ROOM_ID,
+    filename: "a.txt",
+    contentType: "text/plain",
+    bytes: Buffer.from([0, 1, 2, 255, 254]),
+    caption: "hi @human",
+    mentions: [HUMAN_ID],
+    correlationId: "c2",
+  });
+  assert.equal(media.eventId, "$media1");
+  assert.equal(media.fileInfo.size, 5);
+  const sendCalls = ctx.fake.calls.filter(([name]) => name === "externalSend");
+  assert.equal(sendCalls.length, 1);
+  assert.equal(sendCalls[0][2].text, "hello");
+  const mediaCalls = ctx.fake.calls.filter(([name]) => name === "externalSendMedia");
+  assert.equal(mediaCalls.length, 1);
+  assert.equal(Buffer.isBuffer(mediaCalls[0][2].bytes), true);
+  assert.deepEqual([...mediaCalls[0][2].bytes], [0, 1, 2, 255, 254]);
+  assert.equal(mediaCalls[0][2].caption, "hi @human");
+  assert.deepEqual(mediaCalls[0][2].mentions, [HUMAN_ID]);
   await ctx.client.close();
 });

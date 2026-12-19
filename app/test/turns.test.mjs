@@ -109,3 +109,14 @@ test("turn store prunes oldest completed turns up to maxTurns but keeps active o
   assert.equal(store.get(active.id).status, "running");
   assert.ok(store.list().some((turn) => turn.id === active.id));
 });
+
+test("markStale with olderThanMs 0 marks a fresh running turn immediately", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agentim-turns-stale-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new TurnStore(join(dir, "turns.json"));
+  const turn = store.create({ roomId: "!room:test", triggerEventId: "$fresh", agentId: "@agent:test" });
+  store.update(turn.id, { status: "running" });
+  const changed = store.markStale({ olderThanMs: 0 });
+  assert.equal(changed, 1);
+  assert.equal(store.get(turn.id).status, "unknown");
+});

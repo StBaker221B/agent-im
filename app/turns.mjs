@@ -211,7 +211,7 @@ export class TurnStore {
     for (const turn of this.turns) {
       if (!["running", "awaiting_approval"].includes(turn.status)) continue;
       const updated = Date.parse(turn.updatedAt ?? "");
-      if (!Number.isFinite(updated) || current - updated <= olderThanMs) continue;
+      if (!Number.isFinite(updated) || current - updated < olderThanMs) continue;
       turn.status = "unknown";
       turn.error = "stale after restart";
       turn.errorCode = "stale";

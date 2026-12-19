@@ -2619,6 +2619,7 @@ async function roomSummary(room, viewer = null) {
     pinnedAt: pref.pinnedAt ?? null,
     folder: pref.folder ?? "",
     muted: Boolean(pref.muted),
+    dismissedDecisions: Array.isArray(pref.dismissedDecisions) ? pref.dismissedDecisions : [],
     hidden:
       Boolean(pref.hidden) && (!last || (last.createdAt ?? 0) <= (pref.hiddenAt ?? Number.MAX_SAFE_INTEGER)),
     isMember: (room.memberIds ?? []).includes(viewerId),
@@ -13317,6 +13318,24 @@ async function handleApi(req, res, url) {
     store.markRead(roomId, Date.now(), viewerId);
     writeAudit({ kind: "room_clear_history", roomId, by: viewerId });
     return json(res, 200, { ok: true, clearedAt: pref?.clearedAt ?? Date.now() });
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "rooms" &&
+    parts[3] === "decisions" &&
+    parts[5] === "dismiss" &&
+    parts.length === 6
+  ) {
+    const roomId = decodeURIComponent(parts[2]);
+    const messageId = decodeURIComponent(parts[4]);
+    const room = store.room(roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    if (!messageId || messageId.length > 200) return json(res, 400, { error: "bad message id" });
+    const viewerId = authUser?.matrixId ?? authUser?.id ?? store.human.id;
+    const pref = store.updateRoomPref(viewerId, roomId, { dismissDecision: messageId });
+    writeAudit({ kind: "room_decision_dismissed", roomId, messageId, by: viewerId });
+    return json(res, 200, { ok: true, dismissedDecisions: pref?.dismissedDecisions ?? [] });
   }
 
   if (req.method === "POST" && parts[1] === "rooms" && parts[3] === "messages" && parts.length === 4) {

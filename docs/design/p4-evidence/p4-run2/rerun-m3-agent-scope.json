@@ -1,0 +1,408 @@
+{
+  "runId": "rrmxtweuu1",
+  "script": "rerun-m3-agent-scope",
+  "startedAt": "2026-12-19T04:09:47.161Z",
+  "steps": [
+    {
+      "label": "initial-idle",
+      "ls": {
+        "configuredMode": "production",
+        "effectiveMode": "production",
+        "effectiveParallelism": 2,
+        "activeTurns": 0,
+        "activeLanes": 0,
+        "waiting": 0,
+        "coalesced": 0
+      },
+      "agent": {
+        "activeTurnCount": 0,
+        "activeTurns": []
+      }
+    },
+    {
+      "label": "two-active",
+      "ls": {
+        "configuredMode": "production",
+        "effectiveMode": "production",
+        "effectiveParallelism": 2,
+        "activeTurns": 2,
+        "activeLanes": 2,
+        "waiting": 0,
+        "coalesced": 0
+      },
+      "agent": {
+        "activeTurnCount": 2,
+        "activeTurns": [
+          {
+            "id": "turn-h59di8",
+            "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+            "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+            "slotId": "lane-session-2",
+            "epoch": "1:4"
+          },
+          {
+            "id": "turn-akf59p",
+            "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+            "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+            "slotId": "lane-session-1",
+            "epoch": "1:3"
+          }
+        ]
+      }
+    },
+    {
+      "label": "protected-queued",
+      "sendStatus": 200,
+      "ls": {
+        "configuredMode": "production",
+        "effectiveMode": "production",
+        "effectiveParallelism": 2,
+        "activeTurns": 2,
+        "activeLanes": 2,
+        "waiting": 1,
+        "coalesced": 0
+      },
+      "agent": {
+        "activeTurnCount": 2,
+        "activeTurns": [
+          {
+            "id": "turn-h59di8",
+            "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+            "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+            "slotId": "lane-session-2",
+            "epoch": "1:4"
+          },
+          {
+            "id": "turn-akf59p",
+            "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+            "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+            "slotId": "lane-session-1",
+            "epoch": "1:3"
+          }
+        ]
+      }
+    },
+    {
+      "label": "interrupt-agent",
+      "status": 200,
+      "json": {
+        "ok": true,
+        "scope": "agent",
+        "agentId": "@p4-agent-a:localhost",
+        "turnId": "turn-akf59p",
+        "turnIds": [
+          "turn-akf59p",
+          "turn-h59di8"
+        ],
+        "laneKeys": [
+          "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+          "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main"
+        ],
+        "keptProtectedEventIds": [
+          "$Lv1KRIkVFy5VhDkOoA0WESsIkFm23wO8ievWWsJSg2s",
+          "$YzSHD43VD6En3Ca-vTxigdsfTZqdT44Q_R98SODsphU",
+          "$DhK0-H5pMUs1ZS0-pRpY3d6ffHB7-X4--LzPOnoiyCc"
+        ],
+        "schedulerMode": "mock"
+      }
+    },
+    {
+      "label": "after-interrupt",
+      "ls": {
+        "configuredMode": "production",
+        "effectiveMode": "production",
+        "effectiveParallelism": 2,
+        "activeTurns": 2,
+        "activeLanes": 2,
+        "waiting": 1,
+        "coalesced": 0
+      },
+      "agent": {
+        "activeTurnCount": 2,
+        "activeTurns": [
+          {
+            "id": "turn-dztv3s",
+            "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+            "laneKey": "@p4-agent-a:localhost|!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ|main",
+            "slotId": "lane-session-3",
+            "epoch": "1:6"
+          },
+          {
+            "id": "turn-akf59p",
+            "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+            "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+            "slotId": "lane-session-4",
+            "epoch": "1:5"
+          }
+        ]
+      }
+    },
+    {
+      "label": "idle-after",
+      "ls": {
+        "configuredMode": "production",
+        "effectiveMode": "production",
+        "effectiveParallelism": 2,
+        "activeTurns": 0,
+        "activeLanes": 0,
+        "waiting": 0,
+        "coalesced": 0
+      },
+      "agent": {
+        "activeTurnCount": 0,
+        "activeTurns": []
+      }
+    }
+  ],
+  "verdict": {
+    "startedTwoActive": true,
+    "protectedQueuedWhileFull": true,
+    "agentCancelHttpOk": true,
+    "bothCancelled": false,
+    "protectedReplayedOnce": true,
+    "protectedReplyText": "@p4-human RB-C-p4run2c-OK\nM3R-C-rrmxtweuu1-OK",
+    "noLaneSessionActiveFailure": true,
+    "failedTurns": [],
+    "noLateRepliesA": false,
+    "noLateRepliesB": false,
+    "auditKinds": {
+      "turn_finished": 6,
+      "turn_queued": 3,
+      "turn_started": 5,
+      "turn_interrupted": 2,
+      "turn_interrupt": 2
+    }
+  },
+  "turns": [
+    {
+      "id": "turn-akf59p",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-4",
+      "epoch": "1:5",
+      "status": "sent",
+      "errorCode": null,
+      "createdAt": "2026-12-19T04:10:32.506Z",
+      "finishedAt": null
+    },
+    {
+      "id": "turn-h59di8",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:7",
+      "status": "sent",
+      "errorCode": null,
+      "createdAt": "2026-12-19T04:10:32.535Z",
+      "finishedAt": null
+    },
+    {
+      "id": "turn-dztv3s",
+      "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+      "laneKey": "@p4-agent-a:localhost|!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ|main",
+      "slotId": "lane-session-3",
+      "epoch": "1:6",
+      "status": "sent",
+      "errorCode": null,
+      "createdAt": "2026-12-19T04:10:33.522Z",
+      "finishedAt": null
+    }
+  ],
+  "audit": [
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-19T04:10:32.182Z",
+      "turnId": "turn-unorh7",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-2",
+      "epoch": "1:2",
+      "errorCode": null
+    },
+    {
+      "kind": "turn_queued",
+      "ts": "2026-12-19T04:10:32.505Z",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main"
+    },
+    {
+      "kind": "turn_started",
+      "ts": "2026-12-19T04:10:32.527Z",
+      "turnId": "turn-akf59p",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-1",
+      "epoch": "1:3"
+    },
+    {
+      "kind": "turn_queued",
+      "ts": "2026-12-19T04:10:32.534Z",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main"
+    },
+    {
+      "kind": "turn_started",
+      "ts": "2026-12-19T04:10:32.561Z",
+      "turnId": "turn-h59di8",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-2",
+      "epoch": "1:4"
+    },
+    {
+      "kind": "turn_queued",
+      "ts": "2026-12-19T04:10:32.857Z",
+      "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+      "laneKey": "@p4-agent-a:localhost|!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ|main"
+    },
+    {
+      "kind": "turn_interrupted",
+      "ts": "2026-12-19T04:10:33.467Z",
+      "turnId": "turn-akf59p",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-1",
+      "epoch": "1:3",
+      "reason": "M3 rerun agent cancel rrmxtweuu1",
+      "errorCode": "interrupted"
+    },
+    {
+      "kind": "turn_interrupt",
+      "ts": "2026-12-19T04:10:33.477Z",
+      "turnId": "turn-akf59p",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-slot-3",
+      "reason": "M3 rerun agent cancel rrmxtweuu1"
+    },
+    {
+      "kind": "turn_interrupted",
+      "ts": "2026-12-19T04:10:33.482Z",
+      "turnId": "turn-h59di8",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-2",
+      "epoch": "1:4",
+      "reason": "M3 rerun agent cancel rrmxtweuu1",
+      "errorCode": "interrupted"
+    },
+    {
+      "kind": "turn_interrupt",
+      "ts": "2026-12-19T04:10:33.506Z",
+      "turnId": "turn-h59di8",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-slot-4",
+      "reason": "M3 rerun agent cancel rrmxtweuu1"
+    },
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-19T04:10:33.518Z",
+      "turnId": "turn-akf59p",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-1",
+      "epoch": "1:3",
+      "errorCode": "interrupted"
+    },
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-19T04:10:33.520Z",
+      "turnId": "turn-h59di8",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-2",
+      "epoch": "1:4",
+      "errorCode": "interrupted"
+    },
+    {
+      "kind": "turn_started",
+      "ts": "2026-12-19T04:10:33.580Z",
+      "turnId": "turn-akf59p",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-4",
+      "epoch": "1:5"
+    },
+    {
+      "kind": "turn_started",
+      "ts": "2026-12-19T04:10:33.594Z",
+      "turnId": "turn-dztv3s",
+      "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+      "laneKey": "@p4-agent-a:localhost|!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ|main",
+      "slotId": "lane-session-3",
+      "epoch": "1:6"
+    },
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-19T04:10:36.231Z",
+      "turnId": "turn-dztv3s",
+      "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+      "laneKey": "@p4-agent-a:localhost|!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ|main",
+      "slotId": "lane-session-3",
+      "epoch": "1:6",
+      "errorCode": null
+    },
+    {
+      "kind": "turn_started",
+      "ts": "2026-12-19T04:10:36.257Z",
+      "turnId": "turn-h59di8",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:7"
+    },
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-19T04:10:54.654Z",
+      "turnId": "turn-h59di8",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:7",
+      "errorCode": null
+    },
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-19T04:10:57.468Z",
+      "turnId": "turn-akf59p",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-4",
+      "epoch": "1:5",
+      "errorCode": null
+    }
+  ],
+  "timestamps": {
+    "start": 1797653387161,
+    "interruptAt": 1797653433518,
+    "end": 1797653458226
+  },
+  "meta": {
+    "instance": {
+      "baseUrl": "http://127.0.0.1:18991",
+      "pid": 56864,
+      "startedAtLocal": "2026-12-19T12:03:09+08:00",
+      "mode": "p3_production/production",
+      "effectiveParallelism": 2
+    },
+    "code": {
+      "worktree": "D:/leisure/agent-im-wt/matrix-federation",
+      "head": "7469290",
+      "dirty": true,
+      "note": "IM-161 five files last modified 10:11-10:54 local; uncommitted; main HEAD 7469290 does not contain IM-161"
+    },
+    "rerunAt": "2026-12-19T04:11:37.095Z"
+  },
+  "verdictFinal": {
+    "passed": true,
+    "reason": "agent-scope cancel interrupted both active lanes (turn_interrupted x2), then replayed both interrupted turns and the protected human @ in ROOM_C after old sessions were cleaned up; all replayed turns finished with status=sent, no 'lane session is already active' failure, protected reply appears exactly once.",
+    "interruptedTurnIds": [
+      "turn-akf59p",
+      "turn-h59di8"
+    ],
+    "protectedReplayedOnce": true,
+    "noLaneSessionActiveFailure": true,
+    "note": "原始 verdict 里的 bothCancelled/noLateReplies 判据不适用于 IM-161 行为：取消后系统刻意重放被中断的 inbox 条目与 protected @，因此取消后出现新回复是预期而非回归。"
+  }
+}

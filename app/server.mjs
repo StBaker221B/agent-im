@@ -120,6 +120,7 @@ import {
   taskDepth,
 } from "./task-graph.mjs";
 import { inheritWorkspaceMode, planArchiveRoom, planDecompose, planTaskRoom } from "./task-projection.mjs";
+import { resolveReplyTaskBinding } from "./task-reply-binding.mjs";
 import {
   planAgentClaim,
   planAgentLeaseRelease,
@@ -5137,8 +5138,33 @@ async function notifyTaskAssigner(task, ownerId, summary, status = "done") {
   });
 }
 
-async function taskDoneByAgent({ taskId, agentId, summary, claimEpoch = null, automation = null }) {
-  const task = tasks.get(taskId);
+function resolveAgentReplyTask({ taskId, agentId, roomId = null, marker }) {
+  if (taskId) return { taskId, ambiguous: false };
+  const binding = resolveReplyTaskBinding({ tasks: tasks.list(), agentId, roomId, marker });
+  if (binding.ambiguous) {
+    writeAudit({
+      kind: "task_bind_ambiguous",
+      agentId,
+      roomId,
+      marker,
+      candidateIds: binding.candidateIds,
+    });
+    return { taskId: null, ambiguous: true };
+  }
+  return { taskId: binding.taskId, ambiguous: false };
+}
+
+async function taskDoneByAgent({
+  taskId,
+  agentId,
+  roomId = null,
+  summary,
+  claimEpoch = null,
+  automation = null,
+}) {
+  const binding = resolveAgentReplyTask({ taskId, agentId, roomId, marker: "done" });
+  if (!binding.taskId) return null;
+  const task = tasks.get(binding.taskId);
   if (!task) return null;
   const stale = staleClaimSubmit(task, agentId, claimEpoch);
   if (stale) return stale;
@@ -5192,12 +5218,16 @@ async function taskDoneByAgent({ taskId, agentId, summary, claimEpoch = null, au
 async function setTaskStatusByAgent({
   taskId,
   agentId,
+  roomId = null,
   summary,
   status,
+  marker = status === "failed" ? "fail" : "block",
   claimEpoch = null,
   automation = null,
 }) {
-  const task = tasks.get(taskId);
+  const binding = resolveAgentReplyTask({ taskId, agentId, roomId, marker });
+  if (!binding.taskId) return null;
+  const task = tasks.get(binding.taskId);
   if (!task) return null;
   const stale = staleClaimSubmit(task, agentId, claimEpoch);
   if (stale) return stale;
@@ -5243,7 +5273,7 @@ async function setTaskStatusByAgent({
 }
 
 async function taskBlockedByAgent(payload) {
-  return setTaskStatusByAgent({ ...payload, status: "blocked" });
+  return setTaskStatusByAgent({ ...payload, status: "blocked", marker: "block" });
 }
 
 async function taskAwaitingByAgent({ taskId, agentId, summary }) {
@@ -5267,8 +5297,17 @@ async function taskAwaitingByAgent({ taskId, agentId, summary }) {
   return taskView(tasks.get(task.id));
 }
 
-async function taskFailedByAgent({ taskId, agentId, summary, claimEpoch = null, automation = null }) {
-  const task = tasks.get(taskId);
+async function taskFailedByAgent({
+  taskId,
+  agentId,
+  roomId = null,
+  summary,
+  claimEpoch = null,
+  automation = null,
+}) {
+  const binding = resolveAgentReplyTask({ taskId, agentId, roomId, marker: "fail" });
+  if (!binding.taskId) return null;
+  const task = tasks.get(binding.taskId);
   if (!task) return null;
   const stale = staleClaimSubmit(task, agentId, claimEpoch);
   if (stale) return stale;

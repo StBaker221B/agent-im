@@ -6787,12 +6787,10 @@ async function tickTasks() {
         }
       }
     }
-    // Agent self-check fallback (quiet-room, one-shot per message watermark):
-    // only when the agent is idle, an actionable signal exists (mention /
-    // request / direct DM / ready task), the room has been quiet for the
-    // configured interval (no new message and no agent activity), and this
-    // signal watermark has not been checked yet. No repeated polling without
-    // new signals.
+    // Agent self-check fallback: L0 deterministic classification (no LLM) ->
+    // L1 deterministic replay of addressed unread messages (original trigger,
+    // no synthetic [自检] prompt). L2 light judgment is not enabled in this
+    // slice; ambiguous requests are only audited as skipped.
     if (
       agentSelfCheckMs > 0 ||
       store.agents.some((agent) => agent.selfCheck !== undefined || agent.selfCheckMs !== undefined)
@@ -6827,38 +6825,6 @@ async function tickTasks() {
               String(left.createdAt ?? "").localeCompare(String(right.createdAt ?? "")) ||
               String(left.id).localeCompare(String(right.id)),
           );
-        const lastActivity = lastAgentActivityByRoom(agent.id);
-        const unread =
-          typeof host.gateway?.selfCheckSignals === "function"
-            ? host.gateway.selfCheckSignals(agent.id, {
-                sinceByRoom: lastActivity,
-              })
-            : { count: 0, mentions: 0, rooms: [], actionableCount: 0, roomDetails: [] };
-        const quietRooms = (unread.roomDetails ?? [])
-          .filter((detail) => detail.actionable > 0)
-          .filter((detail) => {
-            const room = store.room(detail.roomId);
-            return room && !room.paused;
-          })
-          .filter((detail) => {
-            const key = `${agent.id}|${detail.roomId}`;
-            const checked = selfCheckWatermarks.get(key);
-            if (!checked) return true;
-            return !(
-              Number(checked.latestActionableAt ?? 0) >= Number(detail.latestActionableAt ?? 0) &&
-              checked.latestActionableId === detail.latestActionableId
-            );
-          })
-          .filter((detail) => {
-            const lastRoomMessage = Number(detail.lastMessageAt) || 0;
-            const lastAgentTurn = Number(lastActivity.get(detail.roomId)) || 0;
-            return now - Math.max(lastRoomMessage, lastAgentTurn) >= intervalMs;
-          })
-          .sort(
-            (left, right) => Number(right.latestActionableAt ?? 0) - Number(left.latestActionableAt ?? 0),
-          );
-        if (!readyTasks.length && !quietRooms.length) continue;
-        agentSelfCheckAt.set(agent.id, now);
         if (readyTasks.length) {
           const task = readyTasks[0];
           try {
@@ -6866,6 +6832,7 @@ async function tickTasks() {
             agentSelfCheckAt.set(agent.id, Date.now());
             writeAudit({
               kind: "self_check_wake",
+              origin: "self_check_dispatch",
               agentId: agent.id,
               reason: "ready_task",
               taskId: task.id,
@@ -6877,37 +6844,113 @@ async function tickTasks() {
           }
           continue;
         }
-        const target = quietRooms[0];
+        const lastActivity = lastAgentActivityByRoom(agent.id);
+        const unread =
+          typeof host.gateway?.selfCheckSignals === "function"
+            ? host.gateway.selfCheckSignals(agent.id, {
+                sinceByRoom: lastActivity,
+              })
+            : {
+                count: 0,
+                mentions: 0,
+                rooms: [],
+                actionableCount: 0,
+                addressedCount: 0,
+                ambiguousCount: 0,
+                roomDetails: [],
+              };
+        const addressedRooms = (unread.roomDetails ?? [])
+          .filter((detail) => detail.addressed > 0)
+          .filter((detail) => {
+            const room = store.room(detail.roomId);
+            return room && !room.paused;
+          })
+          .filter((detail) => {
+            const key = `${agent.id}|${detail.roomId}`;
+            const checked = selfCheckWatermarks.get(key);
+            if (!checked) return true;
+            return !(
+              Number(checked.latestAddressedAt ?? 0) >= Number(detail.latestAddressedAt ?? 0) &&
+              checked.latestAddressedId === detail.latestAddressedId
+            );
+          })
+          .sort((left, right) => Number(right.latestAddressedAt ?? 0) - Number(left.latestAddressedAt ?? 0));
+        if (addressedRooms.length) {
+          const target = addressedRooms[0];
+          const roomId = target.roomId;
+          const eventId = target.latestAddressedId;
+          if (!roomId || !eventId) continue;
+          const wmKey = `${agent.id}|${roomId}`;
+          const previous = selfCheckWatermarks.get(wmKey) ?? {};
+          const advance = () =>
+            selfCheckWatermarks.set(wmKey, {
+              ...previous,
+              latestAddressedAt: target.latestAddressedAt,
+              latestAddressedId: target.latestAddressedId,
+              latestActionableAt: target.latestActionableAt,
+              latestActionableId: target.latestActionableId,
+              checkedAt: now,
+            });
+          try {
+            const replay = await host.gateway.selfCheckReplay(agent.id, {
+              eventId,
+              roomId,
+              threadId: target.latestAddressedThreadId ?? null,
+              reason: "addressed_signal",
+            });
+            if (replay?.replayed) {
+              agentSelfCheckAt.set(agent.id, Date.now());
+              advance();
+              log(`[app] self-check replay ${agent.id} room=${roomId} event=${eventId}`);
+            } else if (replay?.handled) {
+              advance();
+            } else {
+              log(
+                `[app] self-check replay skipped ${agent.id} room=${roomId} event=${eventId} ` +
+                  `reason=${replay?.reason ?? "unknown"}`,
+              );
+            }
+          } catch (err) {
+            // Do not advance the watermark: retry on a later tick/interval.
+            log(`[app] self-check replay ${agent.id} failed: ${err.message}`);
+          }
+          continue;
+        }
+        const ambiguousRooms = (unread.roomDetails ?? [])
+          .filter((detail) => detail.ambiguous > 0)
+          .filter((detail) => {
+            const room = store.room(detail.roomId);
+            return room && !room.paused;
+          })
+          .filter((detail) => {
+            const key = `${agent.id}|${detail.roomId}`;
+            const checked = selfCheckWatermarks.get(key);
+            if (!checked) return true;
+            return !(
+              Number(checked.latestAmbiguousAt ?? 0) >= Number(detail.latestAmbiguousAt ?? 0) &&
+              checked.latestAmbiguousId === detail.latestAmbiguousId
+            );
+          })
+          .sort((left, right) => Number(right.latestAmbiguousAt ?? 0) - Number(left.latestAmbiguousAt ?? 0));
+        if (!ambiguousRooms.length) continue;
+        const target = ambiguousRooms[0];
         const roomId = target.roomId;
-        if (!roomId) continue;
+        const eventId = target.latestAmbiguousId;
+        if (!roomId || !eventId) continue;
         const wmKey = `${agent.id}|${roomId}`;
         selfCheckWatermarks.set(wmKey, {
-          latestActionableAt: target.latestActionableAt,
-          latestActionableId: target.latestActionableId,
+          ...(selfCheckWatermarks.get(wmKey) ?? {}),
+          latestAmbiguousAt: target.latestAmbiguousAt,
+          latestAmbiguousId: target.latestAmbiguousId,
           checkedAt: now,
         });
-        const quietMinutes = Math.max(1, Math.round(intervalMs / 60000));
-        const prompt =
-          `[自检] 仅你可见的内部提示（sender=system 不是房间成员，不要 @system）。` +
-          `房间已安静约 ${quietMinutes} 分钟，存在 ${target.actionable} 条需要你处理的信号` +
-          `（其中 @你 ${target.mentions} 条）。请查看最近消息并自行判断是否需要行动；没有需要处理的事项请回复 PASS。`;
-        try {
-          const woke = await host.gateway.selfCheck(agent.id, {
-            roomId,
-            reason: "unread_messages",
-            prompt,
-          });
-          if (woke?.woken) {
-            log(`[app] self-check woke ${agent.id} room=${roomId} actionable=${target.actionable}`);
-          } else if (woke?.reason && woke.reason !== "duplicate") {
-            // Busy/race prevented the wake (e.g. a turn just started); keep the
-            // same watermark eligible for a later attempt after cooldown.
-            selfCheckWatermarks.delete(wmKey);
-          }
-        } catch (err) {
-          selfCheckWatermarks.delete(wmKey);
-          log(`[app] self-check wake ${agent.id} failed: ${err.message}`);
-        }
+        writeAudit({
+          kind: "self_check_skipped",
+          agentId: agent.id,
+          roomId,
+          eventId,
+          reason: "ambiguous_l2_disabled",
+        });
       }
     }
   } finally {

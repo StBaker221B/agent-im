@@ -288,6 +288,11 @@ test("idle self-check wakes an agent with a ready task once, not an agent withou
     "script runtime agents must not receive self-check wakes",
   );
   assert.equal(
+    audits.filter((ev) => ev.kind === "self_check_replay" || ev.kind === "self_check_skipped").length,
+    0,
+    "script runtime agents must not be self-check replayed or skipped",
+  );
+  assert.equal(
     audits.some((ev) => ev.kind === "task_dispatch" && ev.agentId === IDLE),
     false,
     "no self-check task dispatch to script runtime owner",

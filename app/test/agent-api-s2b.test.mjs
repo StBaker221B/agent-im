@@ -393,7 +393,7 @@ test("external S2b: media attachments, download Range/permissions, upload valida
   const matrix = await startFakeMatrix();
   const dataDir = mkdtempSync(join(tmpdir(), "agentim-s2b-api-"));
   const port = await freePort();
-  const base = `http://127.0.0.1:${port}`;
+  let base = `http://127.0.0.1:${port}`;
   let app = null;
   t.after(async () => {
     await stopApp(app?.child);
@@ -725,6 +725,17 @@ test("external S2b: media attachments, download Range/permissions, upload valida
       400,
       "invalid_request",
     ],
+    [{ filename: "a.txt", contentType: "text/plain", data: smallData, threadId: "" }, 400, "invalid_request"],
+    [
+      { filename: "a.txt", contentType: "text/plain", data: smallData, threadId: "   " },
+      400,
+      "invalid_request",
+    ],
+    [
+      { filename: "a.txt", contentType: "text/plain", data: smallData, threadId: " main " },
+      400,
+      "invalid_request",
+    ],
     [{ filename: "a.txt", contentType: "text/plain", data: "" }, 400, "empty_file"],
     [{ filename: "a.txt", contentType: "text/plain" }, 400, "empty_file"],
     [{ filename: "a.txt", contentType: "text/plain", data: "!!!!" }, 400, "invalid_request"],
@@ -922,4 +933,46 @@ test("external S2b: media attachments, download Range/permissions, upload valida
     10_000,
   );
   assert.equal(Object.hasOwn(redactedMessage, "attachments"), false);
+
+  // Process-mode gateway regression: externalSendMedia must be bridged over IPC.
+  await stopApp(app.child);
+  const processPort = await freePort();
+  base = `http://127.0.0.1:${processPort}`;
+  app = spawnApp(dataDir, processPort, {
+    AGENT_IM_GATEWAY: "process",
+    AGENT_IM_AGENT_API_MEDIA_MAX_BYTES: "1024",
+    AGENT_IM_UPLOAD_MAX_MB: "1",
+  });
+  await waitFor(
+    async () => {
+      try {
+        const res = await fetch(`${base}/api/health`);
+        return res.ok;
+      } catch {
+        return false;
+      }
+    },
+    `process-mode server ready\n${app.logs()}`,
+    20_000,
+  );
+  const processBody = Buffer.from("process-mode-media");
+  const processUpload = await upload(ROOM_A, alphaFull, {
+    filename: "proc.txt",
+    contentType: "text/plain",
+    data: processBody.toString("base64"),
+    text: "process upload",
+  });
+  assert.equal(processUpload.status, 201, `${JSON.stringify(processUpload.data)}\n${app.logs()}`);
+  assert.equal(processUpload.data.roomId, ROOM_A);
+  assert.equal(processUpload.data.msgtype, "m.file");
+  const processEvent = matrix
+    .roomEvents(ROOM_A)
+    .find((event) => event.event_id === processUpload.data.eventId);
+  assert.ok(processEvent, "process-mode upload emitted a Matrix message");
+  assert.equal(processEvent.sender, ALPHA);
+  assert.equal(processEvent.content.url, processUpload.data.url);
+  assert.deepEqual(matrix.mediaBody(processUpload.data.url), processBody);
+  const processDownload = await download(processUpload.data.url, { token: alphaRead });
+  assert.equal(processDownload.status, 200);
+  assert.deepEqual(processDownload.body, processBody);
 });

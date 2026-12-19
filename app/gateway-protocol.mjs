@@ -33,6 +33,8 @@ export const GATEWAY_METHODS = Object.freeze([
   "gateway.parallelismGateState",
   "gateway.drainForFallback",
   "gateway.resolveToolGateTurn",
+  "gateway.externalSend",
+  "gateway.externalSendMedia",
   "gateway.auditWrite",
   "turnStore.list",
   "turnStore.get",

@@ -2733,27 +2733,32 @@ test("a DM trigger coalesced while the agent is busy in another room still runs 
   }
 });
 
-test("self-check reports unread signals and wakes only the target with an internal prompt", async () => {
+test("self-check signals classify addressed/ambiguous and L1 replay uses the original trigger", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-self-check-"));
   const auditEvents = [];
-  let selfCheckEnvelope = null;
+  const turnStore = new TurnStore(join(dir, "turns.json"));
+  let replayedEnvelope = null;
+  let gatewayRef = null;
   try {
     const { gateway, bus, mock } = await setup(dir, {
       busMode: true,
+      turnStore,
       audit: { write: (event) => auditEvents.push(event) },
       mockReply: (envelope) => {
-        if (envelope.message.intent === "self_check") {
-          selfCheckEnvelope = envelope;
-          return "PASS";
-        }
-        return "收到";
+        replayedEnvelope = envelope;
+        return "PASS";
       },
     });
+    gatewayRef = gateway;
     await gateway.start();
     assert.equal(gateway.selfCheckSignals(CLAUDE, { since: 0 }).count, 0, "no signals initially");
-    const scriptWoke = await gateway.selfCheck(PEER, { roomId: GROUP });
-    assert.equal(scriptWoke.woken, false);
-    assert.equal(scriptWoke.reason, "script_runtime");
+    const deprecated = await gateway.selfCheck(CLAUDE, { roomId: GROUP, reason: "unread_messages" });
+    assert.equal(deprecated.woken, false);
+    assert.equal(deprecated.reason, "deprecated");
+    const scriptReplay = await gateway.selfCheckReplay(PEER, { eventId: "missing", roomId: GROUP });
+    assert.equal(scriptReplay.replayed, false);
+    assert.equal(scriptReplay.reason, "script_runtime");
+
     await bus.clientFor(HUMAN).send(GROUP, { text: "ambient status update", mentions: [] });
     await waitFor(
       () => gateway.selfCheckSignals(CLAUDE, { since: 0 }).count === 1,
@@ -2763,62 +2768,231 @@ test("self-check reports unread signals and wakes only the target with an intern
     assert.equal(signals.count, 1);
     assert.equal(signals.mentions, 0);
     assert.equal(signals.actionableCount, 0);
+    assert.equal(signals.addressedCount, 0);
+    assert.equal(signals.ambiguousCount, 0);
     assert.equal(signals.roomDetails[0].actionable, 0);
+    assert.equal(signals.roomDetails[0].addressed, 0);
+    assert.equal(signals.roomDetails[0].ambiguous, 0);
     assert.equal(signals.roomDetails[0].lastMessageAt > 0, true);
     assert.deepEqual(signals.rooms, [GROUP]);
     assert.equal(signals.latest.text, "ambient status update");
     assert.equal(gateway.selfCheckSignals(CLAUDE, { since: signals.latest.createdAt }).count, 0);
     assert.equal(mock.calls.length, 0, "silent message did not wake the agent normally");
+    const ambientId = signals.latest.id;
+    const ignoredAmbient = await gateway.selfCheckReplay(CLAUDE, {
+      eventId: ambientId,
+      roomId: GROUP,
+      threadId: "main",
+    });
+    assert.equal(ignoredAmbient.replayed, false);
+    assert.equal(ignoredAmbient.reason, "not_addressed");
+
+    // Another agent's request without an @ is ambiguous (L2-only), never L1.
+    await bus.clientFor(HUMAN).send(GROUP, {
+      text: "anyone can help?",
+      mentions: [],
+      intent: "ask_human",
+    });
+    await waitFor(
+      () => gateway.selfCheckSignals(CLAUDE, { since: 0 }).ambiguousCount === 1,
+      "ambiguous request classified",
+    );
+    const ambiguousSignals = gateway.selfCheckSignals(CLAUDE, { since: 0 });
+    assert.equal(ambiguousSignals.addressedCount, 0);
+    assert.equal(ambiguousSignals.ambiguousCount, 1);
+    assert.equal(ambiguousSignals.roomDetails[0].addressed, 0);
+    assert.equal(ambiguousSignals.roomDetails[0].ambiguous, 1);
+    const ambiguousId = ambiguousSignals.ambiguousMessages[0].id;
+    const ignoredAmbiguous = await gateway.selfCheckReplay(CLAUDE, {
+      eventId: ambiguousId,
+      roomId: GROUP,
+      threadId: "main",
+    });
+    assert.equal(ignoredAmbiguous.replayed, false);
+    assert.equal(ignoredAmbiguous.reason, "not_addressed");
+    assert.equal(mock.calls.length, 0, "no LLM request without an addressed signal");
     assert.equal(
       bus.events.some((ev) => ev.sender === CLAUDE || ev.sender === PEER),
       false,
-      "no agent replied to the silent message",
+      "no agent replied to ambient/ambiguous messages",
     );
 
-    const woke = await gateway.selfCheck(CLAUDE, {
-      roomId: GROUP,
-      reason: "unread_messages",
+    // Ingest a direct mention while the agent is paused so no turn is created;
+    // resuming leaves an addressed unread message that L1 replays once.
+    gateway.engine.agents.get(CLAUDE).paused = true;
+    const mention = await bus.clientFor(HUMAN).send(GROUP, {
+      text: "please handle this",
+      mentions: [CLAUDE],
     });
-    assert.equal(woke.woken, true);
-    await waitFor(() => mock.calls.length === 1, "self-check turn ran for the target");
-    assert.ok(selfCheckEnvelope, "self-check envelope captured");
-    assert.equal(selfCheckEnvelope.message.intent, "self_check");
-    assert.match(selfCheckEnvelope.message.text, /\[自检\]/);
-    assert.match(
-      selfCheckEnvelope.message.text,
-      /不要 @system/,
-      "default self-check prompt tells the agent that system is not a room member",
+    await waitFor(
+      () =>
+        gateway
+          .inboxList({ agentId: CLAUDE })
+          .some((record) => record.eventId === mention.eventId && record.status === "skipped"),
+      "paused ingest skipped without a turn",
     );
-    assert.equal(
-      selfCheckEnvelope.recentMessages.some((m) => m.text === "ambient status update"),
-      true,
-      "self-check turn sees the unread message in recentMessages",
+    gateway.engine.agents.get(CLAUDE).paused = false;
+    const addressed = gateway.selfCheckSignals(CLAUDE, { since: 0 });
+    assert.equal(addressed.addressedCount, 1);
+    assert.equal(addressed.ambiguousCount, 1);
+    assert.equal(addressed.roomDetails[0].addressed, 1);
+    assert.equal(addressed.roomDetails[0].latestAddressedId, mention.eventId);
+    const replay = await gateway.selfCheckReplay(CLAUDE, {
+      eventId: mention.eventId,
+      roomId: GROUP,
+      threadId: "main",
+      reason: "addressed_signal",
+    });
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.attempts, 1);
+    await waitFor(() => mock.calls.length === 1, "replay turn ran for the target");
+    await waitFor(
+      () => turnStore.list({ agentId: CLAUDE }).some((turn) => turn.status === "sent"),
+      "replay turn receipt sent",
     );
+    assert.ok(replayedEnvelope, "replay envelope captured");
+    assert.equal(replayedEnvelope.message.id, mention.eventId);
+    assert.equal(replayedEnvelope.message.text, "please handle this");
+    assert.notEqual(replayedEnvelope.message.intent, "self_check");
     assert.equal(
-      auditEvents.some((ev) => ev.kind === "self_check_wake" && ev.agentId === CLAUDE),
-      true,
-      "self-check wake audited",
-    );
-    // PASS does not post anything to Matrix, and the other agent was not woken.
-    assert.equal(
-      bus.events.some((ev) => ev.sender === CLAUDE),
+      replayedEnvelope.recentMessages.some((m) => /\[自检\]/.test(m.text ?? "")),
       false,
+      "no synthetic self-check prompt",
     );
+    const replayAudit = auditEvents.find((ev) => ev.kind === "self_check_replay" && ev.agentId === CLAUDE);
+    assert.ok(replayAudit, "self_check_replay audited");
+    assert.equal(replayAudit.eventId, mention.eventId);
+    assert.equal(replayAudit.reason, "addressed_signal");
+    assert.equal(replayAudit.attempts, 1);
+    const turn = turnStore.list({ agentId: CLAUDE }).find((item) => item.status === "sent");
+    assert.equal(turn.origin, "self_check_replay");
+    assert.equal(turn.trace?.context?.origin, "self_check_replay");
+    const again = await gateway.selfCheckReplay(CLAUDE, {
+      eventId: mention.eventId,
+      roomId: GROUP,
+      threadId: "main",
+      reason: "addressed_signal",
+    });
+    assert.equal(again.replayed, false);
+    assert.equal(again.reason, "turn_sent");
+    assert.equal(mock.calls.length, 1, "same event is not replayed twice");
     assert.equal(
-      bus.events.some((ev) => ev.sender === PEER),
+      bus.events.some((ev) => ev.sender === CLAUDE || ev.sender === PEER),
       false,
+      "PASS markers were not echoed as room messages",
     );
-    // Other agents' envelopes must not see the internal self-check prompt.
-    const thread = gateway.engine.getThread(GROUP, "main");
-    const ambient = thread.messages.find((m) => m.text === "ambient status update");
-    const peerEnvelope = gateway.engine.envelopeFor(GROUP, "main", PEER, ambient);
-    assert.equal(
-      peerEnvelope.recentMessages.some((m) => m.intent === "self_check"),
-      false,
-      "internal self-check prompt is hidden from other agents",
-    );
+
+    const noRuntimeMessage = gateway.engine.post({
+      id: "$no-runtime-event",
+      roomId: GROUP,
+      threadId: "main",
+      sender: HUMAN,
+      senderKind: "human",
+      text: "mention with no runtime",
+      intent: "chat",
+      mentions: [CLAUDE],
+      createdAt: Date.now(),
+    });
+    const savedRuntime = gateway.runtimes.get(CLAUDE);
+    gateway.runtimes.delete(CLAUDE);
+    const noRuntime = await gateway.selfCheckReplay(CLAUDE, {
+      eventId: noRuntimeMessage.message.id,
+      roomId: GROUP,
+      threadId: "main",
+    });
+    assert.equal(noRuntime.replayed, false);
+    assert.equal(noRuntime.reason, "no_runtime");
+    gateway.runtimes.set(CLAUDE, savedRuntime);
     await gateway.stop();
   } finally {
+    await gatewayRef?.stop().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("selfCheckSignals classifies DM, reply-to-agent and owned-task messages as addressed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-self-check-kinds-"));
+  let gatewayRef = null;
+  try {
+    const { gateway } = await setup(dir, { busMode: true });
+    gatewayRef = gateway;
+    await gateway.start();
+    const dmRoom = gateway.engine.rooms.get(DM);
+    dmRoom.members.push(CLAUDE);
+    gateway.engine.noteMembership(DM, "join", CLAUDE);
+    gateway.engine.createThread({ roomId: DM, threadId: "main" });
+    const t = Date.now() + 10_000;
+    gateway.engine.post({
+      id: "$dm-1",
+      roomId: DM,
+      threadId: "main",
+      sender: HUMAN,
+      senderKind: "human",
+      text: "dm hello",
+      intent: "chat",
+      mentions: [],
+      createdAt: t,
+    });
+    gateway.engine.post({
+      id: "$agent-msg",
+      roomId: GROUP,
+      threadId: "main",
+      sender: CLAUDE,
+      senderKind: "agent",
+      text: "my earlier reply",
+      intent: "chat",
+      mentions: [],
+      createdAt: t + 1,
+    });
+    gateway.engine.post({
+      id: "$reply-1",
+      roomId: GROUP,
+      threadId: "main",
+      sender: HUMAN,
+      senderKind: "human",
+      text: "replying to you",
+      intent: "chat",
+      mentions: [],
+      replyTo: "$agent-msg",
+      createdAt: t + 2,
+    });
+    gateway.engine.post({
+      id: "$task-1",
+      roomId: GROUP,
+      threadId: "main",
+      sender: HUMAN,
+      senderKind: "human",
+      text: "task due",
+      intent: "chat",
+      mentions: [],
+      taskId: "task-x",
+      taskOwner: CLAUDE,
+      createdAt: t + 3,
+    });
+    gateway.engine.post({
+      id: "$task-2",
+      roomId: GROUP,
+      threadId: "main",
+      sender: HUMAN,
+      senderKind: "human",
+      text: "other task",
+      intent: "chat",
+      mentions: [],
+      taskId: "task-y",
+      taskOwner: PEER,
+      createdAt: t + 4,
+    });
+    const signals = gateway.selfCheckSignals(CLAUDE, { since: 0 });
+    const addressedIds = signals.addressedMessages.map((item) => item.id);
+    assert.ok(addressedIds.includes("$dm-1"), "DM from another participant is addressed");
+    assert.ok(addressedIds.includes("$reply-1"), "reply to the agent's message is addressed");
+    assert.ok(addressedIds.includes("$task-1"), "task owned by the agent is addressed");
+    assert.equal(addressedIds.includes("$task-2"), false, "task owned by another agent is not addressed");
+    assert.equal(signals.ambiguousCount, 0);
+    assert.ok(signals.addressedRooms.includes(DM));
+    await gateway.stop();
+  } finally {
+    await gatewayRef?.stop().catch(() => {});
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -2889,20 +3063,22 @@ test("automation wake stays internal and propagates causation to the agent reply
   }
 });
 
-test("self-check uses per-room read watermarks and skips paused rooms", async () => {
+test("self-check signals use per-room watermarks and skip paused rooms", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-self-check-rooms-"));
   const OTHER = "!other-room:fake";
   const auditEvents = [];
-  let lastEnvelope = null;
+  let replayEnvelope = null;
+  let gatewayRef = null;
   try {
     const { gateway, bus, mock } = await setup(dir, {
       busMode: true,
       audit: { write: (event) => auditEvents.push(event) },
       mockReply: (envelope) => {
-        lastEnvelope = envelope;
+        replayEnvelope = envelope;
         return "PASS";
       },
     });
+    gatewayRef = gateway;
     bus.rooms.set(OTHER, {
       id: OTHER,
       kind: "group",
@@ -2911,9 +3087,28 @@ test("self-check uses per-room read watermarks and skips paused rooms", async ()
     });
     await gateway.start();
     await gateway.addRoom(OTHER);
-    await bus.clientFor(HUMAN).send(GROUP, { text: "A room update", mentions: [] });
-    await bus.clientFor(HUMAN).send(OTHER, { text: "B room update", mentions: [] });
-    await waitFor(() => gateway.selfCheckSignals(CLAUDE, { since: 0 }).count === 2, "both rooms unread");
+    // Pause the engine profile while the addressed messages are ingested so
+    // normal delivery skips them and only L1 can replay.
+    gateway.engine.agents.get(CLAUDE).paused = true;
+    const groupMsg = await bus.clientFor(HUMAN).send(GROUP, {
+      text: "A room update",
+      mentions: [CLAUDE],
+    });
+    const otherMsg = await bus.clientFor(HUMAN).send(OTHER, {
+      text: "B room update",
+      mentions: [CLAUDE],
+    });
+    await waitFor(() => {
+      const records = gateway.inboxList({ agentId: CLAUDE });
+      return [groupMsg.eventId, otherMsg.eventId].every((id) => {
+        const record = records.find((item) => item.eventId === id);
+        return record && record.status === "skipped";
+      });
+    }, "paused messages skipped without turns");
+    await waitFor(
+      () => gateway.selfCheckSignals(CLAUDE, { since: 0 }).addressedCount === 2,
+      "addressed unread in both rooms",
+    );
     const future = Date.now() + 60_000;
     // A turn in GROUP started after the GROUP message must not hide OTHER's
     // unread message (watermarks are per room, not one global timestamp).
@@ -2921,6 +3116,7 @@ test("self-check uses per-room read watermarks and skips paused rooms", async ()
       sinceByRoom: new Map([[GROUP, future]]),
     });
     assert.equal(perRoom.count, 1);
+    assert.equal(perRoom.addressedCount, 1);
     assert.deepEqual(perRoom.rooms, [OTHER]);
     assert.equal(perRoom.latest.text, "B room update");
 
@@ -2928,6 +3124,7 @@ test("self-check uses per-room read watermarks and skips paused rooms", async ()
     await gateway.setRoomPaused({ roomId: OTHER, paused: true, by: HUMAN });
     const activeSignals = gateway.selfCheckSignals(CLAUDE, { since: 0 });
     assert.equal(activeSignals.count, 1);
+    assert.equal(activeSignals.addressedCount, 1);
     assert.deepEqual(activeSignals.rooms, [GROUP]);
     const pausedOnly = gateway.selfCheckSignals(CLAUDE, {
       sinceByRoom: new Map([[GROUP, future]]),
@@ -2935,21 +3132,39 @@ test("self-check uses per-room read watermarks and skips paused rooms", async ()
     assert.equal(pausedOnly.count, 0);
     assert.deepEqual(pausedOnly.rooms, []);
 
-    const woke = await gateway.selfCheck(CLAUDE, {
-      roomId: activeSignals.rooms[0],
-      reason: "unread_messages",
-      prompt: "[自检] GROUP unread",
+    gateway.engine.agents.get(CLAUDE).paused = false;
+    const pausedReplay = await gateway.selfCheckReplay(CLAUDE, {
+      eventId: otherMsg.eventId,
+      roomId: OTHER,
+      threadId: "main",
     });
-    assert.equal(woke.woken, true);
-    assert.equal(woke.roomId, GROUP);
-    await waitFor(() => mock.calls.length === 1, "self-check wakes in the non-paused room");
-    assert.equal(lastEnvelope?.message?.roomId, GROUP);
+    assert.equal(pausedReplay.replayed, false);
+    assert.equal(pausedReplay.reason, "room_paused");
+    const replay = await gateway.selfCheckReplay(CLAUDE, {
+      eventId: groupMsg.eventId,
+      roomId: GROUP,
+      threadId: "main",
+      reason: "addressed_signal",
+    });
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.roomId, GROUP);
+    await waitFor(() => mock.calls.length === 1, "replay wake in the non-paused room");
+    assert.equal(replayEnvelope?.message?.roomId, GROUP);
+    assert.equal(replayEnvelope?.message?.id, groupMsg.eventId);
     assert.equal(
-      auditEvents.some((ev) => ev.kind === "self_check_wake" && ev.roomId === GROUP),
+      auditEvents.some((ev) => ev.kind === "self_check_replay" && ev.roomId === GROUP),
+      true,
+    );
+    assert.equal(
+      auditEvents.some(
+        (ev) =>
+          ev.kind === "self_check_skipped" && ev.eventId === otherMsg.eventId && ev.reason === "room_paused",
+      ),
       true,
     );
     await gateway.stop();
   } finally {
+    await gatewayRef?.stop().catch(() => {});
     rmSync(dir, { recursive: true, force: true });
   }
 });

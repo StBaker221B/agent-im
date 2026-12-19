@@ -91,6 +91,7 @@ export class TurnStore {
     epoch = null,
     parallelism = 1,
     baseVersion = null,
+    origin = null,
   }) {
     const cleanRoom = String(roomId ?? "").trim();
     const cleanTrigger = String(triggerEventId ?? "").trim();
@@ -121,6 +122,7 @@ export class TurnStore {
       outboundEventId: null,
       error: null,
       errorCode: null,
+      origin: origin ? String(origin) : null,
       usage: null,
       costUsd: null,
     };
@@ -196,6 +198,7 @@ export class TurnStore {
     if (patch.errorCode !== undefined) turn.errorCode = patch.errorCode;
     if (patch.usage !== undefined) turn.usage = patch.usage;
     if (patch.costUsd !== undefined) turn.costUsd = patch.costUsd;
+    if (patch.origin !== undefined) turn.origin = patch.origin;
     if (patch.trace !== undefined) turn.trace = patch.trace;
     turn.updatedAt = nowIso(this.now);
     this.save();

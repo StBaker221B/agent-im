@@ -1105,13 +1105,25 @@ test("self-check waits for all lanes idle while automation wake targets its room
   });
   await send(ROOM_A, "busy lane");
   await waitFor(() => runtime.calls.length === 1, "busy lane before self-check");
-  const skipped = await gateway.selfCheck(AGENT, {
+  gateway.engine.post({
+    id: "$replay-while-busy",
     roomId: ROOM_B,
-    reason: "unread_messages",
-    prompt: "[self-check] must stay idle-gated",
+    threadId: "main",
+    sender: HUMAN,
+    senderKind: "human",
+    text: "missed mention while busy",
+    intent: "chat",
+    mentions: [AGENT],
+    createdAt: Date.now(),
   });
-  assert.equal(skipped.woken, false);
-  assert.equal(skipped.reason, "all_lanes_not_idle");
+  const skipped = await gateway.selfCheckReplay(AGENT, {
+    eventId: "$replay-while-busy",
+    roomId: ROOM_B,
+    threadId: "main",
+    reason: "addressed_signal",
+  });
+  assert.equal(skipped.replayed, false);
+  assert.equal(skipped.reason, "agent_busy");
 
   const automation = {
     id: "rule-1",
@@ -1171,27 +1183,37 @@ test("automation internal prompts are not self-check unread signals", async (t) 
   runtime.releaseAll();
   await waitFor(() => gateway.laneScheduler.snapshot().activeSlots === 0, "automation turn idle");
   assert.equal(gateway.selfCheckSignals(AGENT, { since: 0 }).count, 0);
-  const noSignal = await gateway.selfCheck(AGENT, { reason: "unread_messages" });
-  assert.equal(noSignal.woken, false);
-  assert.equal(noSignal.reason, "no_signals");
+  const deprecated = await gateway.selfCheck(AGENT, { reason: "unread_messages" });
+  assert.equal(deprecated.woken, false);
+  assert.equal(deprecated.reason, "deprecated");
 
   await bus.clientFor(HUMAN).send(ROOM_A, {
     text: "real unread human message",
     mentions: [AGENT],
   });
-  await waitFor(() => gateway.selfCheckSignals(AGENT, { since: 0 }).count === 1, "real human unread signal");
-  assert.equal(gateway.selfCheckSignals(AGENT, { since: 0 }).count, 1);
-  assert.equal(gateway.selfCheckSignals(AGENT, { since: 0 }).actionableCount, 1);
+  await waitFor(
+    () => gateway.selfCheckSignals(AGENT, { since: 0 }).addressedCount === 1,
+    "real human addressed signal",
+  );
+  const realSignals = gateway.selfCheckSignals(AGENT, { since: 0 });
+  assert.equal(realSignals.count, 1);
+  assert.equal(realSignals.actionableCount, 1);
+  assert.equal(realSignals.addressedCount, 1);
+  assert.equal(realSignals.ambiguousCount, 0);
   await waitFor(
     () => runtime.calls.length === 2 && gateway.laneScheduler.snapshot().activeSlots === 0,
     "human message turn completed",
   );
-  const realSignalWake = await gateway.selfCheck(AGENT, {
-    reason: "unread_messages",
+  const target = realSignals.addressedMessages[0];
+  const duplicate = await gateway.selfCheckReplay(AGENT, {
+    eventId: target.id,
+    roomId: ROOM_A,
+    threadId: "main",
+    reason: "addressed_signal",
   });
-  assert.equal(realSignalWake.woken, true);
-  assert.equal(realSignalWake.roomId, ROOM_A);
-  await waitFor(() => runtime.calls.length === 3, "self-check woke on real human unread");
+  assert.equal(duplicate.replayed, false);
+  assert.equal(duplicate.reason, "turn_sent");
+  assert.equal(runtime.calls.length, 2, "sent turn is not replayed again");
 });
 
 test("room-pause-all-threads and turnId interrupt target exactly the requested slot", async (t) => {

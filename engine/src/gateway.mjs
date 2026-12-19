@@ -49,6 +49,29 @@ function fnv1a(s) {
   return (h >>> 0).toString(36);
 }
 
+const SELF_CHECK_ACTIONABLE_INTENTS = new Set(["ask_human", "tool_request", "room_request"]);
+
+/**
+ * L0 classification for one unread message: "addressed" when the agent is
+ * explicitly addressed and can be replayed deterministically, "ambiguous" for
+ * other-agent requests that would need judgment (L2, not enabled here), or
+ * null when the message is not actionable at all.
+ */
+function selfCheckMessageClass(agentId, room, message, repliedSender = null) {
+  if (!message || message.sender === agentId) return null;
+  const mentioned = Array.isArray(message.mentions) && message.mentions.includes(agentId);
+  if (
+    mentioned ||
+    room?.kind === "dm" ||
+    (message.replyTo && repliedSender === agentId) ||
+    (message.taskOwner === agentId && Boolean(message.taskId))
+  ) {
+    return "addressed";
+  }
+  if (SELF_CHECK_ACTIONABLE_INTENTS.has(message.intent)) return "ambiguous";
+  return null;
+}
+
 /** Combine receipts from multiple side-effect markers into one outbound. */
 function combineActionOutbounds(results) {
   const list = (Array.isArray(results) ? results : []).filter(Boolean);
@@ -712,6 +735,7 @@ export class Gateway {
       slotId: turn.slotId ?? null,
       epoch: turn.epoch ?? null,
       parallelism: turn.parallelism ?? 1,
+      origin: turn.origin ?? null,
       usage: turn.usage ?? null,
       costUsd: turn.costUsd ?? null,
     });
@@ -2438,6 +2462,12 @@ export class Gateway {
         latest: null,
         actionableCount: 0,
         actionableRooms: [],
+        addressedCount: 0,
+        ambiguousCount: 0,
+        addressedRooms: [],
+        ambiguousRooms: [],
+        addressedMessages: [],
+        ambiguousMessages: [],
         roomDetails: [],
       };
     }
@@ -2447,15 +2477,30 @@ export class Gateway {
         : typeof sinceByRoom === "function"
           ? (roomId) => Number(sinceByRoom(roomId)) || 0
           : () => Number(since) || 0;
-    const ACTIONABLE_INTENTS = new Set(["ask_human", "tool_request", "room_request"]);
     let count = 0;
     let mentions = 0;
     let latest = null;
     let actionableCount = 0;
+    let addressedCount = 0;
+    let ambiguousCount = 0;
     const rooms = [];
     const actionableRooms = [];
+    const addressedRooms = [];
+    const ambiguousRooms = [];
+    const addressedMessages = [];
+    const ambiguousMessages = [];
     const roomDetails = [];
     const latestAtByRoom = new Map();
+    const signalRef = (message, room, thread) => ({
+      id: message.id ?? null,
+      roomId: room.id,
+      threadId: thread.id ?? message.threadId ?? "main",
+      createdAt: Number(message.createdAt) || 0,
+      sender: message.sender ?? null,
+      senderKind: message.senderKind ?? null,
+      intent: message.intent ?? "chat",
+      taskId: message.taskId ?? null,
+    });
     for (const room of this.engine.rooms.values()) {
       if (room.paused) continue;
       if (roomId && room.id !== roomId) continue;
@@ -2468,16 +2513,25 @@ export class Gateway {
         count: 0,
         mentions: 0,
         actionable: 0,
+        addressed: 0,
+        ambiguous: 0,
         latestAt: 0,
         latestId: null,
         latestActionableAt: 0,
         latestActionableId: null,
+        latestAddressedAt: 0,
+        latestAddressedId: null,
+        latestAddressedThreadId: null,
+        latestAmbiguousAt: 0,
+        latestAmbiguousId: null,
         lastMessageAt: 0,
       };
       for (const thread of this.engine.threads.values()) {
         if (thread.roomId !== room.id) continue;
         if (threadId && thread.id && thread.id !== threadId) continue;
-        for (const message of thread.messages ?? []) {
+        const threadMessages = thread.messages ?? [];
+        const byId = new Map(threadMessages.filter(Boolean).map((item) => [item.id, item]));
+        for (const message of threadMessages) {
           if (!message) continue;
           const at = Number(message.createdAt) || 0;
           const isInternal =
@@ -2502,10 +2556,29 @@ export class Gateway {
             mentions += 1;
             detail.mentions += 1;
           }
-          // Actionable means the agent is actually addressed: explicit
-          // mention, an agent request that needs a human/agent decision, or
-          // any direct message (DM) from another participant.
-          const actionable = mentioned || ACTIONABLE_INTENTS.has(message.intent) || room.kind === "dm";
+          const repliedSender = message.replyTo ? (byId.get(message.replyTo)?.sender ?? null) : null;
+          const kind = selfCheckMessageClass(agentId, room, message, repliedSender);
+          if (kind === "addressed") {
+            addressedCount += 1;
+            detail.addressed += 1;
+            addressedMessages.push(signalRef(message, room, thread));
+            if (at >= detail.latestAddressedAt) {
+              detail.latestAddressedAt = at;
+              detail.latestAddressedId = message.id ?? null;
+              detail.latestAddressedThreadId = thread.id ?? message.threadId ?? "main";
+            }
+            if (!addressedRooms.includes(room.id)) addressedRooms.push(room.id);
+          } else if (kind === "ambiguous") {
+            ambiguousCount += 1;
+            detail.ambiguous += 1;
+            ambiguousMessages.push(signalRef(message, room, thread));
+            if (at >= detail.latestAmbiguousAt) {
+              detail.latestAmbiguousAt = at;
+              detail.latestAmbiguousId = message.id ?? null;
+            }
+            if (!ambiguousRooms.includes(room.id)) ambiguousRooms.push(room.id);
+          }
+          const actionable = kind !== null;
           if (actionable) {
             actionableCount += 1;
             detail.actionable += 1;
@@ -2533,14 +2606,21 @@ export class Gateway {
       latest,
       actionableCount,
       actionableRooms,
+      addressedCount,
+      ambiguousCount,
+      addressedRooms,
+      ambiguousRooms,
+      addressedMessages,
+      ambiguousMessages,
       roomDetails,
     };
   }
 
   /**
-   * Wake an idle agent once for a self-check: appends an internal prompt (not
-   * posted to Matrix) and schedules a turn in that room. The agent decides
-   * whether to act or reply PASS.
+   * Internal wake used by automation agent.wake (intent=automation): appends
+   * an internal prompt (not posted to Matrix) and schedules a turn in that
+   * room. The legacy `intent=self_check` synthetic [自检] prompt path is
+   * retired; use selfCheckReplay() for deterministic replay of real signals.
    */
   async selfCheck(
     agentId,
@@ -2555,25 +2635,14 @@ export class Gateway {
     } = {},
   ) {
     if (!this.running) return { woken: false, reason: "not_running" };
+    if (intent !== "automation") return { woken: false, reason: "deprecated" };
     const profile = this.engine.agents.get(agentId);
     if (!profile || profile.kind !== "agent") return { woken: false, reason: "unknown_agent" };
     if (profile.runtime === "script") return { woken: false, reason: "script_runtime" };
     if (!this.clients.get(agentId) || !this.runtimes.get(agentId)) {
       return { woken: false, reason: "no_runtime" };
     }
-    const selfCheckOnly = intent === "self_check";
-    if (selfCheckOnly && this.#agentHasBusyWork(agentId)) {
-      return { woken: false, reason: "all_lanes_not_idle" };
-    }
-    const selfCheckSignals = selfCheckOnly && !roomId ? this.selfCheckSignals(agentId) : null;
-    if (selfCheckOnly && !roomId && !selfCheckSignals?.count) {
-      return { woken: false, reason: "no_signals" };
-    }
-    const rid =
-      roomId ??
-      (selfCheckOnly ? selfCheckSignals?.rooms[0] : null) ??
-      this.rooms[0] ??
-      [...this.engine.rooms.keys()][0];
+    const rid = roomId ?? this.rooms[0] ?? [...this.engine.rooms.keys()][0];
     if (!rid) return { woken: false, reason: "no_room" };
     if (!this.engine.rooms.has(rid)) {
       await this.#ensureRoom(rid, { client: this.clients.get(agentId) });
@@ -2581,9 +2650,6 @@ export class Gateway {
     const room = this.engine.rooms.get(rid);
     if (!room || !room.members.includes(agentId)) return { woken: false, reason: "not_member" };
     if (room.paused) return { woken: false, reason: "room_paused" };
-    if (selfCheckOnly && this.#agentHasBusyWork(agentId)) {
-      return { woken: false, reason: "all_lanes_not_idle" };
-    }
     const tid =
       threadId || this.selfCheckSignals(agentId, { roomId: rid, threadId: null }).latest?.threadId || "main";
     if (!this.engine.getThread(rid, tid)) this.engine.createThread({ roomId: rid, threadId: tid });
@@ -2632,6 +2698,211 @@ export class Gateway {
       return req;
     });
     return { woken: true, eventId: appended.message.id, roomId: rid };
+  }
+
+  /**
+   * L1 deterministic self-check replay: schedule a normal turn for an addressed
+   * unread message that has no turn receipt. Uses the original message as the
+   * trigger (no synthetic [自检] prompt), bypasses only triage skip, and keeps
+   * lane/budget/pause/idle constraints. Each event is auto-replayed at most
+   * once.
+   */
+  async selfCheckReplay(
+    agentId,
+    { eventId = null, roomId = null, threadId = null, reason = "addressed_signal" } = {},
+  ) {
+    if (!this.running) return { replayed: false, reason: "not_running" };
+    const profile = this.engine.agents.get(agentId);
+    if (!profile || profile.kind !== "agent") return { replayed: false, reason: "unknown_agent" };
+    const key = String(eventId ?? "").trim();
+    if (!key) return { replayed: false, reason: "missing_event" };
+    const base = { eventId: key, roomId: roomId ?? null, threadId: threadId ?? null };
+    const reject = (why, extra = {}) => {
+      const result = { replayed: false, reason: why, ...base, ...extra };
+      this.audit.write({
+        kind: "self_check_skipped",
+        agentId,
+        roomId: result.roomId,
+        threadId: result.threadId,
+        eventId: key,
+        reason: why,
+        ...(extra.handled ? { handled: true } : {}),
+        ...(extra.turnId ? { turnId: extra.turnId } : {}),
+        ...(extra.attempts !== undefined ? { attempts: extra.attempts } : {}),
+      });
+      return result;
+    };
+    if (profile.runtime === "script") return reject("script_runtime");
+    if (profile.paused) return reject("agent_paused");
+    let found = null;
+    for (const room of this.engine.rooms.values()) {
+      if (roomId && room.id !== roomId) continue;
+      for (const thread of this.engine.threads.values()) {
+        if (thread.roomId !== room.id) continue;
+        if (threadId && thread.id !== threadId) continue;
+        const message = (thread.messages ?? []).find((item) => item?.id === key);
+        if (message) {
+          found = { room, thread, message };
+          break;
+        }
+      }
+      if (found) break;
+    }
+    if (!found) return reject("event_missing");
+    const { room, thread, message } = found;
+    const resolvedBase = {
+      eventId: key,
+      roomId: room.id,
+      threadId: thread.id ?? message.threadId ?? "main",
+    };
+    const rejectFound = (why, extra = {}) => {
+      const result = { replayed: false, reason: why, ...resolvedBase, ...extra };
+      this.audit.write({
+        kind: "self_check_skipped",
+        agentId,
+        roomId: result.roomId,
+        threadId: result.threadId,
+        eventId: key,
+        reason: why,
+        ...(extra.handled ? { handled: true } : {}),
+        ...(extra.turnId ? { turnId: extra.turnId } : {}),
+        ...(extra.attempts !== undefined ? { attempts: extra.attempts } : {}),
+      });
+      return result;
+    };
+    if (!room.members.includes(agentId)) return rejectFound("not_member");
+    if (room.paused) return rejectFound("room_paused");
+    const isInternal =
+      message.senderKind === "system" ||
+      message.intent === "self_check" ||
+      message.intent === "automation" ||
+      !String(message.text ?? "").trim();
+    if (message.redacted || isInternal) return rejectFound("invalid_event");
+    const repliedSender = message.replyTo
+      ? ((thread.messages ?? []).find((item) => item?.id === message.replyTo)?.sender ?? null)
+      : null;
+    if (selfCheckMessageClass(agentId, room, message, repliedSender) !== "addressed") {
+      return rejectFound("not_addressed");
+    }
+    if (!this.runtimes.get(agentId)) return rejectFound("no_runtime");
+    const turn = this.turnStore?.findByTrigger?.({
+      roomId: room.id,
+      threadId: resolvedBase.threadId,
+      triggerEventId: key,
+      agentId,
+    });
+    if (turn) {
+      const handled = true;
+      if (turn.status === "sent") {
+        return rejectFound("turn_sent", { handled, turnId: turn.id });
+      }
+      return rejectFound(`turn_${turn.status}`, { handled, turnId: turn.id });
+    }
+    if (this.#agentHasBusyWork(agentId)) return rejectFound("agent_busy");
+    const inboxKey = this.#inboxKey(agentId, key);
+    const existing = this.inbox.get(inboxKey);
+    if (existing && ["read", "processed"].includes(existing.status)) {
+      return rejectFound(`inbox_${existing.status}`, { handled: true });
+    }
+    if ((existing?.selfCheckReplays ?? 0) >= 1) {
+      return rejectFound("replay_limit", { handled: true, attempts: existing.selfCheckReplays });
+    }
+    const budget = this.budgetCheck?.(agentId, room.id);
+    if (budget?.exceeded) return rejectFound("budget_exceeded");
+    if (this.laneScheduler?.coversTrigger?.(agentId, key)) {
+      return rejectFound("already_scheduled", { handled: true });
+    }
+    if (!this.busMode) {
+      const latest = (thread.messages ?? []).at(-1);
+      if (latest?.id !== key) return rejectFound("floor_not_latest");
+      const record = this.#recordInbox(agentId, message);
+      const previous = record
+        ? {
+            status: record.status,
+            reason: record.reason,
+            origin: record.origin,
+            attempts: record.attempts,
+            selfCheckReplays: record.selfCheckReplays,
+          }
+        : null;
+      if (record) {
+        record.status = "pending";
+        record.reason = "self_check_replay";
+        record.origin = "self_check_replay";
+        record.attempts = (record.attempts ?? 0) + 1;
+        record.selfCheckReplays = (record.selfCheckReplays ?? 0) + 1;
+      }
+      const req = this.engine.requestFloor(room.id, resolvedBase.threadId, agentId, {
+        priority: 1,
+        reason: "self_check_replay",
+      });
+      if (!req?.enqueued && !req?.granted) {
+        if (record && previous) Object.assign(record, previous);
+        return rejectFound(req?.reason ?? "request_floor_failed");
+      }
+      if (req?.granted) {
+        await this.#enqueue(async () => {
+          await this.#dispatch(req.granted);
+        });
+      }
+      this.audit.write({
+        kind: "self_check_replay",
+        agentId,
+        roomId: resolvedBase.roomId,
+        threadId: resolvedBase.threadId,
+        eventId: key,
+        reason,
+        attempts: record?.selfCheckReplays ?? 1,
+      });
+      return {
+        replayed: true,
+        ...resolvedBase,
+        attempts: record?.selfCheckReplays ?? 1,
+      };
+    }
+    const record = this.#recordInbox(agentId, message);
+    if (!record) return rejectFound("no_record");
+    const previous = {
+      status: record.status,
+      reason: record.reason,
+      origin: record.origin,
+      attempts: record.attempts,
+      selfCheckReplays: record.selfCheckReplays,
+    };
+    record.status = "pending";
+    record.reason = "self_check_replay";
+    record.origin = "self_check_replay";
+    record.attempts = (record.attempts ?? 0) + 1;
+    record.selfCheckReplays = (record.selfCheckReplays ?? 0) + 1;
+    const attempts = record.selfCheckReplays;
+    this.#scheduleBusTurn(agentId, room.id, resolvedBase.threadId, message);
+    const after = this.inbox.get(inboxKey);
+    const badReasons = new Set([
+      "room_paused",
+      "no_runtime",
+      "agent_draining",
+      "already_scheduled",
+      "coalesced",
+      "queue_full",
+    ]);
+    const scheduled =
+      after &&
+      after.status === "pending" &&
+      !(after.reason && after.reason !== "self_check_replay" && badReasons.has(after.reason));
+    if (!scheduled) {
+      Object.assign(record, previous);
+      return rejectFound(`schedule_failed_${after?.reason ?? "unknown"}`);
+    }
+    this.audit.write({
+      kind: "self_check_replay",
+      agentId,
+      roomId: resolvedBase.roomId,
+      threadId: resolvedBase.threadId,
+      eventId: key,
+      reason,
+      attempts,
+    });
+    return { replayed: true, ...resolvedBase, attempts };
   }
 
   /** External trigger for a volunteer turn (cron/script/demo). */
@@ -3681,6 +3952,10 @@ export class Gateway {
     }
     this.#recordTurn(agentId);
     const thread = this.engine.getThread(roomId, threadId);
+    const triggerOrigin =
+      this.inbox.get(this.#inboxKey(agentId, triggerId))?.origin === "self_check_replay"
+        ? "self_check_replay"
+        : null;
     let turn = this.turnStore?.create({
       roomId,
       threadId,
@@ -3688,6 +3963,7 @@ export class Gateway {
       agentId,
       floorVersion: floorVersion ?? thread?.floor?.version ?? 0,
       parallelism: runSlot ? this.#effectiveLaneParallelism(agentId) : 1,
+      origin: triggerOrigin,
     });
     if (runSlot?.job?.replayed && turn && ["failed", "unknown"].includes(turn.status)) {
       turn = this.turnStore.reopen(turn.id, "protected replay") ?? turn;
@@ -3796,6 +4072,7 @@ export class Gateway {
         recentCount: envelope.recentMessages?.length ?? 0,
         olderSummaryChars: String(envelope.olderSummary ?? "").length,
         threadRootId: envelope.threadRoot?.id ?? null,
+        origin: triggerOrigin,
       },
     };
     let sawDelta = false;
@@ -3890,6 +4167,7 @@ export class Gateway {
           slotId: activeToolGateTurn?.slotId ?? runSlot?.poolSlotId ?? null,
           epoch: activeToolGateTurn?.epoch ?? turn.epoch ?? null,
           parallelism: turn.parallelism ?? 1,
+          origin: turn.origin ?? null,
         });
       }
       for await (const ev of runtime.send(session, envelope, execution)) {

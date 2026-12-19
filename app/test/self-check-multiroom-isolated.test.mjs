@@ -388,13 +388,9 @@ process.stdin.on("data", (chunk) => {
     await waitFor(
       () =>
         auditEvents(auditPath).some(
-          (ev) =>
-            ev.kind === "self_check_wake" &&
-            ev.agentId === IDLE &&
-            ev.reason === "unread_messages" &&
-            ev.roomId === ROOM_B,
+          (ev) => ev.kind === "self_check_replay" && ev.agentId === IDLE && ev.roomId === ROOM_B,
         ),
-      `self-check wake in the active unread room\n${logs}`,
+      `self-check replay in the active unread room\n${logs}`,
       // Under the full parallel suite the first 5s boot tick can land before the
       // initial sync is ingested; allow the next 30s tick to be observed.
       35_000,
@@ -406,20 +402,26 @@ process.stdin.on("data", (chunk) => {
   }
   await new Promise((r) => setTimeout(r, 1500));
   const audits = auditEvents(auditPath);
-  const wakes = audits.filter((ev) => ev.kind === "self_check_wake");
+  const replays = audits.filter((ev) => ev.kind === "self_check_replay");
   assert.equal(
-    wakes.some((ev) => ev.agentId === IDLE && ev.roomId === ROOM_P),
+    replays.some((ev) => ev.agentId === IDLE && ev.roomId === ROOM_P),
     false,
-    "paused room must not be chosen for the wake",
+    "paused room must not be chosen for the replay",
   );
   assert.equal(
-    wakes.some((ev) => ev.agentId === QUIET),
+    replays.some((ev) => ev.agentId === QUIET),
     false,
     "quiet agent has no unread signal",
   );
   assert.equal(
-    wakes.filter((ev) => ev.agentId === IDLE && ev.roomId === ROOM_B).length,
+    replays.filter((ev) => ev.agentId === IDLE && ev.roomId === ROOM_B).length,
     1,
-    "target woken once in the active room",
+    "target replayed once in the active room",
+  );
+  assert.equal(replays.find((ev) => ev.agentId === IDLE && ev.roomId === ROOM_B)?.reason, "addressed_signal");
+  assert.equal(
+    audits.some((ev) => ev.kind === "self_check_wake" && ev.reason === "unread_messages"),
+    false,
+    "legacy synthetic self-check prompt path is retired",
   );
 });

@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { layoutTaskGraph, truncateGraphTitle } from "../task-graph-layout.mjs";
+import {
+  TASK_GRAPH_FIT_MAX_ZOOM,
+  TASK_GRAPH_FIT_MIN_ZOOM,
+  TASK_GRAPH_MAX_ZOOM,
+  TASK_GRAPH_MIN_ZOOM,
+  layoutTaskGraph,
+  taskGraphEdgePath,
+  taskGraphLod,
+  truncateGraphTitle,
+} from "../task-graph-layout.mjs";
 
 const STATUS_ORDER = ["pending", "active", "awaiting", "blocked", "failed", "done", "cancelled"];
 const FALLBACK_STATUS_LABEL = {
@@ -11,36 +20,6 @@ const FALLBACK_STATUS_LABEL = {
   done: "完成",
   cancelled: "已取消",
 };
-
-function edgePath(from, to, kind, nodeWidth, nodeHeight) {
-  if (!from || !to) return "";
-  const fromCenter = { x: from.x + nodeWidth / 2, y: from.y + nodeHeight / 2 };
-  const toCenter = { x: to.x + nodeWidth / 2, y: to.y + nodeHeight / 2 };
-  const sameRow = Math.abs(toCenter.y - fromCenter.y) < nodeHeight * 0.6;
-  if (sameRow) {
-    const leftToRight = toCenter.x >= fromCenter.x;
-    const x1 = leftToRight ? from.x + nodeWidth : from.x;
-    const y1 = fromCenter.y;
-    const x2 = leftToRight ? to.x : to.x + nodeWidth;
-    const y2 = toCenter.y;
-    const bend = Math.max(48, Math.abs(x2 - x1) / 2);
-    return `M ${x1} ${y1} C ${x1 + (leftToRight ? bend : -bend)} ${y1}, ${x2 + (leftToRight ? -bend : bend)} ${y2}, ${x2} ${y2}`;
-  }
-  if (toCenter.y > fromCenter.y) {
-    const x1 = fromCenter.x;
-    const y1 = from.y + nodeHeight;
-    const x2 = toCenter.x;
-    const y2 = to.y;
-    const midY = Math.max(y1 + 26, (y1 + y2) / 2);
-    return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
-  }
-  const x1 = fromCenter.x;
-  const y1 = from.y;
-  const x2 = toCenter.x;
-  const y2 = to.y + nodeHeight;
-  const midY = Math.min(y1 - 26, (y1 + y2) / 2);
-  return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
-}
 
 export default function TaskGraph({
   tasks = [],
@@ -69,9 +48,9 @@ export default function TaskGraph({
     const width = canvas?.clientWidth || 900;
     const height = canvas?.clientHeight || 500;
     const scale = Math.min(
-      1.05,
+      TASK_GRAPH_FIT_MAX_ZOOM,
       Math.max(
-        0.02,
+        TASK_GRAPH_FIT_MIN_ZOOM,
         Math.min((width - 28) / Math.max(layout.width, 1), (height - 28) / Math.max(layout.height, 1)),
       ),
     );
@@ -105,7 +84,7 @@ export default function TaskGraph({
       const py = event.clientY - rect.top;
       const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
       setView((previous) => {
-        const scale = Math.min(3, Math.max(0.02, previous.scale * factor));
+        const scale = Math.min(TASK_GRAPH_MAX_ZOOM, Math.max(TASK_GRAPH_MIN_ZOOM, previous.scale * factor));
         const ratio = scale / previous.scale;
         return { scale, x: px - (px - previous.x) * ratio, y: py - (py - previous.y) * ratio };
       });
@@ -124,7 +103,7 @@ export default function TaskGraph({
     const cx = width / 2;
     const cy = height / 2;
     setView((previous) => {
-      const scale = Math.min(3, Math.max(0.02, previous.scale * factor));
+      const scale = Math.min(TASK_GRAPH_MAX_ZOOM, Math.max(TASK_GRAPH_MIN_ZOOM, previous.scale * factor));
       const ratio = scale / previous.scale;
       return { scale, x: cx - (cx - previous.x) * ratio, y: cy - (cy - previous.y) * ratio };
     });
@@ -219,6 +198,7 @@ export default function TaskGraph({
 
   const visibleNodes = layout.nodes;
   const hoveredAdjacent = hoverId ? adjacency.get(hoverId) : null;
+  const lod = taskGraphLod(view.scale);
   const statuses = STATUS_ORDER.filter((status) => statusLabels[status] || FALLBACK_STATUS_LABEL[status]);
 
   return (
@@ -290,6 +270,7 @@ export default function TaskGraph({
           width="100%"
           height="100%"
           data-zoom={view.scale.toFixed(3)}
+          data-lod={lod}
           data-pan-x={Math.round(view.x)}
           data-pan-y={Math.round(view.y)}
           onPointerDown={onPointerDown}
@@ -304,8 +285,9 @@ export default function TaskGraph({
               viewBox="0 0 10 10"
               refX="9"
               refY="5"
-              markerWidth="7"
-              markerHeight="7"
+              markerWidth="10"
+              markerHeight="10"
+              markerUnits="userSpaceOnUse"
               orient="auto-start-reverse"
             >
               <path d="M0,0 L10,5 L0,10 z" className="task-graph-arrow-head" />
@@ -321,12 +303,15 @@ export default function TaskGraph({
                 return (
                   <path
                     key={edge.id}
-                    className={`task-graph-edge ${edge.kind}${highlighted ? " highlighted" : ""}${dimmed ? " dim" : ""}`}
-                    d={edgePath(from, to, edge.kind, layout.nodeWidth, layout.nodeHeight)}
+                    className={`task-graph-edge ${edge.kind} route-${edge.route}${highlighted ? " highlighted" : ""}${dimmed ? " dim" : ""}`}
+                    d={taskGraphEdgePath(from, to, edge, layout.nodeWidth, layout.nodeHeight)}
                     data-edge-kind={edge.kind}
                     data-edge-from={edge.from}
                     data-edge-to={edge.to}
-                    markerEnd={edge.kind === "depends" ? "url(#task-graph-arrow)" : undefined}
+                    data-edge-route={edge.route}
+                    markerEnd={
+                      edge.kind === "depends" || edge.route === "back" ? "url(#task-graph-arrow)" : undefined
+                    }
                   />
                 );
               })}
@@ -351,6 +336,7 @@ export default function TaskGraph({
                     data-node-x={Math.round(node.x)}
                     data-node-y={Math.round(node.y)}
                     data-node-depth={node.depth}
+                    data-node-rank={node.rank}
                     transform={`translate(${node.x} ${node.y})`}
                     onMouseEnter={() => setHoverId(task.id)}
                     onMouseLeave={() => setHoverId((current) => (current === task.id ? null : current))}

@@ -7416,8 +7416,9 @@ button.reaction-chip {
 .task-graph-edge {
   fill: none;
   stroke: var(--line-strong);
-  stroke-width: 1.8;
-  opacity: 0.78;
+  stroke-width: 2;
+  opacity: 0.9;
+  vector-effect: non-scaling-stroke;
   transition:
     opacity 0.12s ease,
     stroke 0.12s ease;
@@ -7428,9 +7429,13 @@ button.reaction-chip {
 }
 
 .task-graph-edge.depends {
-  stroke: var(--muted);
+  stroke: var(--accent-text);
   stroke-dasharray: 6 5;
   marker-end: url(#task-graph-arrow);
+}
+
+.task-graph-edge.back {
+  stroke-dasharray: 4 4;
 }
 
 .task-graph-edge.highlighted {
@@ -7444,7 +7449,7 @@ button.reaction-chip {
 }
 
 .task-graph-arrow-head {
-  fill: var(--muted);
+  fill: var(--accent-text);
 }
 
 .task-graph-svg-node {
@@ -7461,6 +7466,7 @@ button.reaction-chip {
   fill: var(--panel);
   stroke: var(--line-strong);
   stroke-width: 1.4;
+  vector-effect: non-scaling-stroke;
   transition:
     opacity 0.12s ease,
     stroke 0.12s ease,
@@ -7580,6 +7586,16 @@ button.reaction-chip {
 
 .task-graph-svg-badge.tone-danger .task-graph-svg-badge-text {
   fill: var(--danger);
+}
+
+.task-graph-svg[data-lod="mid"] .task-graph-svg-badge {
+  display: none;
+}
+
+.task-graph-svg[data-lod="far"] .task-graph-svg-status,
+.task-graph-svg[data-lod="far"] .task-graph-svg-title,
+.task-graph-svg[data-lod="far"] .task-graph-svg-badge {
+  display: none;
 }
 
 /* ---------- contacts redesign: centered card grid + hierarchical chips ---------- */

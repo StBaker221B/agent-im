@@ -6208,6 +6208,8 @@ async function runGraph(conn, state, context) {
       const edges = [...document.querySelectorAll(".task-graph-edge")];
       const dep = edges.find((edge) => edge.dataset.edgeKind === "depends");
       const parent = edges.find((edge) => edge.dataset.edgeKind === "parent");
+      const svg = document.querySelector(".task-graph-svg");
+      const box = document.querySelector(".task-graph-svg-box");
       return {
         nodes: nodes.length,
         parentEdges: edges.filter((edge) => edge.dataset.edgeKind === "parent").length,
@@ -6215,6 +6217,10 @@ async function runGraph(conn, state, context) {
         depDash: dep ? getComputedStyle(dep).strokeDasharray : "",
         depMarker: dep ? getComputedStyle(dep).markerEnd : "",
         parentDash: parent ? getComputedStyle(parent).strokeDasharray : "",
+        edgeVector: dep ? getComputedStyle(dep).vectorEffect : "",
+        boxVector: box ? getComputedStyle(box).vectorEffect : "",
+        routes: edges.map((edge) => edge.dataset.edgeRoute ?? ""),
+        lod: svg?.dataset.lod ?? "",
         legend: document.querySelector(".task-graph-legend")?.textContent.replace(/\\s+/g, " ").trim() ?? "",
         aria: nodes.every(
           (node) =>
@@ -6229,9 +6235,14 @@ async function runGraph(conn, state, context) {
     topology.nodes === 7 &&
       topology.parentEdges === 3 &&
       topology.dependsEdges === 2 &&
+      topology.routes.length === 5 &&
+      topology.routes.every((route) => route === "down") &&
       topology.depDash !== "none" &&
       topology.depMarker.includes("task-graph-arrow") &&
       topology.parentDash === "none" &&
+      topology.edgeVector === "non-scaling-stroke" &&
+      topology.boxVector === "non-scaling-stroke" &&
+      ["near", "mid", "far"].includes(topology.lod) &&
       topology.aria &&
       topology.legend.includes("父子") &&
       topology.legend.includes("依赖") &&
@@ -6244,39 +6255,60 @@ async function runGraph(conn, state, context) {
   const layout = await evaluate(
     conn,
     `(() => {
+      const ids = ["t1", "t2", "t3", "t4", "t5", "t6", "t7"];
       const node = (id) => {
         const el = document.querySelector('[data-task-id="' + id + '"]');
         return {
           x: Number(el.dataset.nodeX),
           y: Number(el.dataset.nodeY),
           depth: Number(el.dataset.nodeDepth),
+          rank: Number(el.dataset.nodeRank),
         };
       };
-      const roots = ["t1", "t5", "t6", "t7"].map(node);
+      const points = ids.map(node);
+      let overlap = false;
+      for (let i = 0; i < points.length; i += 1) {
+        for (let j = i + 1; j < points.length; j += 1) {
+          const a = points[i];
+          const b = points[j];
+          if (a.x < b.x + 196 && b.x < a.x + 196 && a.y < b.y + 68 && b.y < a.y + 68) {
+            overlap = true;
+          }
+        }
+      }
       return {
         t1: node("t1"),
         t2: node("t2"),
         t3: node("t3"),
         t4: node("t4"),
-        roots,
-        rootXs: new Set(roots.map((entry) => entry.x)).size,
-        rootYs: new Set(roots.map((entry) => entry.y)).size,
+        t5: node("t5"),
+        t6: node("t6"),
+        t7: node("t7"),
+        overlap,
+        distinctPositions: new Set(points.map((entry) => entry.x + ":" + entry.y)).size,
       };
     })()`,
   );
   check(
-    "task graph layered layout puts roots on top side by side and children below",
+    "task graph merged parent/depends ranks order layers and isolated nodes without overlap",
     layout.t1.depth === 0 &&
       layout.t2.depth === 1 &&
       layout.t4.depth === 1 &&
       layout.t3.depth === 2 &&
-      layout.rootXs === 4 &&
-      layout.rootYs === 1 &&
+      layout.t1.rank === 0 &&
+      layout.t7.rank === 0 &&
+      layout.t2.rank === 1 &&
+      layout.t4.rank === 1 &&
+      layout.t3.rank === 2 &&
+      layout.t5.rank === 2 &&
+      layout.t6.rank === 2 &&
       layout.t1.y < layout.t2.y &&
       layout.t2.y < layout.t3.y &&
-      layout.t2.x < layout.t1.x &&
-      layout.t1.x < layout.t4.x &&
-      layout.t2.x === layout.t3.x,
+      layout.t4.y < layout.t5.y &&
+      layout.t2.y < layout.t6.y &&
+      layout.t2.x === layout.t3.x &&
+      layout.overlap === false &&
+      layout.distinctPositions === 7,
     JSON.stringify(layout),
   );
 

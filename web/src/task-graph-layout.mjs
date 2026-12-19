@@ -11,7 +11,7 @@ export const TASK_GRAPH_ISOLATED_GAP_Y = 12;
 export const TASK_GRAPH_ISOLATED_COLLAPSE_THRESHOLD = 8;
 export const TASK_GRAPH_MIN_ZOOM = 0.2;
 export const TASK_GRAPH_MAX_ZOOM = 3;
-export const TASK_GRAPH_FIT_MIN_ZOOM = 0.2;
+export const TASK_GRAPH_FIT_MIN_ZOOM = 0.35;
 export const TASK_GRAPH_FIT_MAX_ZOOM = 1.05;
 export const TASK_GRAPH_LOD_NEAR = 0.75;
 export const TASK_GRAPH_LOD_MID = 0.45;
@@ -23,6 +23,13 @@ export function taskGraphLod(scale) {
   if (value >= TASK_GRAPH_LOD_NEAR) return "near";
   if (value >= TASK_GRAPH_LOD_MID) return "mid";
   return "far";
+}
+
+export function shouldCollapseIsolatedTasks(isolatedCount, override = null) {
+  const count = Math.max(0, Number(isolatedCount) || 0);
+  if (count === 0) return false;
+  if (override === true || override === false) return override;
+  return count >= TASK_GRAPH_ISOLATED_COLLAPSE_THRESHOLD;
 }
 
 function visibleTaskList(tasks = []) {
@@ -365,12 +372,12 @@ export function layoutTaskGraph(tasks = [], options = {}) {
       });
     });
     const colsUsed = Math.min(isolated.length, cols);
-    const rows = Math.ceil(isolated.length / cols);
+    const isolatedRows = Math.ceil(isolated.length / cols);
     placedComponents.push({
       ids: isolated,
       local,
       width: colsUsed * nodeWidth + (colsUsed - 1) * isolatedGapX,
-      height: rows * nodeHeight + (rows - 1) * isolatedGapY,
+      height: isolatedRows * nodeHeight + (isolatedRows - 1) * isolatedGapY,
     });
   }
 

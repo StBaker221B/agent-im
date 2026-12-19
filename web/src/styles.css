@@ -7384,6 +7384,7 @@ button.reaction-chip {
 }
 
 .task-graph-canvas {
+  position: relative;
   width: 100%;
   height: clamp(380px, 58vh, 640px);
   min-height: 340px;
@@ -7400,6 +7401,50 @@ button.reaction-chip {
   overflow: hidden;
   touch-action: none;
   cursor: grab;
+}
+
+.task-graph-isolated-toggle {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--ink) 12%, transparent);
+  cursor: pointer;
+}
+
+.task-graph-isolated-toggle:hover {
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+}
+
+.task-graph-isolated-toggle:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+.task-graph-empty {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  padding: 56px 16px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  pointer-events: none;
 }
 
 .task-graph-canvas.panning {

@@ -1,17 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  TASK_GRAPH_FIT_MIN_ZOOM,
   TASK_GRAPH_GAP_X,
   TASK_GRAPH_GAP_Y,
+  TASK_GRAPH_ISOLATED_COLLAPSE_THRESHOLD,
   TASK_GRAPH_ISOLATED_GAP_X,
   TASK_GRAPH_ISOLATED_GAP_Y,
   TASK_GRAPH_MAX_ROW_WIDTH,
+  TASK_GRAPH_MIN_ZOOM,
   TASK_GRAPH_NODE_HEIGHT,
   TASK_GRAPH_NODE_WIDTH,
   TASK_GRAPH_PADDING,
   isolatedTaskIds,
   layoutTaskGraph,
+  shouldCollapseIsolatedTasks,
   taskGraphEdgePath,
+  taskGraphLod,
   truncateGraphTitle,
 } from "../../web/src/task-graph-layout.mjs";
 
@@ -327,6 +332,90 @@ test("T-G10 compatibility: empty/single layout, parent depth and title truncatio
   assert.equal(point.grand.depth, 2);
   assert.equal(truncateGraphTitle("短标题"), "短标题");
   assert.equal(truncateGraphTitle("这是一个很长很长的任务标题需要被截断", 10), "这是一个很长很长的…");
+});
+
+test("T-G11 isolated collapse decision uses degree 0 and threshold 8", () => {
+  assert.equal(TASK_GRAPH_ISOLATED_COLLAPSE_THRESHOLD, 8);
+  const tasks = [
+    { id: "p", title: "P", status: "active", parentId: null, dependsOn: [] },
+    { id: "c", title: "C", status: "pending", parentId: "p", dependsOn: [] },
+    ...Array.from({ length: 8 }, (_, index) => ({
+      id: `i${index}`,
+      title: `I${index}`,
+      status: "pending",
+      parentId: null,
+      dependsOn: [],
+    })),
+  ];
+  assert.deepEqual(isolatedTaskIds(tasks), ["i0", "i1", "i2", "i3", "i4", "i5", "i6", "i7"]);
+  assert.equal(shouldCollapseIsolatedTasks(8), true);
+  assert.equal(shouldCollapseIsolatedTasks(7), false);
+  assert.equal(shouldCollapseIsolatedTasks(0), false);
+  assert.equal(shouldCollapseIsolatedTasks(9, false), false);
+  assert.equal(shouldCollapseIsolatedTasks(2, true), true);
+});
+
+test("T-G12 collapsed layout excludes isolated nodes and expansion matches full layout", () => {
+  const tasks = [
+    { id: "p", title: "P", status: "active", parentId: null, dependsOn: [] },
+    { id: "c", title: "C", status: "pending", parentId: "p", dependsOn: [] },
+    ...Array.from({ length: 9 }, (_, index) => ({
+      id: `i${index}`,
+      title: `I${index}`,
+      status: "pending",
+      parentId: null,
+      dependsOn: [],
+    })),
+  ];
+  const isolated = isolatedTaskIds(tasks);
+  assert.equal(isolated.length, 9);
+  const collapsed = layoutTaskGraph(tasks.filter((task) => !isolated.includes(task.id)));
+  assert.deepEqual(
+    collapsed.nodes.map((node) => node.id),
+    ["p", "c"],
+  );
+  assert.equal(
+    collapsed.nodes.some((node) => isolated.includes(node.id)),
+    false,
+  );
+  assert.ok(collapsed.width < layoutTaskGraph(tasks).width);
+  const expanded = layoutTaskGraph(tasks);
+  assert.deepEqual(expanded, layoutTaskGraph(tasks));
+  assert.equal(expanded.nodes.length, tasks.length);
+  assert.equal(expanded.edges.length, 1);
+  assert.ok(collapsed.height < expanded.height);
+});
+
+test("T-G13 all-isolated graph has empty collapsed layout and compact expanded grid", () => {
+  const tasks = Array.from({ length: 9 }, (_, index) => ({
+    id: `only-${index}`,
+    title: `Only ${index}`,
+    status: "pending",
+    parentId: null,
+    dependsOn: [],
+  }));
+  assert.equal(isolatedTaskIds(tasks).length, 9);
+  assert.equal(shouldCollapseIsolatedTasks(9), true);
+  const empty = layoutTaskGraph([]);
+  assert.equal(empty.nodes.length, 0);
+  assert.equal(empty.edges.length, 0);
+  const expanded = layoutTaskGraph(tasks);
+  assert.equal(expanded.nodes.length, 9);
+  assert.equal(expanded.edges.length, 0);
+  assert.equal(new Set(expanded.nodes.map((node) => node.x)).size, 7);
+  assert.equal(new Set(expanded.nodes.map((node) => node.y)).size, 2);
+  assertNoOverlap(expanded, "T-G13");
+});
+
+test("T-G14 fit min zoom is 0.35 while wheel/button min zoom is 0.2 and LOD follows scale", () => {
+  assert.equal(TASK_GRAPH_FIT_MIN_ZOOM, 0.35);
+  assert.equal(TASK_GRAPH_MIN_ZOOM, 0.2);
+  assert.equal(taskGraphLod(1), "near");
+  assert.equal(taskGraphLod(0.75), "near");
+  assert.equal(taskGraphLod(0.749), "mid");
+  assert.equal(taskGraphLod(0.45), "mid");
+  assert.equal(taskGraphLod(0.449), "far");
+  assert.equal(taskGraphLod(0.2), "far");
 });
 
 test("edge paths distinguish down/same/back routes and wide-span curves", () => {

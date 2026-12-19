@@ -388,12 +388,14 @@ export class ClaudeAdapter {
     const tempDir = mkdtempSync(join(tmpdir(), "agent-im-claude-ephemeral-"));
     const systemPath = join(tempDir, "system-prompt.txt");
     writeFileSync(systemPath, String(system ?? ""), "utf8");
-    // Never inherit persistent tool flags or this.systemPrompt; force tools off.
+    // Ephemeral isolation is independent of the normal adapter config: always
+    // skip user/project settings/hooks/plugins (--bare), never persist the
+    // one-shot session (--no-session-persistence), and force tools off.
     const args = claudeArgsFor({
-      bare: this.bare,
+      bare: true,
       model: model ?? this.model ?? null,
       resumeId: null,
-      extraArgs: ["--tools", "", "--permission-mode", "dontAsk"],
+      extraArgs: ["--no-session-persistence", "--tools", "", "--permission-mode", "dontAsk"],
       systemPromptPath: systemPath,
     });
     const env = {

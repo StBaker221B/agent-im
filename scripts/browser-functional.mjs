@@ -6208,6 +6208,8 @@ async function runGraph(conn, state, context) {
       const edges = [...document.querySelectorAll(".task-graph-edge")];
       const dep = edges.find((edge) => edge.dataset.edgeKind === "depends");
       const parent = edges.find((edge) => edge.dataset.edgeKind === "parent");
+      const svg = document.querySelector(".task-graph-svg");
+      const box = document.querySelector(".task-graph-svg-box");
       return {
         nodes: nodes.length,
         parentEdges: edges.filter((edge) => edge.dataset.edgeKind === "parent").length,
@@ -6215,6 +6217,10 @@ async function runGraph(conn, state, context) {
         depDash: dep ? getComputedStyle(dep).strokeDasharray : "",
         depMarker: dep ? getComputedStyle(dep).markerEnd : "",
         parentDash: parent ? getComputedStyle(parent).strokeDasharray : "",
+        edgeVector: dep ? getComputedStyle(dep).vectorEffect : "",
+        boxVector: box ? getComputedStyle(box).vectorEffect : "",
+        routes: edges.map((edge) => edge.dataset.edgeRoute ?? ""),
+        lod: svg?.dataset.lod ?? "",
         legend: document.querySelector(".task-graph-legend")?.textContent.replace(/\\s+/g, " ").trim() ?? "",
         aria: nodes.every(
           (node) =>
@@ -6229,9 +6235,14 @@ async function runGraph(conn, state, context) {
     topology.nodes === 7 &&
       topology.parentEdges === 3 &&
       topology.dependsEdges === 2 &&
+      topology.routes.length === 5 &&
+      topology.routes.every((route) => route === "down") &&
       topology.depDash !== "none" &&
       topology.depMarker.includes("task-graph-arrow") &&
       topology.parentDash === "none" &&
+      topology.edgeVector === "non-scaling-stroke" &&
+      topology.boxVector === "non-scaling-stroke" &&
+      ["near", "mid", "far"].includes(topology.lod) &&
       topology.aria &&
       topology.legend.includes("父子") &&
       topology.legend.includes("依赖") &&
@@ -6244,39 +6255,60 @@ async function runGraph(conn, state, context) {
   const layout = await evaluate(
     conn,
     `(() => {
+      const ids = ["t1", "t2", "t3", "t4", "t5", "t6", "t7"];
       const node = (id) => {
         const el = document.querySelector('[data-task-id="' + id + '"]');
         return {
           x: Number(el.dataset.nodeX),
           y: Number(el.dataset.nodeY),
           depth: Number(el.dataset.nodeDepth),
+          rank: Number(el.dataset.nodeRank),
         };
       };
-      const roots = ["t1", "t5", "t6", "t7"].map(node);
+      const points = ids.map(node);
+      let overlap = false;
+      for (let i = 0; i < points.length; i += 1) {
+        for (let j = i + 1; j < points.length; j += 1) {
+          const a = points[i];
+          const b = points[j];
+          if (a.x < b.x + 196 && b.x < a.x + 196 && a.y < b.y + 68 && b.y < a.y + 68) {
+            overlap = true;
+          }
+        }
+      }
       return {
         t1: node("t1"),
         t2: node("t2"),
         t3: node("t3"),
         t4: node("t4"),
-        roots,
-        rootXs: new Set(roots.map((entry) => entry.x)).size,
-        rootYs: new Set(roots.map((entry) => entry.y)).size,
+        t5: node("t5"),
+        t6: node("t6"),
+        t7: node("t7"),
+        overlap,
+        distinctPositions: new Set(points.map((entry) => entry.x + ":" + entry.y)).size,
       };
     })()`,
   );
   check(
-    "task graph layered layout puts roots on top side by side and children below",
+    "task graph merged parent/depends ranks order layers and isolated nodes without overlap",
     layout.t1.depth === 0 &&
       layout.t2.depth === 1 &&
       layout.t4.depth === 1 &&
       layout.t3.depth === 2 &&
-      layout.rootXs === 4 &&
-      layout.rootYs === 1 &&
+      layout.t1.rank === 0 &&
+      layout.t7.rank === 0 &&
+      layout.t2.rank === 1 &&
+      layout.t4.rank === 1 &&
+      layout.t3.rank === 2 &&
+      layout.t5.rank === 2 &&
+      layout.t6.rank === 2 &&
       layout.t1.y < layout.t2.y &&
       layout.t2.y < layout.t3.y &&
-      layout.t2.x < layout.t1.x &&
-      layout.t1.x < layout.t4.x &&
-      layout.t2.x === layout.t3.x,
+      layout.t4.y < layout.t5.y &&
+      layout.t2.y < layout.t6.y &&
+      layout.t2.x === layout.t3.x &&
+      layout.overlap === false &&
+      layout.distinctPositions === 7,
     JSON.stringify(layout),
   );
 
@@ -6388,6 +6420,7 @@ async function runGraph(conn, state, context) {
           zoom: Number(svg.dataset.zoom),
           x: Number(svg.dataset.panX),
           y: Number(svg.dataset.panY),
+          lod: svg.dataset.lod ?? "",
         };
       })()`,
     );
@@ -6471,8 +6504,67 @@ async function runGraph(conn, state, context) {
       (Math.abs(pannedView.x - wheelAfter.x) > 5 || Math.abs(pannedView.y - wheelAfter.y) > 5) &&
       Math.abs(fittedView.zoom - initialView.zoom) < 0.02 &&
       Math.abs(fittedView.x - initialView.x) < 4 &&
-      Math.abs(fittedView.y - initialView.y) < 4,
+      Math.abs(fittedView.y - initialView.y) < 4 &&
+      fittedView.zoom >= 0.35 - 0.001 &&
+      fittedView.zoom <= 1.05 + 0.001 &&
+      ["near", "mid", "far"].includes(fittedView.lod),
     JSON.stringify({ initialView, zoomedView, wheelAfter, pannedView, fittedView }),
+  );
+
+  await evaluate(
+    conn,
+    `(() => {
+      const button = document.querySelector('button[aria-label="缩小"]');
+      for (let index = 0; index < 16; index += 1) button.click();
+      return true;
+    })()`,
+  );
+  await waitFor(
+    conn,
+    `Math.abs(Number(document.querySelector(".task-graph-svg").dataset.zoom) - 0.2) < 0.002`,
+    "task graph min zoom 0.2",
+  );
+  const minZoomView = await evaluate(
+    conn,
+    `(() => {
+      const svg = document.querySelector(".task-graph-svg");
+      const status = document.querySelector(".task-graph-svg-status");
+      const title = document.querySelector(".task-graph-svg-title");
+      const badge = document.querySelector(".task-graph-svg-badge");
+      return {
+        zoom: Number(svg.dataset.zoom),
+        lod: svg.dataset.lod ?? "",
+        statusDisplay: status ? getComputedStyle(status).display : "",
+        titleDisplay: title ? getComputedStyle(title).display : "",
+        badgeDisplay: badge ? getComputedStyle(badge).display : "none",
+        boxDisplay: getComputedStyle(document.querySelector(".task-graph-svg-box")).display,
+      };
+    })()`,
+  );
+  check(
+    "task graph button/wheel zoom floors at 0.2 and far LOD keeps boxes but hides text",
+    minZoomView.zoom >= 0.2 - 0.001 &&
+      minZoomView.zoom <= 0.201 &&
+      minZoomView.lod === "far" &&
+      minZoomView.statusDisplay === "none" &&
+      minZoomView.titleDisplay === "none" &&
+      minZoomView.badgeDisplay === "none" &&
+      minZoomView.boxDisplay !== "none",
+    JSON.stringify(minZoomView),
+  );
+  await clickSelector(conn, 'button[aria-label="适应窗口"]', "task graph fit view after min zoom");
+  await waitFor(
+    conn,
+    `Math.abs(Number(document.querySelector(".task-graph-svg").dataset.zoom) - ${initialView.zoom}) < 0.02`,
+    "task graph fit view restored",
+  );
+  const reFittedView = await transform();
+  check(
+    "task graph fit view clamps to 0.35..1.05 and restores the overview",
+    reFittedView.zoom >= 0.35 - 0.001 &&
+      reFittedView.zoom <= 1.05 + 0.001 &&
+      Math.abs(reFittedView.zoom - initialView.zoom) < 0.02,
+    JSON.stringify({ initialView, reFittedView }),
   );
 
   await clickSelector(conn, '[data-task-id="t2"]', "task graph node t2");
@@ -6530,6 +6622,169 @@ async function runGraph(conn, state, context) {
     "task graph warning retained",
   );
   check("task graph cycle warning banner remains visible", true);
+
+  await evaluate(
+    conn,
+    `(() => {
+      const fixture = window.__taskGraphFixture;
+      const now = Date.now();
+      const tasks = Array.from({ length: 9 }, (_, index) => ({
+        id: "iso" + index,
+        title: "孤立任务 " + index,
+        status: "pending",
+        kind: "work",
+        ownerName: "admin",
+        owner: "admin",
+        roomId: "!room1:localhost",
+        roomName: "agentim rsi",
+        parentId: null,
+        dependsOn: [],
+        updatedAt: now - index * 1000,
+        createdAt: now - 9000,
+        depth: 0,
+      }));
+      fixture.tasks = tasks;
+      fixture.graph = {
+        nodes: tasks.map((task) => task.id),
+        edges: [],
+        roots: tasks.map((task) => task.id),
+        treeRoots: tasks.map((task) => task.id),
+        children: {},
+        parents: {},
+        statuses: {},
+        ready: [],
+        blocked: [],
+        cycles: [],
+        ancestorCycles: [],
+        missingDeps: [],
+        parentMissing: [],
+        depthViolations: [],
+      };
+      return true;
+    })()`,
+  );
+  await clickText(conn, ".workbench-head-actions button", "刷新", "workbench refresh for isolated collapse");
+  await waitFor(
+    conn,
+    `document.querySelectorAll(".task-graph-svg-node").length === 0 &&
+      Boolean(document.querySelector('[data-testid="task-graph-isolated-toggle"]')) &&
+      document.querySelector(".task-graph-canvas")?.dataset.isolatedCollapsed === "true" &&
+      document.querySelector(".task-graph-canvas")?.dataset.isolatedCount === "9"`,
+    "task graph isolated collapse",
+  );
+  const collapsedIsolated = await evaluate(
+    conn,
+    `(() => {
+      const canvas = document.querySelector(".task-graph-canvas");
+      const badge = document.querySelector('[data-testid="task-graph-isolated-toggle"]');
+      const empty = document.querySelector(".task-graph-empty");
+      return {
+        collapsed: canvas?.dataset.isolatedCollapsed ?? "",
+        count: canvas?.dataset.isolatedCount ?? "",
+        badgeText: badge?.textContent.replace(/\\s+/g, " ").trim() ?? "",
+        badgeCollapsed: badge?.dataset.isolatedCollapsed ?? "",
+        emptyText: empty?.textContent.replace(/\\s+/g, " ").trim() ?? "",
+        nodes: document.querySelectorAll(".task-graph-svg-node").length,
+        edges: document.querySelectorAll(".task-graph-edge").length,
+      };
+    })()`,
+  );
+  check(
+    "task graph collapses >=8 isolated tasks by default with empty state and badge",
+    collapsedIsolated.collapsed === "true" &&
+      collapsedIsolated.count === "9" &&
+      collapsedIsolated.badgeCollapsed === "true" &&
+      collapsedIsolated.badgeText.includes("9 个无关联任务") &&
+      collapsedIsolated.badgeText.includes("展开") &&
+      collapsedIsolated.emptyText.includes("当前筛选下没有有关联的任务") &&
+      collapsedIsolated.nodes === 0 &&
+      collapsedIsolated.edges === 0,
+    JSON.stringify(collapsedIsolated),
+  );
+  await clickSelector(conn, '[data-testid="task-graph-isolated-toggle"]', "task graph expand isolated tasks");
+  await waitFor(
+    conn,
+    `document.querySelectorAll(".task-graph-svg-node").length === 9 &&
+      document.querySelector(".task-graph-canvas")?.dataset.isolatedCollapsed === "false"`,
+    "task graph isolated expanded",
+  );
+  const expandedIsolated = await evaluate(
+    conn,
+    `(() => {
+      const canvas = document.querySelector(".task-graph-canvas");
+      const badge = document.querySelector('[data-testid="task-graph-isolated-toggle"]');
+      const nodes = [...document.querySelectorAll(".task-graph-svg-node")];
+      const xs = new Set(nodes.map((node) => node.dataset.nodeX));
+      const ys = new Set(nodes.map((node) => node.dataset.nodeY));
+      return {
+        collapsed: canvas?.dataset.isolatedCollapsed ?? "",
+        badgeText: badge?.textContent.replace(/\\s+/g, " ").trim() ?? "",
+        nodes: nodes.length,
+        xCount: xs.size,
+        yCount: ys.size,
+        empty: Boolean(document.querySelector(".task-graph-empty")),
+      };
+    })()`,
+  );
+  check(
+    "task graph expanded isolated area renders a compact 7-column grid and updates the badge",
+    expandedIsolated.collapsed === "false" &&
+      expandedIsolated.nodes === 9 &&
+      expandedIsolated.xCount === 7 &&
+      expandedIsolated.yCount === 2 &&
+      expandedIsolated.badgeText.includes("收起") &&
+      expandedIsolated.empty === false,
+    JSON.stringify(expandedIsolated),
+  );
+  await evaluate(
+    conn,
+    `(() => {
+      const fixture = window.__taskGraphFixture;
+      const now = Date.now();
+      const tasks = Array.from({ length: 10 }, (_, index) => ({
+        id: "new-iso" + index,
+        title: "新孤立任务 " + index,
+        status: "pending",
+        kind: "work",
+        ownerName: "admin",
+        owner: "admin",
+        roomId: "!room1:localhost",
+        roomName: "agentim rsi",
+        parentId: null,
+        dependsOn: [],
+        updatedAt: now - index * 1000,
+        createdAt: now - 9000,
+        depth: 0,
+      }));
+      fixture.tasks = tasks;
+      fixture.graph = {
+        nodes: tasks.map((task) => task.id),
+        edges: [],
+        roots: tasks.map((task) => task.id),
+        treeRoots: tasks.map((task) => task.id),
+        children: {},
+        parents: {},
+        statuses: {},
+        ready: [],
+        blocked: [],
+        cycles: [],
+        ancestorCycles: [],
+        missingDeps: [],
+        parentMissing: [],
+        depthViolations: [],
+      };
+      return true;
+    })()`,
+  );
+  await clickText(conn, ".workbench-head-actions button", "刷新", "workbench refresh for isolated reset");
+  await waitFor(
+    conn,
+    `document.querySelectorAll(".task-graph-svg-node").length === 0 &&
+      document.querySelector(".task-graph-canvas")?.dataset.isolatedCount === "10" &&
+      document.querySelector(".task-graph-canvas")?.dataset.isolatedCollapsed === "true"`,
+    "task graph isolated override reset on filter change",
+  );
+  check("task graph filter change clears the isolated collapse override and recomputes auto", true);
 
   await evaluate(
     conn,

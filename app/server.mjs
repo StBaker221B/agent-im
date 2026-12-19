@@ -62,6 +62,7 @@ import {
   tokenFromHeaders,
 } from "./auth.mjs";
 import { AVATAR_MAX_BYTES, AvatarStore, normalizeAvatarContentType } from "./avatars.mjs";
+import { validateAgentModel } from "./model-policy.mjs";
 import {
   coerceAgentParallelism,
   globalParallelismState,
@@ -3157,6 +3158,14 @@ function toolsModeOf(body, fallback = "template") {
   return fallback;
 }
 
+function validatedAgentModel(value) {
+  const result = validateAgentModel(value);
+  if (!result.ok) {
+    throw Object.assign(new Error(result.error), { status: 400, code: "forbidden_model" });
+  }
+  return result.model;
+}
+
 function normalizeHermesProfile(raw) {
   const value = String(raw ?? "")
     .trim()
@@ -3214,6 +3223,7 @@ async function createAgent(body, actor = null) {
     if (!existsSync(cwd)) throw Object.assign(new Error("cwd not found"), { status: 400 });
   }
   validateUsername(username);
+  const modelInput = validatedAgentModel(body.model);
   const hostId = body.hostId !== undefined ? normalizeAgentHostId(body.hostId) : "local";
   if (hostId !== "local" && !hostId.startsWith("peer:") && body.toolGate) {
     throw Object.assign(new Error("remote runtime host does not support toolGate yet"), { status: 400 });
@@ -3243,7 +3253,7 @@ async function createAgent(body, actor = null) {
     }
   }
 
-  const model = body.model ? String(body.model).trim() : undefined;
+  const model = modelInput ?? undefined;
   const defaultContextWindow = contextWindowForModel(model ?? defaultModelForRuntime(runtime));
   const agent = {
     id: account.userId,
@@ -3385,6 +3395,7 @@ async function updateAgent(agentId, body, actor = null) {
   const agent = store.agent(agentId);
   if (!agent || agent.status === "deleted")
     throw Object.assign(new Error("agent not found"), { status: 404 });
+  const modelInput = body.model === undefined ? undefined : validatedAgentModel(body.model);
   const patch = {};
   let hostId = agent.hostId ?? "local";
   let hostChanged = false;
@@ -3586,7 +3597,7 @@ async function updateAgent(agentId, body, actor = null) {
     patch.hermesProfile = next;
   }
   if (body.model !== undefined) {
-    const next = String(body.model ?? "").trim() || null;
+    const next = modelInput;
     if (next !== (agent.model ?? null)) modelChanged = true;
     patch.model = next;
   }

@@ -7,9 +7,23 @@
     "port": 18991,
     "pid": 69236,
     "laneSchedulerMode": "rollback",
-    "dataDir": "<P4_RUN_DATA_DIR>",
+    "dataDir": "<P4_RUN_ROOT>/data",
+    "serverLog": "<P4_RUN_ROOT>/server.log",
     "rawEvidenceArchive": "<LOCAL_EVIDENCE_ARCHIVE>",
     "productionUntouched": true,
+    "codeBase": {
+      "commit": "a0d4a7ad6ca51e4d7bd276fa384663c1912e0365",
+      "mainCheckoutClean": true,
+      "note": "Isolated instance was started from the main checkout at a0d4a7ad6ca51e4d7bd276fa384663c1912e0365. origin/main later advanced to a6e703f after PR #22 merged S2b, which does not change the gateway inbox replay logic."
+    },
+    "startupParamsSummary": {
+      "port": 18991,
+      "homeserverPort": 18008,
+      "serverName": "localhost",
+      "laneSchedulerEnv": "AGENT_IM_LANE_SCHEDULER=rollback",
+      "otherEnv": "same as prior rollback start: auth/secrets enabled, bus=1, agent/node parallelism=2, shared-memory=1, require-tool-gate=1",
+      "production8791And8790Untouched": true
+    },
     "startupSummary": {
       "pendingTriggersRestored": 3,
       "replayMode": "serial",

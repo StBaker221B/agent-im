@@ -2,6 +2,9 @@
 
 - Date: 2026-12-19 (UTC)
 - Instance: isolated `p4-run2`, port 18991, PID 69236, `AGENT_IM_LANE_SCHEDULER=rollback`
+- Code base: main checkout at `a0d4a7a` (clean); `origin/main` later advanced to `a6e703f` with PR #22 (S2b merge), which does not change gateway inbox replay logic
+- Startup params: `<P4_RUN_ROOT>/data`, homeserver port 18008, `server_name=localhost`, only lane scheduler switched to `rollback`; production instances untouched
+- Server log: `<P4_RUN_ROOT>/server.log`, size 1404 bytes, SHA-256 `f88907170cbda27ad0d7377cd08c84a3d46225f3f2ff52b4788310877bdbbacb`
 - Frozen baseline: `gateway-state.json` before start, size 31046 bytes, mtime `2026-12-19T04:28:10.598Z`,
   SHA-256 `26638ffa23c4812fa9ff334fc2bb8f042ee1801bd8a3ebd1bf16625dcc9dd078`
 - Final snapshot: size 31176 bytes, mtime `2026-12-19T14:43:24.715Z`,

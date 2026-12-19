@@ -55,10 +55,7 @@ if (hasFlag("self-test")) {
     ["p4 room name accepted", roomIsP4Local({ name: "p4-room-a" })],
     ["real room rejected", !roomIsP4Local({ name: "agentim rsi" })],
     ["p4 alias accepted", roomIsP4Local({ name: "", canonical_alias: "#p4-room-b:example.agentim.lan" })],
-    [
-      "non-p4 alias rejected",
-      !roomIsP4Local({ name: "", canonical_alias: "#general:example.agentim.lan" }),
-    ],
+    ["non-p4 alias rejected", !roomIsP4Local({ name: "", canonical_alias: "#general:example.agentim.lan" })],
   ];
   const failed = checks.filter(([, ok]) => !ok);
   for (const [name, ok] of checks) console.log(`${ok ? "PASS" : "FAIL"} ${name}`);

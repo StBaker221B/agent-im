@@ -2097,7 +2097,7 @@ test("auto replay skips external-driver pending inbox but manual replay still ru
       reason: "auto_replay",
     });
     assert.equal(auto.replayed, 0);
-    assert.equal(auto.skipped, 1);
+    assert.equal(auto.skipped, 0);
     assert.equal(built.mock.calls.length, 0);
     const manual = await built.gateway.replayInbox({
       agentId: CLAUDE,
@@ -2106,6 +2106,79 @@ test("auto replay skips external-driver pending inbox but manual replay still ru
     });
     assert.equal(manual.replayed, 1, JSON.stringify(manual));
     await waitFor(() => built.mock.calls.length === 1, "manual replay starts turn");
+    await built.gateway.stop();
+    await built.bus.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("auto replay is not starved by protected external pending rows ahead of the limit", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-external-replay-starvation-"));
+  try {
+    const built = await setup(dir, { busMode: true });
+    await built.gateway.start();
+    await waitFor(() => built.engine.rooms.has(GROUP), "room ensured");
+    assert.equal(built.gateway.setDriver(CLAUDE, "external").ok, true);
+    const protectedIds = [];
+    for (let index = 0; index < 10; index += 1) {
+      const { eventId } = await built.bus.send(HUMAN, GROUP, {
+        text: `@claude-dev protected external ${index}`,
+        mentions: [CLAUDE],
+      });
+      protectedIds.push(eventId);
+    }
+    await waitFor(() => {
+      const pending = built.gateway.inboxList({ agentId: CLAUDE, status: "pending" });
+      return pending.length === 10 && pending.every((record) => record.reason === "external_driver");
+    }, "10 protected external pending rows");
+    assert.equal(built.gateway.setDriver(CLAUDE, "gateway").ok, true);
+    built.gateway.drainingAgents.add(CLAUDE);
+    let normalId;
+    try {
+      const sent = await built.bus.send(HUMAN, GROUP, {
+        text: "@claude-dev normal pending behind protected rows",
+        mentions: [CLAUDE],
+      });
+      normalId = sent.eventId;
+      await waitFor(
+        () =>
+          built.gateway.inboxList({ agentId: CLAUDE }).find((record) => record.eventId === normalId)
+            ?.status === "pending",
+        "normal pending row",
+      );
+    } finally {
+      built.gateway.drainingAgents.delete(CLAUDE);
+    }
+    const first = await built.gateway.replayInbox({
+      agentId: CLAUDE,
+      limit: 10,
+      statuses: ["pending"],
+      reason: "auto_replay",
+    });
+    assert.equal(first.replayed, 1, JSON.stringify(first));
+    await waitFor(() => built.mock.calls.length === 1, "normal pending replayed");
+    const after = built.gateway.inboxList({ agentId: CLAUDE });
+    for (const id of protectedIds) {
+      const record = after.find((item) => item.eventId === id);
+      assert.equal(record.status, "pending");
+      assert.equal(record.reason, "external_driver");
+    }
+    const second = await built.gateway.replayInbox({
+      agentId: CLAUDE,
+      limit: 10,
+      statuses: ["pending"],
+      reason: "auto_replay",
+    });
+    assert.equal(second.replayed, 0, "repeated auto_replay stays starved-free");
+    assert.equal(built.mock.calls.length, 1);
+    const manual = await built.gateway.replayInbox({
+      agentId: CLAUDE,
+      eventId: protectedIds[0],
+      reason: "replay",
+    });
+    assert.equal(manual.replayed, 1, JSON.stringify(manual));
+    await waitFor(() => built.mock.calls.length === 2, "manual replay of protected row");
     await built.gateway.stop();
     await built.bus.close();
   } finally {

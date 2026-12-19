@@ -1766,22 +1766,17 @@ export class Gateway {
         (record) => (!agentId || record.agentId === agentId) && (!eventId || record.eventId === eventId),
       )
       .filter((record) => allowed.has(record.status))
+      // Pending inbox rows formed while the external driver owned the agent
+      // (or parked by switching to external) must not auto-start turns when
+      // the agent switches back. Filter them out before applying `limit` so
+      // they cannot starve ordinary pending rows; explicit/manual replay is
+      // still allowed because it uses a non-auto_replay reason.
+      .filter((record) => !(reason === "auto_replay" && this.#autoReplayProtected(record)))
       .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
       .slice(0, max);
     let replayed = 0;
     let undeliverable = 0;
     for (const record of candidates) {
-      if (
-        reason === "auto_replay" &&
-        (this.engine.agents.get(record.agentId)?.driver === "external" ||
-          record.reason === "external_driver" ||
-          record.reason === "pending_after_switch")
-      ) {
-        // Pending inbox rows formed while the external driver owned the agent
-        // (or parked by switching to external) must not auto-start turns when
-        // the agent switches back. Explicit/manual replay is still allowed.
-        continue;
-      }
       if (reason === "auto_retry" && (record.attempts ?? 0) >= this.maxAutoRetries) {
         this.#setInboxStatus(record.agentId, record.eventId, "failed", "retry_exhausted");
         continue;
@@ -1844,6 +1839,14 @@ export class Gateway {
     }
     this.#scheduleSave();
     return { replayed, undeliverable, skipped: candidates.length - replayed - undeliverable };
+  }
+
+  #autoReplayProtected(record) {
+    return (
+      this.engine.agents.get(record.agentId)?.driver === "external" ||
+      record.reason === "external_driver" ||
+      record.reason === "pending_after_switch"
+    );
   }
 
   /** Drop a member from an engine room after their Matrix leave succeeded. */

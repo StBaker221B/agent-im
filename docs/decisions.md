@@ -161,4 +161,4 @@
 - 原因：默认 5 分钟 + 任意未读自检 + 长期通用 Agent 大上下文导致大量缓存命中的昂贵请求（估算 ¥98 窗口、204 次自检唤醒）；同时 reset/handoff 若不做 external retention 会丢失细节。缓存命中 99% 说明不是缓存问题，必须治理触发频率与上下文生命周期。
 - 代价：自检兜底延迟增大、可能依赖显式投递/重放；实现 handoff 归档/自动记忆/知识 UI 与 shared memory 联动需要额外开发；四个通用测试 Agent 的配置由 admin 后续单独处理。
 
-- 实施进展（2026-12-19）：P0 usage/cache 统计与计价、P1 安静房间一次性自检 + UI 开关/阈值、P2 新 Agent 自动 handoff/模型窗口默认值 + handoff 归档 + 知识 CRUD/重载 API/UI 已完成并通过 app 692/engine 242 测试与 lint/build；P3 暂缓，自检轻量上下文/自动记忆提炼/shared memory 联动等列为后续（详见 requirements §9 与 issue-log）。
+- 实施进展（2026-12-19）：P0 usage/cache 统计与计价、P1 安静房间一次性自检 + UI 开关/阈值、P2 新 Agent 自动 handoff/模型窗口默认值 + handoff 归档 + 知识 CRUD/重载 API/UI 已完成并通过 app 692/engine 242 测试与 lint/build；P3 暂缓，自检轻量上下文/自动记忆提炼/shared memory 联动等列为后续（详见 requirements §9 与 issue-log）。P1-S1（L0/L1 确定性重放）与 P1-S2（L2 轻量判断：显式 `selfCheckL2` + `selfCheckModel`、`ClaudeAdapter.ephemeralSend` 独立短会话/无 resume/工具关闭、`Gateway.lightSelfCheck` 摘要与严格白名单解析 fail-quiet、tick 仅 ambiguous+显式开启调用 L2/WAKE 仅重放候选、`selfcheck-watermarks.json` 原子落盘并启动加载、usage 按 origin 拆分）均已实现并有 T1–T8 测试覆盖（详见 requirements §9 与 issue-log）。

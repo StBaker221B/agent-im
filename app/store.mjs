@@ -677,6 +677,8 @@ export class Store {
         autoHandoffPercent: Number(a.autoHandoffPercent ?? 0.75),
         selfCheck: a.selfCheck !== false,
         selfCheckMs: a.selfCheckMs ?? null,
+        selfCheckL2: a.selfCheckL2 === true,
+        selfCheckModel: a.selfCheckModel ?? null,
         toolGate: Boolean(a.toolGate),
         fullAccess: Boolean(a.fullAccess),
         workspaceOnly: Boolean(a.workspaceOnly),

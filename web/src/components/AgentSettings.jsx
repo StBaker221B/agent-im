@@ -80,6 +80,8 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
   const [selfCheckMinutes, setSelfCheckMinutes] = useState(
     agent.selfCheckMs ? String(Math.round((Number(agent.selfCheckMs) / 60000) * 10) / 10) : "",
   );
+  const [selfCheckL2, setSelfCheckL2] = useState(agent.selfCheckL2 === true);
+  const [selfCheckModel, setSelfCheckModel] = useState(agent.selfCheckModel ?? "");
   const [model, setModel] = useState(agent.model ?? "");
   const [dshProfile, setDshProfile] = useState(agent.dshProfile ?? "");
   const [hermesProfile, setHermesProfile] = useState(agent.hermesProfile ?? "");
@@ -144,6 +146,8 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
     setSelfCheckMinutes(
       agent.selfCheckMs ? String(Math.round((Number(agent.selfCheckMs) / 60000) * 10) / 10) : "",
     );
+    setSelfCheckL2(agent.selfCheckL2 === true);
+    setSelfCheckModel(agent.selfCheckModel ?? "");
     setModel(agent.model ?? "");
     setDshProfile(agent.dshProfile ?? "");
     setHermesProfile(agent.hermesProfile ?? "");
@@ -190,6 +194,8 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
           String(selfCheckMinutes).trim() === ""
             ? null
             : Math.max(1000, Math.round(Number(selfCheckMinutes) * 60000) || 600000),
+        selfCheckL2,
+        selfCheckModel: selfCheckModel.trim() || null,
         model,
         dshProfile: dshProfile || null,
         hermesProfile: hermesProfile.trim().toLowerCase() || null,
@@ -447,10 +453,10 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
       <div className="field-row">
         <label
           className="check-inline"
-          title="仅作漏消息兜底：Agent 完全空闲、房间（含 DM）安静达到阈值、且存在 @/reply/请求/人类 DM/ready task 等可行动信号时，按消息水位最多检查一次；没有新消息不重复检查。关闭可避免额外 LLM 请求。"
+          title="仅作漏消息兜底：确定性重放（@/reply/人类 DM/任务/请求）+ 歧义信号轻量判断（需显式开启 L2 且 runtime 支持）。Agent 完全空闲、房间安静达到阈值并按消息水位最多检查一次；没有新消息不重复检查。关闭可避免额外 LLM 请求。"
         >
           <input type="checkbox" checked={selfCheck} onChange={(e) => setSelfCheck(e.target.checked)} />
-          <span>空闲自检（兜底）</span>
+          <span>空闲自检（确定性重放 + 歧义信号轻量判断）</span>
         </label>
         <label className="field">
           <span title="房间安静阈值；留空使用全局默认（10 分钟）">安静阈值（分钟）</span>
@@ -464,6 +470,32 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
             disabled={!selfCheck}
           />
           <Hint>房间内无新消息且 Agent 无活动达到该时长才考虑自检。</Hint>
+        </label>
+        <label
+          className="check-inline"
+          title="显式开启 L2：仅对未 @ 本 Agent 的 ask_human/tool_request/room_request 歧义信号调用独立短会话做轻量判断（不写长期 session、关闭工具、输入≤1500 字/输出≤64 tokens/超时 20s）。默认关闭；不支持的 runtime 自动跳过。"
+        >
+          <input
+            type="checkbox"
+            checked={selfCheckL2}
+            onChange={(e) => setSelfCheckL2(e.target.checked)}
+            disabled={!selfCheck}
+          />
+          <span>歧义信号轻量判断（L2，显式开启）</span>
+        </label>
+        <label className="field">
+          <span title="L2 轻量判断使用的模型；留空沿用该 Agent 自己的模型">自检轻量模型（可选）</span>
+          <input
+            type="text"
+            name="selfCheckModel"
+            autoComplete="off"
+            spellCheck={false}
+            value={selfCheckModel}
+            onChange={(e) => setSelfCheckModel(e.target.value)}
+            placeholder="留空沿用 Agent 模型"
+            disabled={!selfCheck || !selfCheckL2}
+          />
+          <Hint>仅用于 L2 歧义信号判断；建议配置轻量模型，描述性信号与确定性重放不会额外调用模型。</Hint>
         </label>
         <label className="field">
           <span title={HELP.model}>模型（留空用默认）</span>

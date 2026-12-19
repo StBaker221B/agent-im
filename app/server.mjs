@@ -2212,7 +2212,8 @@ async function applyKilled(kill) {
 
 // Dispatch due tasks once shortly after startup, then every 30s. Tasks are
 // persisted, so a restart does not lose them; an active task is not re-sent.
-const taskTimer = setInterval(tickTasks, 30_000);
+const taskTickMs = Math.max(500, Number(process.env.AGENT_IM_TASK_TICK_MS) || 30_000);
+const taskTimer = setInterval(tickTasks, taskTickMs);
 taskTimer.unref?.();
 const taskHeartbeatRaw = process.env.AGENT_IM_TASK_HEARTBEAT_MS;
 const taskHeartbeatMs =
@@ -2231,6 +2232,38 @@ const agentSelfCheckMs =
       : Math.max(1000, Number(selfCheckRaw) || 10 * 60_000);
 const agentSelfCheckAt = new Map();
 const selfCheckWatermarks = new Map();
+const selfCheckWatermarkPath = join(dataDir, "selfcheck-watermarks.json");
+function loadSelfCheckWatermarks() {
+  if (!existsSync(selfCheckWatermarkPath)) return;
+  try {
+    const raw = JSON.parse(readFileSync(selfCheckWatermarkPath, "utf8"));
+    for (const [key, value] of Object.entries(raw?.watermarks ?? {})) {
+      if (!key || !value || typeof value !== "object") continue;
+      selfCheckWatermarks.set(key, value);
+    }
+    if (selfCheckWatermarks.size) {
+      log(`[app] self-check watermarks loaded: ${selfCheckWatermarks.size}`);
+    }
+  } catch (err) {
+    log(`[app] ignoring unreadable self-check watermarks: ${err.message}`);
+  }
+}
+function saveSelfCheckWatermarks() {
+  try {
+    writeFileAtomic(
+      selfCheckWatermarkPath,
+      `${JSON.stringify({ version: 1, watermarks: Object.fromEntries(selfCheckWatermarks) }, null, 2)}\n`,
+      "utf8",
+    );
+  } catch (err) {
+    log(`[app] self-check watermark save failed: ${err.message}`);
+  }
+}
+function setSelfCheckWatermark(key, value) {
+  selfCheckWatermarks.set(key, value);
+  saveSelfCheckWatermarks();
+}
+loadSelfCheckWatermarks();
 let hostStatus = new Map(hosts.list().map((host) => [host.id, host.status]));
 const hostTimer = setInterval(() => {
   const diff = diffHostStatus(hostStatus, hosts.list());
@@ -2248,7 +2281,7 @@ const hostTimer = setInterval(() => {
   }
 }, 30_000);
 hostTimer.unref?.();
-const taskBootTimer = setTimeout(tickTasks, 5_000);
+const taskBootTimer = setTimeout(tickTasks, Math.min(5_000, taskTickMs));
 taskBootTimer.unref?.();
 automationEngine.recover();
 
@@ -2955,6 +2988,7 @@ async function usageSummary(user = null) {
         uncachedInputTokens: 0,
         outputTokens: 0,
         cacheHitRate: null,
+        origins: {},
       },
     ]),
   );
@@ -3020,6 +3054,21 @@ async function usageSummary(user = null) {
     if (Number.isFinite(cacheRead) && cacheRead > 0) row.cacheReadTokens += cacheRead;
     if (Number.isFinite(uncached) && uncached > 0) row.uncachedInputTokens += uncached;
     if (Number.isFinite(outputTokens) && outputTokens > 0) row.outputTokens += outputTokens;
+    const origin = String(entry.origin ?? "turn").slice(0, 40) || "turn";
+    const originBucket = (row.origins[origin] ??= {
+      turns: 0,
+      cost: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      uncachedInputTokens: 0,
+    });
+    originBucket.turns += 1;
+    originBucket.cost += cost;
+    if (Number.isFinite(inputTokens) && inputTokens > 0) originBucket.inputTokens += inputTokens;
+    if (Number.isFinite(outputTokens) && outputTokens > 0) originBucket.outputTokens += outputTokens;
+    if (Number.isFinite(cacheRead) && cacheRead > 0) originBucket.cacheReadTokens += cacheRead;
+    if (Number.isFinite(uncached) && uncached > 0) originBucket.uncachedInputTokens += uncached;
     row.totalTurns += 1;
     row.totalCost += cost;
     if (String(entry.ts ?? "").slice(0, 10) === today) {
@@ -3037,11 +3086,31 @@ async function usageSummary(user = null) {
     const billedInput = row.cacheReadTokens + row.uncachedInputTokens;
     row.cacheHitRate = billedInput > 0 ? row.cacheReadTokens / billedInput : null;
   }
+  const origins = {};
+  for (const row of agents) {
+    for (const [origin, bucket] of Object.entries(row.origins ?? {})) {
+      const target = (origins[origin] ??= {
+        turns: 0,
+        cost: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        uncachedInputTokens: 0,
+      });
+      target.turns += bucket.turns;
+      target.cost += bucket.cost;
+      target.inputTokens += bucket.inputTokens;
+      target.outputTokens += bucket.outputTokens;
+      target.cacheReadTokens += bucket.cacheReadTokens;
+      target.uncachedInputTokens += bucket.uncachedInputTokens;
+    }
+  }
   const owners = groupUsageByOwner(agents, authEnabled ? auth.listUsers() : []);
   return {
     today,
     agents,
     owners,
+    origins,
     totalTurns: agents.reduce((n, a) => n + a.totalTurns, 0),
     totalCost: agents.reduce((n, a) => n + a.totalCost, 0),
     estimatedCost: agents.reduce((n, a) => n + a.estimatedCost, 0),
@@ -3214,6 +3283,9 @@ async function createAgent(body, actor = null) {
     if (!existsSync(cwd)) throw Object.assign(new Error("cwd not found"), { status: 400 });
   }
   validateUsername(username);
+  const selfCheckL2 = body.selfCheckL2 !== undefined ? parseSelfCheckL2(body.selfCheckL2) : undefined;
+  const selfCheckModel =
+    body.selfCheckModel !== undefined ? parseSelfCheckModel(body.selfCheckModel) : undefined;
   const hostId = body.hostId !== undefined ? normalizeAgentHostId(body.hostId) : "local";
   if (hostId !== "local" && !hostId.startsWith("peer:") && body.toolGate) {
     throw Object.assign(new Error("remote runtime host does not support toolGate yet"), { status: 400 });
@@ -3299,6 +3371,8 @@ async function createAgent(body, actor = null) {
     ...(parseSelfCheckMs(body.selfCheckMs) !== undefined
       ? { selfCheckMs: parseSelfCheckMs(body.selfCheckMs) }
       : {}),
+    ...(selfCheckL2 !== undefined ? { selfCheckL2 } : {}),
+    ...(selfCheckModel !== undefined ? { selfCheckModel } : {}),
     triage: normalizeTriage(body.triage),
     extraArgs: toolArgsFor(template, toolsMode, runtime, [], body.fullAccess !== false),
     approvedTools: [],
@@ -3355,6 +3429,8 @@ async function createAgent(body, actor = null) {
     autoHandoffPercent: Number(agent.autoHandoffPercent ?? 0.75),
     selfCheck: agent.selfCheck !== false,
     selfCheckMs: agent.selfCheckMs ?? null,
+    selfCheckL2: agent.selfCheckL2 === true,
+    selfCheckModel: agent.selfCheckModel ?? null,
     triage: agent.triage ?? {},
     security: runtimeSecurity(agent.runtime, agent),
     ...parallelismForAgent(agent),
@@ -3379,6 +3455,25 @@ function parseSelfCheckMs(value) {
     throw Object.assign(new Error("bad selfCheckMs"), { status: 400 });
   }
   return ms === 0 ? 0 : Math.max(1000, ms);
+}
+
+function parseSelfCheckL2(value) {
+  if (typeof value !== "boolean") {
+    throw Object.assign(new Error("selfCheckL2 must be a boolean"), { status: 400 });
+  }
+  return value;
+}
+
+function parseSelfCheckModel(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string") {
+    throw Object.assign(new Error("selfCheckModel must be a string or null"), { status: 400 });
+  }
+  const next = value.trim();
+  if (next.length > 100) {
+    throw Object.assign(new Error("selfCheckModel is too long"), { status: 400 });
+  }
+  return next || null;
 }
 
 async function updateAgent(agentId, body, actor = null) {
@@ -3617,6 +3712,10 @@ async function updateAgent(agentId, body, actor = null) {
   }
   if (body.selfCheck !== undefined) patch.selfCheck = Boolean(body.selfCheck);
   if (body.selfCheckMs !== undefined) patch.selfCheckMs = parseSelfCheckMs(body.selfCheckMs);
+  if (body.selfCheckL2 !== undefined) patch.selfCheckL2 = parseSelfCheckL2(body.selfCheckL2);
+  if (body.selfCheckModel !== undefined) {
+    patch.selfCheckModel = parseSelfCheckModel(body.selfCheckModel);
+  }
   if (body.triage !== undefined) {
     patch.triage = { ...(agent.triage ?? {}), ...normalizeTriage(body.triage) };
   }
@@ -3694,6 +3793,8 @@ async function updateAgent(agentId, body, actor = null) {
     autoHandoffPercent: Number(agent.autoHandoffPercent ?? 0.75),
     selfCheck: agent.selfCheck !== false,
     selfCheckMs: agent.selfCheckMs ?? null,
+    selfCheckL2: agent.selfCheckL2 === true,
+    selfCheckModel: agent.selfCheckModel ?? null,
     ...parallelismForAgent(agent),
     triage: agent.triage ?? {},
     approvedTools: agent.approvedTools ?? [],
@@ -6883,14 +6984,16 @@ async function tickTasks() {
           if (!roomId || !eventId) continue;
           const wmKey = `${agent.id}|${roomId}`;
           const previous = selfCheckWatermarks.get(wmKey) ?? {};
-          const advance = () =>
-            selfCheckWatermarks.set(wmKey, {
+          const advance = (result = "replayed") =>
+            setSelfCheckWatermark(wmKey, {
               ...previous,
               latestAddressedAt: target.latestAddressedAt,
               latestAddressedId: target.latestAddressedId,
+              latestAddressedThreadId: target.latestAddressedThreadId ?? null,
               latestActionableAt: target.latestActionableAt,
               latestActionableId: target.latestActionableId,
               checkedAt: now,
+              result,
             });
           try {
             const replay = await host.gateway.selfCheckReplay(agent.id, {
@@ -6901,10 +7004,10 @@ async function tickTasks() {
             });
             if (replay?.replayed) {
               agentSelfCheckAt.set(agent.id, Date.now());
-              advance();
+              advance("replayed");
               log(`[app] self-check replay ${agent.id} room=${roomId} event=${eventId}`);
             } else if (replay?.handled) {
-              advance();
+              advance("handled");
             } else {
               log(
                 `[app] self-check replay skipped ${agent.id} room=${roomId} event=${eventId} ` +
@@ -6939,19 +7042,110 @@ async function tickTasks() {
         const eventId = target.latestAmbiguousId;
         if (!roomId || !eventId) continue;
         const wmKey = `${agent.id}|${roomId}`;
-        selfCheckWatermarks.set(wmKey, {
-          ...(selfCheckWatermarks.get(wmKey) ?? {}),
+        const previous = selfCheckWatermarks.get(wmKey) ?? {};
+        const baseWatermark = {
+          ...previous,
           latestAmbiguousAt: target.latestAmbiguousAt,
           latestAmbiguousId: target.latestAmbiguousId,
+          latestActionableAt: target.latestActionableAt,
+          latestActionableId: target.latestActionableId,
           checkedAt: now,
-        });
-        writeAudit({
-          kind: "self_check_skipped",
-          agentId: agent.id,
-          roomId,
-          eventId,
-          reason: "ambiguous_l2_disabled",
-        });
+        };
+        if (agent.selfCheckL2 !== true) {
+          setSelfCheckWatermark(wmKey, { ...baseWatermark, result: "l2_disabled" });
+          writeAudit({
+            kind: "self_check_skipped",
+            agentId: agent.id,
+            roomId,
+            eventId,
+            reason: "ambiguous_l2_disabled",
+          });
+          continue;
+        }
+        if (typeof host.gateway?.lightSelfCheck !== "function") {
+          setSelfCheckWatermark(wmKey, {
+            ...baseWatermark,
+            result: "light_selfcheck_unsupported",
+          });
+          writeAudit({
+            kind: "self_check_skipped",
+            agentId: agent.id,
+            roomId,
+            eventId,
+            reason: "light_selfcheck_unsupported",
+          });
+          continue;
+        }
+        const signalList = (unread.ambiguousMessages ?? []).filter((signal) => signal?.roomId === roomId);
+        const l2Model = String(agent.selfCheckModel ?? "").trim() || agent.model || null;
+        try {
+          const light = await host.gateway.lightSelfCheck(agent.id, {
+            signals: signalList.length ? signalList : undefined,
+            roomId,
+            model: l2Model,
+          });
+          if (light?.reason === "concurrent") {
+            // Another L2 call for this agent is still running; leave the
+            // watermark untouched and retry on a later tick.
+            continue;
+          }
+          if (light?.reason === "light_selfcheck_unsupported") {
+            setSelfCheckWatermark(wmKey, {
+              ...baseWatermark,
+              checkedAt: Date.now(),
+              result: "light_selfcheck_unsupported",
+            });
+            log(`[app] self-check L2 unsupported ${agent.id} room=${roomId}`);
+            continue;
+          }
+          if (light?.ok && light.result === "WAKE" && light.wakeId) {
+            const replay = await host.gateway.selfCheckReplay(agent.id, {
+              eventId: light.wakeId,
+              roomId: light.roomId ?? roomId,
+              threadId: light.threadId ?? null,
+              reason: "light_selfcheck_wake",
+              allowAmbiguous: true,
+            });
+            setSelfCheckWatermark(wmKey, {
+              ...baseWatermark,
+              checkedAt: Date.now(),
+              result: "WAKE",
+              wakeId: light.wakeId,
+              replay: replay?.replayed ? "replayed" : (replay?.reason ?? "skipped"),
+              ...(light.degraded ? { degraded: true } : {}),
+            });
+            agentSelfCheckAt.set(agent.id, Date.now());
+            log(
+              `[app] self-check L2 wake ${agent.id} room=${roomId} event=${light.wakeId} ` +
+                `replayed=${Boolean(replay?.replayed)}`,
+            );
+            continue;
+          }
+          setSelfCheckWatermark(wmKey, {
+            ...baseWatermark,
+            checkedAt: Date.now(),
+            result: light?.result ?? "NO_ACTION",
+            ...(light?.degraded ? { degraded: true } : {}),
+            ...(light?.reason ? { lightReason: light.reason } : {}),
+          });
+          agentSelfCheckAt.set(agent.id, Date.now());
+          log(
+            `[app] self-check L2 ${light?.result ?? "NO_ACTION"} ${agent.id} room=${roomId}` +
+              (light?.degraded ? ` reason=${light.reason ?? "degraded"}` : ""),
+          );
+        } catch (err) {
+          // Fail quiet: a transport error must not break the tick and must
+          // not be retried for the same watermark.
+          setSelfCheckWatermark(wmKey, {
+            ...baseWatermark,
+            checkedAt: Date.now(),
+            result: "NO_ACTION",
+            degraded: true,
+            lightReason: "error",
+          });
+          agentSelfCheckAt.set(agent.id, Date.now());
+          log(`[app] self-check L2 failed ${agent.id} room=${roomId}: ${err.message}`);
+        }
       }
     }
   } finally {

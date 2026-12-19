@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -36,5 +38,9 @@ jobs:
         run: npm test
       - name: Lint and format check
         run: npm run check
+      - name: Public redaction check
+        env:
+          REDACTION_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node scripts/check-public-redaction.mjs
       - name: Build web
         run: npm run build --prefix web

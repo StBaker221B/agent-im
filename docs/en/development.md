@@ -120,3 +120,9 @@ After submitting a PR (including stacked PRs), the Checks section on the PR page
 - Service startup: Agent IM is always started from the **main checkout** (Windows `<REPO>`, Ubuntu `/home/ubuntu/agent-im`), not from a temporary/feature worktree; no dedicated runtime worktree is needed. `<REPO>\app\data\start-matrix.cmd` code dir and webDist must point at the main checkout (data dir `<REPO>\app\data` remains unchanged and untracked).
 - Development & deployment flow: each agent edits in its **own git worktree** (never edit main checkout directly); run tests/lint/build on the worktree branch, commit and open a PR into `main` (direct pushes to main are rejected); after merge, admin updates main with `git pull --ff-only` and restarts the service for changes to take effect.
 - Isolation: agents do not share working worktrees; isolate test/worktree paths, ports and data dirs as needed; never commit secrets, tokens, personal data or runtime logs.
+
+### Redaction and role/onboarding checks (2026-12-19)
+
+- `npm run check:redaction` / CI `Public redaction check` scans added PR lines for personal user paths, private keys/tokens, internal `*.agentim.lan` hosts and sensitive filenames (`.env`/secrets/private keys); violations fail.
+- Generic role knowledge packs (`app/role-knowledge/core-*.md` and role packs) must not contain P3/P4, ports, branch/PR/test-environment deployment policies; those belong in agentHome `AGENTS.md`/`knowledge/` or team docs.
+- New agents/template changes run onboarding (`agent.onboarding`); existing agents sync via `npm run sync:agent-onboarding -- --state <state.json> --apply` with backup; skills install to `skills/<id>/SKILL.md`.

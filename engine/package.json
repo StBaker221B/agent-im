@@ -6,7 +6,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test --test-force-exit"
   },
   "engines": {
     "node": ">=22"

@@ -11,7 +11,14 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSy
 import { writeFileAtomic } from "../engine/src/atomic-write.mjs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FULL_TOOL_LIST, getTemplate, readRoleKnowledge, renderRoleCard } from "./role-templates.mjs";
+import {
+  FULL_TOOL_LIST,
+  getTemplate,
+  readRoleKnowledge,
+  renderRoleCard,
+  templateKnowledgePacks,
+} from "./role-templates.mjs";
+import { onboardingPrompt } from "./agent-onboarding.mjs";
 import { hydrateState, stripSecrets } from "./secrets.mjs";
 import { ensureTenants } from "./tenants.mjs";
 import {
@@ -129,7 +136,9 @@ export function buildUntrustedContentPolicy() {
 export function composeSystemPrompt(agent) {
   const template = getTemplate(agent.templateId) ?? getTemplate(agent.role) ?? getTemplate("generic");
   const roleCard = renderRoleCard(template);
-  const packs = template.knowledgePacks?.length ? template.knowledgePacks : [template.id];
+  // Core collaboration/privacy/quality packs are loaded for every role; role
+  // templates only add role-specific packs (no team/deployment policies).
+  const packs = templateKnowledgePacks(template);
   // Role routing is shared by every agent so peers know who to ask for what.
   const roleKnowledge = readRoleKnowledge(["role-routing", ...packs]);
   const identity = readIdentityFiles(agent.agentHome);
@@ -157,6 +166,7 @@ export function composeSystemPrompt(agent) {
     buildUntrustedContentPolicy(),
     roleCard,
     roleKnowledge ? `# 角色知识包（${template.name}）\n${roleKnowledge}` : "",
+    onboardingPrompt(agent),
     toolLine,
     identity ? `# 身份/规则文件\n${identity}` : "",
     knowledge ? `你的私有知识（只在这个 agent 的 home 里）：\n${knowledge}` : "",

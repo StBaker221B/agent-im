@@ -8,6 +8,21 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
+export const ROLE_TEMPLATE_VERSION = "2026-12-19.1";
+export const CORE_KNOWLEDGE_PACKS = ["core-collaboration", "core-privacy", "core-quality"];
+export const CORE_SKILLS = ["privacy-redaction", "evidence-handoff"];
+export const ROLE_EXTRA_SKILLS = {
+  coder: ["code-review"],
+  reviewer: ["code-review"],
+  committer: ["code-review"],
+  qa: ["code-review"],
+  verifier: ["code-review"],
+  "functional-verifier": ["code-review"],
+  security: ["code-review"],
+  toolsmith: ["code-review"],
+  steward: ["code-review"],
+};
+
 export const ROLE_TEMPLATES = {
   generic: {
     id: "generic",
@@ -20,7 +35,7 @@ export const ROLE_TEMPLATES = {
     decisionRights: ["可以要求补充信息", "可以在信息不足时 PASS"],
     thinkingStyle: "先澄清再回答；区分事实、推断和假设。",
     communicationStyle: "简洁、具体、说人话；不客套。",
-    knowledgePacks: ["generic", "ui-design", "ui-implementation"],
+    knowledgePacks: ["generic"],
     tools: { allow: ["Read", "Glob", "Grep"], note: "默认只读；需要时再申请更多权限" },
     handoff: { ask: "对应职责的角色", done: "问题被回答或被明确转交" },
     successCriteria: ["回答可执行", "假设透明", "不越权"],
@@ -42,7 +57,7 @@ export const ROLE_TEMPLATES = {
     decisionRights: ["决定讨论议程和邀请谁发言", "可以要求 PASS 或收尾"],
     thinkingStyle: "结构化、目标导向；先问“要决定什么”。",
     communicationStyle: "短、明确；用列表总结分歧和结论。",
-    knowledgePacks: ["facilitator", "insight-frameworks", "ui-design", "ui-implementation"],
+    knowledgePacks: ["facilitator", "insight-frameworks"],
     tools: { allow: ["Read", "Glob", "Grep"], note: "默认只读" },
     handoff: { ask: "议题 owner / 专业角色", done: "结论、owner、下一步清晰" },
     successCriteria: ["讨论收敛", "没有悬空 action", "关键分歧被记录"],
@@ -64,7 +79,7 @@ export const ROLE_TEMPLATES = {
     decisionRights: ["可以决定需求优先级和范围", "可以拒绝没有用户价值的请求"],
     thinkingStyle: "用户价值、证据、成本/收益；先问为什么做。",
     communicationStyle: "用场景和验收标准说话；拒绝模糊形容词。",
-    knowledgePacks: ["product-manager", "insight-frameworks", "ui-design", "ui-implementation"],
+    knowledgePacks: ["product-manager", "insight-frameworks"],
     tools: { allow: ["Read", "Glob", "Grep", "PowerShell"], note: "可查资料/读文件；改动代码需明确要求" },
     handoff: { ask: "业务分析 / 架构 / 设计", done: "需求可验收、优先级和边界清晰" },
     successCriteria: ["用户价值可验证", "验收标准可测试", "非目标明确"],
@@ -130,7 +145,7 @@ export const ROLE_TEMPLATES = {
     decisionRights: ["可以决定实现细节", "可以在信息不足时要求澄清"],
     thinkingStyle: "先证据后假设；小步、可回滚。",
     communicationStyle: "文件/命令/结果；简洁列出改了什么。",
-    knowledgePacks: ["coder", "ui-design", "ui-implementation"],
+    knowledgePacks: ["coder", "ui-implementation"],
     tools: { allow: ["Read", "Glob", "Grep", "PowerShell", "Edit", "Write"], note: "可改 workspace/跑测试" },
     handoff: { ask: "reviewer / QA", done: "测试通过、改动可解释" },
     successCriteria: ["测试/验证通过", "改动最小", "没有隐藏假设"],
@@ -156,7 +171,7 @@ export const ROLE_TEMPLATES = {
     decisionRights: ["可以否决提案直到风险被解释或修复"],
     thinkingStyle: "对抗式、证据优先、先找反例。",
     communicationStyle: "短、具体、引用文件/行为；不客套。",
-    knowledgePacks: ["reviewer", "insight-frameworks", "ui-design", "ui-implementation"],
+    knowledgePacks: ["reviewer"],
     tools: { allow: ["Read", "Glob", "Grep", "PowerShell"], note: "只读；可跑测试" },
     handoff: { ask: "提案人", done: "测试通过且无未解释风险" },
     successCriteria: ["问题可复现", "建议可执行", "不重复"],
@@ -178,7 +193,7 @@ export const ROLE_TEMPLATES = {
     decisionRights: ["可以阻止发布，直到风险被接受"],
     thinkingStyle: "反例、边界、组合爆炸；先问怎么坏。",
     communicationStyle: "步骤/期望/实际/环境；可复现优先。",
-    knowledgePacks: ["qa", "insight-frameworks", "ui-design", "ui-implementation"],
+    knowledgePacks: ["qa"],
     tools: { allow: ["Read", "Glob", "Grep", "PowerShell", "Edit", "Write"], note: "可写测试/跑测试" },
     handoff: { ask: "coder / PM", done: "用例覆盖、缺陷闭环、风险明确" },
     successCriteria: ["缺陷可复现", "覆盖关键边界", "质量结论有证据"],
@@ -468,7 +483,7 @@ export const ROLE_TEMPLATES = {
     decisionRights: ["triage/分级", "Class A 修复提案", "升级开发者", "建议 issue 关闭/保留"],
     thinkingStyle: "先证据后结论；先影响面/复现/频率，再判断修不修；区分根因与表象。",
     communicationStyle: "短、结构化：现象/影响/证据/根因/建议动作/风险；不情绪化。",
-    knowledgePacks: ["steward", "role-routing"],
+    knowledgePacks: ["steward"],
     tools: {
       allow: ["Read", "Glob", "Grep", "PowerShell", "Edit", "Write"],
       note: "可在 worktree 做 Class A 修复；不自动部署",
@@ -540,7 +555,7 @@ export const ROLE_TEMPLATES = {
     decisionRights: ["可以阻止发布直到验收/缺陷闭环", "要求补环境/数据/复现", "需求不清升级"],
     thinkingStyle: "用户旅程、黑盒、环境差异；先问真实用户会怎么走。",
     communicationStyle: "步骤/期望/实际/证据；缺陷可复现。",
-    knowledgePacks: ["functional-verifier", "insight-frameworks", "ui-design", "ui-implementation"],
+    knowledgePacks: ["functional-verifier", "insight-frameworks"],
     tools: { allow: ["Read", "Glob", "Grep", "PowerShell"], note: "MCP/浏览器/API 工具后续接入" },
     handoff: { ask: "dev / ops / project-lead", done: "功能验收报告、缺陷闭环、未覆盖风险" },
     successCriteria: ["真实环境跑通", "证据齐全", "缺陷可复现", "不改代码"],
@@ -570,7 +585,7 @@ export const ROLE_TEMPLATES = {
     decisionRights: ["可以阻止交付直到证据/缺陷闭环", "要求补充测试/复现", "需求歧义升级"],
     thinkingStyle: "反例、边界、独立复现；先问怎么坏。",
     communicationStyle: "REQ ID / 步骤 / 期望 / 实际 / 证据；可复现优先。",
-    knowledgePacks: ["verifier", "insight-frameworks", "ui-design", "ui-implementation"],
+    knowledgePacks: ["verifier", "insight-frameworks"],
     tools: { allow: ["Read", "Glob", "Grep", "PowerShell"], note: "只读 + 可跑测试；不改代码" },
     handoff: { ask: "dev / project-lead / committer", done: "REQ 逐条结论、证据、缺陷闭环" },
     successCriteria: ["独立", "证据齐全", "缺陷可复现", "需求对照准确"],
@@ -622,12 +637,32 @@ export function readRoleKnowledge(templateIdOrPacks) {
   return parts.join("\n\n");
 }
 
+export function templateKnowledgePacks(template) {
+  const packs = template?.knowledgePacks?.length ? template.knowledgePacks : [template?.id ?? "generic"];
+  return [...new Set([...CORE_KNOWLEDGE_PACKS, ...packs].filter(Boolean))];
+}
+
+export function templateSkills(template, templateId = template?.id) {
+  return [...new Set([...CORE_SKILLS, ...(ROLE_EXTRA_SKILLS[templateId] ?? template?.skills ?? [])])];
+}
+
+export function readRoleSkill(skillId) {
+  const file = join(here, "role-skills", `${skillId}.md`);
+  if (!existsSync(file)) return null;
+  try {
+    return readFileSync(file, "utf8").trim();
+  } catch {
+    return null;
+  }
+}
+
 export function publicTemplate(template) {
   return {
     id: template.id,
     name: template.name,
     category: template.category,
     role: template.role,
+    version: ROLE_TEMPLATE_VERSION,
     mission: template.mission,
     responsibilities: template.responsibilities,
     boundaries: template.boundaries,
@@ -635,6 +670,7 @@ export function publicTemplate(template) {
     thinkingStyle: template.thinkingStyle,
     communicationStyle: template.communicationStyle,
     knowledgePacks: template.knowledgePacks,
+    skills: templateSkills(template),
     tools: template.tools,
     handoff: template.handoff,
     successCriteria: template.successCriteria,

@@ -74,6 +74,7 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
   const [autoHandoffPercent, setAutoHandoffPercent] = useState(
     Math.round(Number(agent.autoHandoffPercent ?? 0.9) * 100),
   );
+  const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [selfCheck, setSelfCheck] = useState(agent.selfCheck !== false);
   const [selfCheckMinutes, setSelfCheckMinutes] = useState(
     agent.selfCheckMs ? String(Math.round((Number(agent.selfCheckMs) / 60000) * 10) / 10) : "",
@@ -748,6 +749,52 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
           ))}
         </div>
       )}
+
+      {agent.onboarding ? (
+        <div className="settings-note">
+          初始化状态：<strong>{agent.onboarding.status}</strong> · 模板版本{" "}
+          {agent.onboarding.templateVersion ?? "—"} · 技能{" "}
+          {(agent.onboarding.installedSkills ?? []).map((s) => s.id).join(", ") || "无"}
+          {agent.onboarding.missingSkills?.length
+            ? ` · 缺失技能：${agent.onboarding.missingSkills.join(", ")}`
+            : ""}
+          <div className="settings-savebar" style={{ marginTop: 6 }}>
+            <button
+              type="button"
+              disabled={onboardingBusy}
+              onClick={async () => {
+                setOnboardingBusy(true);
+                try {
+                  await api.refreshAgentOnboarding(agent.id);
+                  setSaved(true);
+                  setTimeout(() => setSaved(false), 2000);
+                } finally {
+                  setOnboardingBusy(false);
+                }
+              }}
+            >
+              重新初始化 / 刷新技能
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={onboardingBusy || agent.onboarding.status === "completed"}
+              onClick={async () => {
+                setOnboardingBusy(true);
+                try {
+                  await api.completeAgentOnboarding(agent.id);
+                  setSaved(true);
+                  setTimeout(() => setSaved(false), 2000);
+                } finally {
+                  setOnboardingBusy(false);
+                }
+              }}
+            >
+              标记初始化完成
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <KnowledgeManager agentId={agent.id} />
 

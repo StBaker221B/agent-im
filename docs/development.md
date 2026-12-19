@@ -120,3 +120,9 @@ PowerShell 便捷脚本位于 `scripts/`（启动/重启/备份/恢复/打包/�
 - 服务启动：Agent IM 服务固定从 **main 工作区**启动（Windows `<REPO>` / Ubuntu `/home/ubuntu/agent-im`），不再从临时/功能 worktree 启动或维护专用运行 worktree；`<REPO>\app\data\start-matrix.cmd` 的代码目录与 webDist 需指向 main 工作区（历史数据目录 `<REPO>\app\data` 保持不变，不纳入 git）。
 - 开发与上线流程：各 Agent 使用**各自独立的 git worktree** 修改（不要直接改 main checkout）；在 worktree 分支运行测试/lint/build 后提交，开 PR 合入 `main`（禁止直接 push main）；合并后由 admin 在 main 工作区 `git pull --ff-only`（或 fast-forward）并重启服务，改动才生效。
 - 隔离：不同 Agent 不共用工作 worktree；测试/worktree 路径、端口、数据目录按需隔离；不要提交密钥、token、个人数据或运行日志。
+
+### 脱敏与角色/Onboarding 检查（2026-12-19）
+
+- `npm run check:redaction` / CI `Public redaction check` 扫描 PR 新增行：个人用户路径、私钥/token、内部 `*.agentim.lan` 主机名、敏感文件名（`.env`/secrets/私钥等），违反即失败。
+- 通用角色知识包（`app/role-knowledge/core-*.md` 与角色包）禁止包含 P3/P4、端口、分支/PR/测试环境等团队部署策略；这些写在 agentHome `AGENTS.md`/`knowledge/` 或团队文档。
+- 新 Agent/模板变更执行 onboarding（`agent.onboarding`）；存量 Agent 用 `npm run sync:agent-onboarding -- --state <state.json> --apply` 同步并备份；技能安装到 `skills/<id>/SKILL.md`。

@@ -430,6 +430,11 @@ process.stdin.on("end", () => {
   const ephemeralCall = calls[0];
   assert.equal(ephemeralCall.ephemeral, true);
   assert.equal(ephemeralCall.resumed, false, "no --resume");
+  assert.ok(ephemeralCall.args.includes("--bare"), "ephemeral always uses --bare");
+  assert.ok(
+    ephemeralCall.args.includes("--no-session-persistence"),
+    "ephemeral never persists native sessions",
+  );
   assert.ok(ephemeralCall.toolsIndex >= 0);
   assert.ok(
     ["", '""', undefined, null].includes(ephemeralCall.toolsValue),

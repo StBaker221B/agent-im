@@ -1704,9 +1704,26 @@ button.reaction-chip {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
   margin-bottom: 8px;
   color: var(--warn);
   font-size: 12.5px;
+}
+
+.decision-tray-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.decision-tray-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .decision-count {
@@ -1749,6 +1766,76 @@ button.reaction-chip {
 .decision-time {
   margin-left: auto;
   color: var(--faint);
+}
+
+.decision-badge-expired {
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.decision-card.expired {
+  opacity: 0.7;
+  border-left-color: var(--faint);
+  background: color-mix(in srgb, var(--hover) 55%, var(--panel));
+}
+
+.decision-card.expired .decision-kind {
+  color: var(--muted);
+}
+
+.decision-fold-toggle {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.decision-fold-toggle:hover {
+  border-color: var(--warn);
+  color: var(--ink);
+}
+
+.decision-fold-toggle:focus-visible,
+.decision-restore-link:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+.decision-dismissed-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0 0 10px;
+  padding: 4px 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.decision-restore-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.decision-restore-link:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .decision-summary {

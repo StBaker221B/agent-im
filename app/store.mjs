@@ -604,6 +604,25 @@ export class Store {
       const list = Array.isArray(pref.dismissedDecisions) ? pref.dismissedDecisions : [];
       if (id && !list.includes(id)) pref.dismissedDecisions = [...list, id].slice(-500);
     }
+    if (patch.dismissDecisions !== undefined) {
+      const incoming = Array.isArray(patch.dismissDecisions) ? patch.dismissDecisions : [];
+      const list = Array.isArray(pref.dismissedDecisions) ? [...pref.dismissedDecisions] : [];
+      for (const raw of incoming) {
+        const id = String(raw ?? "").slice(0, 200);
+        if (id && !list.includes(id)) list.push(id);
+      }
+      pref.dismissedDecisions = list.slice(-500);
+    }
+    if (patch.restoreDecisions !== undefined) {
+      const current = Array.isArray(pref.dismissedDecisions) ? pref.dismissedDecisions : [];
+      if (patch.restoreDecisions === "all") {
+        if (current.length) pref.dismissedDecisions = [];
+      } else if (Array.isArray(patch.restoreDecisions)) {
+        const remove = new Set(patch.restoreDecisions.map((id) => String(id ?? "").slice(0, 200)));
+        const next = current.filter((id) => !remove.has(id));
+        if (next.length !== current.length) pref.dismissedDecisions = next;
+      }
+    }
     this.save();
     return pref;
   }

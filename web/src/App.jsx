@@ -1181,6 +1181,52 @@ export default function App() {
     }
   }
 
+  async function dismissDecisions(messageIds, roomId = activeRoomId) {
+    if (!roomId || !Array.isArray(messageIds) || !messageIds.length) return false;
+    try {
+      const res = await api.dismissDecisions(roomId, messageIds);
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              rooms: (prev.rooms ?? []).map((room) =>
+                room.id === roomId
+                  ? { ...room, dismissedDecisions: res.dismissedDecisions ?? room.dismissedDecisions ?? [] }
+                  : room,
+              ),
+            }
+          : prev,
+      );
+      return true;
+    } catch (err) {
+      notify(err.message);
+      return false;
+    }
+  }
+
+  async function restoreDecisions(roomId = activeRoomId) {
+    if (!roomId) return false;
+    try {
+      const res = await api.restoreDecisions(roomId);
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              rooms: (prev.rooms ?? []).map((room) =>
+                room.id === roomId
+                  ? { ...room, dismissedDecisions: res.dismissedDecisions ?? room.dismissedDecisions ?? [] }
+                  : room,
+              ),
+            }
+          : prev,
+      );
+      return true;
+    } catch (err) {
+      notify(err.message);
+      return false;
+    }
+  }
+
   async function approveTool(agentId, tool, roomId = activeRoomId) {
     if (!roomId) return;
     try {
@@ -2054,6 +2100,8 @@ export default function App() {
                 onInvite={() => openModal("invite")}
                 onApproveTool={approveTool}
                 onDismissDecision={dismissDecision}
+                onDismissDecisions={dismissDecisions}
+                onRestoreDecisions={restoreDecisions}
                 onApproveRoom={approveRoom}
                 onDenyTool={denyTool}
                 onDenyRoom={denyRoom}

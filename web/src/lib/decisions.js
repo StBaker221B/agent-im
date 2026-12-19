@@ -1,10 +1,226 @@
 // Detect prose decision requests and extract explicit choices.
 
-export function looksLikeDecision(text) {
-  const value = String(text ?? "");
-  return /(需要你(放行|批准|决定|确认|授权|许可|拍板)|请(?:\s*@[\p{L}\p{N}._=-]+(?::[A-Za-z0-9.-]+)?)?\s*(?:你)?\s*(批准|授权|确认|决定|放行|拍板|选择|纠正)|@[\p{L}\p{N}._=-]+(?::[A-Za-z0-9.-]+)?\s*(?:请)?\s*(确认|决定|拍板|选择|纠正)|请给一句|是否允许|允许(我|跑|执行|继续)|need your (approval|decision|permission)|approval required|permission required|please approve)/iu.test(
-    value,
+export const DECISION_TTL_MS = {
+  prose: 60 * 60_000,
+  ask_human: 24 * 60 * 60_000,
+  tool: 24 * 60 * 60_000,
+};
+
+export const TRAY_VISIBLE = 3;
+
+const MENTION_TOKEN = "@[\\p{L}\\p{N}._=-]+(?::[A-Za-z0-9.-]+)?";
+
+const STATUS_OPENER =
+  /^(?:继续中|状态如下|已生效|已完成|现状|进度|进展|状态|结果|汇报|回报|总结|执行完毕|自测通过|测试通过|已提交|已推送|已合并|已部署|已修复|已收到|已确认|收到|完毕|完成了|DONE\b|BLOCK\b|FAIL\b|Done\b|Completed\b|Status\b)/iu;
+
+const STRONG_REQUEST_BODIES = [
+  "需要你(?:放行|批准|决定|确认|授权|许可|拍板)",
+  "请给一句",
+  "是否允许",
+  "允许(?:我|我们)(?:跑|执行|继续)",
+  "need your (?:approval|decision|permission)",
+  "approval required",
+  "permission required",
+  "please approve",
+];
+
+const DESCRIPTIVE_PREFIX = /(?:等待|交由|留给|仍待|尚待|还需|需要|要等|待|等|由|需)\s*$/u;
+
+function stripCodeBlocksAndQuotes(text) {
+  const lines = String(text ?? "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n");
+  const kept = [];
+  let fenced = false;
+  let fenceChar = "";
+  for (const line of lines) {
+    const fence = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      const char = fence[1][0];
+      if (!fenced) {
+        fenced = true;
+        fenceChar = char;
+      } else if (char === fenceChar) {
+        fenced = false;
+      }
+      continue;
+    }
+    if (fenced) continue;
+    if (/^\s*>/.test(line)) continue;
+    kept.push(line);
+  }
+  return kept.join("\n");
+}
+
+function firstNonEmptyLine(text) {
+  return (
+    String(text ?? "")
+      .split("\n")
+      .find((line) => line.trim()) ?? ""
   );
+}
+
+function stripOpenerMarkers(line) {
+  let value = String(line ?? "").trim();
+  let previous;
+  do {
+    previous = value;
+    value = value
+      .replace(/^>\s*/, "")
+      .replace(/^#{1,6}\s*/, "")
+      .replace(/^[-*+]\s+/, "")
+      .replace(/^\*\*/, "")
+      .trimStart();
+    value = value.replace(new RegExp(`^${MENTION_TOKEN}\\s*`, "u"), "").trimStart();
+  } while (value !== previous);
+  return value.replace(/\*\*\s*$/, "").trim();
+}
+
+function findStrongRequest(text) {
+  for (const body of STRONG_REQUEST_BODIES) {
+    const flags = "iu";
+    if (body.startsWith("允许")) {
+      const regex = new RegExp(body, `${flags}g`);
+      let match;
+      while ((match = regex.exec(text))) {
+        const before = text.slice(Math.max(0, match.index - 2), match.index);
+        if (!/(?:已|已经)$/.test(before)) return match[0];
+        if (match.index === regex.lastIndex) regex.lastIndex += 1;
+      }
+      continue;
+    }
+    const match = new RegExp(body, flags).exec(text);
+    if (match) return match[0];
+  }
+  return null;
+}
+
+function findAddressedRequests(text) {
+  const patterns = [
+    new RegExp(
+      `请\\s*(?:${MENTION_TOKEN}\\s*)?(?:你\\s*)?(?:批准|授权|确认|决定|放行|拍板|选择|纠正)`,
+      "giu",
+    ),
+    new RegExp(`${MENTION_TOKEN}\\s*(?:请\\s*)?(?:确认|决定|拍板|选择|纠正|批准|授权|放行)`, "giu"),
+  ];
+  const matches = [];
+  for (const regex of patterns) {
+    let match;
+    while ((match = regex.exec(text))) {
+      const before = text.slice(Math.max(0, match.index - 8), match.index);
+      matches.push({
+        text: match[0],
+        index: match.index,
+        descriptive: DESCRIPTIVE_PREFIX.test(before),
+      });
+      if (match.index === regex.lastIndex) regex.lastIndex += 1;
+    }
+  }
+  return matches;
+}
+
+function stripAt(value) {
+  return String(value ?? "")
+    .trim()
+    .replace(/^@/, "")
+    .toLowerCase();
+}
+
+function idParts(value) {
+  const full = stripAt(value);
+  return { full, local: full.split(":")[0] };
+}
+
+function mentionMatchesId(mention, id) {
+  if (id === null || id === undefined || id === "") return false;
+  const mentioned = idParts(mention);
+  const target = idParts(id);
+  if (!mentioned.full || !target.full) return false;
+  return mentioned.full === target.full || mentioned.local === target.local;
+}
+
+function iterableIds(agentIds) {
+  if (!agentIds) return [];
+  if (Array.isArray(agentIds) || agentIds instanceof Set) return [...agentIds];
+  if (typeof agentIds.keys === "function") return [...agentIds.keys()];
+  if (typeof agentIds[Symbol.iterator] === "function") return [...agentIds];
+  return [];
+}
+
+function matchedTargetsAgent(matched, agentIds) {
+  const ids = iterableIds(agentIds);
+  if (!ids.length) return false;
+  const mentions = String(matched ?? "").match(new RegExp(`@[\\p{L}\\p{N}._=-]+(?::[A-Za-z0-9.-]+)?`, "gu"));
+  if (!mentions?.length) return false;
+  return mentions.some((mention) => ids.some((id) => mentionMatchesId(mention, id)));
+}
+
+export function classifyProseDecision(text) {
+  const cleaned = stripCodeBlocksAndQuotes(text);
+  const opener = stripOpenerMarkers(firstNonEmptyLine(cleaned));
+  if (opener && STATUS_OPENER.test(opener)) {
+    return { kind: "status", matched: opener };
+  }
+
+  const strong = findStrongRequest(cleaned);
+  if (strong) return { kind: "ask", matched: strong };
+
+  const addressed = findAddressedRequests(cleaned);
+  const askMatches = addressed.filter((entry) => !entry.descriptive);
+  if (askMatches.length) {
+    const withMention = askMatches.find((entry) => entry.text.includes("@"));
+    const chosen = withMention ?? askMatches[0];
+    return { kind: "ask", matched: chosen.text };
+  }
+  const descriptive = addressed.find((entry) => entry.descriptive);
+  if (descriptive) return { kind: "descriptive", matched: descriptive.text };
+  return { kind: "none" };
+}
+
+export function looksLikeDecision(text) {
+  return classifyProseDecision(text).kind === "ask";
+}
+
+export function proseDecisionVerdict(
+  message,
+  { humanId = null, agentIds = [], replyParentSender = null } = {},
+) {
+  const classification = classifyProseDecision(message?.text);
+  if (classification.kind !== "ask") {
+    return { show: false, reason: classification.kind };
+  }
+
+  const firstLine =
+    String(message?.text ?? "")
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .find((line) => line.trim()) ?? "";
+  let rest = firstLine.trimStart();
+  const leadingMentions = [];
+  const leadPattern = new RegExp(`^${MENTION_TOKEN}\\s*`, "u");
+  while (rest) {
+    const match = leadPattern.exec(rest);
+    if (!match) break;
+    leadingMentions.push(match[0].trim());
+    rest = rest.slice(match[0].length);
+  }
+  if (leadingMentions.length > 0 && leadingMentions.every((mention) => !mentionMatchesId(mention, humanId))) {
+    return { show: false, reason: "to-agent" };
+  }
+
+  if (matchedTargetsAgent(classification.matched, agentIds)) {
+    return { show: false, reason: "to-agent" };
+  }
+
+  if (
+    message?.replyTo &&
+    replyParentSender &&
+    iterableIds(agentIds).some((id) => mentionMatchesId(replyParentSender, id))
+  ) {
+    return { show: false, reason: "reply-to-agent" };
+  }
+
+  return { show: true, reason: "ask" };
 }
 
 // Prose decisions often already contain explicit choices (A/B, 1/2, or
@@ -42,4 +258,40 @@ export function decisionChoices(text) {
     ];
   }
   return [];
+}
+
+function compareCardsNewestFirst(a, b) {
+  const timeDiff = (Number(b.message?.createdAt) || 0) - (Number(a.message?.createdAt) || 0);
+  if (timeDiff !== 0) return timeDiff;
+  const idA = String(a.message?.id ?? "");
+  const idB = String(b.message?.id ?? "");
+  return idA < idB ? -1 : idA > idB ? 1 : 0;
+}
+
+export function composeDecisionTray(
+  cards = [],
+  { now = Date.now(), ttl = DECISION_TTL_MS, visible = TRAY_VISIBLE } = {},
+) {
+  const list = Array.isArray(cards) ? cards.filter((card) => card?.message?.id) : [];
+  const sorted = [...list].sort(compareCardsNewestFirst);
+  const active = [];
+  const expired = [];
+  for (const card of sorted) {
+    const cardTtl = Number(ttl?.[card.kind] ?? DECISION_TTL_MS.ask_human);
+    const age = Number(now) - (Number(card.message.createdAt) || 0);
+    if (age > cardTtl) expired.push(card);
+    else active.push(card);
+  }
+  const limit = Math.max(0, Number(visible) || 0);
+  const visibleActive = active.slice(0, limit);
+  const hiddenActiveCount = active.length - visibleActive.length;
+  return {
+    active,
+    expired,
+    visibleActive,
+    hiddenActiveCount,
+    hiddenTotal: hiddenActiveCount + expired.length,
+    expiredCount: expired.length,
+    dismissIds: [...active, ...expired].map((card) => card.message.id),
+  };
 }

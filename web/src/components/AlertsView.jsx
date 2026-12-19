@@ -102,7 +102,7 @@ export default function AlertsView({
   const kpis = [
     { key: "action", label: "待你处理", value: actionCount, tone: actionCount ? "warn" : "ok" },
     { key: "approval", label: "执行前审批", value: approvalCount },
-    { key: "turns", label: "未知 turn", value: turns.length },
+    { key: "turns", label: "未知轮次", value: turns.length },
     { key: "revisions", label: "过期上下文", value: revisions.length },
     { key: "tasks", label: "任务", value: tasks.length },
     { key: "context", label: "上下文", value: contextRows.length },
@@ -136,9 +136,7 @@ export default function AlertsView({
       {system && (
         <div className="alert-runtime">
           <span className={`runtime-dot${system.killed || !system.gatewayRunning ? " bad" : ""}`} />
-          <span>
-            {system.killed ? "硬 kill 中" : system.gatewayRunning ? "gateway 运行" : "gateway 停止"}
-          </span>
+          <span>{system.killed ? "强制停止中" : system.gatewayRunning ? "服务运行中" : "服务已停止"}</span>
           <span className="runtime-sep">·</span>
           <span>{system.pausedAgents ?? 0} 个 agent 暂停</span>
           {system.logs
@@ -209,7 +207,7 @@ export default function AlertsView({
         {turns.length > 0 && (
           <section className="settings-section alert-section alert-scroll">
             <h3>
-              未知 turn <span className="alert-count">{turns.length}</span>
+              未知轮次 <span className="alert-count">{turns.length}</span>
             </h3>
             {turns.map((turn) => (
               <div className="alert-card" key={turn.id}>

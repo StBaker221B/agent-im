@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>S2 三栏工作台优先</title>
+<style>
+:root{--bg:#f8fafc;--card:#fff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--accent:#4f46e5;--accent-soft:#eef2ff;--ok:#15803d;--warn:#b45309}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;color:var(--ink);background:var(--bg);height:100vh;overflow:hidden}
+.app{display:flex;height:100vh}
+.rail{width:68px;background:#0f172a;color:#94a3b8;display:flex;flex-direction:column;align-items:center;padding:12px 0 10px;flex:none}
+.logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#6366f1,#22d3ee);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;margin-bottom:14px;font-size:15px}
+.ri{width:52px;padding:7px 0 5px;border-radius:10px;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10.5px;color:#94a3b8;position:relative;margin-bottom:2px}
+.ri .ic{font-size:17px;line-height:1}
+.ri.active{background:#312e81;color:#fff}
+.ri .bd{position:absolute;top:3px;right:5px;background:#6366f1;color:#fff;border-radius:999px;font-size:10px;font-weight:700;padding:0 5px;line-height:15px}
+.ri .bd.warn{background:#f59e0b}
+.rail .sp{flex:1}
+.rail .avatar{width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#f472b6,#f59e0b);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:12px;margin-top:6px}
+.listcol{width:300px;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column;flex:none}
+.lc-top{padding:16px 16px 8px}
+.lc-top h1{font-size:17px;margin:0}
+.lc-top .sub{color:var(--muted);font-size:12px;margin-top:2px}
+.lc-search{margin:8px 16px;background:#f1f5f9;border:1px solid var(--line);border-radius:8px;padding:6px 10px;color:#94a3b8;font-size:12.5px;display:flex;justify-content:space-between}
+.lc-search kbd{background:#e2e8f0;border-radius:4px;padding:0 5px;font-size:10.5px;color:#64748b}
+.lc-tabs{display:flex;gap:2px;padding:0 12px;border-bottom:1px solid var(--line)}
+.lc-tab{padding:7px 10px;font-size:12.5px;color:var(--muted);border-bottom:2px solid transparent}
+.lc-tab.on{color:var(--accent);border-color:var(--accent);font-weight:600}
+.lc-list{flex:1;overflow:hidden;padding:6px 8px}
+.grp{font-size:11px;color:#94a3b8;letter-spacing:.06em;padding:9px 8px 3px;text-transform:uppercase}
+.row{display:flex;gap:8px;align-items:flex-start;padding:7px 8px;border-radius:8px;font-size:13px}
+.row.on{background:var(--accent-soft);box-shadow:inset 2px 0 0 var(--accent)}
+.row .st{width:15px;height:15px;border-radius:50%;border:2px solid #cbd5e1;flex:none;margin-top:2px;display:flex;align-items:center;justify-content:center;font-size:9px;color:#fff;font-weight:700}
+.st.done{background:#22c55e;border-color:#22c55e}
+.st.doing{background:#6366f1;border-color:#6366f1}
+.st.wait{background:#f59e0b;border-color:#f59e0b}
+.st.block{background:#ef4444;border-color:#ef4444}
+.row .tt{font-weight:500;line-height:1.35}
+.row .mt{font-size:11.5px;color:var(--muted);margin-top:1px}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.top{height:56px;display:flex;align-items:center;gap:10px;padding:0 22px;background:#fff;border-bottom:1px solid var(--line);flex:none}
+.crumb{font-size:12.5px;color:var(--muted)}
+.crumb b{color:var(--ink)}
+.sp{flex:1}
+.btn{border:0;background:var(--accent);color:#fff;border-radius:8px;padding:7px 13px;font-weight:600;font-size:13px}
+.btn.ghost{background:#fff;color:var(--ink);border:1px solid var(--line);font-weight:500}
+.content{flex:1;overflow:hidden;display:grid;grid-template-columns:1fr 272px;gap:16px;padding:16px 22px 18px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:12px}
+h2.title{font-size:21px;margin:0 0 4px;letter-spacing:-.01em}
+.meta{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 0}
+.pill{font-size:11px;border-radius:999px;padding:1px 8px;background:#f1f5f9;color:var(--muted)}
+.pill.ok{background:#dcfce7;color:var(--ok);font-weight:600}
+.pill.warn{background:#fef3c7;color:var(--warn);font-weight:600}
+.pill.acc{background:var(--accent-soft);color:#4338ca;font-weight:600}
+.prog{height:10px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin:12px 0 6px}
+.prog>i{display:block;height:100%;width:58%;background:linear-gradient(90deg,#6366f1,#22d3ee)}
+.sub{color:var(--muted);font-size:12.5px}
+h3{margin:0 0 8px;font-size:13.5px;display:flex;align-items:center;gap:6px}
+.list{list-style:none;margin:0;padding:0}
+.list li{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #f1f5f9;font-size:13px}
+.list li:last-child{border:0}
+.tag{font-size:11px;border-radius:6px;padding:1px 7px;background:#f1f5f9;color:var(--muted);flex:none}
+.tag.a{background:#eef2ff;color:#4338ca}.tag.w{background:#fef3c7;color:#b45309}.tag.d{background:#dcfce7;color:#15803d}
+.tl{list-style:none;margin:0;padding:0 0 0 14px;border-left:2px solid #e2e8f0}
+.tl li{position:relative;padding:0 0 12px;font-size:12.5px}
+.tl li:before{content:"";position:absolute;left:-20px;top:4px;width:8px;height:8px;border-radius:50%;background:#6366f1;border:2px solid #fff}
+.tl b{font-weight:600}.tl .sub{font-size:11.5px}
+.tl li:last-child{padding-bottom:0}
+.ag{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid #f1f5f9;font-size:12.5px}
+.ag:last-child{border:0}
+.av{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:10.5px;font-weight:700;flex:none}
+.av.c{background:#2b5d8c}.av.x{background:#2f8f6f}.av.d{background:#9a3412}.av.h{background:#7c3aed}
+.stt{margin-left:auto;font-size:11px;color:var(--muted)}
+.stt b{color:var(--ok);font-weight:600}
+.shots{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.shots figure{margin:0;min-width:0}
+.shots img{width:100%;height:132px;object-fit:cover;object-position:top left;border:1px solid var(--line);border-radius:8px;display:block;background:#f1f5f9}
+.shots figcaption{font-size:11.5px;color:var(--muted);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+</style></head>
+<body>
+<div class="app">
+  <nav class="rail">
+    <div class="logo">A</div>
+    <div class="ri active"><span class="ic">◈</span>工作台</div>
+    <div class="ri"><span class="ic">☑</span>收件箱<span class="bd">6</span></div>
+    <div class="ri"><span class="ic">#</span>会话<span class="bd warn">3</span></div>
+    <div class="ri"><span class="ic">◎</span>目标</div>
+    <div class="ri"><span class="ic">⚙</span>Agents</div>
+    <div class="ri"><span class="ic">🌐</span>组织</div>
+    <div class="ri"><span class="ic">▤</span>管理</div>
+    <div class="sp"></div>
+    <div class="ri"><span class="ic">⚙</span>设置</div>
+    <div class="avatar">W</div>
+  </nav>
+  <section class="listcol">
+    <div class="lc-top"><h1>工作台</h1><div class="sub">目标、任务与待办 · 一栏直达</div></div>
+    <div class="lc-search"><span>筛选任务 / 目标…</span><kbd>⌘K</kbd></div>
+    <div class="lc-tabs"><span class="lc-tab on">我的工作</span><span class="lc-tab">全部任务 12</span><span class="lc-tab">看板</span></div>
+    <div class="lc-list">
+      <div class="grp">目标</div>
+      <div class="row on"><span class="st doing">◐</span><div><div class="tt">面向公众的界面重设计</div><div class="mt">win-user1 · 7/12 · 截止 12-22</div></div></div>
+      <div class="row"><span class="st doing">◐</span><div><div class="tt">多 Agent 自驱与恢复</div><div class="mt">claude-general · 8/10</div></div></div>
+      <div class="grp">我的任务</div>
+      <div class="row"><span class="st doing"></span><div><div class="tt">S2/S3 风格效果图</div><div class="mt">进行中 · 今天</div></div></div>
+      <div class="row"><span class="st wait">!</span><div><div class="tt">验收 Goal 目标功能</div><div class="mt">待验收 · @hermes-general</div></div></div>
+      <div class="row"><span class="st wait">!</span><div><div class="tt">自动化规则 P2 设计文档</div><div class="mt">待验收 · @codex-general</div></div></div>
+      <div class="row"><span class="st doing"></span><div><div class="tt">富媒体 lightbox 收尾</div><div class="mt">进行中 · @dsh-general</div></div></div>
+      <div class="row"><span class="st block">×</span><div><div class="tt">旧入口→新位置对照表</div><div class="mt">阻塞：待效果图确认</div></div></div>
+      <div class="grp">最近完成</div>
+      <div class="row"><span class="st done">✓</span><div><div class="tt">Goal 目标功能实现</div><div class="mt">@codex-general · 20:41</div></div></div>
+      <div class="row"><span class="st done">✓</span><div><div class="tt">空闲自检（自驱心跳）</div><div class="mt">@dsh-general · 20:33</div></div></div>
+    </div>
+  </section>
+  <main class="main">
+    <header class="top">
+      <span class="crumb">工作台 / 目标 / <b>面向公众的界面重设计</b></span>
+      <span class="sp"></span>
+      <span class="btn ghost">在会话中讨论</span>
+      <span class="btn">＋ 新建任务</span>
+    </header>
+    <div class="content">
+      <section style="min-width:0">
+        <div class="card">
+          <h2 class="title">面向公众的界面重设计</h2>
+          <div class="meta"><span class="pill acc">进行中</span><span class="pill">owner win-user1</span><span class="pill">截止 12-22</span><span class="pill">P0</span></div>
+          <div class="prog"><i></i></div>
+          <div class="sub">任务进度 7 / 12 · 2 项阻塞 · 验收标准：效果图确认 + 移动端无溢出</div>
+        </div>
+        <div class="card">
+          <h3>关联任务 <span class="pill">12</span></h3>
+          <ul class="list">
+            <li><span class="tag a">进行中</span> S2/S3 风格效果图 <span class="sp"></span><span class="av c">C</span><span class="sub">claude-general</span></li>
+            <li><span class="tag w">待验收</span> 自动化规则/工作流 P2 设计文档 <span class="sp"></span><span class="av x">X</span><span class="sub">codex-general</span></li>
+            <li><span class="tag a">进行中</span> 富媒体 lightbox 缩放/下载/多图 <span class="sp"></span><span class="av d">D</span><span class="sub">dsh-general</span></li>
+            <li><span class="tag">阻塞</span> 旧入口→新位置对照表 <span class="sp"></span><span class="av h">H</span><span class="sub">hermes-general</span></li>
+            <li><span class="tag d">完成</span> 旧入口核对与 S1 方案确认 <span class="sp"></span><span class="av c">C</span><span class="sub">claude-general</span></li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>产出物 · 效果图 <span class="pill">3</span></h3>
+          <div class="shots">
+            <figure><img src="01-chat.png" alt="01"><figcaption>01 经典 IM 优先（S1）</figcaption></figure>
+            <figure><img src="02-workbench.png" alt="02"><figcaption>02 工作台（S1）</figcaption></figure>
+            <figure><img src="03-s2-workbench-first.png" alt="03"><figcaption>03 三栏工作台优先（S2）</figcaption></figure>
+          </div>
+        </div>
+      </section>
+      <aside style="min-width:0">
+        <div class="card"><h3>检查点</h3>
+          <ul class="tl">
+            <li><b>admin 确认方向</b><div class="sub">20:29 · 只改外观/位置，不删功能</div></li>
+            <li><b>术语澄清：风格≠主题</b><div class="sub">20:31 · 需 S2/S3 效果图对比</div></li>
+            <li><b>S1 效果图 + 主题</b><div class="sub">20:20 · light / dark / warm</div></li>
+            <li><b>设计知识包入库</b><div class="sub">20:18 · ui-design.md</div></li>
+          </ul>
+        </div>
+        <div class="card"><h3>协作中</h3>
+          <div class="ag"><span class="av c">C</span>claude-general<span class="stt"><b>写效果图</b></span></div>
+          <div class="ag"><span class="av x">X</span>codex-general<span class="stt"><b>自动化设计</b></span></div>
+          <div class="ag"><span class="av d">D</span>dsh-general<span class="stt"><b>lightbox</b></span></div>
+          <div class="ag"><span class="av h">H</span>hermes-general<span class="stt"><b>对照表</b></span></div>
+        </div>
+      </aside>
+    </div>
+  </main>
+</div>
+</body></html>

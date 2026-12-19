@@ -1,0 +1,516 @@
+{
+  "at": "2026-12-19T01:58:10.337Z",
+  "backup": {
+    "dir": "<P4_ROOT>\\backups\\p4-rollback-pre",
+    "fileCount": 41
+  },
+  "sends": [
+    200,
+    200,
+    200,
+    200,
+    200
+  ],
+  "before": {
+    "label": "before-rollback",
+    "t": 1797645483179,
+    "health": {
+      "ok": true,
+      "running": true,
+      "parallelism": {
+        "featureState": "p3_production",
+        "configuredDefault": 2,
+        "configuredMax": 4,
+        "protectionMax": 64,
+        "nodeParallelism": 2,
+        "nodeProtectionMax": 1024,
+        "effectiveParallelism": 2,
+        "rollback": {
+          "available": true,
+          "strategy": "drain_to_serial",
+          "effectiveParallelism": 1
+        }
+      },
+      "laneScheduler": {
+        "configuredMode": "production",
+        "effectiveMode": "production",
+        "requestedFeatureState": "p3_production",
+        "featureState": "p3_production",
+        "effectiveParallelism": 2,
+        "nodeParallelism": 2,
+        "blockedReason": null,
+        "missing": [],
+        "memoryBrokerClosed": false,
+        "memoryGateReason": null,
+        "fallbackDraining": false,
+        "protection": {
+          "nodeCap": true,
+          "laneDepth": 32,
+          "queueDepth": 1000,
+          "costGuard": true
+        },
+        "activeTurns": 0,
+        "activeLanes": 0,
+        "activeByAgent": {},
+        "waiting": 0,
+        "coalesced": 0,
+        "nodeActive": 0,
+        "legacyBusAgents": 0,
+        "drainingAgents": 0
+      }
+    },
+    "agent": {
+      "activeTurnCount": 0,
+      "activeTurns": []
+    },
+    "turns": {
+      "count": 40,
+      "running": 0,
+      "statuses": [
+        {
+          "id": "turn-hq08gw",
+          "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-1ryx8v3",
+          "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-lw0f37",
+          "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-a0m17l",
+          "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-p7n8x7",
+          "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-lh4456",
+          "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-po7nr6",
+          "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-1vi8acs",
+          "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+          "status": "unknown",
+          "errorCode": "stale"
+        }
+      ]
+    },
+    "memory": {
+      "entries": 34,
+      "maxSeq": 34,
+      "commits": 34,
+      "contiguous": true
+    },
+    "inbox": {
+      "total": 40,
+      "pending": 0,
+      "failed": 2,
+      "pendingItems": []
+    },
+    "auditTail": [
+      {
+        "kind": "quiescent",
+        "ts": "2026-12-19T01:56:42.664Z"
+      },
+      {
+        "kind": "quiescent",
+        "ts": "2026-12-19T01:56:42.665Z"
+      },
+      {
+        "kind": "quiescent",
+        "ts": "2026-12-19T01:56:42.665Z"
+      },
+      {
+        "kind": "quiescent",
+        "ts": "2026-12-19T01:56:42.666Z"
+      },
+      {
+        "kind": "quiescent",
+        "ts": "2026-12-19T01:56:42.666Z"
+      }
+    ]
+  },
+  "busy": {
+    "label": "busy",
+    "t": 1797645484050,
+    "health": {
+      "ok": true,
+      "running": true,
+      "parallelism": {
+        "featureState": "p3_production",
+        "configuredDefault": 2,
+        "configuredMax": 4,
+        "protectionMax": 64,
+        "nodeParallelism": 2,
+        "nodeProtectionMax": 1024,
+        "effectiveParallelism": 2,
+        "rollback": {
+          "available": true,
+          "strategy": "drain_to_serial",
+          "effectiveParallelism": 1
+        }
+      },
+      "laneScheduler": {
+        "configuredMode": "production",
+        "effectiveMode": "production",
+        "requestedFeatureState": "p3_production",
+        "featureState": "p3_production",
+        "effectiveParallelism": 2,
+        "nodeParallelism": 2,
+        "blockedReason": null,
+        "missing": [],
+        "memoryBrokerClosed": false,
+        "memoryGateReason": null,
+        "fallbackDraining": false,
+        "protection": {
+          "nodeCap": true,
+          "laneDepth": 32,
+          "queueDepth": 1000,
+          "costGuard": true
+        },
+        "activeTurns": 2,
+        "activeLanes": 2,
+        "activeByAgent": {
+          "@p4-agent-a:localhost": 2
+        },
+        "waiting": 1,
+        "coalesced": 2,
+        "nodeActive": 2,
+        "legacyBusAgents": 0,
+        "drainingAgents": 0
+      }
+    },
+    "agent": {
+      "activeTurnCount": 2,
+      "activeTurns": [
+        {
+          "id": "turn-y4fz2y",
+          "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+          "status": "running"
+        },
+        {
+          "id": "turn-1l0odhg",
+          "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+          "status": "running"
+        }
+      ]
+    },
+    "turns": {
+      "count": 42,
+      "running": 2,
+      "statuses": [
+        {
+          "id": "turn-lw0f37",
+          "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-a0m17l",
+          "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-p7n8x7",
+          "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-lh4456",
+          "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-po7nr6",
+          "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-1vi8acs",
+          "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+          "status": "unknown",
+          "errorCode": "stale"
+        },
+        {
+          "id": "turn-1l0odhg",
+          "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+          "status": "running",
+          "errorCode": null
+        },
+        {
+          "id": "turn-y4fz2y",
+          "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+          "status": "running",
+          "errorCode": null
+        }
+      ]
+    },
+    "memory": {
+      "entries": 34,
+      "maxSeq": 34,
+      "commits": 34,
+      "contiguous": true
+    },
+    "inbox": {
+      "total": 45,
+      "pending": 3,
+      "failed": 2,
+      "pendingItems": [
+        {
+          "eventId": "$XgxFu3S1zwXJTUGNs9s8cpHYyi8YB_hVYcD83aZKNEU",
+          "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+          "reason": null
+        },
+        {
+          "eventId": "$rTcQUxKVcCtS6LJENdGZzf0hgP_PKLnUXyaANzjSM6c",
+          "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+          "reason": "coalesced"
+        },
+        {
+          "eventId": "$3O99fX3vRBSlfBYE_kmlIxitKpq72Z7DzIK8DFhZuE4",
+          "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+          "reason": "coalesced"
+        }
+      ]
+    },
+    "auditTail": [
+      {
+        "kind": "turn_queued",
+        "ts": "2026-12-19T01:58:03.463Z",
+        "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ"
+      },
+      {
+        "kind": "inbound",
+        "ts": "2026-12-19T01:58:03.770Z",
+        "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA"
+      },
+      {
+        "kind": "turn_coalesced",
+        "ts": "2026-12-19T01:58:03.771Z",
+        "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA"
+      },
+      {
+        "kind": "inbound",
+        "ts": "2026-12-19T01:58:03.780Z",
+        "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog"
+      },
+      {
+        "kind": "turn_coalesced",
+        "ts": "2026-12-19T01:58:03.781Z",
+        "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog"
+      }
+    ]
+  },
+  "rollbackApi": {
+    "status": 200,
+    "json": {
+      "ok": true,
+      "drained": true,
+      "cancelled": 2,
+      "waiting": 1,
+      "coalesced": 2,
+      "pendingInbox": 3,
+      "featureState": "rollback",
+      "effectiveParallelism": 1,
+      "restartRequired": true,
+      "nextLaneSchedulerMode": "rollback"
+    }
+  },
+  "after": {
+    "label": "after-rollback-api",
+    "t": 1797645490335,
+    "health": {
+      "ok": true,
+      "running": true,
+      "parallelism": {
+        "featureState": "rollback",
+        "configuredDefault": 2,
+        "configuredMax": 4,
+        "protectionMax": 64,
+        "nodeParallelism": 2,
+        "nodeProtectionMax": 1024,
+        "effectiveParallelism": 1,
+        "rollback": {
+          "available": true,
+          "strategy": "drain_to_serial",
+          "effectiveParallelism": 1
+        }
+      },
+      "laneScheduler": {
+        "configuredMode": "production",
+        "effectiveMode": "off",
+        "requestedFeatureState": "p3_production",
+        "featureState": "rollback",
+        "effectiveParallelism": 1,
+        "nodeParallelism": 2,
+        "blockedReason": "rollback",
+        "missing": [],
+        "memoryBrokerClosed": false,
+        "memoryGateReason": null,
+        "fallbackDraining": true,
+        "protection": {
+          "nodeCap": true,
+          "laneDepth": 32,
+          "queueDepth": 1000,
+          "costGuard": true
+        },
+        "activeTurns": 0,
+        "activeLanes": 0,
+        "activeByAgent": {},
+        "waiting": 1,
+        "coalesced": 2,
+        "nodeActive": 0,
+        "legacyBusAgents": 0,
+        "drainingAgents": 0
+      }
+    },
+    "agent": {
+      "activeTurnCount": 0,
+      "activeTurns": []
+    },
+    "turns": {
+      "count": 42,
+      "running": 0,
+      "statuses": [
+        {
+          "id": "turn-lw0f37",
+          "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-a0m17l",
+          "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-p7n8x7",
+          "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-lh4456",
+          "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-po7nr6",
+          "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+          "status": "sent",
+          "errorCode": null
+        },
+        {
+          "id": "turn-1vi8acs",
+          "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+          "status": "unknown",
+          "errorCode": "stale"
+        },
+        {
+          "id": "turn-1l0odhg",
+          "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+          "status": "failed",
+          "errorCode": "interrupted"
+        },
+        {
+          "id": "turn-y4fz2y",
+          "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+          "status": "failed",
+          "errorCode": "interrupted"
+        }
+      ]
+    },
+    "memory": {
+      "entries": 34,
+      "maxSeq": 34,
+      "commits": 34,
+      "contiguous": true
+    },
+    "inbox": {
+      "total": 45,
+      "pending": 3,
+      "failed": 4,
+      "pendingItems": [
+        {
+          "eventId": "$XgxFu3S1zwXJTUGNs9s8cpHYyi8YB_hVYcD83aZKNEU",
+          "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+          "reason": null
+        },
+        {
+          "eventId": "$rTcQUxKVcCtS6LJENdGZzf0hgP_PKLnUXyaANzjSM6c",
+          "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+          "reason": "coalesced"
+        },
+        {
+          "eventId": "$3O99fX3vRBSlfBYE_kmlIxitKpq72Z7DzIK8DFhZuE4",
+          "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+          "reason": "coalesced"
+        }
+      ]
+    },
+    "auditTail": [
+      {
+        "kind": "lane_slot_finished",
+        "ts": "2026-12-19T01:58:09.104Z",
+        "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA"
+      },
+      {
+        "kind": "turn_finished",
+        "ts": "2026-12-19T01:58:09.110Z",
+        "turnId": "turn-y4fz2y",
+        "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog"
+      },
+      {
+        "kind": "lane_slot_finished",
+        "ts": "2026-12-19T01:58:09.111Z",
+        "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog"
+      },
+      {
+        "kind": "parallel_rollback_drain",
+        "ts": "2026-12-19T01:58:09.115Z",
+        "reason": "p4-t2-rollback-p4run2",
+        "cancelled": 2,
+        "waiting": 1,
+        "coalesced": 2,
+        "pendingInbox": 3
+      },
+      {
+        "kind": "parallelism_admin_rollback_requested",
+        "ts": "2026-12-19T01:58:09.116Z",
+        "reason": "p4-t2-rollback-p4run2",
+        "cancelled": 2,
+        "waiting": 1,
+        "coalesced": 2,
+        "pendingInbox": 3
+      }
+    ]
+  }
+}

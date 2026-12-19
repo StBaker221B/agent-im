@@ -9,6 +9,9 @@ import { Store } from "../app/store.mjs";
 import { FileSecretStore } from "../app/secrets.mjs";
 import { AuthStore } from "../app/auth.mjs";
 import { TaskStore } from "../app/tasks.mjs";
+import { GoalStore } from "../app/goals.mjs";
+import { AutomationStore } from "../app/automations.mjs";
+import { AutomationRunStore } from "../app/automation-runner.mjs";
 import { TurnStore } from "../app/turns.mjs";
 import { ApprovalStore } from "../app/approvals.mjs";
 import { HostStore } from "../app/hosts.mjs";
@@ -86,6 +89,9 @@ writeFileSync(
 
 // Empty but valid stores; constructors create the right schema.
 new TaskStore(join(out, "tasks.json"));
+new GoalStore(join(out, "goals.json"));
+new AutomationStore(join(out, "automations.json"));
+new AutomationRunStore(join(out, "automation-runs.json"));
 new TurnStore(join(out, "turns.json"));
 new ApprovalStore({ path: join(out, "approvals.json") });
 new HostStore({ path: join(out, "hosts.json") });

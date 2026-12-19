@@ -39,6 +39,7 @@ function startMock({ redaction = false } = {}) {
               "com.agentim.intent": "proposal",
               "com.agentim.schema": "1",
               "com.agentim.correlation_id": "$m0",
+              "com.agentim.automation": { id: "auto-1", runId: "arun-1" },
             }),
           ];
           if (redaction) {
@@ -158,6 +159,7 @@ test("sync normalizes thread, mentions, reply, intent and sender kind", async ()
     assert.equal(ev.intent, "proposal");
     assert.equal(ev.schemaVersion, "1");
     assert.equal(ev.correlationId, "$m0");
+    assert.deepEqual(ev.automation, { id: "auto-1", runId: "arun-1" });
     assert.deepEqual(ev.mentions, ["@claude-dev:test"]);
     assert.equal(ev.createdAt, 1700000000000);
   } finally {
@@ -176,6 +178,7 @@ test("send builds thread/mention/intent content and is idempotent by txn id", as
       intent: "proposal",
       schemaVersion: "1",
       correlationId: "$m0",
+      automation: { id: "auto-1", runId: "arun-1" },
       txnId: "tx-1",
     });
     assert.equal(first.eventId, "$sent1");
@@ -190,6 +193,7 @@ test("send builds thread/mention/intent content and is idempotent by txn id", as
     assert.equal(body["com.agentim.intent"], "proposal");
     assert.equal(body["com.agentim.schema"], "1");
     assert.equal(body["com.agentim.correlation_id"], "$m0");
+    assert.deepEqual(body["com.agentim.automation"], { id: "auto-1", runId: "arun-1" });
 
     const second = await client.send("!r:test", { text: "retry", txnId: "tx-1" });
     assert.equal(second.eventId, "$sent1");

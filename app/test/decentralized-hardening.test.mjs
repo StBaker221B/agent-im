@@ -4,7 +4,13 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DecentralizedHost } from "../decentralized/host.mjs";
-import { createIdentity, publicIdentity, sealEvent } from "../../engine/src/decentralized/crypto.mjs";
+import {
+  createIdentity,
+  publicIdentity,
+  sealEvent,
+  sha256Hex,
+  signText,
+} from "../../engine/src/decentralized/crypto.mjs";
 import {
   createRoomGenesis,
   createRoomJoinEvent,
@@ -136,9 +142,14 @@ test("guest grants can derive user_ id from publicKey (static UI form fix)", asy
   const grant = hostCtx.host.grantGuest({
     publicKey: guest.publicKey,
     displayName: "Guest",
-    scope: { orgIds: ["org_x"] },
   });
   assert.equal(grant.userId, guest.id);
+  assert.equal("scope" in grant, false, "guest grants no longer store scope");
+  assert.throws(
+    () => hostCtx.host.grantGuest({ publicKey: guest.publicKey, scope: { orgIds: ["org_x"] } }),
+    /scope is not supported/,
+    "non-empty scope is rejected",
+  );
 });
 
 test("removed org host's published agents are pruned from directory", async (t) => {
@@ -269,4 +280,75 @@ test("standalone tasks default createdBy to master (UI auto-run) and failed runs
     await host.processAgents();
   }
   assert.equal(host.taskState(roomId).tasks[badTask.id].status, "failed");
+});
+
+test("signed host requests are rejected on replay after a host restart", async (t) => {
+  const dirA = mkdtempSync(join(tmpdir(), "agent-im-replay-a-"));
+  const alice = createIdentity("user", { name: "Alice" });
+  const bob = createIdentity("user", { name: "Bob" });
+  const b = await startHost({ name: "Bob Host", master: bob });
+  t.after(() => cleanupHost(b));
+  let a = await startHost({ name: "Alice Host", master: alice, dataDir: dirA });
+  let a2 = null;
+  try {
+    const orgId = a.host.createOrganization("Replay Org");
+    const invite = a.host.createInvite(orgId, bob, { code: "333333" });
+    await b.host.joinOrganization({
+      orgId,
+      inviteId: invite.inviteId,
+      code: "333333",
+      endpoint: a.endpoint,
+    });
+
+    const signRequest = (nonce) => {
+      const ts = String(Date.now());
+      const body = "{}";
+      const path = "/api/net/sync";
+      const sig = signText(b.host.host.privateKey, `POST\n${path}\n${ts}\n${nonce}\n${sha256Hex(body)}`);
+      return {
+        path,
+        body,
+        headers: {
+          "Content-Type": "application/json",
+          "X-AgentIM-Host": b.host.hostId,
+          "X-AgentIM-Ts": ts,
+          "X-AgentIM-Nonce": nonce,
+          "X-AgentIM-Sig": sig,
+        },
+      };
+    };
+
+    const captured = signRequest("0123456789abcdef01234567");
+    const first = await fetch(`${a.endpoint}${captured.path}`, {
+      method: "POST",
+      headers: captured.headers,
+      body: captured.body,
+    });
+    assert.equal(first.status, 200);
+
+    // Simulate a process restart: same dataDir, fresh in-memory state.
+    await a.host.close();
+    a = null;
+    a2 = await startHost({ name: "Alice Host", dataDir: dirA });
+    const replayed = await fetch(`${a2.endpoint}${captured.path}`, {
+      method: "POST",
+      headers: captured.headers,
+      body: captured.body,
+    });
+    assert.equal(replayed.status, 401, "captured signed request must not replay after restart");
+    assert.match(String((await replayed.json().catch(() => ({}))).error ?? ""), /replayed/);
+
+    // A fresh nonce from the same host still works after the restart.
+    const fresh = signRequest("fedcba9876543210fedcba98");
+    const ok = await fetch(`${a2.endpoint}${fresh.path}`, {
+      method: "POST",
+      headers: fresh.headers,
+      body: fresh.body,
+    });
+    assert.equal(ok.status, 200);
+  } finally {
+    await a2?.host.close().catch(() => {});
+    await a?.host.close().catch(() => {});
+    rmSync(dirA, { recursive: true, force: true });
+  }
 });

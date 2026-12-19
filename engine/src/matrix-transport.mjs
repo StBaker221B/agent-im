@@ -270,10 +270,11 @@ export class MatrixClient {
 
   async edit(roomId, eventId, text, { mentions = [] } = {}) {
     const txnId = this.#nextTxnId();
+    const mentionsField = mentions?.length ? { "m.mentions": { user_ids: mentions } } : {};
     const content = {
       msgtype: "m.text",
       body: `* ${text}`,
-      "m.new_content": { msgtype: "m.text", body: text },
+      "m.new_content": { msgtype: "m.text", body: text, ...mentionsField },
       "m.relates_to": { rel_type: "m.replace", event_id: eventId },
     };
     if (mentions?.length) content["m.mentions"] = { user_ids: mentions };
@@ -316,6 +317,7 @@ export class MatrixClient {
     if (payload.turnId) content["com.agentim.turn_id"] = payload.turnId;
     if (payload.schemaVersion) content["com.agentim.schema"] = payload.schemaVersion;
     if (payload.correlationId) content["com.agentim.correlation_id"] = payload.correlationId;
+    if (payload.automation) content["com.agentim.automation"] = payload.automation;
     if (payload.threadId && payload.threadId !== "main") {
       content["m.relates_to"] = { rel_type: "m.thread", event_id: payload.threadId };
       if (payload.replyTo) content["m.relates_to"]["m.in_reply_to"] = { event_id: payload.replyTo };
@@ -442,7 +444,7 @@ export class MatrixClient {
         raw: ev,
       };
     }
-    const allowed = new Set(["m.text", "m.notice", "m.image", "m.file"]);
+    const allowed = new Set(["m.text", "m.notice", "m.image", "m.file", "m.audio", "m.video"]);
     if (!allowed.has(content.msgtype)) return null;
     const rel = content["m.relates_to"];
     if (rel?.rel_type === "m.replace" && rel.event_id && content["m.new_content"]) {
@@ -493,6 +495,7 @@ export class MatrixClient {
       turnId: content["com.agentim.turn_id"] ?? null,
       schemaVersion: content["com.agentim.schema"] ?? null,
       correlationId: content["com.agentim.correlation_id"] ?? null,
+      automation: content["com.agentim.automation"] ?? null,
       createdAt: ev.origin_server_ts ?? Date.now(),
       raw: ev,
     };

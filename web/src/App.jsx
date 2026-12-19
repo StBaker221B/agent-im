@@ -9,7 +9,7 @@ import AgentSettingsView from "./components/AgentSettingsView";
 import ActivityView from "./components/ActivityView";
 import AdminRoomsView from "./components/AdminRoomsView";
 import OrgNetworkView from "./components/OrgNetworkView";
-import AlertsView from "./components/AlertsView";
+import InboxView from "./components/InboxView";
 import MentionsView from "./components/MentionsView";
 import TasksView from "./components/TasksView";
 import WorkbenchView from "./components/WorkbenchView";
@@ -20,11 +20,41 @@ import TeamModal from "./components/TeamModal";
 import IntakeModal from "./components/IntakeModal";
 import InviteModal from "./components/InviteModal";
 import ProfileModal from "./components/ProfileModal";
+import CommandPalette from "./components/CommandPalette";
+import LoadingState from "./components/LoadingState";
 import SessionsModal from "./components/SessionsModal";
 import SearchView from "./components/SearchView";
 import SettingsView from "./components/SettingsView";
 import LoginView from "./components/LoginView";
 import Icon from "./components/Icon";
+import {
+  applyAppearance,
+  loadAppearance,
+  normalizeAppearance,
+  saveAppearance,
+  systemPrefersDark,
+} from "./appearance.mjs";
+
+function useMediaQuery(query) {
+  const [matches, setMatches] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(query).matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return undefined;
+    const media = window.matchMedia(query);
+    const onChange = (event) => setMatches(Boolean(event.matches));
+    setMatches(Boolean(media.matches));
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", onChange);
+      return () => media.removeEventListener("change", onChange);
+    }
+    media.addListener(onChange);
+    return () => media.removeListener(onChange);
+  }, [query]);
+  return matches;
+}
 
 function mergeMessages(prev, next) {
   const ids = new Set(next.map((m) => m.id));
@@ -58,7 +88,7 @@ export default function App() {
   const [auth, setAuth] = useState({ loading: true, enabled: false, user: null });
 
   useEffect(() => {
-    if (!auth.enabled) return undefined;
+    if (!auth.enabled || !auth.user) return undefined;
     const beat = () => {
       api.presence(document.visibilityState === "visible" ? "online" : "away").catch(() => {});
     };
@@ -69,7 +99,7 @@ export default function App() {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", beat);
     };
-  }, [auth.enabled]);
+  }, [auth.enabled, auth.user]);
   const [templates, setTemplates] = useState([]);
   const [teams, setTeams] = useState([]);
   const [live, setLive] = useState({});
@@ -77,6 +107,8 @@ export default function App() {
   const [connectionError, setConnectionError] = useState("");
   const [activeRoomId, setActiveRoomId] = useState(null);
   const [view, setView] = useState("workbench");
+  const [workbenchTab, setWorkbenchTab] = useState("tasks");
+  const [inboxFilter, setInboxFilter] = useState("all");
   const [settingsAgentId, setSettingsAgentId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [threadRoot, setThreadRoot] = useState(null);
@@ -90,6 +122,7 @@ export default function App() {
   const [historyNext, setHistoryNext] = useState(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [modal, setModal] = useState(null); // chat | agent | invite
+  const [modalContext, setModalContext] = useState(null);
   const [profile, setProfile] = useState(null);
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -100,6 +133,17 @@ export default function App() {
   const [toast, setToast] = useState("");
   const [orgInvites, setOrgInvites] = useState([]);
   const [mobilePane, setMobilePane] = useState("list");
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [removedRoomIds, setRemovedRoomIds] = useState(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem("agentim.removedRoomIds") || "[]");
+      return new Set(Array.isArray(raw) ? raw.map(String) : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const isMobile = useMediaQuery("(max-width: 860px)");
+  const drawerReturnFocusRef = useRef(null);
   const [alertCount, setAlertCount] = useState(0);
   const [workbenchRefresh, setWorkbenchRefresh] = useState(0);
   const [workbenchFocusId, setWorkbenchFocusId] = useState(null);
@@ -110,6 +154,144 @@ export default function App() {
       typeof Notification !== "undefined" &&
       Notification.permission === "granted",
   );
+  const [appearance, setAppearance] = useState(() => loadAppearance());
+  const [prefersDark, setPrefersDark] = useState(() => systemPrefersDark());
+  const [commandOpen, setCommandOpen] = useState(false);
+  const appearanceRef = useRef(appearance);
+  useEffect(() => {
+    appearanceRef.current = appearance;
+  }, [appearance]);
+  const updateAppearance = useCallback((next) => {
+    const normalized = normalizeAppearance({ ...appearanceRef.current, ...next });
+    saveAppearance(normalized);
+    setAppearance(normalized);
+  }, []);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return undefined;
+    }
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (event) => setPrefersDark(Boolean(event.matches));
+    setPrefersDark(Boolean(media.matches));
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", onChange);
+      return () => media.removeEventListener("change", onChange);
+    }
+    if (typeof media.addListener === "function") {
+      media.addListener(onChange);
+      return () => media.removeListener(onChange);
+    }
+    return undefined;
+  }, []);
+  useEffect(() => {
+    // Mount and system-preference changes only apply the theme; persistence is
+    // reserved for manual selection in updateAppearance (with explicit marker).
+    applyAppearance(appearance, undefined, { prefersDark });
+  }, [appearance, prefersDark]);
+
+  useEffect(() => {
+    if (!isMobile && mobileDrawerOpen) {
+      setMobileDrawerOpen(false);
+      drawerReturnFocusRef.current = null;
+    }
+  }, [isMobile, mobileDrawerOpen]);
+
+  const closeMobileDrawer = useCallback(() => {
+    setMobileDrawerOpen(false);
+  }, []);
+
+  const openMobileDrawer = useCallback((event) => {
+    drawerReturnFocusRef.current =
+      event?.currentTarget instanceof HTMLElement ? event.currentTarget : document.activeElement;
+    setMobileDrawerOpen(true);
+  }, []);
+
+  // Mobile drawer: lock body scroll, focus first control, trap Tab, Esc/overlay
+  // close and restore focus to the trigger. Only active while the drawer is open.
+  useEffect(() => {
+    if (!mobileDrawerOpen) return undefined;
+    const drawer = document.querySelector(".app .sidebar");
+    if (!drawer) return undefined;
+    const previousFocus =
+      drawerReturnFocusRef.current instanceof HTMLElement
+        ? drawerReturnFocusRef.current
+        : document.activeElement;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const focusables = () =>
+      [
+        ...drawer.querySelectorAll(
+          'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ].filter(
+        (node) =>
+          !node.matches(":disabled") && (node.offsetParent !== null || node === document.activeElement),
+      );
+    focusables()[0]?.focus();
+    const onKeyDown = (event) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setMobileDrawerOpen(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const list = focusables();
+      if (!list.length) return;
+      const index = list.indexOf(document.activeElement);
+      if (index === -1) {
+        event.preventDefault();
+        (event.shiftKey ? list[list.length - 1] : list[0]).focus();
+      } else if (event.shiftKey && index === 0) {
+        event.preventDefault();
+        list[list.length - 1].focus();
+      } else if (!event.shiftKey && index === list.length - 1) {
+        event.preventDefault();
+        list[0].focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+      if (previousFocus instanceof HTMLElement) {
+        const restore = () => previousFocus.focus();
+        if (typeof window.requestAnimationFrame === "function") {
+          window.requestAnimationFrame(restore);
+        } else {
+          restore();
+        }
+      }
+    };
+  }, [mobileDrawerOpen]);
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        String(event.key).toLowerCase() === "k"
+      ) {
+        // Never stack the palette over a modal/lightbox (or the palette itself).
+        const dialogOpen = [
+          ...document.querySelectorAll(
+            '[role="dialog"], .modal-backdrop, .image-lightbox, .room-settings-backdrop, .command-backdrop',
+          ),
+        ].some(
+          (node) =>
+            node.getClientRects().length > 0 &&
+            typeof getComputedStyle === "function" &&
+            getComputedStyle(node).visibility !== "hidden",
+        );
+        if (dialogOpen) return;
+        event.preventDefault();
+        setCommandOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const markKeyRef = useRef("");
   const roomsRef = useRef([]);
@@ -444,7 +626,7 @@ export default function App() {
   }, [data?.totalUnread, data?.totalMentions]);
 
   useEffect(() => {
-    if (!activeRoomId) return;
+    if (!activeRoomId || !authenticated) return;
     let alive = true;
     let first = true;
     setMessages([]);
@@ -466,7 +648,9 @@ export default function App() {
           }
         }
       } catch (err) {
-        if (alive) notify(err.message);
+        // 401 already signs the user out (unauthorizedHandler); don't flash a
+        // toast or keep the previous room polling after the session expired.
+        if (alive && err.status !== 401) notify(err.message);
       }
     };
     load();
@@ -475,7 +659,7 @@ export default function App() {
       alive = false;
       clearInterval(timer);
     };
-  }, [activeRoomId, notify]);
+  }, [activeRoomId, authenticated, notify]);
 
   async function loadOlder() {
     if (!activeRoomId || !historyNext || loadingOlder) return;
@@ -548,16 +732,19 @@ export default function App() {
       } else if (path.startsWith("/workbench/task/")) {
         setWorkbenchFocusId(decodeURIComponent(path.slice("/workbench/task/".length)));
         setWorkbenchFocusNonce((value) => value + 1);
+        setWorkbenchTab("tasks");
         setView("workbench");
         setMobilePane("chat");
       } else if (path === "/workbench") {
         setWorkbenchFocusId(null);
+        setWorkbenchTab("tasks");
         setView("workbench");
         setMobilePane("chat");
       } else if (path === "/tasks") {
         setView("tasks");
         setMobilePane("chat");
       } else if (path === "/alerts") {
+        setInboxFilter("all");
         setView("alerts");
         setMobilePane("chat");
       } else if (path === "/mentions") {
@@ -578,9 +765,10 @@ export default function App() {
     if (location.hash !== hash) history.replaceState(null, "", hash);
   }
 
-  function openModal(kind) {
+  function openModal(kind, context = null) {
     setModalError("");
     setModal(kind);
+    setModalContext(context);
   }
 
   function openRoom(roomId) {
@@ -639,13 +827,35 @@ export default function App() {
     return res.user ?? null;
   }
 
+  async function uploadOwnAvatar(file) {
+    const res = await api.uploadAvatar(file);
+    const avatarUrl = res?.avatarUrl ?? res?.user?.avatarUrl ?? null;
+    const nextUser = { ...(res?.user ?? {}), avatarUrl };
+    setAuth((prev) => ({ ...prev, user: { ...(prev.user ?? {}), ...nextUser } }));
+    setProfile((prev) => (prev && prev.kind !== "agent" ? { ...prev, ...nextUser, avatarUrl } : prev));
+    await loadBootstrap();
+    if (activeRoomId) await refreshActiveMessages();
+    notify("头像已更新");
+    return { ...res, avatarUrl };
+  }
+
+  async function removeOwnAvatar() {
+    const res = await api.removeAvatar();
+    const nextUser = { ...(res?.user ?? {}), avatarUrl: null };
+    setAuth((prev) => ({ ...prev, user: { ...(prev.user ?? {}), ...nextUser, avatarUrl: null } }));
+    setProfile((prev) => (prev && prev.kind !== "agent" ? { ...prev, ...nextUser, avatarUrl: null } : prev));
+    await loadBootstrap();
+    if (activeRoomId) await refreshActiveMessages();
+    notify("头像已移除");
+    return res;
+  }
+
   function openSearch(q) {
     const trimmed = q.trim();
-    if (!trimmed) return;
     setSearchQuery(trimmed);
     setView("search");
     setMobilePane("chat");
-    setHash(`#/search?q=${encodeURIComponent(trimmed)}`);
+    setHash(trimmed ? `#/search?q=${encodeURIComponent(trimmed)}` : "#/search");
   }
 
   function openSettings() {
@@ -666,7 +876,10 @@ export default function App() {
     setHash("#/activity");
   }
 
-  function openWorkbench() {
+  function openWorkbench(tab = "tasks") {
+    const next =
+      ["overview", "tasks", "goals", "leases"].includes(tab) && typeof tab === "string" ? tab : "tasks";
+    setWorkbenchTab(next);
     setView("workbench");
     setMobilePane("chat");
     setHash("#/workbench");
@@ -674,6 +887,7 @@ export default function App() {
 
   function openTaskFromChat(taskId) {
     if (!taskId) return;
+    setWorkbenchTab("tasks");
     setWorkbenchFocusId(taskId);
     setWorkbenchFocusNonce((value) => value + 1);
     setView("workbench");
@@ -682,21 +896,18 @@ export default function App() {
   }
 
   function openTasks() {
-    setView("tasks");
-    setMobilePane("chat");
-    setHash("#/tasks");
+    openWorkbench("tasks");
   }
 
-  function openAlerts() {
+  function openAlerts(filter = "all") {
+    setInboxFilter(typeof filter === "string" ? filter : "all");
     setView("alerts");
     setMobilePane("chat");
     setHash("#/alerts");
   }
 
   function openMentions() {
-    setView("mentions");
-    setMobilePane("chat");
-    setHash("#/mentions");
+    openAlerts("mention");
   }
 
   function openOrg() {
@@ -709,6 +920,11 @@ export default function App() {
     setView("workbench");
     setMobilePane("list");
     setHash("#/workbench");
+  }
+
+  function backToSessionList() {
+    setMobilePane("list");
+    setHash("#/");
   }
 
   function openAgentSettings(agentId) {
@@ -804,7 +1020,8 @@ export default function App() {
 
   async function clearRoomHistory(room) {
     const label = room.kind === "dm" ? room.name : room.name;
-    if (!window.confirm(`清空「${label}」的聊天记录？仅对你隐藏历史，不影响其他成员。`)) return;
+    if (!window.confirm(`清空「${label}」的聊天记录？仅对你隐藏历史，不影响其他成员；此操作无法撤销。`))
+      return;
     try {
       await api.clearRoomHistory(room.id);
       if (activeRoomId === room.id) {
@@ -886,7 +1103,46 @@ export default function App() {
   async function deleteRoomFromList(room) {
     const peer = room.members?.find((m) => m.kind === "agent");
     const label = room.kind === "dm" ? peer?.displayName || room.name : room.name;
-    if (window.confirm(`删除房间「${label}」？所有成员都会失去这个房间。`)) await deleteRoomById(room.id);
+    if (window.confirm(`删除房间「${label}」？所有成员都会失去这个房间，消息与成员关系无法恢复。`))
+      await deleteRoomById(room.id);
+  }
+
+  async function removeSessionRecord(room) {
+    const peer = room.members?.find((m) => m.kind === "agent");
+    const label = room.kind === "dm" ? peer?.displayName || room.name : room.name;
+    const message =
+      room.kind === "dm"
+        ? `删除与「${label}」的会话记录？会话会从你的列表彻底移除，且无法恢复。`
+        : `删除「${label}」的会话记录？会从你的列表彻底移除，其他成员不受影响；此操作无法恢复。`;
+    if (!window.confirm(message)) return;
+    try {
+      if (room.kind === "dm") {
+        await api.leaveRoom(room.id);
+      } else if (room.isMember) {
+        await api.updateRoomUi(room.id, { hidden: true });
+      }
+      setRemovedRoomIds((previous) => {
+        const next = new Set(previous);
+        next.add(room.id);
+        try {
+          localStorage.setItem("agentim.removedRoomIds", JSON.stringify([...next]));
+        } catch {
+          // localStorage may be unavailable; the session still hides for this view.
+        }
+        return next;
+      });
+      if (activeRoomId === room.id) {
+        setActiveRoomId(null);
+        setMessages([]);
+        markKeyRef.current = "";
+        setHash("#/");
+        setMobilePane("list");
+      }
+      await loadBootstrap();
+      notify("会话记录已删除");
+    } catch (err) {
+      notify(err.message);
+    }
   }
 
   async function approveRoom(message) {
@@ -1078,7 +1334,12 @@ export default function App() {
   }
 
   async function deleteAgentById(agentId) {
-    if (!window.confirm("删除这个 agent？它会退出所有房间并从列表隐藏；Matrix 历史保留，账号不回收。")) {
+    const target = agentsById.get(agentId) ?? data?.agents?.find((agent) => agent.id === agentId);
+    if (
+      !window.confirm(
+        `删除 Agent「${target?.displayName ?? target?.name ?? agentId}」？它会退出所有房间并从列表隐藏；Matrix 历史保留，账号不回收。`,
+      )
+    ) {
       return;
     }
     try {
@@ -1162,24 +1423,29 @@ export default function App() {
     if (!activeRoomId || !file) return false;
     const roomId = activeRoomId;
     setUploading(true);
+    let uploadId = null;
     try {
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(reader.error ?? new Error("读取文件失败"));
-        reader.readAsDataURL(file);
-      });
-      const data = String(dataUrl).split(",")[1] ?? "";
-      const res = await api.upload(roomId, {
+      const init = await api.uploadInit(roomId, {
         filename: file.name,
         contentType: file.type || "application/octet-stream",
-        data,
+        size: file.size,
         text,
       });
+      uploadId = init.uploadId;
+      const chunkBytes = Number(init.chunkBytes) || 4 * 1024 * 1024;
+      let offset = 0;
+      while (offset < file.size) {
+        const chunk = await file.slice(offset, Math.min(file.size, offset + chunkBytes)).arrayBuffer();
+        const res = await api.uploadChunk(roomId, uploadId, offset, chunk);
+        offset = Number(res?.received ?? offset + chunk.byteLength);
+      }
+      const res = await api.uploadComplete(roomId, uploadId, { text });
+      uploadId = null;
       setMessages((prev) => mergeMessages(prev, [res.message]));
       loadBootstrap();
       return true;
     } catch (err) {
+      if (uploadId) await api.uploadCancel(roomId, uploadId);
       notify(err.message);
       if (err.code === "left_room") await leaveStaleRoom(roomId);
       return false;
@@ -1301,7 +1567,11 @@ export default function App() {
   if (auth.loading) {
     return (
       <div className="login-page">
-        <div className="login-card login-loading">正在加载…</div>
+        <div className="login-card login-loading" role="status" aria-busy="true">
+          <span>正在加载…</span>
+          <div className="skeleton skeleton-line" aria-hidden="true" />
+          <div className="skeleton skeleton-line" aria-hidden="true" />
+        </div>
       </div>
     );
   }
@@ -1310,8 +1580,105 @@ export default function App() {
     return <LoginView onSuccess={handleLogin} />;
   }
 
+  const isAdmin = !auth?.enabled || auth.user?.role === "admin";
+  const paletteCommands = [
+    {
+      id: "workbench",
+      label: "工作台",
+      hint: "工作台 / 任务 / 目标",
+      icon: "tasks",
+      run: openWorkbench,
+    },
+    { id: "tasks", label: "任务", hint: "任务列表与看板", icon: "tasks", run: openTasks },
+    {
+      id: "alerts",
+      label: "收件箱·待办",
+      hint: "请求、审批、告警与系统问题",
+      icon: "alert",
+      run: openAlerts,
+    },
+    { id: "mentions", label: "提到我", hint: "@ 我的消息", icon: "at", run: openMentions },
+    {
+      id: "agents",
+      label: "Agents",
+      hint: "Agent 列表、配置与新建",
+      icon: "agent",
+      keywords: ["agent"],
+      run: () => {
+        setView("agents");
+        setMobilePane("chat");
+        setHash("#/agents");
+      },
+    },
+    {
+      id: "contacts",
+      label: "通讯录",
+      hint: "成员与公开 Agent",
+      icon: "users",
+      keywords: ["contacts", "联系人"],
+      run: () => {
+        setView("contacts");
+        setMobilePane("chat");
+        setHash("#/contacts");
+      },
+    },
+    { id: "org", label: "组织网络", hint: "联邦组织与组织账本", icon: "org", run: openOrg },
+    ...(isAdmin
+      ? [
+          { id: "admin-rooms", label: "管理台", hint: "房间与成员管理", icon: "users", run: openAdminRooms },
+          {
+            id: "activity",
+            label: "活动与审计",
+            hint: "Agent 活动与审计事件",
+            icon: "activity",
+            run: openActivity,
+          },
+        ]
+      : []),
+    { id: "settings", label: "设置", hint: "系统、成员、自动化与备份", icon: "settings", run: openSettings },
+    {
+      id: "new-chat",
+      label: "新建会话",
+      hint: "私聊、群聊或新建 Agent",
+      icon: "plus",
+      keywords: ["new", "chat"],
+      run: () => openModal("chat"),
+    },
+  ];
+
+  const activeChat = view === "chat" && Boolean(activeRoom);
+  const showMobileAppbar = isMobile && mobilePane === "chat" && !activeChat;
+  const showMobileBottomNav = isMobile && !(mobilePane === "chat" && activeChat);
+  const inboxBadge = alertCount + mentionCount;
+  const mobileViewTitles = {
+    workbench: "工作台",
+    alerts: "收件箱·待办",
+    settings: "设置",
+    agents: "Agents",
+    contacts: "通讯录",
+    org: "组织网络",
+    "admin-rooms": "管理台",
+    activity: "活动与审计",
+    search: "搜索",
+    mentions: "提到我",
+    "agent-settings": "Agent 设置",
+    tasks: "任务",
+  };
+  const mobileTitle = mobileViewTitles[view] ?? "Agent IM";
+  const mobileNavActive = mobileDrawerOpen
+    ? "more"
+    : mobilePane === "list"
+      ? "sessions"
+      : view === "workbench" || view === "tasks"
+        ? "workbench"
+        : view === "alerts"
+          ? "inbox"
+          : "more";
+
   return (
-    <div className={`app${mobilePane === "chat" ? " mobile-chat" : ""}`}>
+    <div
+      className={`app${mobilePane === "chat" ? " mobile-chat" : " mobile-list"}${activeChat ? " chat-view" : ""}${mobileDrawerOpen ? " drawer-open" : ""}${showMobileAppbar ? " has-mobile-appbar" : ""}`}
+    >
       <a
         className="skip-link"
         href="#main"
@@ -1326,6 +1693,9 @@ export default function App() {
         <div className="connection-banner" role="alert">
           <strong>连接失败</strong>
           <span>{connectionError}</span>
+          <button type="button" className="ghost small" onClick={() => loadBootstrap()}>
+            重试
+          </button>
         </div>
       )}
       {orgInvites.length > 0 && (
@@ -1374,208 +1744,396 @@ export default function App() {
           ))}
         </div>
       )}
+      {isMobile && mobileDrawerOpen ? (
+        <div className="mobile-drawer-overlay" role="presentation" onClick={closeMobileDrawer} />
+      ) : null}
       <Sidebar
         data={data}
         activeRoomId={activeRoomId}
         view={view}
         connected={connected}
-        onSelectRoom={openRoom}
-        onNew={() => openModal("chat")}
-        onWorkbench={openWorkbench}
+        onSelectRoom={(roomId) => {
+          closeMobileDrawer();
+          openRoom(roomId);
+        }}
+        onNew={() => {
+          closeMobileDrawer();
+          openModal("chat");
+        }}
+        onWorkbench={() => {
+          closeMobileDrawer();
+          openWorkbench();
+        }}
         onAgents={() => {
+          closeMobileDrawer();
           setView("agents");
           setMobilePane("chat");
           setHash("#/agents");
         }}
         onContacts={() => {
+          closeMobileDrawer();
           setView("contacts");
           setMobilePane("chat");
           setHash("#/contacts");
         }}
-        onSettings={openSettings}
-        onAdmin={!auth?.enabled || auth.user?.role === "admin" ? openAdminRooms : null}
-        onOrg={openOrg}
-        onTasks={openTasks}
-        onAlerts={openAlerts}
+        onSettings={() => {
+          closeMobileDrawer();
+          openSettings();
+        }}
+        onAdmin={
+          isAdmin
+            ? () => {
+                closeMobileDrawer();
+                openAdminRooms();
+              }
+            : null
+        }
+        onOrg={() => {
+          closeMobileDrawer();
+          openOrg();
+        }}
+        onActivity={
+          isAdmin
+            ? () => {
+                closeMobileDrawer();
+                openActivity();
+              }
+            : null
+        }
+        onOpenPalette={() => {
+          closeMobileDrawer();
+          setCommandOpen(true);
+        }}
+        isAdmin={isAdmin}
+        onTasks={() => {
+          closeMobileDrawer();
+          openTasks();
+        }}
+        onAlerts={(...args) => {
+          closeMobileDrawer();
+          openAlerts(...args);
+        }}
         alertCount={alertCount}
-        onMentions={openMentions}
+        onMentions={() => {
+          closeMobileDrawer();
+          openMentions();
+        }}
         mentionCount={mentionCount}
-        onSearch={openSearch}
-        onProfile={openProfile}
+        onSearch={(query) => {
+          closeMobileDrawer();
+          openSearch(query);
+        }}
+        onProfile={(member) => {
+          closeMobileDrawer();
+          openProfile(member);
+        }}
         onDeleteRoom={deleteRoomFromList}
         onLeaveRoom={leaveRoomFromList}
         onHideRoom={hideRoomFromList}
         onClearRoom={clearRoomHistory}
         onUpdateRoomUi={updateRoomUi}
+        onRemoveRecord={removeSessionRecord}
+        removedRoomIds={removedRoomIds}
+        drawerOpen={isMobile && mobileDrawerOpen}
+        onOpenDrawer={openMobileDrawer}
+        onCloseDrawer={closeMobileDrawer}
       />
 
       <main className="main" id="main" tabIndex={-1}>
-        {view === "workbench" ? (
-          <WorkbenchView
-            data={data}
-            onOpenRoom={openRoom}
-            onAlerts={openAlerts}
-            onNewTask={() => openModal("task")}
-            refreshSignal={workbenchRefresh}
-            focusTaskId={workbenchFocusId}
-            focusNonce={workbenchFocusNonce}
-          />
-        ) : view === "agent-settings" ? (
-          <AgentSettingsView
-            agent={settingsAgentId ? agentsById.get(settingsAgentId) : null}
-            templates={templates}
-            peers={data?.nodePeers ?? []}
-            orgHosts={data?.orgHosts ?? []}
-            onSave={saveAgent}
-            onCreateWorktree={createWorktree}
-            onMergeWorktree={mergeWorktree}
-            onRemoveWorktree={removeWorktree}
-            onDelete={deleteAgentById}
-            onBack={backToAgents}
-          />
-        ) : view === "activity" ? (
-          !auth?.enabled || auth.user?.role === "admin" ? (
-            <ActivityView data={data} onBack={() => setMobilePane("list")} />
-          ) : (
-            <section className="settings-view">
-              <header className="view-head">
-                <div className="view-title">
-                  <h2>无权访问</h2>
-                  <p>活动 / 审计只对管理员开放。</p>
+        {authenticated && !data && !connectionError ? (
+          <div className="app-loading-overlay" role="status" aria-busy="true">
+            <LoadingState label="正在加载工作区…" rows={3} cards />
+            <div className="skeleton skeleton-line" aria-hidden="true" />
+            <div className="skeleton skeleton-line" aria-hidden="true" />
+          </div>
+        ) : null}
+        {showMobileAppbar ? (
+          <div className="mobile-appbar">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={openMobileDrawer}
+              aria-label="打开抽屉菜单"
+              aria-expanded={mobileDrawerOpen}
+              title="菜单"
+            >
+              <span aria-hidden="true">☰</span>
+            </button>
+            <strong>{mobileTitle}</strong>
+          </div>
+        ) : null}
+        <div className="main-inner">
+          {view === "workbench" ? (
+            <WorkbenchView
+              data={data}
+              onOpenRoom={openRoom}
+              onAlerts={(...args) => {
+                closeMobileDrawer();
+                openAlerts(...args);
+              }}
+              onNewTask={(goalId) => openModal("task", goalId ? { goalId } : null)}
+              onPauseAll={pauseAll}
+              refreshSignal={workbenchRefresh}
+              focusTaskId={workbenchFocusId}
+              focusNonce={workbenchFocusNonce}
+              section={workbenchTab}
+              onSectionChange={setWorkbenchTab}
+            />
+          ) : view === "agent-settings" ? (
+            <AgentSettingsView
+              agent={settingsAgentId ? agentsById.get(settingsAgentId) : null}
+              templates={templates}
+              peers={data?.nodePeers ?? []}
+              orgHosts={data?.orgHosts ?? []}
+              onSave={saveAgent}
+              onCreateWorktree={createWorktree}
+              onMergeWorktree={mergeWorktree}
+              onRemoveWorktree={removeWorktree}
+              onDelete={deleteAgentById}
+              onBack={backToAgents}
+            />
+          ) : view === "activity" ? (
+            !auth?.enabled || auth.user?.role === "admin" ? (
+              <ActivityView data={data} onBack={backToSessionList} />
+            ) : (
+              <section className="settings-view">
+                <header className="view-head">
+                  <div className="view-title">
+                    <h2>无权访问</h2>
+                    <p>活动 / 审计只对管理员开放。</p>
+                  </div>
+                </header>
+                <div className="settings-section">
+                  <button type="button" className="ghost" onClick={openSettings}>
+                    返回设置
+                  </button>
                 </div>
-              </header>
-              <div className="settings-section">
-                <button type="button" className="ghost" onClick={openSettings}>
-                  返回设置
-                </button>
-              </div>
-            </section>
-          )
-        ) : view === "mentions" ? (
-          <MentionsView onOpenMessage={openSearchResult} onBack={() => setMobilePane("list")} />
-        ) : view === "alerts" ? (
-          <AlertsView
-            onOpenRoom={openRoom}
-            onTasks={openTasks}
-            onApproveTool={approveTool}
-            onApproveRoom={approveRoom}
-            onDenyTool={denyTool}
-            onDenyRoom={denyRoom}
-            onUpdateTask={updateTaskFromAlert}
-            onBack={() => setMobilePane("list")}
-          />
-        ) : view === "tasks" ? (
-          <TasksView
-            data={data}
-            onNew={() => openModal("task")}
-            onOpenRoom={openRoom}
-            onBack={() => setMobilePane("list")}
-          />
-        ) : view === "agents" ? (
-          <AgentsView
-            agents={data?.agents ?? []}
-            peers={data?.nodePeers ?? []}
-            orgHosts={data?.orgHosts ?? []}
-            isAdmin={!auth?.enabled || auth.user?.role === "admin"}
-            onNew={() => openModal("agent")}
-            onNewTeam={() => openModal("team")}
-            onIntake={() => openModal("intake")}
-            onDm={handleCreateDm}
-            onConfigure={openAgentSettings}
-            onTogglePause={toggleAgentPause}
-            onProfile={openProfile}
-            onBack={() => setMobilePane("list")}
-          />
-        ) : view === "contacts" ? (
-          <ContactsView data={data} onDm={handleCreateDm} onBack={() => setMobilePane("list")} />
-        ) : view === "search" ? (
-          <SearchView
-            query={searchQuery}
-            onSearch={openSearch}
-            onOpenResult={openSearchResult}
-            onOpenRoom={openRoom}
-            onBack={() => setMobilePane("list")}
-          />
-        ) : view === "settings" ? (
-          <SettingsView
-            data={data}
-            auth={auth}
-            notifications={notifications}
-            onToggleNotifications={toggleNotifications}
-            onPauseAll={pauseAll}
-            onUpdatePolicy={updatePolicy}
-            onHardKill={hardKill}
-            onRefresh={loadBootstrap}
-            onLogout={handleLogout}
-            onActivity={openActivity}
-            onBack={() => setMobilePane("list")}
-          />
-        ) : view === "admin-rooms" ? (
-          <AdminRoomsView onOpenRoom={openRoom} onBack={() => setMobilePane("list")} />
-        ) : view === "org" ? (
-          <OrgNetworkView canAdmin={!auth?.enabled || auth.user?.role === "admin"} onBack={backToWorkbench} />
-        ) : activeRoom ? (
-          <div className={`chat-wrap${threadRoot ? " has-thread" : ""}`}>
-            <ChatView
-              key={activeRoom.id}
-              room={activeRoom}
-              messages={messages}
-              human={data.human}
-              agentsById={agentsById}
-              activity={activeRoom.activity}
-              presence={data?.presence}
-              live={live}
-              reactions={reactions}
-              threadCounts={threadCounts}
-              threadUnread={threadUnread}
-              hasMore={Boolean(historyNext)}
-              loadingOlder={loadingOlder}
-              onLoadMore={loadOlder}
-              onReact={reactToMessage}
-              onUnreact={unreactToMessage}
-              onEditMessage={editMessageById}
-              onDeleteMessage={deleteMessageById}
-              onOpenThread={openThread}
-              onCopyLink={copyMessageLink}
-              sending={busy || uploading}
-              uploading={uploading}
-              focusId={focusMessageId}
-              onSend={handleSend}
-              onTyping={(typing) => api.typing(activeRoom.id, typing).catch(() => {})}
-              onUpload={handleUpload}
-              onPause={() => setRoomPaused(activeRoom.id, true)}
-              onResume={() => setRoomPaused(activeRoom.id, false)}
-              onInterruptAgent={(agentId) => interruptAgent(activeRoom.id, agentId)}
-              onInvite={() => openModal("invite")}
+              </section>
+            )
+          ) : view === "mentions" ? (
+            <MentionsView onOpenMessage={openSearchResult} onBack={backToSessionList} />
+          ) : view === "alerts" ? (
+            <InboxView
+              onOpenRoom={openRoom}
+              onOpenMessage={openSearchResult}
+              onOpenTask={openTaskFromChat}
+              onTasks={() => openWorkbench("tasks")}
               onApproveTool={approveTool}
               onApproveRoom={approveRoom}
               onDenyTool={denyTool}
               onDenyRoom={denyRoom}
-              onDelete={() => deleteRoomById(activeRoom.id)}
-              onLeave={() => leaveRoomById(activeRoom.id)}
-              onHide={() => hideRoomFromList(activeRoom)}
-              canDelete={
-                !auth?.enabled || auth.user?.role === "admin" || activeRoom.ownerId === auth.user?.id
-              }
-              onProfile={openProfile}
-              onBack={() => setMobilePane("list")}
-              onRoomSaved={loadBootstrap}
-              onOpenTask={openTaskFromChat}
+              onUpdateTask={updateTaskFromAlert}
+              onBack={backToSessionList}
+              filter={inboxFilter}
+              onFilterChange={setInboxFilter}
             />
-            {threadRoot && (
-              <ThreadPanel
+          ) : view === "tasks" ? (
+            <TasksView
+              data={data}
+              onNew={() => openModal("task")}
+              onOpenRoom={openRoom}
+              onBack={backToSessionList}
+            />
+          ) : view === "agents" ? (
+            <AgentsView
+              agents={data?.agents ?? []}
+              goals={data?.goals ?? []}
+              peers={data?.nodePeers ?? []}
+              orgHosts={data?.orgHosts ?? []}
+              isAdmin={!auth?.enabled || auth.user?.role === "admin"}
+              onNew={() => openModal("agent")}
+              onNewTeam={() => openModal("team")}
+              onIntake={() => openModal("intake")}
+              onDm={handleCreateDm}
+              onConfigure={openAgentSettings}
+              onTogglePause={toggleAgentPause}
+              onProfile={(member) => {
+                closeMobileDrawer();
+                openProfile(member);
+              }}
+              onBack={backToSessionList}
+            />
+          ) : view === "contacts" ? (
+            <ContactsView
+              data={data}
+              onDm={handleCreateDm}
+              onNew={() => openModal("chat")}
+              onBack={backToSessionList}
+              onNotify={notify}
+            />
+          ) : view === "search" ? (
+            <SearchView
+              query={searchQuery}
+              onSearch={(query) => {
+                closeMobileDrawer();
+                openSearch(query);
+              }}
+              onOpenResult={openSearchResult}
+              onOpenRoom={openRoom}
+              onBack={backToSessionList}
+            />
+          ) : view === "settings" ? (
+            <SettingsView
+              data={data}
+              auth={auth}
+              appearance={appearance}
+              prefersDark={prefersDark}
+              onAppearanceChange={updateAppearance}
+              notifications={notifications}
+              onToggleNotifications={toggleNotifications}
+              onPauseAll={pauseAll}
+              onUpdatePolicy={updatePolicy}
+              onHardKill={hardKill}
+              onRefresh={loadBootstrap}
+              onLogout={handleLogout}
+              onActivity={openActivity}
+              onOrg={() => {
+                closeMobileDrawer();
+                openOrg();
+              }}
+              onBack={backToSessionList}
+            />
+          ) : view === "admin-rooms" ? (
+            <AdminRoomsView onOpenRoom={openRoom} onBack={backToSessionList} />
+          ) : view === "org" ? (
+            <OrgNetworkView canAdmin={isAdmin} onBack={backToWorkbench} onOpenSettings={openSettings} />
+          ) : activeRoom ? (
+            <div className={`chat-wrap${threadRoot ? " has-thread" : ""}`}>
+              <ChatView
+                key={activeRoom.id}
                 room={activeRoom}
-                root={threadRoot}
+                messages={messages}
                 human={data.human}
-                onClose={() => setThreadRoot(null)}
-                onSend={sendThreadMessage}
+                agentsById={agentsById}
+                activity={activeRoom.activity}
+                presence={data?.presence}
+                live={live}
+                reactions={reactions}
+                threadCounts={threadCounts}
+                threadUnread={threadUnread}
+                hasMore={Boolean(historyNext)}
+                loadingOlder={loadingOlder}
+                onLoadMore={loadOlder}
+                onReact={reactToMessage}
+                onUnreact={unreactToMessage}
+                onEditMessage={editMessageById}
+                onDeleteMessage={deleteMessageById}
+                onOpenThread={openThread}
+                onCopyLink={copyMessageLink}
+                sending={busy || uploading}
+                uploading={uploading}
+                uploadMaxMb={data?.upload?.maxMb ?? 25}
+                focusId={focusMessageId}
+                onSend={handleSend}
+                onTyping={(typing) => api.typing(activeRoom.id, typing).catch(() => {})}
+                onUpload={handleUpload}
+                onPause={() => setRoomPaused(activeRoom.id, true)}
+                onResume={() => setRoomPaused(activeRoom.id, false)}
+                onInterruptAgent={(agentId) => interruptAgent(activeRoom.id, agentId)}
+                onInvite={() => openModal("invite")}
+                onApproveTool={approveTool}
+                onApproveRoom={approveRoom}
+                onDenyTool={denyTool}
+                onDenyRoom={denyRoom}
+                onDelete={() => deleteRoomById(activeRoom.id)}
+                onLeave={() => leaveRoomById(activeRoom.id)}
+                onHide={() => hideRoomFromList(activeRoom)}
+                canDelete={
+                  !auth?.enabled || auth.user?.role === "admin" || activeRoom.ownerId === auth.user?.id
+                }
+                onProfile={(member) => {
+                  closeMobileDrawer();
+                  openProfile(member);
+                }}
+                onBack={backToSessionList}
+                onRoomSaved={loadBootstrap}
+                onOpenTask={openTaskFromChat}
               />
-            )}
-          </div>
-        ) : (
-          <EmptyChat onNew={() => openModal("chat")} />
-        )}
+              {threadRoot && (
+                <ThreadPanel
+                  room={activeRoom}
+                  root={threadRoot}
+                  human={data.human}
+                  onClose={() => setThreadRoot(null)}
+                  onSend={sendThreadMessage}
+                />
+              )}
+            </div>
+          ) : (
+            <EmptyChat onNew={() => openModal("chat")} />
+          )}
+        </div>
       </main>
+      {showMobileBottomNav ? (
+        <nav className="mobile-bottom-nav" aria-label="移动端主导航">
+          <button
+            type="button"
+            className={`mobile-nav-item${mobileNavActive === "sessions" ? " active" : ""}`}
+            aria-current={mobileNavActive === "sessions" ? "page" : undefined}
+            onClick={() => {
+              closeMobileDrawer();
+              setView("chat");
+              setMobilePane("list");
+              setThreadRoot(null);
+              setHash("#/");
+            }}
+          >
+            <Icon name="users" size={20} />
+            <span>会话</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-nav-item${mobileNavActive === "workbench" ? " active" : ""}`}
+            aria-current={mobileNavActive === "workbench" ? "page" : undefined}
+            onClick={() => {
+              closeMobileDrawer();
+              openWorkbench("tasks");
+            }}
+          >
+            <Icon name="tasks" size={20} />
+            <span>工作台</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-nav-item${mobileNavActive === "inbox" ? " active" : ""}`}
+            aria-current={mobileNavActive === "inbox" ? "page" : undefined}
+            onClick={() => {
+              closeMobileDrawer();
+              openAlerts("all");
+            }}
+          >
+            <Icon name="alert" size={20} />
+            <span>收件箱</span>
+            <span className="mobile-nav-badge">{inboxBadge > 99 ? "99+" : inboxBadge}</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-nav-item mobile-nav-more${mobileNavActive === "more" ? " active" : ""}`}
+            aria-expanded={mobileDrawerOpen}
+            onClick={openMobileDrawer}
+          >
+            <Icon name="settings" size={20} />
+            <span>更多</span>
+          </button>
+        </nav>
+      ) : null}
+
+      {commandOpen && (
+        <CommandPalette
+          open
+          rooms={data?.rooms ?? []}
+          commands={paletteCommands}
+          onClose={() => setCommandOpen(false)}
+          onOpenRoom={(roomId) => {
+            setCommandOpen(false);
+            openRoom(roomId);
+          }}
+          onSearch={(query) => {
+            setCommandOpen(false);
+            openSearch(query);
+          }}
+        />
+      )}
 
       {modal === "chat" && (
         <NewChatModal
@@ -1634,6 +2192,8 @@ export default function App() {
         <TaskModal
           agents={data?.agents ?? []}
           rooms={data?.rooms ?? []}
+          goals={data?.goals ?? []}
+          initialGoalId={modalContext?.goalId ?? ""}
           busy={busy}
           error={modalError}
           onClose={() => {
@@ -1663,11 +2223,16 @@ export default function App() {
         <ProfileModal
           profile={profile}
           auth={auth}
+          appearance={appearance}
+          prefersDark={prefersDark}
+          onAppearanceChange={updateAppearance}
           notifications={notifications}
           peers={data?.nodePeers ?? []}
           orgHosts={data?.orgHosts ?? []}
           onToggleNotifications={toggleNotifications}
           onUpdateProfile={saveDisplayName}
+          onAvatarUpload={uploadOwnAvatar}
+          onAvatarRemove={removeOwnAvatar}
           onSessions={() => {
             setProfile(null);
             setSessionsOpen(true);

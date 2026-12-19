@@ -154,3 +154,11 @@
 - 决策：独立去中心化模式默认只监听 loopback，非 loopback 必须设置 `AGENT_IM_DEC_API_TOKEN` 并走 Bearer 校验；在线备份导出不返回任何私钥；损坏 state fail-closed 并保留 `.corrupt-*`；组织同步只在共享组织的活跃 Host 间进行，发送端按目标成员资格过滤，移除后只送达到退出事件为止；组织节点远程执行默认关闭，由目标主机 admin 显式开启并配置发起 Host allowlist（env 可强制开关），配置白名单清洗 + 并发上限；访客降级为实验性签名流程并撤下登录入口；邀请/组织事件/签名请求要求签名、nonce/query 绑定并在内嵌模式按对端 Host 限流。
 - 原因：两份 2026-12-18 审查报告确认了独立模式暴露/私钥导出、同步越权与移除后继续收消息、开放房间 join 冒充、Guest 过度声明、损坏状态静默覆盖、目录幽灵与任务失败卡死等问题。
 - 代价：独立模式局域网使用需显式 token；组织远程执行需目标主机逐次授权/allowlist；API 导出不再能直接完整迁移身份私钥（完整迁移需离线拷贝数据目录或带 identities 的内部备份）；契约变更需双端同版本；增量同步/游标、CA 钉定等规模与信任加固列为后续。
+
+## ADR-025 自检收敛为安静房间一次性兜底；上下文自动治理前先做分层留存
+
+- 决策：自检保留为可选兜底，默认关闭或仅显式开启（UI 加开关，后端复用 `selfCheck`/`selfCheckMs`）；只有 Agent 完全空闲且房间安静 ≥10 分钟、存在可行动信号（@/reply/请求/人类 DM/ready task）时触发，按房间消息水位每个安静窗口最多检查一次，无新消息不重复；自检不携带完整长期 native session（优先服务端核对后重放具体消息/任务，LLM 判断需轻量摘要/轻量模型/短暂 session）。DM/mention/task 漏唤醒从可靠投递/inbox/receipt/replay 根因加固（历史 DM bug 已修 IM-18/21/23/25）。上下文自动治理启用前先具备三层留存：原始消息/任务/审计与旧 session 归档、handoff 快照归档与自动提炼、Agent 级长期知识/私有知识/shared memory，并补知识管理 UI/API/预算/版本/检索。usage 统计统一缓存字段并修正计价口径。
+- 原因：默认 5 分钟 + 任意未读自检 + 长期通用 Agent 大上下文导致大量缓存命中的昂贵请求（估算 ¥98 窗口、204 次自检唤醒）；同时 reset/handoff 若不做 external retention 会丢失细节。缓存命中 99% 说明不是缓存问题，必须治理触发频率与上下文生命周期。
+- 代价：自检兜底延迟增大、可能依赖显式投递/重放；实现 handoff 归档/自动记忆/知识 UI 与 shared memory 联动需要额外开发；四个通用测试 Agent 的配置由 admin 后续单独处理。
+
+- 实施进展（2026-12-19）：P0 usage/cache 统计与计价、P1 安静房间一次性自检 + UI 开关/阈值、P2 新 Agent 自动 handoff/模型窗口默认值 + handoff 归档 + 知识 CRUD/重载 API/UI 已完成并通过 app 692/engine 242 测试与 lint/build；P3 暂缓，自检轻量上下文/自动记忆提炼/shared memory 联动等列为后续（详见 requirements §9 与 issue-log）。

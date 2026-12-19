@@ -110,6 +110,7 @@ export function isPublicApi(method, pathname) {
   if (method === "GET" && /^\/api\/hosts\/[^/]+\/control-events$/.test(pathname)) return true;
   if (method === "POST" && /^\/api\/hosts\/[^/]+\/turns\/[^/]+\/events$/.test(pathname)) return true;
   if (method === "POST" && pathname === "/api/agent-tools/gate") return true;
+  if (method === "POST" && /^\/api\/automation-hooks\/[A-Za-z0-9_-]{1,120}$/.test(pathname)) return true;
   return false;
 }
 

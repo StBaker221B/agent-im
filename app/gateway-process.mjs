@@ -12,12 +12,14 @@
 // exports startGatewayProcess() so tests can inject a fake host over an
 // in-memory transport without a Matrix homeserver.
 
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Store, dataDir as defaultDataDir } from "./store.mjs";
 import { FileSecretStore } from "./secrets.mjs";
 import { GatewayLease } from "./gateway-lease.mjs";
 import { createHost } from "./gateway-host.mjs";
+import { goalProgress } from "./goals.mjs";
 import { childSideTransport } from "./gateway-ipc.mjs";
 import {
   callbackFrame,
@@ -31,6 +33,36 @@ import {
 } from "./gateway-protocol.mjs";
 
 const ENGINE_AGENT_FIELDS = new Set(["paused", "displayName", "roles", "wakePolicy", "role"]);
+
+function readAwarenessRecords(dataDir, file, key) {
+  const path = join(dataDir, file);
+  if (!existsSync(path)) return [];
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8"));
+    return Array.isArray(raw?.[key]) ? raw[key] : [];
+  } catch {
+    return [];
+  }
+}
+
+function childTaskAwareness(dataDir, { roomId = null, agentId = null } = {}) {
+  return readAwarenessRecords(dataDir, "tasks.json", "tasks")
+    .filter((task) => !["done", "cancelled"].includes(task?.status))
+    .filter((task) => (roomId && task.roomId === roomId) || (agentId && task.owner === agentId));
+}
+
+function childGoalAwareness(dataDir, { roomId = null, agentId = null } = {}) {
+  const allTasks = readAwarenessRecords(dataDir, "tasks.json", "tasks");
+  return readAwarenessRecords(dataDir, "goals.json", "goals")
+    .filter((goal) => goal?.status === "active")
+    .filter(
+      (goal) =>
+        (agentId && goal.ownerId === agentId) ||
+        (roomId && goal.roomId === roomId) ||
+        (agentId && allTasks.some((task) => task.goalId === goal.id && task.owner === agentId)),
+    )
+    .map((goal) => ({ ...goal, progress: goalProgress(goal, allTasks) }));
+}
 
 function defaultLog(...args) {
   console.log("[gateway-child]", ...args);
@@ -126,6 +158,7 @@ export async function startGatewayProcess({
         if (["turn_start", "turn_end", "skip"].includes(payload?.type)) sendStatus();
       },
       onTurnEnd: (payload) => callParent("onTurnEnd", payload),
+      onToolGateTurnEnd: (payload) => callParent("onToolGateTurnEnd", payload),
       onTaskCreate: (payload) => callParent("onTaskCreate", payload),
       onTaskAssign: (payload) => callParent("onTaskAssign", payload),
       onTaskDone: (payload) => callParent("onTaskDone", payload),
@@ -138,6 +171,8 @@ export async function startGatewayProcess({
       onRoomInvite: (payload) => callParent("onRoomInvite", payload),
       onTurnError: (payload) => callParent("onTurnError", payload),
       onArtifact: (payload) => callParent("onArtifact", payload),
+      taskProvider: (payload) => childTaskAwareness(dataDir, payload),
+      goalProvider: (payload) => childGoalAwareness(dataDir, payload),
       executionProvider: (payload) => callParent("resolveExecution", payload),
       onLeaseRenew: (payload) => callParent("renewLease", payload),
       onLeaseRelease: (payload) => callParent("releaseLease", payload),
@@ -378,6 +413,27 @@ export async function startGatewayProcess({
         if (!host.gateway?.health)
           throw Object.assign(new Error("health unavailable"), { code: "unsupported" });
         return await host.gateway.health();
+      case "gateway.parallelismGateState":
+        if (!host.gateway?.parallelismGateState) {
+          throw Object.assign(new Error("parallelism gate unavailable"), {
+            code: "unsupported",
+          });
+        }
+        return host.gateway.parallelismGateState();
+      case "gateway.drainForFallback":
+        if (!host.gateway?.drainForFallback) {
+          throw Object.assign(new Error("parallelism rollback unavailable"), {
+            code: "unsupported",
+          });
+        }
+        return await host.gateway.drainForFallback(params);
+      case "gateway.resolveToolGateTurn":
+        if (!host.gateway?.resolveToolGateTurn) {
+          throw Object.assign(new Error("tool gate lane resolver unavailable"), {
+            code: "unsupported",
+          });
+        }
+        return await host.gateway.resolveToolGateTurn(params);
       case "gateway.auditWrite":
         if (!host.gateway?.audit?.write)
           throw Object.assign(new Error("audit unavailable"), { code: "unsupported" });

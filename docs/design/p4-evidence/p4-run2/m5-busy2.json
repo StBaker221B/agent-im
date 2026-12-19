@@ -1,0 +1,94 @@
+{
+  "at": "2026-12-19T01:53:34.962Z",
+  "sends": [
+    200,
+    200,
+    200,
+    200,
+    200
+  ],
+  "active": {
+    "t": 1797645214962,
+    "health": {
+      "ok": true,
+      "running": true,
+      "uptimeSec": 252,
+      "laneScheduler": {
+        "configuredMode": "production",
+        "effectiveMode": "production",
+        "requestedFeatureState": "p3_production",
+        "featureState": "p3_production",
+        "effectiveParallelism": 2,
+        "nodeParallelism": 2,
+        "blockedReason": null,
+        "missing": [],
+        "memoryBrokerClosed": false,
+        "memoryGateReason": null,
+        "fallbackDraining": false,
+        "protection": {
+          "nodeCap": true,
+          "laneDepth": 32,
+          "queueDepth": 1000,
+          "costGuard": true
+        },
+        "activeTurns": 2,
+        "activeLanes": 2,
+        "activeByAgent": {
+          "@p4-agent-a:localhost": 2
+        },
+        "waiting": 1,
+        "coalesced": 2,
+        "nodeActive": 2,
+        "legacyBusAgents": 0,
+        "drainingAgents": 0
+      },
+      "parallelism": {
+        "featureState": "p3_production",
+        "configuredDefault": 2,
+        "configuredMax": 4,
+        "protectionMax": 64,
+        "nodeParallelism": 2,
+        "nodeProtectionMax": 1024,
+        "effectiveParallelism": 2,
+        "rollback": {
+          "available": true,
+          "strategy": "drain_to_serial",
+          "effectiveParallelism": 1
+        }
+      }
+    },
+    "agent": {
+      "activeTurnCount": 2,
+      "activeTurns": [
+        {
+          "id": "turn-p7n8x7",
+          "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+          "threadId": "main",
+          "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+          "slotId": "lane-session-2",
+          "epoch": "1:2",
+          "status": "running",
+          "parallelism": 2,
+          "usage": null,
+          "costUsd": null,
+          "createdAt": "2026-12-19T01:53:34.181Z",
+          "updatedAt": "2026-12-19T01:53:34.212Z"
+        },
+        {
+          "id": "turn-a0m17l",
+          "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+          "threadId": "main",
+          "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+          "slotId": "lane-session-1",
+          "epoch": "1:1",
+          "status": "running",
+          "parallelism": 2,
+          "usage": null,
+          "costUsd": null,
+          "createdAt": "2026-12-19T01:53:34.121Z",
+          "updatedAt": "2026-12-19T01:53:34.160Z"
+        }
+      ]
+    }
+  }
+}

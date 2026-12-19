@@ -24,11 +24,40 @@ export function resolveRoomInitiator({
   return authEnabled ? null : serviceHuman;
 }
 
-/** Who joins a room requested by a human (via an agent) or by an agent. */
-export function roomRequestMembers({ agentId, targets = [], requesterKind = "agent" }) {
-  const includeAgent = requesterKind === "agent";
-  const ids = [...new Set([...(includeAgent && agentId ? [agentId] : []), ...targets.map(String)])];
-  return { ids, leaderId: includeAgent ? agentId : (ids[0] ?? null) };
+/**
+ * Members of a side room requested with REQUEST_ROOM. The marker is emitted by
+ * the acting agent itself, so the acting agent always joins as the leader —
+ * even when the turn was triggered by a human message (e.g. the human's group
+ * broadcast makes an agent open a DM with another agent).
+ */
+export function roomRequestMembers({ agentId, targets = [] }) {
+  const ids = [...new Set([...(agentId ? [agentId] : []), ...targets.map(String)])];
+  return { ids, leaderId: ids.includes(agentId) ? agentId : (ids[0] ?? null) };
+}
+
+/** Human-readable reason extracted from a REQUEST_ROOM body for the opening message. */
+export function roomRequestReason({ body = "", kind = "dm", targetNames = [] } = {}) {
+  const reason = String(body ?? "")
+    .replace(/^(dm|group)\b/i, " ")
+    .replace(/^\s*"[^"]*"/, " ")
+    .replace(/@[A-Za-z0-9._=:-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (reason) return reason.slice(0, 500);
+  const names = targetNames.filter(Boolean).join("、");
+  return kind === "dm"
+    ? `想和你私下讨论一下${names ? `（${names}）` : ""}。`
+    : `发起讨论${names ? `：${names}` : ""}。`;
+}
+
+/**
+ * Opening DM seed text: a visible `@target` prefix (matching the seed's
+ * mentions list) followed by the REQUEST_ROOM reason.
+ */
+export function dmSeedText({ targetName = "", body = "", targetNames = [] } = {}) {
+  const reason = roomRequestReason({ body, kind: "dm", targetNames });
+  const name = String(targetName ?? "").trim();
+  return name ? `@${name} ${reason}` : reason;
 }
 
 /** Next active human member to own a room after the owner leaves. */

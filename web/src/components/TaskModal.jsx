@@ -8,10 +8,20 @@ function defaultDueInput() {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-export default function TaskModal({ agents, rooms, busy, error, onClose, onCreate }) {
+export default function TaskModal({
+  agents,
+  rooms,
+  goals = [],
+  initialGoalId = "",
+  busy,
+  error,
+  onClose,
+  onCreate,
+}) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [owner, setOwner] = useState("");
+  const [goalId, setGoalId] = useState(initialGoalId || "");
   const [roomId, setRoomId] = useState(rooms[0]?.id ?? "");
   const [dueAt, setDueAt] = useState(defaultDueInput());
   const [intervalMinutes, setIntervalMinutes] = useState(0);
@@ -22,6 +32,7 @@ export default function TaskModal({ agents, rooms, busy, error, onClose, onCreat
   const [dependsOn, setDependsOn] = useState([]);
   const [candidates, setCandidates] = useState([]);
   const [workspaces, setWorkspaces] = useState([]);
+  const [goalOptions, setGoalOptions] = useState(goals);
   const [acceptance, setAcceptance] = useState("");
   const [workspaceKind, setWorkspaceKind] = useState("none");
   const [workspaceId, setWorkspaceId] = useState("");
@@ -33,19 +44,22 @@ export default function TaskModal({ agents, rooms, busy, error, onClose, onCreat
 
   useEffect(() => {
     let alive = true;
-    Promise.allSettled([api.tasks(), api.workspaces()]).then(([taskResult, workspaceResult]) => {
-      if (!alive) return;
-      if (taskResult.status === "fulfilled") {
-        setCandidates(
-          (taskResult.value.tasks ?? [])
-            .filter((task) => ["pending", "blocked", "active"].includes(task.status))
-            .slice(0, 50),
-        );
-      }
-      if (workspaceResult.status === "fulfilled") {
-        setWorkspaces((workspaceResult.value.workspaces ?? []).filter((item) => item.kind === "task"));
-      }
-    });
+    Promise.allSettled([api.tasks(), api.workspaces(), api.goals()]).then(
+      ([taskResult, workspaceResult, goalResult]) => {
+        if (!alive) return;
+        if (taskResult.status === "fulfilled") {
+          setCandidates(
+            (taskResult.value.tasks ?? [])
+              .filter((task) => ["pending", "blocked", "active"].includes(task.status))
+              .slice(0, 50),
+          );
+        }
+        if (workspaceResult.status === "fulfilled") {
+          setWorkspaces((workspaceResult.value.workspaces ?? []).filter((item) => item.kind === "task"));
+        }
+        if (goalResult.status === "fulfilled") setGoalOptions(goalResult.value.goals ?? []);
+      },
+    );
     return () => {
       alive = false;
     };
@@ -109,6 +123,7 @@ export default function TaskModal({ agents, rooms, busy, error, onClose, onCreat
                 description: description.trim(),
                 acceptance: acceptance.trim() || null,
                 owner: owner || null,
+                goalId: goalId || null,
                 roomId,
                 dueAt: dueAt ? new Date(dueAt).toISOString() : null,
                 intervalMinutes: Math.max(0, Number(intervalMinutes) || 0),
@@ -177,6 +192,19 @@ export default function TaskModal({ agents, rooms, busy, error, onClose, onCreat
                 </select>
               </label>
             </div>
+            <label className="field">
+              <span>关联 Goal</span>
+              <select name="goalId" value={goalId} onChange={(e) => setGoalId(e.target.value)}>
+                <option value="">不关联 Goal</option>
+                {goalOptions
+                  .filter((goal) => !["abandoned"].includes(goal.status))
+                  .map((goal) => (
+                    <option key={goal.id} value={goal.id}>
+                      {goal.title} · {goal.status} · {goal.progress?.done ?? 0}/{goal.progress?.total ?? 0}
+                    </option>
+                  ))}
+              </select>
+            </label>
             <div className="field">
               <span>工作区</span>
               <div className="row-actions">
@@ -351,7 +379,7 @@ export default function TaskModal({ agents, rooms, busy, error, onClose, onCreat
             </div>
             <p className="form-note">
               任务会持久化到 app/data/tasks.json。一次性任务派发后变“进行中”；重复任务派发后按间隔排下一次，
-              重启不会重复派发。失败按 5/10/20… 分钟退避重试，耗尽后置 failed 并标记需关注；当前不做 turn
+              重启不会重复派发。失败按 5/10/20… 分钟退避重试，耗尽后置 failed 并标记需关注；当前不做轮次
               级恢复。
             </p>
             <button type="submit" className="primary wide" disabled={!canSubmit}>

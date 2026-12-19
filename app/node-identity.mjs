@@ -164,7 +164,7 @@ export function lanInterfaces() {
 
 /**
  * Endpoints this host should advertise on every LAN interface. A host with
- * multiple physical NICs (e.g. 192.168.1.0/24 and 172.19.16.0/24) is reachable
+ * multiple physical NICs (e.g. 192.168.1.0/24 and 192.0.2.0/24) is reachable
  * from peers on either segment.
  */
 export function lanEndpoints({ port, env = process.env } = {}) {

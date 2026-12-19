@@ -1,0 +1,18 @@
+[
+  {
+    "type": "login",
+    "name": "login and bootstrap"
+  },
+  {
+    "type": "settings",
+    "name": "settings and automation section"
+  },
+  {
+    "type": "automation-ui",
+    "name": "automation rules CRUD, validation, history and webhook secret"
+  },
+  {
+    "type": "logout",
+    "name": "logout"
+  }
+]

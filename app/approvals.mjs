@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { writeFileAtomic } from "../engine/src/atomic-write.mjs";
 
 const ACTIONS = new Set(["allow", "deny", "pause"]);
-const STATUSES = new Set(["pending", "approved", "denied", "paused"]);
+const STATUSES = new Set(["pending", "approved", "denied", "paused", "stale"]);
 const DEFAULT_CONSUME_TTL_MS = 10 * 60 * 1000;
 
 export class ApprovalStore {
@@ -58,6 +58,9 @@ export class ApprovalStore {
     roomId = null,
     threadId = "main",
     turnId = null,
+    laneKey = null,
+    slotId = null,
+    epoch = null,
     tool,
     input = null,
     risk = "medium",
@@ -65,6 +68,7 @@ export class ApprovalStore {
     requestedBy = null,
     timeoutMs = 10 * 60 * 1000,
     timeoutAction = "pause",
+    waitForApproval = false,
   }) {
     if (!agentId) throw new Error("agentId is required");
     if (!tool) throw new Error("tool is required");
@@ -77,6 +81,9 @@ export class ApprovalStore {
       roomId,
       threadId,
       turnId,
+      laneKey,
+      slotId,
+      epoch,
       tool,
       input,
       risk,
@@ -86,6 +93,7 @@ export class ApprovalStore {
       createdAt: new Date(now).toISOString(),
       expiresAt: now + Math.max(1_000, Number(timeoutMs) || 10 * 60 * 1000),
       timeoutAction,
+      waitForApproval: Boolean(waitForApproval),
       decidedBy: null,
       decidedAt: null,
       reason: null,
@@ -167,15 +175,30 @@ export class ApprovalStore {
     return true;
   }
 
-  consumeApproved({ agentId, roomId = null, tool }) {
+  consumeApproved({
+    approvalId = null,
+    agentId,
+    roomId = null,
+    tool,
+    laneKey = null,
+    slotId = null,
+    turnId = null,
+    epoch = null,
+  }) {
     this.tick();
     const now = this.now();
     const approval = this.data.approvals
       .filter(
         (item) =>
+          (!approvalId || item.id === approvalId) &&
           item.agentId === agentId &&
           item.roomId === roomId &&
           item.tool === tool &&
+          (item.laneKey ?? null) === (laneKey ?? null) &&
+          (laneKey == null ||
+            ((item.slotId ?? null) === (slotId ?? null) &&
+              (item.turnId ?? null) === (turnId ?? null) &&
+              (item.epoch ?? null) === (epoch ?? null))) &&
           item.status === "approved" &&
           !item.consumedAt &&
           item.consumeBy != null &&
@@ -188,6 +211,36 @@ export class ApprovalStore {
     approval.consumedAt = new Date(now).toISOString();
     this.#save();
     return approval;
+  }
+
+  /** Invalidate approvals tied to a turn/lane that can no longer execute. */
+  markStale({
+    agentId = null,
+    laneKey = null,
+    slotId = null,
+    turnId = null,
+    epoch = null,
+    reason = "turn_ended",
+  } = {}) {
+    if (!agentId || (!turnId && !laneKey)) return [];
+    const now = this.now();
+    const stale = [];
+    for (const approval of this.data.approvals) {
+      if (!["pending", "paused", "approved"].includes(approval.status)) continue;
+      if (approval.consumedAt) continue;
+      if (approval.agentId !== agentId) continue;
+      if (turnId != null && approval.turnId !== turnId) continue;
+      if (laneKey != null && approval.laneKey !== laneKey) continue;
+      if (slotId != null && approval.slotId !== slotId) continue;
+      if (epoch != null && approval.epoch !== epoch) continue;
+      approval.status = "stale";
+      approval.decidedBy = "system";
+      approval.decidedAt = new Date(now).toISOString();
+      approval.reason = String(reason || "turn_ended");
+      stale.push(approval);
+    }
+    if (stale.length) this.#save();
+    return stale;
   }
 
   isAlwaysAllowed({ agentId, roomId = null, tool }) {

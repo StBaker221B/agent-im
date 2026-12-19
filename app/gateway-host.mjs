@@ -22,6 +22,8 @@ import { RemoteHostRuntime } from "./remote-runtime.mjs";
 import { PeerRuntime } from "./peer-runtime.mjs";
 import { OrgHostRuntime } from "./org-host-runtime.mjs";
 import { budgetStatus } from "./budget.mjs";
+import { readParallelismConfig } from "./agent-parallelism.mjs";
+import { MemoryBroker } from "./agent-shared-memory.mjs";
 
 /**
  * Wrap an audit sink so every event persists a tenantId at write time. The
@@ -60,6 +62,8 @@ function engineProfile(agent, humanId, busMode = false) {
     // Bus mode: force the pointed-address policy without migrating state.
     wakePolicy: busMode ? "mention_only" : (agent.wakePolicy ?? "mention_only"),
     runtime: agent.runtime,
+    sessionScope: agent.sessionScope ?? "room",
+    parallelism: agent.parallelism ?? 1,
     toolsMode: agent.toolsMode,
     toolsEnabled: Boolean(agent.toolsEnabled),
     toolGate: Boolean(agent.toolGate && !agent.fullAccess),
@@ -175,6 +179,7 @@ export function buildRoomContext({
   memberIds = null,
   membershipChanges = [],
   tasks = null,
+  goals = null,
   artifacts = null,
   now = Date.now(),
 } = {}) {
@@ -208,6 +213,7 @@ export function buildRoomContext({
     directory,
     membershipChanges,
     tasks,
+    goals,
     artifacts,
     now,
   });
@@ -427,6 +433,7 @@ export async function createHost({
   kinds: sharedKinds = null,
   onEvent = null,
   onTurnEnd = null,
+  onToolGateTurnEnd = null,
   onTaskCreate = null,
   onTaskAssign = null,
   onTaskDone = null,
@@ -445,6 +452,7 @@ export async function createHost({
   onLeaseRelease = null,
   leaseRenewMs = 300_000,
   taskProvider = null,
+  goalProvider = null,
   artifactProvider = null,
   memberRefreshMs = null,
   remoteTurnBroker = null,
@@ -455,6 +463,9 @@ export async function createHost({
   toolGate = null,
   audit = null,
   busMode = process.env.AGENT_IM_BUS === "1",
+  parallelismConfig = readParallelismConfig(process.env),
+  laneSchedulerMode = process.env.AGENT_IM_LANE_SCHEDULER ?? "off",
+  requireToolGate = process.env.AGENT_IM_REQUIRE_TOOL_GATE === "1",
   log = console.log,
 }) {
   const humanId = store.human.id;
@@ -475,6 +486,7 @@ export async function createHost({
       memberIds,
       membershipChanges,
       tasks: resolveAwarenessProvider(taskProvider, { roomId, agentId }, "task", log),
+      goals: resolveAwarenessProvider(goalProvider, { roomId, agentId }, "goal", log),
       artifacts: resolveAwarenessProvider(artifactProvider, { roomId, agentId }, "artifact", log),
       now: Date.now(),
     });
@@ -594,7 +606,7 @@ export async function createHost({
   const roomMeta = new Map(
     store.rooms.map((room) => [
       room.id,
-      { leaderId: room.leaderId ?? null, speakingMode: room.speakingMode ?? "all", kind: room.kind },
+      { leaderId: room.leaderId ?? null, speakingMode: room.speakingMode ?? "lead", kind: room.kind },
     ]),
   );
   const roomMetaProvider = (roomId) => {
@@ -602,9 +614,28 @@ export async function createHost({
     if (meta) return meta;
     const room = store.room(roomId);
     return room
-      ? { leaderId: room.leaderId ?? null, speakingMode: room.speakingMode ?? "all", kind: room.kind }
+      ? { leaderId: room.leaderId ?? null, speakingMode: room.speakingMode ?? "lead", kind: room.kind }
       : null;
   };
+  const sharedMemoryEnabled = process.env.AGENT_IM_SHARED_MEMORY === "1";
+  const sharedMemoryBroker = sharedMemoryEnabled
+    ? new MemoryBroker({
+        agentHomeFor: (agentId) => {
+          const agent = store.agent(agentId);
+          if (!agent) return null;
+          return agent.agentHome ?? join(agentsDir, agent.name);
+        },
+        audit,
+        now: () => Date.now(),
+        log,
+      })
+    : null;
+  const requestedFeatureState =
+    String(laneSchedulerMode).trim().toLowerCase() === "production"
+      ? "p3_production"
+      : String(laneSchedulerMode).trim().toLowerCase() === "rollback"
+        ? "rollback"
+        : parallelismConfig.featureState;
   const gateway = new Gateway({
     engine,
     clients,
@@ -616,7 +647,7 @@ export async function createHost({
     syncTimeoutMs: 30_000,
     tickMs: 1000,
     maxQueueDepth: Number(process.env.AGENT_IM_MAX_QUEUE_DEPTH) || 1000,
-    requireToolGate: process.env.AGENT_IM_REQUIRE_TOOL_GATE === "1",
+    requireToolGate,
     autoReplay: process.env.AGENT_IM_AUTO_REPLAY === "1",
     autoReplayIntervalMs: Number(process.env.AGENT_IM_AUTO_REPLAY_INTERVAL_MS) || 15_000,
     autoRetry: process.env.AGENT_IM_AUTO_RETRY === "1",
@@ -627,6 +658,7 @@ export async function createHost({
     budgetCheck,
     onUsage,
     onTurnEnd,
+    onToolGateTurnEnd,
     onEvent,
     onTaskCreate,
     onTaskAssign,
@@ -648,6 +680,15 @@ export async function createHost({
     turnStore,
     roomMetaProvider,
     busMode,
+    parallelismConfig,
+    laneSchedulerMode,
+    allowMockMode: false,
+    featureState: requestedFeatureState,
+    sharedMemory: sharedMemoryBroker,
+    runtimeDrainTimeoutMs: Math.max(0, Number(process.env.AGENT_IM_RUNTIME_DRAIN_TIMEOUT_MS) || 5_000),
+    agentParallelismProvider: (agentId) =>
+      Math.max(1, Number(store.agent(agentId)?.parallelism) || parallelismConfig.defaultParallelism),
+    nodeParallelism: parallelismConfig.nodeParallelism,
     log,
   });
 
@@ -663,8 +704,22 @@ export async function createHost({
     runtimes,
     gateway,
     turnStore,
+    parallelismConfig,
+    sharedMemoryBroker,
+    laneSchedulerMode: gateway.laneSchedulerMode,
 
     async start() {
+      if (sharedMemoryBroker) {
+        try {
+          await sharedMemoryBroker.recoverFromAudit({
+            turns: turnStore.turns,
+            auditPath: join(dataDir, "audit.jsonl"),
+          });
+          await sharedMemoryBroker.flushPending();
+        } catch (err) {
+          log(`[gateway] shared memory recovery failed: ${err.message}`);
+        }
+      }
       await gateway.start();
       for (const [roomId, mode] of roomModes) applyRoomMode(roomId, mode);
     },
@@ -677,12 +732,15 @@ export async function createHost({
       if (!room?.id) return false;
       roomMeta.set(room.id, {
         leaderId: room.leaderId ?? null,
-        speakingMode: room.speakingMode ?? "all",
+        speakingMode: room.speakingMode ?? "lead",
+        // Keep kind: wake filtering treats DMs as direct channels even under
+        // mention-only speaking mode; dropping it would silence DM peers.
+        kind: room.kind,
       });
       const engineRoom = engine.rooms.get(room.id);
       if (engineRoom) {
         engineRoom.leaderId = room.leaderId ?? null;
-        engineRoom.speakingMode = room.speakingMode ?? "all";
+        engineRoom.speakingMode = room.speakingMode ?? "lead";
       }
       return true;
     },
@@ -693,6 +751,10 @@ export async function createHost({
 
     async stop() {
       await gateway.stop();
+    },
+
+    async close() {
+      sharedMemoryBroker?.close();
     },
 
     async kill() {
@@ -713,7 +775,7 @@ export async function createHost({
       for (const agent of store.agents) {
         if (agent.status === "deleted") continue;
         const current = runtimes.get(agent.id);
-        if (current && !current.unavailableForPeer) {
+        if (current && !current.unavailableForPeer && !current.closed) {
           await gateway.replaceRuntime?.(agent.id, current, null);
           continue;
         }

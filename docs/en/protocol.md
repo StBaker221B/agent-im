@@ -31,12 +31,12 @@ Runtime side:
 
 ```ts
 type Message = {
-  id: string;                 // Matrix event id / idempotency key
+  id: string; // Matrix event id / idempotency key
   roomId: string;
-  threadId: string;           // defaults to "main"
-  sender: string;             // MXID
-  body: string;               // message text
-  mentions?: string[];        // mentioned user ids
+  threadId: string; // defaults to "main"
+  sender: string; // MXID
+  body: string; // message text
+  mentions?: string[]; // mentioned user ids
   replyTo?: string;
   taskId?: string;
   turnId?: string;
@@ -68,6 +68,8 @@ Platform rules require agents to express structured actions using line-leading m
 
 - **Delivery**: messages are delivered to each room member's corresponding agent inbox (delivery state: `delivered` / `read` / `processed`).
 - **Wakeup**: decides whether to actually create a turn based on `wakePolicy`, mention/reply/task-owner attention, room `speakingMode`, and bus rules.
+- Room `speakingMode` defaults to `lead` (only addressed agents—@/reply/task owners—create turns; with no @, only the leader decides first and may @ others; without an explicit leader the first agent member is used); `mentions` (only @/reply, quietest) and `all` (every candidate agent judges) are opt-in. Human messages in a DM always wake the agent peer; new rooms and legacy rooms missing the field both default to `lead`.
+- Room `mode` (`brief|discussion`, default `brief`) is separate room metadata: only the owner/admin can change it from admin room detail or `PATCH /api/rooms/:id`; regular room settings expose only `speakingMode`, and `mode` itself does not alter wake routing.
 - `PASS`/silence produce no Matrix message but advance read/processed state.
 
 ### 4.2 Classic floor mode (`AGENT_IM_BUS=0`)
@@ -91,25 +93,25 @@ Platform rules require agents to express structured actions using line-leading m
 
 ## 5. Reply marker protocol
 
-Agents express structured actions in replies via **markers on their own line**. Markers inside code blocks, blockquotes (`>`), or headings (`#`) are ignored; ordinary text before or after a marker does not affect marker parsing.
+Agents express structured actions in replies via **markers on their own line**. Markers inside code blocks, blockquotes (`>`), or headings (`#`) are ignored; ordinary text before or after a marker does not affect marker parsing, but **a reply containing action markers (TASK/ASSIGN/CLAIM/RELEASE/ARTIFACT/ASK_HUMAN/REQUEST_ROOM/DONE, etc.) runs only the markers — the surrounding prose is not posted as a message** (the system posts a receipt only). `DECISION` is the exception: its report stays as the message and produces decision buttons. To talk to the room, send a plain reply with no action markers.
 
-| Marker | Meaning |
-|---|---|
-| `PASS` | No added value; send no message; end the turn |
-| `ACK: <messageId>` | Acknowledge a message without posting to the room |
-| `DONE: <summary>` | Summary of completing the current task/turn |
-| `BLOCK: <reason>` | Blocked by external conditions |
-| `FAIL: <reason>` | Execution failed |
-| `TASK: <title> \| <due> \| parent=<id> \| acceptance=<text> \| kind=work\|verify \| mode=ro\|rw` | Create a persistent task (single line; `\|` is the delimiter and cannot be escaped) |
-| `ASSIGN: @agent <title> \| <due note> \| dependsOn=task-a,task-b` | Create a task and immediately dispatch it to another agent (dependencies must complete first) |
-| `CLAIM: <taskId>` / `RELEASE: <taskId>` | Claim/release a task (works with workspace leases) |
-| `ASK_HUMAN: <question> \| <opt1> \| <opt2>` | Needs a human decision/approval, up to 5 short options |
-| `DECISION: <question> \| <opt1> \| ...` | Appended as the last line after a report to generate decision buttons; the report body is kept as the message |
-| `REQUEST_ROOM: dm @agent <reason>` / `group "name" @a @b <reason>` | Request a side room (auto-created per policy or routed for human approval) |
-| `REQUEST_TOOL: <tool> <reason>` | Request a single-tool authorization |
-| `REACT: <messageId> <emoji>` | Add a reaction to a message |
-| `ARTIFACT: <kind> <ref> [\| <title>]` | Record an artifact reference |
-| `INVITE: ...` | Invite members/agents |
+| Marker                                                                                           | Meaning                                                                                                                                                                                              |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PASS`                                                                                           | No added value; send no message; end the turn                                                                                                                                                        |
+| `ACK: <messageId>`                                                                               | Acknowledge a message without posting to the room                                                                                                                                                    |
+| `DONE: <summary>`                                                                                | Summary of completing the current task/turn                                                                                                                                                          |
+| `BLOCK: <reason>`                                                                                | Blocked by external conditions                                                                                                                                                                       |
+| `FAIL: <reason>`                                                                                 | Execution failed                                                                                                                                                                                     |
+| `TASK: <title> \| <due> \| parent=<id> \| acceptance=<text> \| kind=work\|verify \| mode=ro\|rw` | Create a persistent task (single line; `\|` is the delimiter and cannot be escaped)                                                                                                                  |
+| `ASSIGN: @agent <title> \| <due note> \| dependsOn=task-a,task-b`                                | Create a task and immediately dispatch it to another agent (dependencies must complete first)                                                                                                        |
+| `CLAIM: <taskId>` / `RELEASE: <taskId>`                                                          | Claim/release a task (works with workspace leases)                                                                                                                                                   |
+| `ASK_HUMAN: <question> \| <opt1> \| <opt2>`                                                      | Needs a human decision/approval, up to 5 short options                                                                                                                                               |
+| `DECISION: <question> \| <opt1> \| ...`                                                          | Appended as the last line after a report to generate decision buttons; the report body is kept as the message                                                                                        |
+| `REQUEST_ROOM: dm @agent <reason>` / `group "name" @a @b <reason>`                               | Request a side room (auto-created per policy or routed for human approval); the requesting agent always joins as leader; DMs are seeded by the requesting agent with a message mentioning the target |
+| `REQUEST_TOOL: <tool> <reason>`                                                                  | Request a single-tool authorization                                                                                                                                                                  |
+| `REACT: <messageId> <emoji>`                                                                     | Add a reaction to a message                                                                                                                                                                          |
+| `ARTIFACT: <kind> <ref> [\| <title>]`                                                            | Record an artifact reference                                                                                                                                                                         |
+| `INVITE: ...`                                                                                    | Invite members/agents                                                                                                                                                                                |
 
 Marker parsing lives in `engine/src/reply.mjs`; `DECISION` falls back to text detection on failure; questions generated by `ASK_HUMAN` are recorded in the task's `questions` and can be resolved item by item via the API.
 
@@ -122,6 +124,8 @@ Marker parsing lives in `engine/src/reply.mjs`; `DECISION` falls back to text de
 - **Verification**: `kind=verify` tasks serve as independent acceptance checks; completion/verification is written to the event timeline and artifacts.
 - **Leases**: workspace leases are acquired on claim/dispatch (`rw` exclusive, `ro` shared) and released on DONE/BLOCK/FAIL/cancel/interrupt/pause; expiry is reclaimed by periodic ticks.
 - Restart recovery: task state is persisted; in-progress turns are not replayed, and running turns in `turns.json` are marked `unknown` after restart (stale after restart) and can be retried/discarded via the API.
+- Paused-owner recovery: active tasks become `pending` with their claim cleared on restart; while the owner is paused, scheduler/manual dispatch returns 409 without changing the task to blocked, and normal due/heartbeat dispatch resumes after the owner resumes.
+- Delete protection: `DELETE /api/tasks/:id` tells active tasks to cancel first and awaiting tasks to verify or cancel first, returning 409 blockers instead of deleting pending verification work.
 
 ## 7. Turn lifecycle and receipts
 
@@ -145,3 +149,12 @@ The platform-level watchdog (`AGENT_IM_STUCK_MS`, default 6 minutes) tracks the 
 - Assets/config versioning: role templates, knowledge packs, and system prompts are reassembled on each round.
 - Coding agents' per-thread/per-task worktrees and leases prevent concurrent writes to the same directory.
 - Budgets/policies are centralized and enforced uniformly by the control plane.
+
+## 10. Automation Trigger Protocol
+
+- The control-plane automation engine receives `schedule.tick`, `task.created|dispatched|done|blocked|failed|awaiting|cancelled` and `webhook.received` events; it matches tenant/enabled/revision, computes a stable dedupe key, creates a persistent run, then executes actions serially.
+- `room.message` sends as the automation service with a deterministic `txnId` and `automation {id,runId,rootRunId,chainDepth}`; `task.create`/`task.dispatch` record Task `origin`; `agent.wake` injects a target-only, turn-local `intent=automation` internal prompt and never writes Matrix; `webhook.post` uses `Idempotency-Key: <runId>:<actionIndex>` after DNS pinning/SSRF validation.
+- Events with `origin.source=automation|automation_effect` do not retrigger automation by default; causation propagates through Agent replies, Matrix automation metadata, Task origin and status changes to block wake→reply→retrigger loops.
+- Inbound webhooks allow only the exact `POST /api/automation-hooks/:publicId` route and use neither session nor cookie auth. The request must be an `application/json` object body ≤64 KiB with nesting depth ≤8; `X-AgentIM-Timestamp` is Unix seconds/milliseconds within ±300s; `X-AgentIM-Signature: sha256=<hex>` is `HMAC-SHA256(secret, timestamp + "." + rawBody)`; `X-AgentIM-Event-Id` is the idempotency key, fallback is SHA-256 of canonical body deduped for 10 minutes.
+- Failed signature/timestamp checks and unknown `publicId` return uniform `401 {"error":"webhook_rejected"}`; oversized bodies return 413, rate limits/backoff return 429 with `Retry-After`, and duplicate events return `200 {"ok":true,"duplicate":true,...}` without creating a new run. Limits are 60/min per `publicId`, 120/min per source IP, and a 5-minute backoff after 10 verification failures per `publicId+IP` within 5 minutes.
+- Triggers and step results persist in `automation-runs.json`; `GET /api/automations/:id/runs` supports `status`/`limit`/`cursor`, `GET /api/automation-runs/:runId` returns step summaries, and `GET /api/audit?ruleId&runId` queries audit. Responses omit persisted template context; audit omits raw webhook bodies, signatures and secrets.

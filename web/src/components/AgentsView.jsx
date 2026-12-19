@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import Avatar from "./Avatar";
 import Icon from "./Icon";
+import EmptyState from "./EmptyState";
 import { runtimeLabel } from "../runtime";
 import { agentLocationLabel, visibilityLabel } from "../agent-meta";
 
@@ -12,8 +13,29 @@ const STATUS = {
   remote: "远端",
 };
 
+function AgentGoalChips({ agent, goals }) {
+  const assigned = (goals ?? [])
+    .filter((goal) => goal.ownerId === agent.id && ["active", "paused"].includes(goal.status))
+    .slice(0, 3);
+  if (!assigned.length) return null;
+  return (
+    <div className="agent-goals" aria-label="负责的目标">
+      {assigned.map((goal) => (
+        <span className={`agent-goal-chip goal-${goal.status}`} key={goal.id} title={goal.title}>
+          <span>Goal</span>
+          {goal.title}
+          <b>
+            {goal.progress?.done ?? 0}/{goal.progress?.total ?? 0}
+          </b>
+        </span>
+      ))}
+    </div>
+  );
+}
+
 export default function AgentsView({
   agents,
+  goals = [],
   peers = [],
   orgHosts = [],
   isAdmin = false,
@@ -89,8 +111,9 @@ export default function AgentsView({
       </header>
 
       <p className="view-note">
-        Claude agent 会阅读每条人类消息，自己决定是否回复；没有补充就安静地 PASS。测试脚本只在被 @
-        时回复，用来验证协议。
+        群聊默认 <code>lead</code> 模式：被 @ / 回复 / 任务负责人时只唤醒对应 agent；没人被 @ 时由房间 leader
+        先判断（可再 @ 别人）；房间可切为 <code>mentions</code>（仅 @ / 回复才响应）或
+        <code>all</code>（每条人类消息所有 agent 都判断）。没有补充就安静地 PASS。
       </p>
 
       <div className="search agent-search">
@@ -114,7 +137,12 @@ export default function AgentsView({
               onClick={() => onProfile(agent)}
               aria-label={`查看 ${agent.displayName} 的资料`}
             >
-              <Avatar name={agent.name} size={46} />
+              <Avatar
+                name={agent.name}
+                src={agent.avatarUrl ?? null}
+                alt={agent.displayName || agent.name}
+                size={46}
+              />
             </button>
             <div className="agent-main">
               <div className="agent-name">
@@ -152,6 +180,7 @@ export default function AgentsView({
                     </span>
                   ))}
               </div>
+              <AgentGoalChips agent={agent} goals={goals} />
             </div>
             <div className={`agent-status ${agent.status}`}>
               <span className={`status-dot ${agent.status}`} aria-hidden="true" />
@@ -164,7 +193,7 @@ export default function AgentsView({
                   className={`ghost${agent.paused ? " agent-resume" : ""}`}
                   disabled={busyId === agent.id}
                   onClick={() => togglePause(agent)}
-                  title={agent.paused ? "恢复这个 agent 的响应" : "暂停这个 agent；当前 turn 会跑完"}
+                  title={agent.paused ? "恢复这个 Agent 的响应" : "暂停这个 Agent；当前轮次会跑完"}
                 >
                   {agent.paused ? "启用" : "暂停"}
                 </button>
@@ -187,14 +216,18 @@ export default function AgentsView({
         ))}
 
         {!filtered.length && (
-          <div className="agents-empty">
-            <p>{query ? "没有匹配的 agent。" : "还没有 agent。"}</p>
-            {!query && (
-              <button type="button" className="primary" onClick={onNew}>
-                创建第一个
-              </button>
-            )}
-          </div>
+          <EmptyState
+            className="agents-empty"
+            icon="agent"
+            title={query ? "没有匹配的 agent" : "还没有 agent"}
+            description={
+              query
+                ? `没有找到与「${query.trim()}」匹配的 Agent，试试其他关键词。`
+                : "创建第一个 Agent，或使用「新建团队」一次配置多个角色。"
+            }
+            actionLabel={query ? "清空搜索" : "创建第一个"}
+            onAction={() => (query ? setQuery("") : onNew?.())}
+          />
         )}
       </div>
     </section>

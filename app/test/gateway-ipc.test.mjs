@@ -56,6 +56,32 @@ function makeFakeHost({ dataDir }) {
     async health() {
       return { running: this.running, rooms: [...this.rooms], since: {}, agents: {} };
     },
+    parallelismGateState() {
+      return {
+        configuredMode: "production",
+        effectiveMode: "production",
+        featureState: "p3_production",
+        effectiveParallelism: 2,
+      };
+    },
+    drainForFallback(params) {
+      return {
+        ok: true,
+        featureState: "rollback",
+        effectiveParallelism: 1,
+        reason: params.reason,
+      };
+    },
+    resolveToolGateTurn(params) {
+      calls.push(["resolveToolGateTurn", params]);
+      return {
+        ok: true,
+        laneScoped: true,
+        turnId: "turn-ipc",
+        laneKey: params.laneKey,
+        slotId: params.slotId,
+      };
+    },
   };
   const calls = [];
   const host = {
@@ -152,12 +178,16 @@ async function setup(t, { lease = makeLease() } = {}) {
     audits: [],
     events: [],
     turnEnds: [],
+    toolGateEnds: [],
   };
   const handlers = {
     onEvent: (payload) => seen.events.push(payload),
     onAudit: (entry) => seen.audits.push(entry),
     onTurnEnd: async (payload) => {
       seen.turnEnds.push(payload);
+    },
+    onToolGateTurnEnd: async (payload) => {
+      seen.toolGateEnds.push(payload);
     },
     onTaskCreate: async (payload) => ({ id: "task-1", title: payload.title }),
     onTaskDone: async (payload) => ({ id: payload.taskId, status: "done" }),
@@ -249,6 +279,21 @@ test("facade starts the child, mirrors status and forwards events/audit", async 
   const health = await ctx.client.gateway.health();
   assert.equal(health.running, true);
   assert.deepEqual(health.rooms, [ROOM_ID]);
+  const parallelismGate = await ctx.client.gateway.parallelismGateState();
+  assert.equal(parallelismGate.featureState, "p3_production");
+  assert.equal(parallelismGate.effectiveParallelism, 2);
+  const rollback = await ctx.client.gateway.drainForFallback({ reason: "ipc rollback" });
+  assert.equal(rollback.featureState, "rollback");
+  assert.equal(rollback.reason, "ipc rollback");
+  const resolved = await ctx.client.gateway.resolveToolGateTurn({
+    agentId: AGENT_ID,
+    laneKey: `${AGENT_ID}|${ROOM_ID}|main`,
+    slotId: "lane-session-1",
+  });
+  assert.equal(resolved.ok, true);
+  assert.equal(resolved.turnId, "turn-ipc");
+  await ctx.hostOptions.onToolGateTurnEnd({ agentId: AGENT_ID, turnId: "turn-ipc" });
+  assert.equal(ctx.seen.toolGateEnds[0].turnId, "turn-ipc");
 
   await ctx.client.stop();
   assert.equal(ctx.client.gateway.running, false);

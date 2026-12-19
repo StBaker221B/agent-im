@@ -7,11 +7,13 @@ import {
   planAgentRelease,
   planAncestorRollup,
   planChildOwner,
+  planIdleTaskHeartbeat,
   planManualDone,
   planParentAuthorization,
   planParentLink,
   planRoomArchiveSafety,
   planTaskDone,
+  planTaskDeleteBlockers,
   planTaskOwnerChange,
   planTaskPatch,
   planTaskRetryReset,
@@ -690,6 +692,26 @@ test("planTaskRetryReset clears verification blocks and stale errors", () => {
   });
 });
 
+test("planTaskDeleteBlockers gives an explicit awaiting-verification hint", () => {
+  assert.deepEqual(planTaskDeleteBlockers({ rows: [task("waiting", { status: "awaiting" })] }), [
+    "waiting is awaiting verification; verify it or cancel it first",
+  ]);
+  assert.deepEqual(planTaskDeleteBlockers({ rows: [task("running", { status: "active" })] }), [
+    "running is active; cancel it first",
+  ]);
+  assert.deepEqual(
+    planTaskDeleteBlockers({
+      rows: [
+        task("claimed", {
+          status: "pending",
+          claim: { agentId: "@owner:hs", leaseUntil: Date.now() + 60_000 },
+        }),
+      ],
+    }),
+    ["claimed is claimed; release or cancel it first"],
+  );
+});
+
 test("task write routes reject cross-tenant task/room/agent as 404", () => {
   const user = { id: "usr_b", role: "admin", tenantId: "tenant-b" };
   const room = { id: "!a:hs", tenantId: "tenant-a", memberIds: ["@worker:hs"] };
@@ -923,4 +945,60 @@ test("reassigning an active claimed task returns it to the queue", () => {
 test("agent ASSIGN starts immediately even when the marker carries a future due", () => {
   const now = Date.UTC(2026, 11, 14, 6, 49, 0);
   assert.equal(assignedTaskDueAt(now), new Date(now).toISOString());
+});
+
+test("idle task heartbeat chooses one unscheduled task per idle owner by priority", () => {
+  const now = Date.UTC(2026, 11, 18, 12, 0, 0);
+  const tasks = [
+    task("low", { owner: "a1", priority: 1, createdAt: "2026-12-18T11:00:00.000Z" }),
+    task("high", { owner: "a1", priority: 9, createdAt: "2026-12-18T11:05:00.000Z" }),
+    task("second-agent", { owner: "a2", priority: 2 }),
+    task("scheduled", {
+      owner: "a2",
+      priority: 99,
+      dueAt: "2026-12-18T13:00:00.000Z",
+    }),
+    task("claimed", {
+      owner: "a2",
+      claim: { agentId: "a2", leaseUntil: now + 60_000 },
+    }),
+    task("attention", { owner: "a2", needsAttention: true }),
+    task("offline", { owner: "a3" }),
+  ];
+  const selected = planIdleTaskHeartbeat({
+    tasks,
+    idleAgentIds: ["a1", "a2"],
+    now,
+    cooldownMs: 5_000,
+  });
+  assert.deepEqual(
+    selected.map((item) => item.id),
+    ["high", "second-agent"],
+  );
+});
+
+test("idle task heartbeat respects per-agent cooldown across scheduler ticks", () => {
+  const now = Date.UTC(2026, 11, 18, 12, 0, 0);
+  const tasks = [task("t1", { owner: "a1" }), task("t2", { owner: "a1", priority: -1 })];
+  const beats = new Map([["a1", now - 4_000]]);
+  assert.deepEqual(
+    planIdleTaskHeartbeat({
+      tasks,
+      idleAgentIds: ["a1"],
+      lastHeartbeatAt: beats,
+      now,
+      cooldownMs: 5_000,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    planIdleTaskHeartbeat({
+      tasks,
+      idleAgentIds: ["a1"],
+      lastHeartbeatAt: beats,
+      now: now + 1_000,
+      cooldownMs: 5_000,
+    }).map((item) => item.id),
+    ["t1"],
+  );
 });

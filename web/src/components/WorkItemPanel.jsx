@@ -88,6 +88,7 @@ export default function WorkItemPanel({
           <h3>{task.title || task.id}</h3>
           <p className="muted">
             {STATUS[task.status] ?? task.status} · {ownerName}
+            {task.goalTitle ? ` · Goal ${task.goalTitle}` : ""}
             {task.needsAttention ? " · 需要关注" : ""}
           </p>
         </div>

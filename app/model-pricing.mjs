@@ -64,8 +64,31 @@ export function estimateCost({ model, usage, at = new Date(), usdCny = DEFAULT_U
     "prompt_cache_hit_tokens",
     "cached_input_tokens",
   ]);
-  const cacheMiss = tokenCount(usage, ["input_tokens", "prompt_cache_miss_tokens", "prompt_tokens"]);
+  const cacheCreation = tokenCount(usage, ["cache_creation_input_tokens", "cacheCreationInputTokens"]);
   const output = tokenCount(usage, ["output_tokens", "completion_tokens"]);
+  let cacheMiss;
+  if (usage && usage.uncached_input_tokens !== undefined && usage.uncached_input_tokens !== null) {
+    const value = Number(usage.uncached_input_tokens);
+    cacheMiss = Number.isFinite(value) && value >= 0 ? value : 0;
+  } else if (
+    usage &&
+    usage.prompt_cache_miss_tokens !== undefined &&
+    usage.prompt_cache_miss_tokens !== null
+  ) {
+    cacheMiss = Number(usage.prompt_cache_miss_tokens) || 0;
+  } else if (
+    usage &&
+    usage.cached_input_tokens !== undefined &&
+    usage.cache_read_input_tokens === undefined
+  ) {
+    // Legacy Codex/OpenAI raw usage: input_tokens includes cached tokens.
+    cacheMiss = Math.max(0, tokenCount(usage, ["input_tokens", "prompt_tokens"]) - cacheHit);
+  } else if (usage && usage.cache_read_input_tokens !== undefined) {
+    // Legacy Claude raw usage: input_tokens excludes cache_read.
+    cacheMiss = tokenCount(usage, ["input_tokens", "prompt_tokens"]) + cacheCreation;
+  } else {
+    cacheMiss = tokenCount(usage, ["input_tokens", "prompt_tokens"]);
+  }
   const cny =
     (cacheHit / 1_000_000) * table.cacheHit[period] +
     (cacheMiss / 1_000_000) * table.cacheMiss[period] +

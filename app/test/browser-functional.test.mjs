@@ -101,8 +101,58 @@ test("the committed example spec validates as the read-only journey", async () =
   const steps = validateSteps(spec);
   assert.deepEqual(
     steps.map((step) => step.type),
-    ["login", "open-room", "room-settings", "search", "logout"],
+    [
+      "login",
+      "open-room",
+      "room-settings",
+      "search",
+      "appearance",
+      "sidebar",
+      "inbox",
+      "workbench",
+      "settings",
+      "mobile",
+      "a11y",
+      "states",
+      "hardening",
+      "graph",
+      "message-menu",
+      "contacts",
+      "logout",
+    ],
   );
+});
+
+test("optional multiupload step validates without changing the committed read-only example", () => {
+  const steps = validateSteps([
+    { type: "login" },
+    { type: "open-room" },
+    { type: "multiupload" },
+    { type: "logout" },
+  ]);
+  assert.deepEqual(
+    steps.map((step) => step.type),
+    ["login", "open-room", "multiupload", "logout"],
+  );
+  assert.equal(steps[2].name, "multi-image draft queue, preview & sequential upload");
+});
+
+test("optional avatar step validates without making the example destructive", () => {
+  const steps = validateSteps([{ type: "login" }, { type: "avatar" }, { type: "logout" }]);
+  assert.deepEqual(
+    steps.map((step) => step.type),
+    ["login", "avatar", "logout"],
+  );
+  assert.match(steps[1].name, /avatar/);
+});
+
+test("optional automation-ui step validates without making the example destructive", () => {
+  const steps = validateSteps([{ type: "login" }, { type: "automation-ui" }, { type: "logout" }]);
+  assert.deepEqual(
+    steps.map((step) => step.type),
+    ["login", "automation-ui", "logout"],
+  );
+  assert.match(steps[1].name, /automation settings CRUD/);
 });
 
 test("--dry-run validates without launching a browser and shows effective overrides", async (t) => {

@@ -39,7 +39,7 @@ function formFromSettings(settings) {
   return {
     visibility: settings?.visibility ?? "private",
     invitePolicy: settings?.invitePolicy ?? "members",
-    speakingMode: settings?.speakingMode ?? "all",
+    speakingMode: settings?.speakingMode ?? "lead",
     mode: settings?.mode ?? "brief",
     leaderId: settings?.leaderId ?? "",
     dailyBudgetUsd: String(Number(settings?.dailyBudgetUsd ?? 0)),
@@ -251,9 +251,7 @@ export default function AdminRoomDetailModal({ roomId, onClose, onOpenRoom, onCh
         notices.push(message);
       }
       if (result?.degraded) {
-        notices.push(
-          `gateway 同步失败：${result.syncError || "unknown"}；本地成员已提交，gateway 侧可能滞后。`,
-        );
+        notices.push(`服务同步失败：${result.syncError || "unknown"}；本地成员已提交，服务侧可能滞后。`);
       }
       setNotice(notices.join(" "));
       return true;
@@ -286,7 +284,7 @@ export default function AdminRoomDetailModal({ roomId, onClose, onOpenRoom, onCh
     const patch = {};
     if (form.visibility !== settings.visibility) patch.visibility = form.visibility;
     if (form.invitePolicy !== (settings.invitePolicy ?? "members")) patch.invitePolicy = form.invitePolicy;
-    if (form.speakingMode !== (settings.speakingMode ?? "all")) patch.speakingMode = form.speakingMode;
+    if (form.speakingMode !== (settings.speakingMode ?? "lead")) patch.speakingMode = form.speakingMode;
     if (form.mode !== (settings.mode ?? "brief")) patch.mode = form.mode;
     if ((form.leaderId || null) !== (settings.leaderId ?? null)) patch.leaderId = form.leaderId || null;
     if (budget !== Number(settings.dailyBudgetUsd ?? 0)) patch.dailyBudgetUsd = budget;
@@ -453,7 +451,7 @@ export default function AdminRoomDetailModal({ roomId, onClose, onOpenRoom, onCh
                         onChange={(e) => changeField("speakingMode", e.target.value)}
                       >
                         <option value="all">全员判断</option>
-                        <option value="lead">仅 leader 先判断</option>
+                        <option value="lead">仅 leader 先判断（默认）</option>
                         <option value="mentions">仅 @ / 回复</option>
                       </select>
                     </label>

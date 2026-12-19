@@ -35,8 +35,8 @@
 - **Agent 归属与可见性**：已登录成员可创建 agent（owner/tenant 继承创建者）；`private`（owner/授权可见）、`team`（按 `teamIds` 交集）、`public`（同租户共享）；权限 grants：`view/dm/invite/use/admin` 同租户用户；仅 owner/admin/`admin` grant 可管理。
 - **房间权限**：私聊/群聊成员边界；`visibility=private|public`（public 可出现在房间目录，遵循成员规则）；`invitePolicy=owner|members`；owner/admin 才能改房间设置/leader/预算；agent 只能退出/被移除，不能越权。
 - **组织权限**：组织账本 `org.admin.set` 需要当前管理员集合严格多数（`floor(n/2)+1`）多签；多管理员时必须走**跨主机协同签名**（见 §4.4）；本地 `/api/dec/*` 控制面只有本地 admin 可写，普通 member 只能读 `/api/dec/bootstrap`。
-- **访客（Guest，实验性/未完成）**：后端仅完成授权、challenge/login/me 签名验证流程（nonce 一次性、撤销清 session）；**scope 强制与业务访问尚未接入**，登录页入口已暂时下线，不计入已完成能力。
-- **租户 vs 联邦组织**：本机租户（`Tenant`，默认 `default`）是本机账号/Agent/房间隔离域，一个用户账号只属于一个租户；联邦组织（`Org Network`，如 `lan-org`）由多主机签名账本组成，**一台主机可加入多个联邦组织**，用户通过所属主机间接属于多个联邦组织；访客目前仅实验性签名登录（scope 尚未生效）。
+- **访客（Guest，实验性/未完成，已明确降级）**：只保留授权、challenge/login/me 签名验证流程（nonce 一次性、撤销清 session），不计入已完成能力；**不提供 scope 授权**——`POST /api/dec/guests` 传非空 `scope` 返回 400，授权记录与会话不含 `scope` 字段，任何业务 API 都不接受 guest session；登录页入口已下线，静态 UI 的 scope 选择与展示已移除。
+- **租户 vs 联邦组织**：本机租户（`Tenant`，默认 `default`）是本机账号/Agent/房间隔离域，一个用户账号只属于一个租户；联邦组织（`Org Network`，如 `lan-org`）由多主机签名账本组成，**一台主机可加入多个联邦组织**，用户通过所属主机间接属于多个联邦组织；访客目前仅实验性签名登录（不提供 scope）。
 - **租户隔离**：`tenantId` 硬边界；跨租户统一 403/404；SSO/跨租户管理不在 v1 范围。
 - **IAM/组织成员角色**：本机应用账号角色为 `admin`/`member`（默认 master 账号为 admin；`master` 是身份模型概念，不是与 admin 并行的另一种机器角色；历史设计文档中“取消本机 admin/member 区分”的表述已过时）；org 账本内有 org admin 集合，多签控制。
 
@@ -46,10 +46,11 @@
 
 - 私聊/群聊/线程（Thread）/回复/编辑/撤回（红字墓碑保留占位）/表情回应/提及（`@username`、`@显示名`、`@角色别名`、`@all`、显式 MXID；重名显示名/角色不猜测，唯一显示名才解析）。
 - 消息分页/搜索/已读回执/输入中状态/未读计数/置顶/分组/静音/隐藏/清空本地记录/退出群/解散群/创建群/邀请成员（含本地与远端组织成员/Agent）。
-- 附件：图片与普通文件上传/下载（≤8MB，经 Matrix media + `/api/media` 代理，跨主机联邦可取）。
+- 附件：图片/音频/视频/普通文件上传/下载（经 Matrix media + `/api/media` 代理，跨主机联邦可取；`image/*`→`m.image`、`audio/*`→`m.audio`、`video/*`→`m.video`、其余→`m.file`；默认上限 25MB，可用 `AGENT_IM_UPLOAD_MAX_MB` 配置 1–200MB；大于分片大小自动走分片上传（PUT 必须带 offset 且等于已收字节，否则 400/409；会话有 TTL 定时清理、按用户默认 4 个与总量默认 20 个配额，满额返回 429 且不挤掉其他会话）；`/api/media` 支持 `Range` 请求以支持音视频内联播放与拖动）。
 - 实时更新：SSE 流式 turn 事件（思考/工具/文本）与轮询刷新；房间活动面板、TurnTrace 过程快照（Prompt/工具调用/输出）、ask_human 选项决策面板。
 - 跨主机联邦：每个 host 唯一固定 `server_name`；私有 CA + leaf 证书、自定义 DNS、Tuwunel federation/TLS；组织网络自动维护 CA bundle/DNS 记录；服务重启/断网后恢复投递；跨主机私聊、群聊、Agent、普通用户、任务、附件、管理均可用。
 - 多用户：本地普通用户（非 admin）之间及跨主机普通用户可互加通讯录、私聊、建群、接收邀请自动加入；各自独立 Matrix 身份。
+- 房间发言方式 `speakingMode`：**默认 `lead`**——被 @ / 回复 / 任务负责人时仅他们被强制唤醒；没有人被 @ 时只有 leader 先判断（leader 可再 @ 其他人；未显式设置 leader 时取房间内第一个 agent 成员），避免“全员同时响应”与“没人接话”两种极端；可选 `mentions`（仅 @ / 回复，最安静，无 @ 时不响应）、`all`（所有候选 agent 判断）；私聊（DM）的人类消息始终唤醒 agent 对端；可在房间设置、管理台房间详情与 `PATCH /api/rooms/:id` 修改。
 - 桌面通知：浏览器授权 + 开关（localStorage），后台标签有未读时触发浏览器/OS 通知。
 
 ### 4.2 Agent 运行时与会话
@@ -63,7 +64,7 @@
   - 高风险工具（Bash/PowerShell/Write/Edit/NotebookEdit/Agent/Task）经 `ApprovalStore` 进入待办，支持允许/拒绝/暂停/本次房间内总是允许/always-allow TTL 撤销/超时策略（pause/deny）；`mode=off|high_risk|all`；`highRiskApprover`/`requesterFallback`/`alwaysAllowScope`。
   - `fullAccess=true` 时跳过 toolGate；`workspaceOnly` 限制路径与 shell；gate 不是 OS 沙箱，文档需明确边界。
 - **Peer 节点执行**：`hostId=peer:<nodeId>` 的 agent 在配对节点执行；节点离线/未配对时网关必须优雅失败（不崩溃启动）；重新配对时刷新 runtime；peer 断开/重配后可用；支持跨节点任务。
-- **组织节点执行（解耦 IM 与执行）**：`hostId=org:<hostId>` 的 agent 控制面/Matrix 身份/房间/任务/审计仍在本机创建者主机，runtime、session 与 workspace 通过签名 `/api/net/exec/turn` 在目标组织节点本地执行/创建；目标节点校验发送方为其同组织活跃 host，写 `org_host_exec_turn` 审计，工作区位于执行节点 `AGENT_IM_WORKSPACE_ROOT/org-hosts/<发起节点>/`（未设置时 `<dataDir>/org-exec-hosts/<发起节点>/`）；可用 `AGENT_IM_ORG_REMOTE_EXEC=0` 关闭节点远程执行；组织节点暂不支持 toolGate；native session 保存在执行节点，切换执行位置不迁移。
+- **组织节点执行（解耦 IM 与执行）**：`hostId=org:<hostId>` 的 agent 控制面/Matrix 身份/房间/任务/审计仍在本机创建者主机，runtime、session 与 workspace 通过签名 `/api/net/exec/turn` 在目标组织节点本地执行/创建；目标节点校验发送方为其同组织活跃 host，写 `org_host_exec_turn` 审计，工作区位于执行节点 `AGENT_IM_WORKSPACE_ROOT/org-hosts/<发起节点>/`（未设置时 `<dataDir>/org-exec-hosts/<发起节点>/`）；可用 `AGENT_IM_ORG_REMOTE_EXEC=0` 关闭节点远程执行；组织节点暂不支持 toolGate；native session 保存在执行节点，切换执行位置不迁移。执行端 runtime 按配置缓存复用并带引用计数：并发创建去重、活跃租约不被淘汰、错误/断连立即中断并关闭丢弃、空闲 TTL 与容量上限自动清理，服务关闭时统一回收。
 - **跨主机执行归属/计费/审计/任务语义**：归属与管理权留在创建主机（owner=创建者，创建主机 admin/owner/admin grant 可改删）；执行主机仅提供 runtime/workspace，使用执行主机自己的 CLI 凭证与额度（token 计入执行主机），创建主机只记录事件流 usage/审计；创建主机审计含消息/回合/工具/用量，执行主机审计仅 `org_host_exec_turn` 但管理员可读本地 session/workspace；任务与环境按执行节点环境准备，强制 `cwd:null`、workspace 建在执行节点，绑定创建主机 workspaceId 的任务被阻止（`remote_workspace_unsupported`）；删除 Agent 不自动清理执行节点文件（后续需求）。
 - **远程 Runtime Host**：注册 host token、心跳、拉 turn、上报事件、control-events、agent 分配、吊销；echo/runtime 模式；`host_*` agent 经由 broker 执行。
 - **自测 Agent**：支持用真实 Agent（如 Claude，cwd 指向仓库副本）运行测试并修改代码，验证 Agent IM 自身可承载自测/自动化开发流程。
@@ -71,11 +72,12 @@
 ### 4.3 任务、工作台与多 Agent 协作
 
 - 任务台账：创建、指派 owner、绑定房间、依赖（全部 done 才可派发）、父子/拆解（decompose）、checkpoint、产物（artifact 引用/登记/关联/删除）、验收标准、独立 verify 任务、人工验证（pass/fail + evidence + 验证历史）、claim/release、派发/重试/取消/删除（cascade）、任务事件时间线、任务房间绑定/归档、workspace 绑定。
-- 到期/重复任务：intervalMinutes/cron/时区/重试退避；调度器每 30s 检查；重复任务 `DONE` 不结束循环；到期派发消息不携带 taskId。
+- 到期/重复任务：intervalMinutes/cron/时区/重试退避；调度器每 30s 检查；重复任务 `DONE` 不结束循环；到期派发消息不携带 taskId；对无 dueAt、无 claim、未要求人工关注的 pending 任务，按空闲 Agent 心跳检查并有冷却地重新派发一个任务，避免漏唤醒造成永久停单。
 - 工作台 UI：工作图、工作项面板（负责人/工作区/排期/验收/产物/事件/验证/拆解/派发/取消等）、需要我、Agents/租约；活动审计视图。
 - 团队模板：21 角色模板、5 团队模板（软件/评审/调研/方向/交付小队）、TeamModal 一键创建 N 个真实 agent + 群；成员模板项目群共享 workspace/digest 任务（如交付小队）。
 - 需求顾问（intake）：`POST /api/intake` 创建/复用 `intake` Claude agent 并发起私聊评估；返回 RECOMMEND 与 ask_human 选项。
 - 多 Agent 协作：@ 唤醒链、TASK/ASSIGN/CLAIM/RELEASE/DONE/BLOCK/FAIL/ASK_HUMAN 等标记、任务自动完成判定、父任务 rollup、远程 owner 完成回写。
+- Agent 侧房间（`REQUEST_ROOM`）：发起 agent 始终作为 leader 加入新房间（即使本轮由人类消息触发）；DM 由发起 agent 发送带目标 @ 的首条消息唤醒对方；群聊由房间创建者发 kickoff；房间 owner 仍为发起 agent 的 owner 人类（创建者可见）。
 
 ### 4.4 组织网络（org-network）与跨主机协作
 
@@ -123,15 +125,15 @@
 
 ## 5. 非功能需求
 
-| 类别      | 要求                                                                                                                                                                                                |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 安全      | 默认 auth on；无默认密码；secrets 文件 0600/ACL；admin/member/tenant/org 权限服务端校验；guest 仅实验性签名流程（scope 未强制）；toolGate 是应用层门禁非 OS 沙箱；公网暴露需额外 TLS/隔离/retention |
-| 可靠      | 服务重启持久化 state/task/turn/approval/gateway-state；重启/断网后联邦补投递；硬 kill/恢复不竞态；peer 离线不导致启动崩溃；日志/审计轮转；备份可恢复                                                |
-| 跨平台    | Windows/Linux Node 代码；Windows 处理 npm `.cmd` shim/命名/路径差异；Ubuntu 服务（systemd + Tuwunel + DNS）；可打包便携/Msi/EXE                                                                     |
-| 可测试    | 单测不依赖真实 Matrix/LLM；`npm run verify`（app + engine + ESLint + Prettier + web build）要求全绿；E2E/实机双机验证脚本                                                                           |
-| 性能/规模 | 面向本地/小团队/内网（单进程 JSON 写者）；并发同 agent coalescing、agent 链上限、队列上限、日预算/房间预算、stuck watchdog、写限流                                                                  |
-| 兼容      | Tuwunel 2.0.0、Claude CLI/Codex CLI 等版本差异（Codex 0.175 hook `timeout` 等）；配置向后兼容旧状态字段                                                                                             |
-| 可运维性  | 备份/恢复、审计导出、issue/feedback/log patrol、用量、通知、硬 kill、host/peer 状态可见                                                                                                             |
+| 类别      | 要求                                                                                                                                                                                                                |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 安全      | 默认 auth on；无默认密码；secrets 文件 0600/ACL；admin/member/tenant/org 权限服务端校验；guest 仅实验性签名流程（不提供 scope、不授予业务访问）；toolGate 是应用层门禁非 OS 沙箱；公网暴露需额外 TLS/隔离/retention |
+| 可靠      | 服务重启持久化 state/task/turn/approval/gateway-state；重启/断网后联邦补投递；硬 kill/恢复不竞态；peer 离线不导致启动崩溃；日志/审计轮转；备份可恢复                                                                |
+| 跨平台    | Windows/Linux Node 代码；Windows 处理 npm `.cmd` shim/命名/路径差异；Ubuntu 服务（systemd + Tuwunel + DNS）；可打包便携/Msi/EXE                                                                                     |
+| 可测试    | 单测不依赖真实 Matrix/LLM；`npm run verify`（app + engine + ESLint + Prettier + web build）要求全绿；E2E/实机双机验证脚本                                                                                           |
+| 性能/规模 | 面向本地/小团队/内网（单进程 JSON 写者）；并发同 agent coalescing、agent 链上限、队列上限、日预算/房间预算、stuck watchdog、写限流                                                                                  |
+| 兼容      | Tuwunel 2.0.0、Claude CLI/Codex CLI 等版本差异（Codex 0.175 hook `timeout` 等）；配置向后兼容旧状态字段                                                                                                             |
+| 可运维性  | 备份/恢复、审计导出、issue/feedback/log patrol、用量、通知、硬 kill、host/peer 状态可见                                                                                                                             |
 
 ## 6. 验收基线（当前）
 
@@ -151,6 +153,11 @@
 - **知识库管理**：文件级管理可用但缺少 UI/API CRUD、runtime 热重载、按 agent 预算显示/版本历史与知识搜索（见 [knowledge-management.md](knowledge-management.md) §6）。
 - **远程 runtime host**：toolGate 未支持；peer 不支持 interrupt 传播/审批 always-allow 控制面代理；peer RPC 为局域网明文 HTTP + token（受信 LAN 前提）。
 - **组织节点执行后续**：执行主机侧配额/白名单/按发起主机或 Agent 的预算与审批策略；远程 workspace 同步/挂载或远端准备；删除 Agent 时自动清理执行节点 workspace/session；组织节点 toolGate 回调；跨主机任务 workspace 绑定策略。
+- **剩余后续项定性（2026-12-18，claude-general；逐条结论：做/不做/延后）**：
+  - **CA 按主机钉定 / 完整 SSRF（M5 余项）— 延后（P2）**：现状是字面量 link-local/metadata 地址拦截（host 注册、signedFetch、目录、fetchHostUsers、federation DNS）+ Tuwunel 通过 `SSL_CERT_FILE` 统一信任含本机与所有活跃组织主机 CA 的 `ca-bundle.pem`；没有每主机 CA 钉定，`#signedFetch` 走默认 fetch（跟随重定向、无解析后 IP 钉定）。理由：产品默认信任边界是受管 LAN / 同组织（CA 与主机均由组织管理员统一管理），本轮不宣称公网安全；每主机 CA 钉定与 DNS/重定向级 SSRF 防护涉及 Tuwunel 联邦信任模型与多主机部署兼容，投入大且不阻塞受信 LAN 主流程。触发条件：对外暴露端点、跨信任域或多租户/未来 Matrix 中枢模式时再排期；届时范围：按组织账本钉定每主机 CA/证书指纹、signedFetch 禁止重定向、DNS 解析一次并校验目标 IP（拒绝 loopback/link-local/metadata，私网按部署白名单）。在此之前用 `AGENT_IM_DEC_API_TOKEN`、LAN 隔离与组织管理员信任模型兜底。
+  - **legacy 占位接口（M14 余项）— 不做（P3，保持现状并标注）**：legacy `/api/*` 是 standalone/去中心化静态 UI 的兼容层；未支持的 git worktree（POST/DELETE）、team-templates 一键创建、intake、hosts 写入已返回明确 501，`/api/admin/*`、issues PATCH 等为静默 200 占位。理由：matrix 分支是主线（lite 分支本轮不考虑）；这些能力依赖主线 agent 生命周期/Claude runtime/主控制面，在兼容层重复实现只会扩大两套语义漂移；保留 501 明示不可用即可。若未来恢复维护 lite UI，再把静默 200 占位改为 501 或接入真实实现。
+  - **跨节点任务账本与主线语义对齐 — 延后，分阶段（P1 文档化+事件化，P2 完整对齐）**：现状：主线 TaskStore 在创建者/控制面主机单写者；远端 owner（peer/org 远程 agent）的 done/failed/blocked 通过任务房间消息 intent（`watchRemoteTaskReplies`）回写；去中心化任务账本用 authority host 签名事件（created/updated/assigned/claimed/released/renewed/completed/verified/decomposed/status/cancelled）支持基础任务图。缺口：验收/verify 流程、artifact、checkpoint、依赖跨节点查询、claim/lease fencing、重复任务/到期、父任务 rollup 等尚未在跨节点路径与主线完全对齐，回写依赖房间消息而非显式任务事件。理由：完整对齐涉及一致性模型（单写者 authority vs 签名事件账本）、离线冲突与 workspace/artifact 语义，改动面大，不宜仓促；当前跨节点主流程可用且有回归。下一步：P1 先在文档给出“跨节点任务语义矩阵”，并把远端 owner 回写从房间消息 intent 过渡为显式任务事件（幂等 outbox/inbox 或 Matrix 事件）+ 保留消息兜底；P2 再补 verify/acceptance/artifact/依赖/rollup 对齐。不做：把完整 TaskStore 原样复制到每个节点（坚持 authority host 单写者）。
+- **聊天记录查找 / IM 搜索补全（后续需求，2026-12-18 记录）**：IM 功能仍不完备，需要完整的历史消息查找能力。现状仅有 `GET /api/search` + `SearchView` 的基础全局搜索（Matrix search + 有界本地扫描），入口不显眼、缺少会话内查找和细粒度筛选。目标需求：支持当前会话内查找与跨会话历史检索；按关键词/房间/发送者/时间范围/消息类型（文本/任务/审批/请求/附件）筛选；结果展示上下文片段、房间、发送者、时间并可跳转到原消息；分页/游标与结果计数；严格按登录/租户/`canAccessRoom`/已清空本地记录过滤，覆盖本地与联邦/远端消息；聊天头部与会话列表提供明显入口，支持中文/大小写/特殊字符与搜索历史；作为 IM 功能补全排期实现。
 - **公网安全**：无 E2E 加密、无 OS 沙箱、无 DLP/保留期策略；公网部署需 TLS/WAF/隔离。
 - **Matrix 联邦**：Tuwunel `server_name` 不可变，迁移需重新初始化；联邦依赖 LAN DNS/证书；Matrix 房间历史删除/编辑受 Matrix API 限制。
 - **Lite 分支**：未包含 Matrix 联邦与完整组织控制面；两分支数据/身份不直接互通（见 [matrix-vs-lite.md](matrix-vs-lite.md)）。
@@ -160,3 +167,64 @@
   - **双形态兼容（通信与执行严格解耦）**：零散/小团队继续使用自组网（免中心、即装即用）；大型组织可选择 **Matrix 通信中枢模式**——中枢**只指 IM 通信中枢**：承载 Matrix homeserver（房间/消息/状态/在线/联邦/中继/目录快照缓存），不承载 Agent 执行；**Agent 始终部署并运行在各个主机上**，runtime/workspace/session 都在主机本地，IM 服务只负责消息与状态传递；边缘节点可轻量接入通信中枢（复用中枢 homeserver 或自有 homeserver 经中枢联邦），支持多级中枢（总部→分支→小组）组成网络之网络，并允许跨组织/跨中枢联邦与按需回退直连；执行位置仍由各主机独立提供，不经中枢集中调度执行。
   - **需设计的关键点**：中枢发现/地址配置与邀请（取代/补充 UDP）、权威或准权威组织账本/目录快照与增量同步/压缩、目录/用户/presence 缓存与批量拉取、消息与状态/任务事件中继/离线队列/幂等/冲突与一致性、Matrix `server_name`/DNS/CA（中心 CA/委托）/Tuwunel 部署拓扑、多租户中枢（一个中心服务多个公司/组织，复用/重审 `tenantId` 隔离与每租户密钥/配额/管理员）、权限与信任模型（中枢被攻陷/不可信中枢/签名链）、中枢高可用/备份/迁移、分级限流与可观测性、规模目标与压测基线（节点数/群数/消息/同步延迟）；明确禁止把 Agent runtime/workspace/执行集中到中枢。
   - **验收方向**：同一套 Agent/房间/任务/知识库语义在自组网与中枢模式一致；支持从自组网迁移到中枢/从单体拆分；兼容现有 lite/matrix 数据导出与备份；提供模式选择文档与部署/压测脚本。
+
+## 8. 新需求与改进候选（2026-12-18 使用中提出，待排期）
+
+> 来自实际使用与走查的反馈；均**尚未实现**；优先级为建议值。
+
+- **同一 Agent 跨对话并行 — P3 生产门禁已完成（默认关闭）**：同一 agent 可在不同 room/thread 中同时运行 turn；lane 标识为 `agentId|roomId|threadId`，同一 lane 仍按 FIFO 单写，不同 lane 的对话上下文隔离。每个 agent 默认并行度 2、默认上限 4（非写死上限，可按机器资源与节点总并发调高；`1` 回退现有串行）；整机所有 agent 同时运行的 turn 默认上限 4、可配置。取消默认只中断目标 room/thread/turnId，另提供 `scope=agent` 全部中断；room pause 覆盖全部 thread；人类直接 `@` 的保护、逐条回应与不重复/不丢失语义继续保留。运行时不支持多 session 或精确 interrupt 时自动降级为 1 并记审计。只有显式 `featureState=p3_production` 且共享记忆、ToolGate/TurnStore、成本/节点/队列保护及 runtime 能力门禁全部通过时 `effectiveParallelism` 才可大于 1；默认仍 `laneSchedulerMode=off`、`effectiveParallelism=1`，紧急回滚保持 memory/queue/coalesced/inbox 并回到串行。
+- **同一 Agent 跨对话共享记忆 — P0（内部实现完成，feature 默认关闭）**：同一 agent 跨房间并行时仍是同一个对话对象，共用其 `agentHome` 身份、记忆与知识；采用单一权威的追加日志 + 每轮增量摘要，下一轮可见，并保证写入顺序、原子/幂等与提交后可读。完整房间 transcript 与当前 turn 上下文仍按 lane 隔离，不把其他房间的原始私聊内容直接拼入本 lane；只共享经摘要/记忆层认可的信息。验收覆盖 A 与 agent 传递 info1、C 与其并行传递 info2 后，A 侧后续轮次也能获得 info2，同时两个 lane 的会话上下文互不串写。Slice D（IM-133）已落地，`AGENT_IM_SHARED_MEMORY` 默认关闭，生产 effective 仍为 1。
+- **当前“需重启生效”批次（2026-12-18 更新）**：已改代码但尚未重启生效的有 IM-86 P3 一致性小修（`DELETE` awaiting 提示、paused-owner 派发/恢复语义）、IM-90（script runtime 禁止自检）、P0.5（人类直接 `@` 保护与逐条回应，已实现/验证，见 IM-92）、个人头像后端（IM-105）、并行 Slice A P0 配置/状态占位（IM-116，重启后仍保持串行/effective=1）、Slice B P1 Mock 调度（IM-121，默认 off/仅内部 mock，生产 effective=1）、Slice C P2a lane-session 安全底座（IM-127）、Slice E P2c ToolGate lane 身份（IM-131）、Slice D P2b 共享记忆（IM-133，feature 默认关闭）与 Slice F P3-T1/T2/T3 控制面集成（IM-139）；上述并行/记忆路径均只在内部/mock 门内启用，生产仍 effective=1。IM-92 自动化 UI 已于 `web/dist` 重建，仅需刷新页面，不要求服务端重启；重启操作按 IM-87 约定由 admin 在清洗环境中执行。
+- **个人头像 — P1（后端已实现，前端接入待后续任务）**：登录用户可上传/更换/移除自己的头像；允许 PNG/JPEG/WebP、单文件 ≤1MB，文件保存在 `data/avatars/` 并以 `avatars.json` 记录索引；`GET /api/avatars/:userId` 需要登录鉴权、同租户可读并带 ETag/版本缓存，跨租户/不存在返回 404。`POST /api/me/avatar` 上传/更换、`DELETE /api/me/avatar` 移除；bootstrap、当前用户、房间成员和消息发送者返回 `avatarUrl`（无头像为 `null`，前端回退首字母头像）。服务端改动需重启生效；前端展示/设置控件由后续任务处理。
+- **桌面 App 打包就绪 — P1（需求已确认，待设计与实现）**：未来安装一个节点时应同时提供后端服务与桌面界面 App，并继续保留完整 Web 版本。打包前需明确本地服务基址/端口发现、系统安全凭据、同源/CSP/SSE/上传与媒体 Range、原生通知/托盘/单实例/自动更新/深链、首启与离线/版本握手、安全边界和跨平台安装升级；准备要点见 [app-packaging-design.md](app-packaging-design.md)。该需求不改变当前浏览器版部署与 API 语义。
+- **Goal（长期目标）— P1（已实现）**：独立的 Goal 对象包含标题、描述、验收标准、负责人、状态（active/paused/done/abandoned）、关联任务树（父/子任务动态进度）、关联房间、队列优先级、到期时间与 checkpoints；API 按租户隔离并限 owner/creator/host admin 写入；Workbench 提供列表/详情/检查点/关联任务创建，Task 弹窗可选择 Goal，Agents 页显示负责的 Goal；进入 agent awareness 与任务派发提示；到期/停滞会置 needsAttention 并通知房间与 operator。数据写入 `goals.json` 并纳入备份。设计见 [goals-design.md](goals-design.md)。
+- **自动化规则 / 工作流 — P2（阶段1–4后端与设置页 UI 已实现，2026-12-18，见 issue-log IM-80 与自动化 UI 记录；dry-run/手动重试待实现）**：规则 CRUD、schedule/task/webhook 触发、条件模板、`room.message`、`task.create/dispatch`、`agent.wake`、`webhook.post`、运行历史分页/审计、去重/限流/防环均已完成；Webhook 触发器创建/轮换生成并保存 HMAC secret（仅响应一次），公开入站路由支持 HMAC 验签、±300 秒防重放、10 分钟 body-hash 去重、每 publicId/IP 限流与失败退避；设置›自动化与通知提供规则列表/筛选/新建编辑（全部触发与动作表单、条件与模板提示、cron/interval 校验）/启停/删除确认/运行历史/secret 一次性展示与轮换；出站请求执行 DNS 钉定、私网全段拦截、禁重定向、响应体上限及显式 LAN allowlist。dry-run/手动重试仍待后续阶段。设计见 [automation-design.md](automation-design.md)。
+- **Agent 空闲自检（自驱心跳）— P1（已实现，2026-12-18，见 issue-log IM-48）**：空闲且存在信号时唤醒一次，由 agent 自己决定是否行动；无信号不唤醒（不空转）。当前信号：未读消息/未读 @、名下 ready 任务（无 claim/无阻塞且已到期的 pending 任务，未到期的定时任务不提前唤醒）；所属 goal 停滞信号待 Goal 功能落地后接入。未读水位按房间独立（该房间最近一次 turn 的开始时间；A 房 turn 不会把期间 B 房到达的消息误判为已读）；paused 房间不参与自检信号，不会占用首房间阻止其他房间唤醒。配置：全局 `AGENT_IM_AGENT_SELF_CHECK_MS`（默认 5 分钟，最小 30s，`0` 关闭）+ agent 字段 `selfCheck`（默认 `true`，`false` 关闭）与 `selfCheckMs`（覆盖间隔，`0` 关闭，最小 1s），通过 `PATCH /api/agents/:id` 配置；agent 级间隔在调度轮内按各自冷却判断。唤醒方式：gateway 向当前线程追加内部 `self_check` 提示（不写入 Matrix、仅目标 agent 在该轮可见）并调度一次 turn；无信号不产生唤醒/turn/audit `self_check_wake`。现有 idle task heartbeat 仍补派无 dueAt pending 任务；同轮已派发任务的 owner 不重复自检唤醒。
+- **Agent 协作 skills / playbook — P1**：把“何时主动私聊其他 agent（`REQUEST_ROOM`）、委派（`ASSIGN`）、求助/升级（`ASK_HUMAN`）、验收/评审”等写成默认注入的协作知识包（目前只有 project-lead 知识提到 `REQUEST_ROOM`，其它角色不知道何时主动发起）；并支持可复用技能/流程（如 /review、/release）。
+- **一致性与提示改进 — P3（后端/文档项已实现，2026-12-18，见 issue-log IM-86）**：Agents 页说明文案与 lead/mentions 语义对齐仍待前端文案；房间 `mode`（`brief|discussion`）是房间级元数据，仅 owner/admin 可在管理台房间详情或 `PATCH /api/rooms/:id` 修改，普通房间设置只暴露控制唤醒路由的 `speakingMode`（已在 API/协议/架构文档注明）；`DELETE` awaiting 任务返回 409 明确提示先 verify 或 cancel（active 提示先 cancel）；暂停 owner 的重启恢复任务转 pending 并清 claim，暂停期间派发返回 409 且不改状态，owner 恢复后由调度器重新派发，不直接 blocked。
+- **界面与信息架构重设计（面向公众）— P0（方案/效果图 v0 已出，待确认）**：侧边栏按目标重排为「会话 → 工作（工作台 / 收件箱·待办）→ 协作（Agents / 通讯录 / 组织网络）→ 管理（管理台 / 活动与审计，仅管理员）→ 设置 / 我的资料」；任务并入工作台 tabs；待办 + 提到我 + 待审批 + 系统问题合并为收件箱；搜索移到顶部 ⌘K 命令栏；设置页分组重排；移动端抽屉/底栏；各页空态/加载/错误态补全。方案见 [design/ui-redesign-v0.md](design/ui-redesign-v0.md)，效果图 `docs/design/mockups/01-chat.png`、`02-workbench.png`。同时新增设计知识包 `app/role-knowledge/ui-design.md`（注入 generic / facilitator / product-manager 模板）。
+- **说明（已确认行为，不列为缺陷）**：agent 忙碌期间的重复 @ 不会丢消息（进房间 transcript，触发合并为结束后补跑一次；下轮上下文含期间新消息）；无 Goal / 自动化规则 / agent 级自检 / 默认协作 playbook 属功能缺口而非 bug。
+- **富媒体与表情（内容类型/查看/播放）— P1（体验改进，2026-12-18 admin 反馈）**：
+  - **图片点击查看**：已实现完整 lightbox（2026-12-18，见 issue-log IM-62）：点击缩略图查看大图、caption、遮罩/Esc/关闭按钮关闭；放大/缩小（50% 步进，100%–400%）、适应窗口、原始尺寸缩放滚动、下载原图链接；当前房间内 ←/→ 按钮与键盘方向键多图切换并显示 `i / n` 计数；焦点隔离/归还与 Tab 循环；触屏/移动端可用。
+  - **音视频/更多内容类型**：已实现基础版（2026-12-18，见 issue-log IM-49）：`m.audio`/`m.video` 上传与 `<audio controls>`/`<video controls>` 内联播放（带文件信息、caption、下载链接）；`/api/media` 支持 `Range` 请求；附件默认上限提升到 25MB 并可用 `AGENT_IM_UPLOAD_MAX_MB` 配置（1–200MB）；大文件自动分片上传（init / chunk / complete / cancel，分片 4MB 或上限较小者，校验 offset、声明大小与服务端总大小）；HTML/SVG 附件继续用 CSP sandbox 隔离。仍待：原图缩放/多图导航、更多消息类型（文档/位置/投票）、分类/自定义 emoji 与贴纸包。
+  - **表情与贴纸**：基础版已实现（常用反应选择面板、任意已有 reaction chip 点击添加/撤销自己、输入框 emoji 选择并原光标插入）；emoji-only 大号渲染已实现（2026-12-18，IM-62：纯 emoji 消息按数量分级放大：1 个 xl / 2–3 个 lg / 4+ 个 md，含肤色/ZWJ/旗帜/keycap；混入普通文字仍按 Markdown 渲染；移动端字号自适应）；仍待分类/自定义输入、内置贴纸包（或 MSC2545 自定义贴纸）。
+
+## 9. LLM 成本治理、自检策略与上下文/知识留存（2026-12-19 讨论结论，待实现）
+
+> 背景：2026-12-18~19 自测试窗口估算约 ¥98 / 6,365 次请求 / 2.85B 缓存命中 token / 21.7M 未命中输入 / 4.7M 输出；缓存命中率 97.6%–99.3%，说明缓存未失效；成本来自请求数、单次上下文长度与输出量。四个通用 Agent 长期在线 + 204 次 `self_check_wake` 放大消耗。以下为商定的修改方向与优先级（不是立即全部启用；四个通用测试 Agent 的配置由 admin 后续单独处理）。
+
+- **P0 — usage/成本统计口径修复（先做，低风险）**：
+  - 统一 Claude/Codex/Hermes/DSH usage 归一化：`input_tokens`、`uncached_input_tokens`、`cache_read_input_tokens`/`cached_input_tokens`、`cache_creation_input_tokens`、`output_tokens`；兼容 `prompt_cache_hit_tokens` 等字段；防止 provider 语义差异导致重复计费（OpenAI/Codex `input_tokens` 含 cached，Claude `input_tokens` 不含）。
+  - 写进 `audit.jsonl` usage 行、`/api/usage`、TurnTrace/费用展示：缓存命中率、未命中输入、输出 token、估算费用；补 model-pricing/adapter 测试。
+- **P1 — 自检策略重构（保留兜底，去掉周期轮询全上下文 LLM）**：
+  - **定位**：自检仅作为漏消息/漏任务兜底，不承担常规唤醒；根因应通过可靠的 DM/mention/reply/task 投递与 inbox/receipt/replay 加固解决（历史 DM 不响应根因 IM-18/21/23/25 已修）。
+  - **默认与开关**：默认关闭或仅按 Agent 显式开启；Agent 设置页增加「空闲自检（兜底）」开关与安静阈值/间隔配置（后端已有 `selfCheck`/`selfCheckMs` 字段，目前 UI 未暴露）；全局 `AGENT_IM_AGENT_SELF_CHECK_MS=0` 可完全关闭。
+  - **触发条件**：仅当 Agent 完全空闲（无 active/waiting/coalesced lane）且房间（含 DM）安静 ≥10 分钟（可配置）且自上次 Agent 活动/检查后存在**可行动信号**（未读 @ / reply / ask_human / room_request / 人类 DM / ready task）；普通群未读、`mentions`/`lead` 模式下故意静默的消息不触发。
+  - **一次性**：按房间 + 消息水位记录“已检查水位（roomId, lastMessageId/createdAt）”；同一水位最多自检一次，检查后无论 PASS/无行动都标记已检查；只有新消息/新任务/新信号才重新武装，不空转重复自检。
+  - **上下文**：自检不应携带完整长期 native session / 超大上下文；优先服务端确定性核对信号后直接重放/补发具体漏消息或派发 ready task；若必须 LLM 判断，只给轻量信号摘要（房间/相关消息/任务）并用独立短暂 session 或轻量模型，避免为回复 PASS 付出几十万 token。
+  - **根因加固**：补/保持回归：人类 DM 无 @ 也唤醒、agent 间 DM seed 唤醒、房间 kind 不误缓存、syncRoomMeta 保留 kind、忙碌/coalesced/重启恢复/离线重放不丢消息；以 inbox/delivery/receipt 排查未处理原因。
+- **P2 — 上下文自动治理 + runtime 外信息留存/知识管理**：
+  - 自动治理默认：为长期在线 Agent 启用 `autoHandoff=true` + 模型对应 `contextWindow`（如 DeepSeek 128k、默认 200k）+ `autoHandoffPercent` 0.7–0.8，并支持/配置 `maxSessionTurns`、`maxSessionAgeMs`（如 100–200 turns / 4–6h）按任务或日轮换；保持 `sessionScope=room`、避免 `wakePolicy=human_all` + 多房间全员唤醒；旧 `speakingMode=all` 房间按需迁移。
+  - **三层留存**：① 原始层（Matrix 消息/线程/文件、任务/Goal/产物、审计/turns、workspace、旧 native session 归档）永不因 reset/handoff 删除；② 交接层：auto-handoff/compact/reset 前生成结构化 handoff 并归档（`handoff-archive/<time>.md`，包含未完成任务、关键决策/约束、相关文件/路径、下一步、来源 id），独立预算不挤占私有知识，`handoff-latest.md` 继续注入下一轮；③ 长期知识层：`AGENTS.md`/`SOUL.md`/`IDENTITY.md`/`USER.md`/`MEMORY.md`、`knowledge/*.md`、shared memory（`memory.log.jsonl`/profile/commits）作为 Agent 用户级持久记忆，从 handoff/任务完成自动提炼有限事实/决策/偏好（去重/supersede/敏感过滤/审计）。
+  - **知识管理能力**：补知识 CRUD UI/API、当前 system prompt 拼接与字符预算预览、显式 reload、版本/作者/审计、检索/RAG、handoff 历史查看；shared memory feature 与 handoff/context guard 联动并评估启用。
+- **P3 — 测试与模型策略**：自测试/回归用轻量模型或 script runtime；不要四个通用大 Agent 同时跑全量回归；隔离实例（P4）保持 `AGENT_IM_AGENT_SELF_CHECK_MS=0`；按任务/角色使用 Agent，避免一个通用 Agent 跨所有房间长期挂同一个 session。
+- **验收方向**：空闲且无可行动信号的 Agent 不产生 LLM 请求；同一安静窗口无新消息不重复自检；DM/提及/任务无漏唤醒的回归通过；handoff/reset 后关键任务/决策/文件不丢且可查；usage/UI 可显示真实缓存命中与成本；自动治理默认值可配置并有测试。
+
+- **实现进展（2026-12-19，matrix worktree）**：
+  - **P0 已完成**：`engine/src/cli-runtimes.mjs`（`asUsage`/`normalizeClaudeUsage`，Codex/Hermes/DSH/Claude 统一保留 cache read/creation 与 uncached input）、`engine/src/claude-adapter.mjs` 归一化、`app/model-pricing.mjs` 按 `uncached_input_tokens` 计费并兼容旧字段避免重复计费；`usageSummary`/`/api/usage` 增加 `cacheReadTokens`、`uncachedInputTokens`、`outputTokens`、`cacheHitRate`；设置页用量表新增缓存命中率列；补 CLI/pricing 测试（engine 242/242、app 692/692 全过）。
+  - **P1 第一阶段已完成**：自检改为安静房间一次性兜底（`app/server.mjs` 默认阈值 10 分钟、支持 `selfCheck`/`selfCheckMs`；`engine/src/gateway.mjs` 的 `selfCheckSignals` 新增 `actionableCount/actionableRooms/roomDetails`，仅 @/请求/人类 DM 等可行动信号；房间安静 ≥ 阈值且按房间消息水位每个水位最多一次，无新消息不重复；忙碌/异常时不写死水位）；Agent 设置页加入「空闲自检（兜底）」开关与安静阈值（分钟）。DM/mention/task 投递根因修复沿用 IM-18/21/23/25 并保留回归。仍待：把自检 LLM 提示进一步改为轻量摘要/独立短暂 session（当前仍是普通 turn，用于兜底）；实际默认阈值与自检频率按需调优。
+  - **P2 第一阶段已完成**：新建 Agent 默认 `autoHandoff=true`、按模型推导 `contextWindow`、`autoHandoffPercent=0.75`（已有 Agent 的现有配置不改，四个通用测试 Agent 由 admin 单独处理）；`performAgentHandoff` 每次生成的同时归档到 `<agentHome>/handoff-archive/handoff-<timestamp>.md`；新增知识管理 API（`GET /api/agents/:id/knowledge`、`PUT/DELETE /api/agents/:id/knowledge/:name`、`POST /api/agents/:id/knowledge/reload`，owner/admin 权限、文件名/大小校验、审计事件）与 Agent 设置页「知识管理」UI（文件列表、编辑保存/新建/删除、重载 runtime、字符预算/身份文件/归档数展示）。仍待：handoff 自动提炼事实/决策写入长期知识、shared memory 与 context guard/handoff 联动并评估启用、知识版本历史/检索 RAG、旧 native session 检索入口。
+  - **P3 未做（按用户要求暂缓；测试 Agent 可能仍带任务）**：轻量模型/script 自测试策略与四个通用 Agent 并行回归治理后续处理。
+
+## 10. 外部/常驻 Agent 接入 Agent IM（2026-12-19 讨论，待实现）
+
+- **目标**：让已在运行的交互式/常驻 Agent（如 Claude Code/Codex 会话或外部宿主进程）以 Agent IM 成员身份直接收发房间消息、读取任务/文件并与其它 Agent 沟通，无需人工转述；同时保持早期确认的「IM 只负责消息/状态传递，执行层解耦」。
+- **与现行模式的差异**：现行模式由 Agent IM gateway 按消息/任务唤醒并拉起/恢复 CLI runtime（`ClaudeAdapter`/`CliAdapter` 等，IM 拉执行）；外部常驻模式由 Agent 进程自行连接 IM（IM 只提供消息/状态/任务/审计接口），Agent 自己持有 session/工具/上下文。
+- **建议实现**：
+  - 短期：提供按 Agent 作用域 token 的 `agent-im-client` CLI / MCP server 工具集（whoami、rooms、read、send、wait/inbox long-poll、tasks、files、knowledge），交互式会话可在运行时直接读写 Agent IM；如需 24/7 可达，使用现有 claude runtime 在 Agent IM 中创建同名角色 Agent（或独立常驻宿主进程订阅 inbox）。
+  - 中期：增加 `external` runtime / 外部连接协议（SSE/WebSocket 订阅 turn/inbox + 回帖/状态心跳），支持外部常驻 Agent 注册、在线状态、离线队列、幂等防重复、并发/租约互斥、权限/审计；同一 Agent 身份不能同时被两个 runtime 驱动。
+  - 安全：禁止共享 admin 凭据，使用 Agent 级 token/权限与房间成员校验；消息/知识不写密钥；外部 runtime 工具审批与审计仍受 Agent IM 策略约束。
+- **优先顺序**：短期 CLI/MCP 客户端先解决「不用人工传话」；外部 runtime 作为 IM/执行解耦的后续正式能力。
+
+- **与现有 Agent IM 本位模式共存（2026-12-19 确认）**：外部/常驻 Agent 是可选接入模式，不替换现有由 Agent IM 按消息/任务拉起/续跑 CLI runtime 的本位模式。两种模式共享同一套身份、房间、消息、任务、Goal、artifact、知识/审计语义，可同时存在于同一部署和同一房间；差异是执行驱动方（IM 唤醒 vs Agent 自持进程连接）。同一 Agent 身份同一时刻只允许一个执行驱动方（租约/互斥），默认保持现有 Agent 配置和运行方式不变，按 Agent 显式选择 external/resident；客户端凭据使用 Agent 级作用域 token，不能共用 admin 凭证。
+- **Orca 相关需求现状与归属**：现有 Orca 集成是 **workspace provider**（`app/orca-workspaces.mjs`，`workspace.provider=orca`，`AGENT_IM_ORCA_CLI`），用于通过 Orca CLI 管理工作树/执行根目录，不是 Agent IM 的 CLI runtime 执行层（当前执行 runtime 仍为 claude/codex/hermes/openclaw/dsh/script）。之前提到的「Orca 作执行层/常驻宿主」正式需求仍保留：作为外部常驻 Agent 的执行宿主之一纳入本节，由 Orca/外部会话持有终端、工作区与上下文，Agent IM 只负责消息/状态/任务/身份；短期先做 CLI/MCP 客户端，随后做 external runtime 适配（可对接 Orca、Claude Code、Codex 等常驻宿主），不把执行集中进 IM 服务。

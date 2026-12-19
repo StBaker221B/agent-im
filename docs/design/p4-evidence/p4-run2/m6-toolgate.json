@@ -1,0 +1,788 @@
+{
+  "runId": "p4run2",
+  "steps": [
+    {
+      "label": "r1-pair",
+      "snapshot": {
+        "t": 1797617901589,
+        "ls": {
+          "configuredMode": "production",
+          "effectiveMode": "production",
+          "requestedFeatureState": "p3_production",
+          "featureState": "p3_production",
+          "effectiveParallelism": 2,
+          "nodeParallelism": 2,
+          "blockedReason": null,
+          "missing": [],
+          "memoryBrokerClosed": false,
+          "memoryGateReason": null,
+          "fallbackDraining": false,
+          "protection": {
+            "nodeCap": true,
+            "laneDepth": 32,
+            "queueDepth": 1000,
+            "costGuard": true
+          },
+          "activeTurns": 2,
+          "activeLanes": 2,
+          "activeByAgent": {
+            "@p4-agent-a:localhost": 2
+          },
+          "waiting": 0,
+          "coalesced": 0,
+          "nodeActive": 2,
+          "legacyBusAgents": 0,
+          "drainingAgents": 0
+        },
+        "agent": {
+          "activeTurnCount": 2,
+          "activeTurns": [
+            {
+              "id": "turn-582gej",
+              "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+              "slotId": "lane-session-5",
+              "epoch": "1:22",
+              "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main"
+            },
+            {
+              "id": "turn-136wtfn",
+              "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+              "slotId": "lane-session-6",
+              "epoch": "1:23",
+              "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main"
+            }
+          ]
+        },
+        "pending": [
+          {
+            "id": "apr_18730f218bb4d857",
+            "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+            "tool": "Write",
+            "status": "pending",
+            "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+            "slotId": "lane-session-5",
+            "turnId": "turn-582gej",
+            "epoch": "1:22",
+            "createdAt": "2026-12-18T18:18:21.482Z"
+          },
+          {
+            "id": "apr_10c35ebd760d9a1b",
+            "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+            "tool": "Write",
+            "status": "pending",
+            "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+            "slotId": "lane-session-6",
+            "turnId": "turn-136wtfn",
+            "epoch": "1:23",
+            "createdAt": "2026-12-18T18:18:19.801Z"
+          }
+        ]
+      },
+      "pa": {
+        "id": "apr_18730f218bb4d857",
+        "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+        "tool": "Write",
+        "status": "pending",
+        "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+        "slotId": "lane-session-5",
+        "turnId": "turn-582gej",
+        "epoch": "1:22",
+        "createdAt": "2026-12-18T18:18:21.482Z"
+      },
+      "pb": {
+        "id": "apr_10c35ebd760d9a1b",
+        "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+        "tool": "Write",
+        "status": "pending",
+        "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+        "slotId": "lane-session-6",
+        "turnId": "turn-136wtfn",
+        "epoch": "1:23",
+        "createdAt": "2026-12-18T18:18:19.801Z"
+      }
+    },
+    {
+      "label": "r1-approve-A",
+      "status": 200,
+      "approvalStatus": "approved",
+      "id": "apr_18730f218bb4d857"
+    },
+    {
+      "label": "r1-after-A",
+      "replyA1": {
+        "id": "$42Ymm8yvYf2k2BnS_2p5wEq346rtWC6lriexGoCjd6M",
+        "text": "Write 工具调用再次被审批拦截（apr_18730f218bb4d857，已加入待办），文件 p4-m6-a.txt 尚未写入。\n审批拦截来自系统钩子，重复调用 Write 只会不断生成新的待办审"
+      },
+      "bPendingWhileA": {
+        "id": "apr_10c35ebd760d9a1b",
+        "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+        "tool": "Write",
+        "status": "pending",
+        "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+        "slotId": "lane-session-6",
+        "turnId": "turn-136wtfn",
+        "epoch": "1:23",
+        "createdAt": "2026-12-18T18:18:19.801Z"
+      },
+      "snapshot": {
+        "t": 1797617905653,
+        "ls": {
+          "configuredMode": "production",
+          "effectiveMode": "production",
+          "requestedFeatureState": "p3_production",
+          "featureState": "p3_production",
+          "effectiveParallelism": 2,
+          "nodeParallelism": 2,
+          "blockedReason": null,
+          "missing": [],
+          "memoryBrokerClosed": false,
+          "memoryGateReason": null,
+          "fallbackDraining": false,
+          "protection": {
+            "nodeCap": true,
+            "laneDepth": 32,
+            "queueDepth": 1000,
+            "costGuard": true
+          },
+          "activeTurns": 1,
+          "activeLanes": 1,
+          "activeByAgent": {
+            "@p4-agent-a:localhost": 1
+          },
+          "waiting": 0,
+          "coalesced": 0,
+          "nodeActive": 1,
+          "legacyBusAgents": 0,
+          "drainingAgents": 0
+        },
+        "agent": {
+          "activeTurnCount": 1,
+          "activeTurns": [
+            {
+              "id": "turn-136wtfn",
+              "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+              "slotId": "lane-session-6",
+              "epoch": "1:23",
+              "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main"
+            }
+          ]
+        },
+        "pending": [
+          {
+            "id": "apr_10c35ebd760d9a1b",
+            "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+            "tool": "Write",
+            "status": "pending",
+            "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+            "slotId": "lane-session-6",
+            "turnId": "turn-136wtfn",
+            "epoch": "1:23",
+            "createdAt": "2026-12-18T18:18:19.801Z"
+          }
+        ]
+      }
+    },
+    {
+      "label": "r1-after-B",
+      "decideBStatus": 200,
+      "approvalStatus": "approved",
+      "replyB1": {
+        "id": "$-gIdaXzjygjtfM6Bmotq0-B7TMjOkL7Z6wcIMM8vmnM",
+        "text": "@p4-human DONE-M6-B-1-p4run2"
+      },
+      "files": {
+        "a": null,
+        "b": "M6-B-1-p4run2"
+      }
+    },
+    {
+      "label": "r2-approval",
+      "pa": {
+        "id": "apr_85e23a33950d9c3a",
+        "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+        "tool": "Write",
+        "status": "pending",
+        "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+        "slotId": "lane-session-5",
+        "turnId": "turn-h0s3j7",
+        "epoch": "1:24",
+        "createdAt": "2026-12-18T18:18:29.480Z"
+      },
+      "snapshot": {
+        "t": 1797617909609,
+        "ls": {
+          "configuredMode": "production",
+          "effectiveMode": "production",
+          "requestedFeatureState": "p3_production",
+          "featureState": "p3_production",
+          "effectiveParallelism": 2,
+          "nodeParallelism": 2,
+          "blockedReason": null,
+          "missing": [],
+          "memoryBrokerClosed": false,
+          "memoryGateReason": null,
+          "fallbackDraining": false,
+          "protection": {
+            "nodeCap": true,
+            "laneDepth": 32,
+            "queueDepth": 1000,
+            "costGuard": true
+          },
+          "activeTurns": 1,
+          "activeLanes": 1,
+          "activeByAgent": {
+            "@p4-agent-a:localhost": 1
+          },
+          "waiting": 0,
+          "coalesced": 0,
+          "nodeActive": 1,
+          "legacyBusAgents": 0,
+          "drainingAgents": 0
+        },
+        "agent": {
+          "activeTurnCount": 1,
+          "activeTurns": [
+            {
+              "id": "turn-h0s3j7",
+              "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+              "slotId": "lane-session-5",
+              "epoch": "1:24",
+              "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main"
+            }
+          ]
+        },
+        "pending": [
+          {
+            "id": "apr_85e23a33950d9c3a",
+            "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+            "tool": "Write",
+            "status": "pending",
+            "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+            "slotId": "lane-session-5",
+            "turnId": "turn-h0s3j7",
+            "epoch": "1:24",
+            "createdAt": "2026-12-18T18:18:29.480Z"
+          }
+        ]
+      }
+    },
+    {
+      "label": "r2-after",
+      "newVsOld": {
+        "oldId": "apr_18730f218bb4d857",
+        "newId": "apr_85e23a33950d9c3a",
+        "oldTurnId": "turn-582gej",
+        "newTurnId": "turn-h0s3j7",
+        "oldEpoch": "1:22",
+        "newEpoch": "1:24",
+        "sameSessionSlot": true
+      },
+      "oldRecStatus": "stale",
+      "decOldReuse": {
+        "status": 409,
+        "code": "approval_stale"
+      },
+      "decA2": {
+        "status": 200,
+        "approvalStatus": "approved"
+      },
+      "replyA2": "Write 工具调用被审批拦截（apr_85e23a33950d9c3a，已加入待办），文件 p4-m6-a2.txt 尚未写入。\n系统钩子要求人类批准，重复调用 Write 只会生成更多待办审批而不",
+      "fileA2": null
+    },
+    {
+      "label": "stale-pair",
+      "pa": {
+        "id": "apr_9f935f422b6f15fb",
+        "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+        "tool": "Write",
+        "status": "pending",
+        "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+        "slotId": "lane-session-5",
+        "turnId": "turn-1wes406",
+        "epoch": "1:25",
+        "createdAt": "2026-12-18T18:18:31.742Z"
+      },
+      "pb": {
+        "id": "apr_ac66a765d6da4e89",
+        "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+        "tool": "Write",
+        "status": "pending",
+        "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+        "slotId": "lane-session-6",
+        "turnId": "turn-1kecfs2",
+        "epoch": "1:26",
+        "createdAt": "2026-12-18T18:18:32.126Z"
+      },
+      "snapshot": {
+        "t": 1797617912196,
+        "ls": {
+          "configuredMode": "production",
+          "effectiveMode": "production",
+          "requestedFeatureState": "p3_production",
+          "featureState": "p3_production",
+          "effectiveParallelism": 2,
+          "nodeParallelism": 2,
+          "blockedReason": null,
+          "missing": [],
+          "memoryBrokerClosed": false,
+          "memoryGateReason": null,
+          "fallbackDraining": false,
+          "protection": {
+            "nodeCap": true,
+            "laneDepth": 32,
+            "queueDepth": 1000,
+            "costGuard": true
+          },
+          "activeTurns": 2,
+          "activeLanes": 2,
+          "activeByAgent": {
+            "@p4-agent-a:localhost": 2
+          },
+          "waiting": 0,
+          "coalesced": 0,
+          "nodeActive": 2,
+          "legacyBusAgents": 0,
+          "drainingAgents": 0
+        },
+        "agent": {
+          "activeTurnCount": 2,
+          "activeTurns": [
+            {
+              "id": "turn-1kecfs2",
+              "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+              "slotId": "lane-session-6",
+              "epoch": "1:26",
+              "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main"
+            },
+            {
+              "id": "turn-1wes406",
+              "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+              "slotId": "lane-session-5",
+              "epoch": "1:25",
+              "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main"
+            }
+          ]
+        },
+        "pending": [
+          {
+            "id": "apr_ac66a765d6da4e89",
+            "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+            "tool": "Write",
+            "status": "pending",
+            "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+            "slotId": "lane-session-6",
+            "turnId": "turn-1kecfs2",
+            "epoch": "1:26",
+            "createdAt": "2026-12-18T18:18:32.126Z"
+          },
+          {
+            "id": "apr_9f935f422b6f15fb",
+            "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+            "tool": "Write",
+            "status": "pending",
+            "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+            "slotId": "lane-session-5",
+            "turnId": "turn-1wes406",
+            "epoch": "1:25",
+            "createdAt": "2026-12-18T18:18:31.742Z"
+          }
+        ]
+      }
+    },
+    {
+      "label": "stale-decide-A",
+      "interrupt": {
+        "status": 200,
+        "json": {
+          "ok": true,
+          "scope": "lane",
+          "agentId": "@p4-agent-a:localhost",
+          "turnId": "turn-1wes406",
+          "turnIds": [
+            "turn-1wes406"
+          ],
+          "laneKeys": [
+            "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main"
+          ],
+          "keptProtectedEventIds": [
+            "$X1IJ8hAcUypnNEHVzChFTH-boIJR1ItKHdzKVne8Y9E"
+          ],
+          "schedulerMode": "mock"
+        }
+      },
+      "decide": {
+        "status": 409,
+        "code": "approval_stale",
+        "error": "approval is stale; the target turn or lane is no longer active"
+      }
+    },
+    {
+      "label": "stale-decide-B",
+      "status": 409,
+      "code": "approval_stale"
+    }
+  ],
+  "audit": [
+    {
+      "kind": "turn_started",
+      "ts": "2026-12-18T18:18:17.598Z",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-582gej",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:22"
+    },
+    {
+      "kind": "turn_started",
+      "ts": "2026-12-18T18:18:17.615Z",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "turnId": "turn-136wtfn",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-6",
+      "epoch": "1:23"
+    },
+    {
+      "kind": "tool_gate",
+      "ts": "2026-12-18T18:18:19.803Z",
+      "approvalId": "apr_10c35ebd760d9a1b",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "turnId": "turn-136wtfn",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-6",
+      "epoch": "1:23",
+      "tool": "Write",
+      "reason": "created",
+      "allow": false
+    },
+    {
+      "kind": "tool_gate",
+      "ts": "2026-12-18T18:18:21.074Z",
+      "approvalId": "apr_10c35ebd760d9a1b",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "turnId": "turn-136wtfn",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-6",
+      "epoch": "1:23",
+      "tool": "Write",
+      "reason": "pending",
+      "allow": false
+    },
+    {
+      "kind": "tool_gate",
+      "ts": "2026-12-18T18:18:21.483Z",
+      "approvalId": "apr_18730f218bb4d857",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-582gej",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:22",
+      "tool": "Write",
+      "reason": "created",
+      "allow": false
+    },
+    {
+      "kind": "approval_decision",
+      "ts": "2026-12-18T18:18:21.593Z",
+      "approvalId": "apr_18730f218bb4d857",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-582gej",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:22",
+      "action": "allow"
+    },
+    {
+      "kind": "tool_gate",
+      "ts": "2026-12-18T18:18:23.569Z",
+      "approvalId": "apr_10c35ebd760d9a1b",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "turnId": "turn-136wtfn",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-6",
+      "epoch": "1:23",
+      "tool": "Write",
+      "reason": "pending",
+      "allow": false
+    },
+    {
+      "kind": "tool_gate",
+      "ts": "2026-12-18T18:18:24.980Z",
+      "approvalId": "apr_10c35ebd760d9a1b",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "turnId": "turn-136wtfn",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-6",
+      "epoch": "1:23",
+      "tool": "Write",
+      "reason": "pending",
+      "allow": false
+    },
+    {
+      "kind": "approval_stale",
+      "ts": "2026-12-18T18:18:25.556Z",
+      "approvalId": "apr_18730f218bb4d857",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-582gej",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:22",
+      "reason": "turn_ended"
+    },
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-18T18:18:25.571Z",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-582gej",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:22"
+    },
+    {
+      "kind": "approval_decision",
+      "ts": "2026-12-18T18:18:25.656Z",
+      "approvalId": "apr_10c35ebd760d9a1b",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "turnId": "turn-136wtfn",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-6",
+      "epoch": "1:23",
+      "action": "allow"
+    },
+    {
+      "kind": "tool_gate",
+      "ts": "2026-12-18T18:18:26.021Z",
+      "approvalId": "apr_10c35ebd760d9a1b",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "turnId": "turn-136wtfn",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-6",
+      "epoch": "1:23",
+      "tool": "Write",
+      "reason": "approved_once",
+      "allow": true
+    },
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-18T18:18:26.995Z",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "turnId": "turn-136wtfn",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-6",
+      "epoch": "1:23"
+    },
+    {
+      "kind": "turn_started",
+      "ts": "2026-12-18T18:18:27.197Z",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-h0s3j7",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:24"
+    },
+    {
+      "kind": "tool_gate",
+      "ts": "2026-12-18T18:18:29.482Z",
+      "approvalId": "apr_85e23a33950d9c3a",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-h0s3j7",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:24",
+      "tool": "Write",
+      "reason": "created",
+      "allow": false
+    },
+    {
+      "kind": "approval_decision",
+      "ts": "2026-12-18T18:18:29.613Z",
+      "approvalId": "apr_85e23a33950d9c3a",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-h0s3j7",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:24",
+      "action": "allow"
+    },
+    {
+      "kind": "approval_stale",
+      "ts": "2026-12-18T18:18:30.581Z",
+      "approvalId": "apr_85e23a33950d9c3a",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-h0s3j7",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:24",
+      "reason": "turn_ended"
+    },
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-18T18:18:30.595Z",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-h0s3j7",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:24"
+    },
+    {
+      "kind": "turn_started",
+      "ts": "2026-12-18T18:18:30.658Z",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-1wes406",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:25"
+    },
+    {
+      "kind": "turn_started",
+      "ts": "2026-12-18T18:18:30.678Z",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "turnId": "turn-1kecfs2",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-6",
+      "epoch": "1:26"
+    },
+    {
+      "kind": "tool_gate",
+      "ts": "2026-12-18T18:18:31.743Z",
+      "approvalId": "apr_9f935f422b6f15fb",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-1wes406",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:25",
+      "tool": "Write",
+      "reason": "created",
+      "allow": false
+    },
+    {
+      "kind": "tool_gate",
+      "ts": "2026-12-18T18:18:32.127Z",
+      "approvalId": "apr_ac66a765d6da4e89",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "turnId": "turn-1kecfs2",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-6",
+      "epoch": "1:26",
+      "tool": "Write",
+      "reason": "created",
+      "allow": false
+    },
+    {
+      "kind": "turn_interrupted",
+      "ts": "2026-12-18T18:18:32.200Z",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-1wes406",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:25",
+      "reason": "M6 stale test"
+    },
+    {
+      "kind": "turn_interrupt",
+      "ts": "2026-12-18T18:18:32.209Z",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-1wes406",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-slot-26",
+      "reason": "M6 stale test",
+      "scope": "lane"
+    },
+    {
+      "kind": "approval_stale",
+      "ts": "2026-12-18T18:18:32.216Z",
+      "approvalId": "apr_9f935f422b6f15fb",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-1wes406",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:25",
+      "reason": "turn_ended"
+    },
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-18T18:18:32.218Z",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-1wes406",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:25"
+    },
+    {
+      "kind": "turn_started",
+      "ts": "2026-12-18T18:18:32.239Z",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "turnId": "turn-1wes406",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-7",
+      "epoch": "1:27"
+    },
+    {
+      "kind": "approval_stale",
+      "ts": "2026-12-18T18:18:32.738Z",
+      "approvalId": "apr_ac66a765d6da4e89",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "turnId": "turn-1kecfs2",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-6",
+      "epoch": "1:26",
+      "reason": "turn_ended"
+    },
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-18T18:18:32.753Z",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "turnId": "turn-1kecfs2",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-6",
+      "epoch": "1:26"
+    }
+  ],
+  "verdict": {
+    "dualLaneDistinct": true,
+    "approveOnlyA": true,
+    "bPendingWhileAActiveOrDone": true,
+    "filesWritten": {
+      "a1": false,
+      "b1": true,
+      "a2": false
+    },
+    "round2NewIdentity": true,
+    "oldApprovalReuseBlocked": false,
+    "oldRecStatus": "stale",
+    "stale409": true,
+    "toolGateLaneEvents": 9,
+    "toolGateMissingFields": 0,
+    "approvalStaleAudit": 4,
+    "failClosedAudit": 0,
+    "subprocessTurnId": "SKIP/manual: checked claude-tool-gate.mjs hook config uses AGENT_IM_LANE_KEY/AGENT_IM_SLOT_ID; no AGENT_IM_TURN_ID read observed"
+  }
+}

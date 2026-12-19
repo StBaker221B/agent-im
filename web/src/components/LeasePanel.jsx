@@ -4,8 +4,21 @@ function timeOf(ts) {
   return Number.isNaN(date.getTime()) ? String(ts) : date.toLocaleString("zh-CN", { hour12: false });
 }
 
-export default function LeasePanel({ rows, onOpenTask }) {
-  if (!rows?.length) return <p className="muted">当前没有活跃租约</p>;
+import EmptyState from "./EmptyState";
+
+export default function LeasePanel({ rows, onOpenTask, onNew }) {
+  if (!rows?.length) {
+    return (
+      <EmptyState
+        className="compact"
+        icon="tasks"
+        title="当前没有活跃租约"
+        description="任务被 Agent 认领并占用工作区后，这里会显示租约与到期时间。"
+        actionLabel="新建任务"
+        onAction={() => onNew?.()}
+      />
+    );
+  }
   return (
     <ul className="workbench-leases">
       {rows.map((row) => (

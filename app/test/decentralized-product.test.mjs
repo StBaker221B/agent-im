@@ -240,7 +240,7 @@ test("decentralized product API: UI, org join, agents, rooms, tasks, approvals, 
     body: { userId: guestIdentity.id, nonce: badGuest.data.nonce, signature: "bogus" },
   });
   assert.equal(badLogin.status, 403);
-  const granted = await call(a.endpoint, "/api/dec/guests", {
+  const scopedGrant = await call(a.endpoint, "/api/dec/guests", {
     method: "POST",
     body: {
       userId: guestIdentity.id,
@@ -249,7 +249,17 @@ test("decentralized product API: UI, org join, agents, rooms, tasks, approvals, 
       scope: { orgIds: [orgId] },
     },
   });
+  assert.equal(scopedGrant.status, 400, "guest scope is rejected, not silently stored");
+  const granted = await call(a.endpoint, "/api/dec/guests", {
+    method: "POST",
+    body: {
+      userId: guestIdentity.id,
+      publicKey: guestIdentity.publicKey,
+      displayName: "Product Guest",
+    },
+  });
   assert.equal(granted.status, 200, JSON.stringify(granted.data));
+  assert.equal("scope" in granted.data.guest, false, "guest grant has no scope field");
   const challenge = await call(a.endpoint, "/api/dec/guest/challenge", { method: "POST", body: {} });
   const payload = `agentim-guest-login-v1\n${challenge.data.nonce}\n${guestIdentity.id}`;
   const login = await call(a.endpoint, "/api/dec/guest/login", {
@@ -261,10 +271,12 @@ test("decentralized product API: UI, org join, agents, rooms, tasks, approvals, 
     },
   });
   assert.equal(login.status, 200, JSON.stringify(login.data));
+  assert.equal("scope" in login.data.session, false, "guest session has no scope field");
   const token = login.data.session.token;
   const me = await call(a.endpoint, "/api/dec/guest/me", { token });
   assert.equal(me.status, 200);
   assert.equal(me.data.session.userId, guestIdentity.id);
+  assert.equal("scope" in me.data.session, false);
   const revoked = await call(a.endpoint, `/api/dec/guests/${encodeURIComponent(guestIdentity.id)}`, {
     method: "DELETE",
   });

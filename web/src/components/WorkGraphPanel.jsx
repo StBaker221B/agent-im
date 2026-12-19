@@ -1,3 +1,5 @@
+import EmptyState from "./EmptyState";
+
 const STAGE_LABEL = {
   ready: "可认领",
   pending: "待处理",
@@ -8,8 +10,19 @@ const STAGE_LABEL = {
   cancelled: "已取消",
 };
 
-export default function WorkGraphPanel({ rows, selectedId, onSelect, onDelete, stageOf }) {
-  if (!rows?.length) return <p className="muted">还没有工作项</p>;
+export default function WorkGraphPanel({ rows, selectedId, onSelect, onDelete, stageOf, onNew }) {
+  if (!rows?.length) {
+    return (
+      <EmptyState
+        className="compact"
+        icon="tasks"
+        title="还没有工作项"
+        description="新建任务或认领可认领的工作项后，这里会显示工作图。"
+        actionLabel="新建任务"
+        onAction={() => onNew?.()}
+      />
+    );
+  }
   return (
     <ul className="workbench-graph-list">
       {rows.map(({ task, depth, childIds }) => {

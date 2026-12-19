@@ -15,6 +15,9 @@ import { AuthStore } from "../app/auth.mjs";
 import { FileSecretStore } from "../app/secrets.mjs";
 import { Store } from "../app/store.mjs";
 import { TaskStore } from "../app/tasks.mjs";
+import { GoalStore } from "../app/goals.mjs";
+import { AutomationStore } from "../app/automations.mjs";
+import { AutomationRunStore } from "../app/automation-runner.mjs";
 import { TurnStore } from "../app/turns.mjs";
 import { ApprovalStore } from "../app/approvals.mjs";
 import { HostStore } from "../app/hosts.mjs";
@@ -37,10 +40,47 @@ const displayName = String(value("display-name", username));
 const registrationToken = String(value("registration-token", ""));
 const out = resolve(value("out", "dist/fresh-data"));
 
+async function fetchHomeserverServerName(hs, timeoutMs = 5000) {
+  const errors = [];
+  for (const path of ["/_matrix/key/v2/server", "/_synapse/admin/v1/server_version"]) {
+    try {
+      const res = await fetch(`${hs}${path}`, {
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) {
+        errors.push(`${path}: HTTP ${res.status}`);
+        continue;
+      }
+      const data = await res.json();
+      const found = String(data?.server_name ?? "").trim();
+      if (found) return found;
+      errors.push(`${path}: response has no server_name`);
+    } catch (err) {
+      errors.push(`${path}: ${err.message}`);
+    }
+  }
+  throw new Error(
+    `cannot verify homeserver server_name before registration (${errors.join("; ")}). ` +
+      `Query it with: curl -s ${hs}/_matrix/key/v2/server (or /_synapse/admin/v1/server_version)`,
+  );
+}
+
 if (!password) throw new Error("--password (or AGENT_IM_PASSWORD) is required");
 if (!username) throw new Error("--username (or AGENT_IM_USERNAME) is required");
 if (existsSync(out) && !args.includes("--force")) {
   throw new Error(`output exists: ${out}; use --force to replace`);
+}
+
+// Fail before touching registration: never register a user against the wrong
+// homeserver just because --server-name was left at the localhost default.
+const actualServerName = await fetchHomeserverServerName(homeserver);
+if (actualServerName !== serverName) {
+  throw new Error(
+    `homeserver server_name "${actualServerName}" does not match --server-name "${serverName}"; ` +
+      `refusing before registering any user. Query it with: curl -s ${homeserver}/_matrix/key/v2/server; ` +
+      `for an authorized shared production Tuwunel pass --server-name ${actualServerName}.`,
+  );
 }
 
 const admin = createMatrixAdmin({ homeserver, registrationToken });
@@ -108,6 +148,9 @@ auth.ensureAdmin({
 });
 
 new TaskStore(join(out, "tasks.json"));
+new GoalStore(join(out, "goals.json"));
+new AutomationStore(join(out, "automations.json"));
+new AutomationRunStore(join(out, "automation-runs.json"));
 new TurnStore(join(out, "turns.json"));
 new ApprovalStore({ path: join(out, "approvals.json") });
 new HostStore({ path: join(out, "hosts.json") });

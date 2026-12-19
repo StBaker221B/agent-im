@@ -1,0 +1,196 @@
+{
+  "final": {
+    "activeTurnCount": 0,
+    "laneScheduler": {
+      "configuredMode": "production",
+      "effectiveMode": "production",
+      "requestedFeatureState": "p3_production",
+      "featureState": "p3_production",
+      "effectiveParallelism": 2,
+      "nodeParallelism": 2,
+      "blockedReason": null,
+      "missing": [],
+      "memoryBrokerClosed": false,
+      "memoryGateReason": null,
+      "fallbackDraining": false,
+      "protection": {
+        "nodeCap": true,
+        "laneDepth": 32,
+        "queueDepth": 1000,
+        "costGuard": true
+      },
+      "activeTurns": 0,
+      "activeLanes": 0,
+      "activeByAgent": {},
+      "waiting": 0,
+      "coalesced": 0,
+      "nodeActive": 0,
+      "legacyBusAgents": 0,
+      "drainingAgents": 0
+    }
+  },
+  "repliesA": [
+    {
+      "id": "$rbDKts2gG-ZEG-ou1OltvvVnwd2eeowV8A8WVJ8hVHc",
+      "turnId": "turn-14kbbqp",
+      "chars": 6077,
+      "head": "@p4-human M3A-A-p4run2 并行调度与故障恢复是现代分布式系统保障性能与可靠性的两项关键能力。并行调度负责将复杂作业分解为"
+    }
+  ],
+  "repliesB": [],
+  "turns": [
+    {
+      "id": "turn-14kbbqp",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:18",
+      "status": "sent",
+      "errorCode": null,
+      "createdAt": "2026-12-18T18:15:54.994Z"
+    },
+    {
+      "id": "turn-7h1snu",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-2",
+      "epoch": "1:17",
+      "status": "failed",
+      "errorCode": "session_error",
+      "createdAt": "2026-12-18T18:15:55.009Z"
+    }
+  ],
+  "audit": [
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-18T18:15:49.363Z",
+      "turnId": "turn-1c2g2zw",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-4",
+      "epoch": "1:15"
+    },
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-18T18:15:53.820Z",
+      "turnId": "turn-o9nbd3",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-2",
+      "epoch": "1:13"
+    },
+    {
+      "kind": "turn_queued",
+      "ts": "2026-12-18T18:15:54.993Z",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main"
+    },
+    {
+      "kind": "turn_started",
+      "ts": "2026-12-18T18:15:55.004Z",
+      "turnId": "turn-14kbbqp",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-4",
+      "epoch": "1:16"
+    },
+    {
+      "kind": "turn_queued",
+      "ts": "2026-12-18T18:15:55.009Z",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main"
+    },
+    {
+      "kind": "turn_started",
+      "ts": "2026-12-18T18:15:55.022Z",
+      "turnId": "turn-7h1snu",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-2",
+      "epoch": "1:17"
+    },
+    {
+      "kind": "turn_interrupted",
+      "ts": "2026-12-18T18:15:55.045Z",
+      "turnId": "turn-14kbbqp",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-4",
+      "epoch": "1:16",
+      "reason": "M3 agent cancel p4run2"
+    },
+    {
+      "kind": "turn_interrupt",
+      "ts": "2026-12-18T18:15:55.056Z",
+      "turnId": "turn-14kbbqp",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-slot-16",
+      "reason": "M3 agent cancel p4run2"
+    },
+    {
+      "kind": "turn_interrupted",
+      "ts": "2026-12-18T18:15:55.058Z",
+      "turnId": "turn-7h1snu",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-2",
+      "epoch": "1:17",
+      "reason": "M3 agent cancel p4run2"
+    },
+    {
+      "kind": "turn_interrupt",
+      "ts": "2026-12-18T18:15:55.079Z",
+      "turnId": "turn-7h1snu",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-slot-17",
+      "reason": "M3 agent cancel p4run2"
+    },
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-18T18:15:55.087Z",
+      "turnId": "turn-14kbbqp",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-4",
+      "epoch": "1:16"
+    },
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-18T18:15:55.113Z",
+      "turnId": "turn-7h1snu",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-2",
+      "epoch": "1:17"
+    },
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-18T18:15:55.118Z",
+      "turnId": "turn-7h1snu",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-2",
+      "epoch": "1:17"
+    },
+    {
+      "kind": "turn_started",
+      "ts": "2026-12-18T18:15:55.130Z",
+      "turnId": "turn-14kbbqp",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:18"
+    },
+    {
+      "kind": "turn_finished",
+      "ts": "2026-12-18T18:16:25.650Z",
+      "turnId": "turn-14kbbqp",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-5",
+      "epoch": "1:18"
+    }
+  ]
+}

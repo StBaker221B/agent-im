@@ -23,3 +23,23 @@ export class FixedWindowLimiter {
     return { allowed: true, retryAfterMs: 0 };
   }
 }
+
+export class KeyedConcurrencyLimiter {
+  constructor({ limit = 1 } = {}) {
+    this.limit = Math.max(1, Number(limit) || 1);
+    this.entries = new Map();
+  }
+
+  tryAcquire(key) {
+    const count = this.entries.get(key) ?? 0;
+    if (count >= this.limit) return false;
+    this.entries.set(key, count + 1);
+    return true;
+  }
+
+  release(key) {
+    const count = this.entries.get(key) ?? 0;
+    if (count <= 1) this.entries.delete(key);
+    else this.entries.set(key, count - 1);
+  }
+}

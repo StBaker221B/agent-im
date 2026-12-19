@@ -214,6 +214,7 @@ test("caps rosters, changes, tasks and artifacts and flags truncation", () => {
     members: true,
     membershipChanges: true,
     tasks: true,
+    goals: false,
     artifacts: true,
   });
   assert.equal(context.room.memberCount, 35);

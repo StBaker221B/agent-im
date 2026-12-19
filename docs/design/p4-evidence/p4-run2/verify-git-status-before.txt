@@ -1,0 +1,202 @@
+ M app/admin-room-actions.mjs
+ M app/agent-awareness.mjs
+ M app/approvals.mjs
+ M app/auth.mjs
+ M app/backups.mjs
+ M app/decentralized/host.mjs
+ M app/decentralized/legacy-api.mjs
+ M app/decentralized/product-api.mjs
+ M app/gateway-client.mjs
+ M app/gateway-host.mjs
+ M app/gateway-process.mjs
+ M app/gateway-protocol.mjs
+ M app/notify.mjs
+ M app/rate-limit.mjs
+ M app/role-knowledge/role-routing.md
+ M app/role-templates.mjs
+ M app/room-lifecycle.mjs
+ M app/server.mjs
+ M app/store.mjs
+ M app/task-wiring.mjs
+ M app/tasks.mjs
+ M app/test/agent-awareness.test.mjs
+ M app/test/auth.test.mjs
+ M app/test/backups.test.mjs
+ M app/test/browser-functional.test.mjs
+ M app/test/decentralized-hardening.test.mjs
+ M app/test/decentralized-network.test.mjs
+ M app/test/decentralized-product.test.mjs
+ M app/test/gateway-ipc.test.mjs
+ M app/test/notify.test.mjs
+ M app/test/prompt-safety.test.mjs
+ M app/test/rate-limit.test.mjs
+ M app/test/role-knowledge.test.mjs
+ M app/test/room-lifecycle.test.mjs
+ M app/test/room-prefs.test.mjs
+ M app/test/task-wiring.test.mjs
+ M app/test/tasks.test.mjs
+ M app/test/tool-gate-hook.test.mjs
+ M app/test/tool-gate.test.mjs
+ M app/test/turns.test.mjs
+ M app/tool-gate.mjs
+ M app/turns.mjs
+ M docs/README.md
+ M docs/api-reference.md
+ M docs/architecture.md
+ M docs/deployment.md
+ M docs/en/README.md
+ M docs/en/api-reference.md
+ M docs/en/architecture.md
+ M docs/en/deployment.md
+ M docs/en/issue-log.md
+ M docs/en/protocol.md
+ M docs/en/requirements.md
+ M docs/en/security.md
+ M docs/issue-log.md
+ M docs/protocol.md
+ M docs/requirements.md
+ M docs/security.md
+ M engine/src/claude-adapter.mjs
+ M engine/src/cli-adapter.mjs
+ M engine/src/gateway.mjs
+ M engine/src/matrix-transport.mjs
+ M engine/src/reply.mjs
+ M engine/src/scheduler.mjs
+ M engine/test/adapter.test.mjs
+ M engine/test/cli-runtimes.test.mjs
+ M engine/test/gateway.test.mjs
+ M engine/test/helpers/fake-bus.mjs
+ M engine/test/helpers/supervisor.mjs
+ M engine/test/matrix-transport.test.mjs
+ M scripts/backup-data.ps1
+ M scripts/browser-functional.example.json
+ M scripts/browser-functional.mjs
+ M scripts/browser-smoke.mjs
+ M scripts/build-clean-data.mjs
+ M scripts/claude-tool-gate.mjs
+ M scripts/init-instance.mjs
+ M scripts/restore-data.ps1
+ M web/decentralized/app.js
+ M web/src/App.jsx
+ M web/src/api.js
+ M web/src/components/ActivityView.jsx
+ M web/src/components/AdminRoomDetailModal.jsx
+ M web/src/components/AdminRoomsView.jsx
+ M web/src/components/AgentSettings.jsx
+ M web/src/components/AgentsView.jsx
+ M web/src/components/AlertsView.jsx
+ M web/src/components/Avatar.jsx
+ M web/src/components/ChatView.jsx
+ M web/src/components/ContactsView.jsx
+ M web/src/components/InviteModal.jsx
+ M web/src/components/IssueDetailModal.jsx
+ M web/src/components/LeasePanel.jsx
+ M web/src/components/LoginView.jsx
+ M web/src/components/NeedsMePanel.jsx
+ M web/src/components/NewChatModal.jsx
+ M web/src/components/OrgNetworkSection.jsx
+ M web/src/components/OrgNetworkView.jsx
+ M web/src/components/ProfileModal.jsx
+ M web/src/components/RoomSettingsModal.jsx
+ M web/src/components/SearchView.jsx
+ M web/src/components/SessionsModal.jsx
+ M web/src/components/SettingsView.jsx
+ M web/src/components/Sidebar.jsx
+ M web/src/components/TaskModal.jsx
+ M web/src/components/TasksView.jsx
+ M web/src/components/WorkGraphPanel.jsx
+ M web/src/components/WorkItemPanel.jsx
+ M web/src/components/WorkbenchView.jsx
+ M web/src/main.jsx
+ M web/src/styles.css
+ M web/src/workbench-data.js
+?? app/agent-parallelism.mjs
+?? app/agent-shared-memory.mjs
+?? app/automation-runner.mjs
+?? app/automations.mjs
+?? app/avatars.mjs
+?? app/goals.mjs
+?? app/org-exec-runtimes.mjs
+?? app/outbound-url.mjs
+?? app/role-knowledge/ui-design.md
+?? app/role-knowledge/ui-implementation.md
+?? app/test/agent-parallelism-api.test.mjs
+?? app/test/agent-parallelism.test.mjs
+?? app/test/agent-settings-model.test.mjs
+?? app/test/appearance.test.mjs
+?? app/test/automation-runner.test.mjs
+?? app/test/automation-ui.test.mjs
+?? app/test/automations-api.test.mjs
+?? app/test/automations.test.mjs
+?? app/test/avatar-api.test.mjs
+?? app/test/avatars.test.mjs
+?? app/test/chat-emoji-input.test.mjs
+?? app/test/chat-room-dm-functional.test.mjs
+?? app/test/contrast.test.mjs
+?? app/test/decentralized-sync-incremental.test.mjs
+?? app/test/emoji-only.test.mjs
+?? app/test/goals-api.test.mjs
+?? app/test/goals.test.mjs
+?? app/test/host-admin-auth.test.mjs
+?? app/test/inbox-model.test.mjs
+?? app/test/org-exec-runtimes.test.mjs
+?? app/test/org-host-exec-auth.test.mjs
+?? app/test/outbound-url.test.mjs
+?? app/test/platform-shortcut.test.mjs
+?? app/test/self-check-heartbeat-isolated.test.mjs
+?? app/test/self-check-multiroom-isolated.test.mjs
+?? app/test/shared-memory.test.mjs
+?? app/test/sidebar-command.test.mjs
+?? app/test/startup-recovery-isolated.test.mjs
+?? app/test/task-graph-layout.test.mjs
+?? app/test/theme-contrast.test.mjs
+?? app/test/upload-meta.test.mjs
+?? app/test/upload-sessions.test.mjs
+?? app/upload-sessions.mjs
+?? docs/agent-concurrency-design.md
+?? docs/agent-concurrency-impl-plan.md
+?? docs/agent-concurrency-p4-plan.md
+?? docs/agent-concurrency-review-checklist.md
+?? docs/app-packaging-design.md
+?? docs/automation-design.md
+?? docs/design/
+?? docs/en/agent-concurrency-design.md
+?? docs/en/app-packaging-design.md
+?? docs/en/automation-design.md
+?? docs/en/goals-design.md
+?? docs/goals-design.md
+?? docs/p0-impl-notes.md
+?? engine/src/agent-lane-pool.mjs
+?? engine/src/lane-scheduler.mjs
+?? engine/test/agent-lane-pool.test.mjs
+?? engine/test/gateway-lanes.test.mjs
+?? engine/test/gateway-memory.test.mjs
+?? engine/test/lane-scheduler.test.mjs
+?? engine/test/lane-session-adapters.test.mjs
+?? scripts/automation-live-verify.mjs
+?? scripts/browser-functional.automation.json
+?? scripts/p4-cleanup-shared.mjs
+?? scripts/p4-isolated-start.ps1
+?? scripts/p4-isolated-stop.ps1
+?? scripts/parallel-live-verify.mjs
+?? web/src/agent-settings-model.mjs
+?? web/src/appearance.mjs
+?? web/src/automation-ui.mjs
+?? web/src/command-palette-model.mjs
+?? web/src/components/AppearanceControls.jsx
+?? web/src/components/AutomationSettings.jsx
+?? web/src/components/CommandPalette.jsx
+?? web/src/components/EmptyState.jsx
+?? web/src/components/GoalsPanel.jsx
+?? web/src/components/ImageLightbox.jsx
+?? web/src/components/InboxView.jsx
+?? web/src/components/LoadingState.jsx
+?? web/src/components/TaskGraph.jsx
+?? web/src/emoji-input.mjs
+?? web/src/emoji-only.mjs
+?? web/src/inbox-model.mjs
+?? web/src/platform.mjs
+?? web/src/room-filter.mjs
+?? web/src/sidebar-nav.mjs
+?? web/src/task-graph-layout.mjs
+?? web/src/upload-meta.mjs

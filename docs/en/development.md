@@ -113,3 +113,10 @@ After submitting a PR (including stacked PRs), the Checks section on the PR page
 - **Workspace providers**: `app/workspaces.mjs` / `worktrees.mjs` / `orca-workspaces.mjs`; permissions and leases in `app/task-wiring.mjs` / `gateway.mjs`.
 - **Approvals and tool gating**: `app/approvals.mjs`, `app/tool-gate.mjs`, `app/approval-policy.mjs`.
 - **Host/Turn protocol**: `app/host-turns.mjs`, `app/remote-runtime.mjs`, `scripts/runtime-host.mjs`.
+
+## Branch, worktree and service startup policy (from 2026-12-19)
+
+- Branches: `main` is the default Matrix/federation branch protected by the `protect-main` ruleset (PR required, linear history, required CI `verify`); the old centralized version is preserved as branch `centralized` and tag `centralized-final-2026-12-19`; `lite` stays separate.
+- Service startup: Agent IM is always started from the **main checkout** (Windows `<REPO>`, Ubuntu `/home/ubuntu/agent-im`), not from a temporary/feature worktree; no dedicated runtime worktree is needed. `<REPO>\app\data\start-matrix.cmd` code dir and webDist must point at the main checkout (data dir `<REPO>\app\data` remains unchanged and untracked).
+- Development & deployment flow: each agent edits in its **own git worktree** (never edit main checkout directly); run tests/lint/build on the worktree branch, commit and open a PR into `main` (direct pushes to main are rejected); after merge, admin updates main with `git pull --ff-only` and restarts the service for changes to take effect.
+- Isolation: agents do not share working worktrees; isolate test/worktree paths, ports and data dirs as needed; never commit secrets, tokens, personal data or runtime logs.

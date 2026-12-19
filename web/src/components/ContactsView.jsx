@@ -1,9 +1,14 @@
 import { useMemo, useState } from "react";
 import Avatar from "./Avatar";
 import Icon from "./Icon";
-import { agentLocationLabel } from "../agent-meta";
+import EmptyState from "./EmptyState";
+import { agentLocationLabel, visibilityLabel } from "../agent-meta.mjs";
 
-export default function ContactsView({ data, onDm, onBack }) {
+function uniqueList(values) {
+  return [...new Set((values ?? []).filter((value) => String(value ?? "").trim()).map(String))];
+}
+
+export default function ContactsView({ data, onDm, onNew, onBack, onNotify }) {
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState("all");
   const selfId = data?.human?.id;
@@ -16,7 +21,14 @@ export default function ContactsView({ data, onDm, onBack }) {
     const needle = query.trim().toLowerCase();
     if (!needle) return list;
     return list.filter((human) =>
-      [human.name, human.username, human.displayName, ...(human.orgNames ?? []), human.id]
+      [
+        human.name,
+        human.username,
+        human.displayName,
+        ...(human.orgNames ?? []),
+        ...(human.hostNames ?? []),
+        human.id,
+      ]
         .join(" ")
         .toLowerCase()
         .includes(needle),
@@ -32,151 +44,386 @@ export default function ContactsView({ data, onDm, onBack }) {
     const needle = query.trim().toLowerCase();
     if (!needle) return list;
     return list.filter((agent) =>
-      [agent.name, agent.displayName, agent.role, agent.mission, agent.ownerName, ...(agent.roles ?? [])]
+      [
+        agent.name,
+        agent.displayName,
+        agent.role,
+        agent.mission,
+        agent.ownerName,
+        agent.ownerId,
+        agent.orgName,
+        ...(agent.orgNames ?? []),
+        ...(agent.roles ?? []),
+        agentLocationLabel(agent, data?.nodePeers ?? [], data?.orgHosts ?? []),
+      ]
         .join(" ")
         .toLowerCase()
         .includes(needle),
     );
-  }, [data?.agents, query, selfId]);
+  }, [data?.agents, data?.nodePeers, data?.orgHosts, query, selfId]);
 
   const showHumans = tab === "all" || tab === "humans";
   const showAgents = tab === "all" || tab === "agents";
+  const visibleCount = (showHumans ? humans.length : 0) + (showAgents ? agents.length : 0);
+  const trimmedQuery = query.trim();
+
+  const clearSearch = () => setQuery("");
+
+  async function copyHandle(handle, name) {
+    const text = `@${handle}`;
+    let copied;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      try {
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        copied = document.execCommand("copy");
+        area.remove();
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) onNotify?.(`已复制 @${handle}`);
+    else onNotify?.(`复制失败，请手动复制 @${handle}（${name}）`);
+  }
 
   return (
-    <section className="agents-view">
-      <header className="view-head">
-        <button type="button" className="icon-btn only-mobile" onClick={onBack} aria-label="返回会话列表">
-          <Icon name="back" />
-        </button>
-        <div className="view-title">
-          <h2>通讯录</h2>
-          <p>同一组织内可联系的人类成员和公开 Agent</p>
-        </div>
-        <div className="view-actions">
-          <input
-            className="input"
-            type="search"
-            placeholder="搜索姓名、Agent、组织…"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            aria-label="搜索通讯录"
-          />
-        </div>
-      </header>
-
-      <div className="contacts-tabs" role="tablist" aria-label="通讯录分类">
-        {[
-          ["all", `全部 (${humans.length + agents.length})`],
-          ["humans", `成员 (${humans.length})`],
-          ["agents", `Agents (${agents.length})`],
-        ].map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            role="tab"
-            aria-selected={tab === value}
-            className={`ghost small${tab === value ? " active" : ""}`}
-            onClick={() => setTab(value)}
-          >
-            {label}
+    <section className="agents-view contacts-view">
+      <div className="contacts-shell">
+        <header className="view-head contacts-head">
+          <button type="button" className="icon-btn only-mobile" onClick={onBack} aria-label="返回会话列表">
+            <Icon name="back" />
           </button>
-        ))}
+          <div className="view-title">
+            <h2>通讯录</h2>
+            <p>同一组织内可联系的人类成员和公开 Agent</p>
+          </div>
+          <div className="view-actions contacts-head-meta">
+            <span className="contacts-head-count">
+              {trimmedQuery ? `匹配 ${visibleCount} 位` : `共 ${humans.length + agents.length} 位可联系人`}
+            </span>
+          </div>
+        </header>
+
+        <div className="contacts-toolbar">
+          <div className="contacts-tabs" role="tablist" aria-label="通讯录分类">
+            {[
+              ["all", `全部 (${humans.length + agents.length})`],
+              ["humans", `成员 (${humans.length})`],
+              ["agents", `Agents (${agents.length})`],
+            ].map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={tab === value}
+                className={`contacts-tab${tab === value ? " active" : ""}`}
+                onClick={() => setTab(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="contacts-search">
+            <Icon name="search" size={16} />
+            <input
+              className="input"
+              type="search"
+              placeholder="搜索姓名、@handle、Agent、组织、Host…"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              aria-label="搜索通讯录"
+            />
+            {query ? (
+              <button
+                type="button"
+                className="contacts-search-clear"
+                onClick={clearSearch}
+                aria-label="清空通讯录搜索"
+                title="清空搜索"
+              >
+                <Icon name="close" size={14} />
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {!hasContacts ? (
+          <EmptyState
+            icon="users"
+            title="暂无其他可联系人"
+            description="当前租户里还没有其他用户或公开 Agent；管理员可在设置中创建用户，或在 Agents 页创建 public Agent。"
+            actionLabel="新建会话"
+            onAction={onNew}
+          />
+        ) : visibleCount === 0 ? (
+          <EmptyState
+            icon="search"
+            title={trimmedQuery ? "没有匹配的联系人" : "这个分类暂时没有联系人"}
+            description={
+              trimmedQuery
+                ? `没有找到与「${trimmedQuery}」匹配的成员或 Agent，试试姓名、@handle、组织或 Host。`
+                : "切换上方分类查看其他可联系人。"
+            }
+            actionLabel={trimmedQuery ? "清空搜索" : "查看全部"}
+            onAction={() => (trimmedQuery ? clearSearch() : setTab("all"))}
+          />
+        ) : (
+          <div className="contacts-body">
+            {showHumans && (
+              <section className="contacts-group" aria-labelledby="contacts-members-title">
+                <div className="contacts-group-head">
+                  <h3 id="contacts-members-title">
+                    当前租户成员 <span className="contacts-group-count">({humans.length})</span>
+                  </h3>
+                  <span className="contacts-group-hint">同租户的人类成员，可直接发起私聊</span>
+                </div>
+                {humans.length ? (
+                  <div className="contacts-grid">
+                    {humans.map((human) => {
+                      const name = human.displayName || human.name || human.username || human.id;
+                      const handle = human.username || human.name || human.id;
+                      const orgNames = uniqueList(human.orgNames);
+                      const hostNames = uniqueList(human.hostNames);
+                      return (
+                        <article
+                          className="contact-card contact-human"
+                          key={human.id}
+                          data-contact-kind="human"
+                          data-contact-id={human.id}
+                        >
+                          <div className="contact-top">
+                            <div className="contact-avatar">
+                              <Avatar name={name} src={human.avatarUrl ?? null} alt={name} size={44} />
+                            </div>
+                            <div className="contact-identity">
+                              <div className="contact-name-row">
+                                <h4 title={name}>{name}</h4>
+                                {human.isAdmin ? (
+                                  <span className="contact-badge admin">组织管理员</span>
+                                ) : (
+                                  <span className="contact-badge">成员</span>
+                                )}
+                              </div>
+                              <div className="contact-handle-row">
+                                <span className="contact-handle">@{handle}</span>
+                                <span className="contact-id" title={human.id}>
+                                  {human.id}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="contact-chips">
+                            <span className="contact-chip contact-chip-role">
+                              <span className="contact-chip-label">角色</span>
+                              {human.isAdmin ? "管理员" : "成员"}
+                            </span>
+                            {orgNames.map((org) => (
+                              <span
+                                className="contact-chip contact-chip-org"
+                                key={`org-${org}`}
+                                title={`组织：${org}`}
+                              >
+                                <span className="contact-chip-label">组织</span>
+                                {org}
+                              </span>
+                            ))}
+                            {hostNames.map((host) => (
+                              <span
+                                className="contact-chip contact-chip-host"
+                                key={`host-${host}`}
+                                title={`Host：${host}`}
+                              >
+                                <span className="contact-chip-label">Host</span>
+                                {host}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="contact-foot">
+                            <span className="contact-foot-note">当前租户成员</span>
+                            <div className="contact-actions">
+                              <button
+                                type="button"
+                                className="ghost small contact-copy"
+                                onClick={() => copyHandle(handle, name)}
+                                aria-label={`复制 ${name} 的 handle @${handle}`}
+                              >
+                                复制 handle
+                              </button>
+                              <button
+                                type="button"
+                                className="primary small contact-dm"
+                                onClick={() => onDm({ kind: "human", id: human.id })}
+                                aria-label={`私聊 ${name}`}
+                              >
+                                私聊
+                              </button>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="contacts-empty-inline" role="status">
+                    <span>
+                      {trimmedQuery ? `没有匹配「${trimmedQuery}」的成员` : "当前租户暂时没有其他人类成员。"}
+                    </span>
+                    {trimmedQuery ? (
+                      <button type="button" className="ghost small" onClick={clearSearch}>
+                        清空搜索
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {showAgents && (
+              <section className="contacts-group" aria-labelledby="contacts-agents-title">
+                <div className="contacts-group-head">
+                  <h3 id="contacts-agents-title">
+                    公开 Agent <span className="contacts-group-count">({agents.length})</span>
+                  </h3>
+                  <span className="contacts-group-hint">公开或团队可见的 Agent，可按职责找到合适的助手</span>
+                </div>
+                {agents.length ? (
+                  <div className="contacts-grid">
+                    {agents.map((agent) => {
+                      const name = agent.displayName || agent.name || "Agent";
+                      const handle = agent.name || agent.id;
+                      const role = agent.role || agent.templateName || "Agent";
+                      const visibility = visibilityLabel(agent);
+                      const location = agentLocationLabel(agent, data?.nodePeers ?? [], data?.orgHosts ?? []);
+                      const orgNames = uniqueList([agent.orgName, ...(agent.orgNames ?? [])]);
+                      const extraRoles = uniqueList(agent.roles).filter(
+                        (item) => item !== agent.templateId && item !== agent.role,
+                      );
+                      const owner = agent.ownerName || agent.ownerId || "—";
+                      const mission = String(agent.mission ?? "").trim();
+                      return (
+                        <article
+                          className="contact-card contact-agent"
+                          key={agent.id}
+                          data-contact-kind="agent"
+                          data-contact-id={agent.id}
+                        >
+                          <div className="contact-top">
+                            <div className="contact-avatar">
+                              <Avatar
+                                name={name}
+                                src={agent.avatarUrl ?? null}
+                                alt={name}
+                                size={44}
+                                kind="agent"
+                              />
+                            </div>
+                            <div className="contact-identity">
+                              <div className="contact-name-row">
+                                <h4 title={name}>{name}</h4>
+                                <span className={`contact-badge visibility-${agent.visibility ?? "public"}`}>
+                                  {visibility}
+                                </span>
+                                {agent.remote ? <span className="contact-badge remote">远端</span> : null}
+                              </div>
+                              <div className="contact-handle-row">
+                                <span className="contact-handle">@{handle}</span>
+                                <span className="contact-id" title={agent.id}>
+                                  {agent.id}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="contact-chips">
+                            <span className="contact-chip contact-chip-role" title="Agent 角色">
+                              <span className="contact-chip-label">角色</span>
+                              {role}
+                            </span>
+                            {extraRoles.map((item) => (
+                              <span className="contact-chip" key={`role-${item}`} title="附加角色">
+                                {item}
+                              </span>
+                            ))}
+                            {orgNames.map((org) => (
+                              <span
+                                className="contact-chip contact-chip-org"
+                                key={`org-${org}`}
+                                title={`组织：${org}`}
+                              >
+                                <span className="contact-chip-label">组织</span>
+                                {org}
+                              </span>
+                            ))}
+                            {location ? (
+                              <span
+                                className="contact-chip contact-chip-host"
+                                title={`运行位置：${location}`}
+                              >
+                                <span className="contact-chip-label">Host</span>
+                                {location}
+                              </span>
+                            ) : null}
+                            <span className="contact-chip contact-chip-owner" title={`所有者：${owner}`}>
+                              <span className="contact-chip-label">所有者</span>
+                              {owner}
+                            </span>
+                          </div>
+                          {mission ? (
+                            <p className="contact-mission" title={mission}>
+                              {mission}
+                            </p>
+                          ) : null}
+                          <div className="contact-foot">
+                            <span className="contact-foot-note">可私聊的 Agent</span>
+                            <div className="contact-actions">
+                              <button
+                                type="button"
+                                className="ghost small contact-copy"
+                                onClick={() => copyHandle(handle, name)}
+                                aria-label={`复制 ${name} 的 handle @${handle}`}
+                              >
+                                复制 handle
+                              </button>
+                              <button
+                                type="button"
+                                className="primary small contact-dm"
+                                onClick={() => onDm(agent.id)}
+                                aria-label={`私聊 ${name}`}
+                              >
+                                私聊
+                              </button>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="contacts-empty-inline" role="status">
+                    <span>
+                      {trimmedQuery
+                        ? `没有匹配「${trimmedQuery}」的 Agent`
+                        : "当前租户还没有可见的 public / team Agent"}
+                    </span>
+                    {trimmedQuery ? (
+                      <button type="button" className="ghost small" onClick={clearSearch}>
+                        清空搜索
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
+        )}
       </div>
-
-      {!hasContacts ? (
-        <div className="empty-state">
-          <h3>暂无其他可联系人</h3>
-          <p>
-            当前租户里还没有其他用户或公开 Agent；管理员可在设置中创建用户，或在 Agents 页创建 public Agent。
-          </p>
-        </div>
-      ) : (
-        <div className="contacts-body">
-          {showHumans && (
-            <div className="contacts-group">
-              <h3>当前租户成员 ({humans.length})</h3>
-              <div className="user-list">
-                {humans.map((human) => (
-                  <div className="user-row" key={human.id}>
-                    <div className="user-meta">
-                      <Avatar name={human.displayName || human.name || "?"} size={32} />
-                      <div>
-                        <strong>
-                          {human.displayName || human.name}
-                          {human.isAdmin ? <span className="badge-role">组织管理员</span> : null}
-                        </strong>
-                        <span>
-                          @{human.username || human.name || human.id} · {human.id}
-                        </span>
-                        {human.orgNames?.length || human.hostNames?.length ? (
-                          <span>
-                            组织：{(human.orgNames ?? []).join("、") || "—"} · Hosts：
-                            {(human.hostNames ?? []).join("、") || "—"}
-                          </span>
-                        ) : null}
-                      </div>
-                    </div>
-                    <div className="row-actions">
-                      <button
-                        type="button"
-                        className="primary small"
-                        onClick={() => onDm({ kind: "human", id: human.id })}
-                      >
-                        私聊
-                      </button>
-                    </div>
-                  </div>
-                ))}
-                {!humans.length ? (
-                  <p className="settings-note">
-                    {query ? "没有匹配的成员" : "当前租户暂时没有其他人类成员。"}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-          )}
-
-          {showAgents && (
-            <div className="contacts-group">
-              <h3>公开 Agent ({agents.length})</h3>
-              <div className="user-list">
-                {agents.map((agent) => (
-                  <div className="user-row" key={agent.id}>
-                    <div className="user-meta">
-                      <Avatar name={agent.displayName || agent.name || "A"} size={32} kind="agent" />
-                      <div>
-                        <strong>
-                          {agent.displayName || agent.name}
-                          <span className="badge-role">
-                            {agent.visibility === "team" ? "team" : "public"}
-                          </span>
-                          {agent.remote ? <span className="badge-role">远端</span> : null}
-                        </strong>
-                        <span>
-                          {agent.role || agent.templateName || "Agent"} · 所有者{" "}
-                          {agent.ownerName || agent.ownerId || "—"} · Host{" "}
-                          {agentLocationLabel(agent, data?.nodePeers ?? [], data?.orgHosts ?? [])}
-                        </span>
-                        {agent.mission ? <span>{agent.mission}</span> : null}
-                      </div>
-                    </div>
-                    <div className="row-actions">
-                      <button type="button" className="primary small" onClick={() => onDm(agent.id)}>
-                        私聊
-                      </button>
-                    </div>
-                  </div>
-                ))}
-                {!agents.length ? (
-                  <p className="settings-note">
-                    {query ? "没有匹配的 Agent" : "当前租户还没有可见的 public / team Agent"}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
     </section>
   );
 }

@@ -109,7 +109,7 @@ function settingsSnapshot(room) {
   return {
     visibility: room?.visibility ?? "private",
     invitePolicy: normalizeInvitePolicy(room?.invitePolicy),
-    speakingMode: room?.speakingMode ?? "all",
+    speakingMode: room?.speakingMode ?? "lead",
     mode: room?.mode === "discussion" ? "discussion" : "brief",
     leaderId: room?.leaderId ?? null,
     dailyBudgetUsd: Number(room?.dailyBudgetUsd ?? 0),

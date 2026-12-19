@@ -10,12 +10,14 @@
 // - Replies use deterministic Matrix txn ids derived from (agent, trigger),
 //   so a retried send is deduplicated by the homeserver.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { writeFileAtomic } from "./atomic-write.mjs";
 import { dirname, join } from "node:path";
 import { AuditLog } from "./audit.mjs";
 import { parseReplyAllDetailed } from "./reply.mjs";
 import { parseMentionIds } from "./mentions.mjs";
+import { LaneScheduler } from "./lane-scheduler.mjs";
+import { AgentLanePool } from "./agent-lane-pool.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -25,6 +27,14 @@ const MEDIA_EXT = {
   "image/gif": ".gif",
   "image/webp": ".webp",
   "image/svg+xml": ".svg",
+  "audio/mpeg": ".mp3",
+  "audio/mp4": ".m4a",
+  "audio/ogg": ".ogg",
+  "audio/wav": ".wav",
+  "audio/webm": ".webm",
+  "video/mp4": ".mp4",
+  "video/webm": ".webm",
+  "video/quicktime": ".mov",
   "application/pdf": ".pdf",
   "text/plain": ".txt",
   "application/json": ".json",
@@ -69,6 +79,64 @@ function summarizeToolInput(input) {
   }
 }
 
+const EMBED_IMAGE_EXT = new Map([
+  [".png", "image/png"],
+  [".jpg", "image/jpeg"],
+  [".jpeg", "image/jpeg"],
+  [".gif", "image/gif"],
+  [".webp", "image/webp"],
+]);
+
+/**
+ * Extract existing local image files referenced in agent text (markdown
+ * `![alt](path)` or bare absolute paths). Returns the cleaned text and up to 4
+ * embeddable images (existing regular files, <= 8 MiB).
+ */
+function extractLocalImages(text, { exists = existsSync, stat = statSync } = {}) {
+  const found = [];
+  const seen = new Set();
+  const consider = (candidate) => {
+    const target = String(candidate ?? "")
+      .trim()
+      .replace(/^file:\/\/\//i, "")
+      .replace(/^["']|["']$/g, "");
+    if (!target || !/^(?:[A-Za-z]:[\\/]|\/)/.test(target)) return null;
+    const dot = target.lastIndexOf(".");
+    const ext = dot >= 0 ? target.slice(dot).toLowerCase() : "";
+    const contentType = EMBED_IMAGE_EXT.get(ext);
+    if (!contentType) return null;
+    try {
+      if (!exists(target) || !stat(target).isFile()) return null;
+      const size = stat(target).size;
+      if (!size || size > 8 * 1024 * 1024) return null;
+      const key = target.toLowerCase();
+      if (!seen.has(key) && found.length < 4) {
+        seen.add(key);
+        found.push({
+          path: target,
+          contentType,
+          filename: target.split(/[\\/]/).pop() || `image${ext}`,
+        });
+      }
+      return target;
+    } catch {
+      return null;
+    }
+  };
+  let cleaned = String(text ?? "").replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (whole, _alt, target) =>
+    consider(target) ? "" : whole,
+  );
+  cleaned = cleaned.replace(/(?:[A-Za-z]:[\\/]|\/)[^\s`"'<>|]+\.(?:png|jpe?g|gif|webp)\b/gi, (target) =>
+    consider(target) ? "" : target,
+  );
+  cleaned = cleaned
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+  return { cleaned, images: found };
+}
+
 export class Gateway {
   constructor({
     engine,
@@ -95,6 +163,7 @@ export class Gateway {
     budgetCheck = null,
     onUsage = null,
     onTurnEnd = null,
+    onToolGateTurnEnd = null,
     onEvent = null,
     onTaskCreate = null,
     onTaskAssign = null,
@@ -117,6 +186,14 @@ export class Gateway {
     turnStore = null,
     roomMetaProvider = null,
     busMode = false,
+    parallelismConfig = null,
+    laneSchedulerMode = "off",
+    allowMockMode = true,
+    featureState = null,
+    agentParallelismProvider = null,
+    nodeParallelism = null,
+    runtimeDrainTimeoutMs = 5_000,
+    sharedMemory = null,
     now = () => Date.now(),
     log = console.log,
   }) {
@@ -124,12 +201,57 @@ export class Gateway {
     // Bus mode: fan out woken agents into per-agent lanes instead of
     // serializing them through the thread floor.
     this.busMode = Boolean(busMode);
+    this.parallelismConfig = parallelismConfig;
+    const requestedLaneMode = String(laneSchedulerMode ?? "off")
+      .trim()
+      .toLowerCase();
+    if (!["off", "mock", "production", "rollback"].includes(requestedLaneMode)) {
+      throw new Error("laneSchedulerMode must be off, mock, production or rollback");
+    }
+    this.laneSchedulerMode = requestedLaneMode;
+    this.allowMockMode = Boolean(allowMockMode);
+    this.laneSchedulerRequestedFeatureState = String(
+      featureState ??
+        (requestedLaneMode === "production"
+          ? "p3_production"
+          : requestedLaneMode === "rollback"
+            ? "rollback"
+            : (this.parallelismConfig?.featureState ?? "p0_config_only")),
+    )
+      .trim()
+      .toLowerCase();
+    this.laneSchedulerEffectiveMode = requestedLaneMode === "mock" ? "mock" : "off";
+    this.laneSchedulerEffectiveFeatureState = this.parallelismConfig?.featureState ?? "p0_config_only";
+    this.laneSchedulerBlockedReason =
+      requestedLaneMode === "production"
+        ? "gate_pending"
+        : requestedLaneMode === "rollback"
+          ? "rollback_requested"
+          : null;
+    this.laneSchedulerMissing = [];
     this.pendingQueue = 0;
     this.maxQueueDepth = Math.max(1, Number(maxQueueDepth) || 1000);
     this.busLanes = new Map();
     this.busLaneDepth = new Map();
     this.busCoalesced = new Map();
+    this.drainingAgents = new Set();
+    this.fallbackDraining = false;
+    this.runtimeDrainTimeoutMs = Math.max(0, Number(runtimeDrainTimeoutMs) || 5_000);
+    this.agentParallelismProvider =
+      typeof agentParallelismProvider === "function"
+        ? agentParallelismProvider
+        : () => Math.max(1, Number(this.parallelismConfig?.defaultParallelism) || 1);
+    this.lanePools = new Map();
+    this.lanePoolAudit = new Set();
+    this.memoryGateAudit = new Set();
     this.maxLaneDepth = Math.max(1, Number(maxLaneDepth) || 32);
+    this.mockSlotSessions = new Map();
+    this.mockSlotTasks = new Map();
+    // Interrupts complete scheduler slots immediately, while the old runtime
+    // task still owns its lane-pool session until its finally cleanup runs.
+    // Hold new mock work until every cancelled slot in that interrupt has
+    // released its pool session so a protected replay cannot collide with it.
+    this.mockInterruptDrainingSlots = new Set();
     this.autoReplay = Boolean(autoReplay);
     this.autoReplayIntervalMs = Math.max(0, Number(autoReplayIntervalMs) || 0);
     this.lastAutoReplayAt = 0;
@@ -141,6 +263,8 @@ export class Gateway {
     // Turn ids interrupted by a human. #runTurn checks this after the runtime
     // returns so a late/hung CLI result cannot be committed.
     this.interruptedTurns = new Set();
+    this.activeTurnByLane = new Map();
+    this.turnEpochSeq = 0;
     this.pendingInvites = new Map();
     this.delivery = new Map();
     this.deliveryOrder = [];
@@ -151,6 +275,7 @@ export class Gateway {
     this.maxInbox = 2000;
     this.clients = clients;
     this.runtimes = runtimes;
+    this.onToolGateTurnEnd = onToolGateTurnEnd;
     this.roomMetaProvider = roomMetaProvider;
     this.rooms = rooms ? [...rooms] : [];
     this.statePath = statePath;
@@ -196,6 +321,8 @@ export class Gateway {
     this.onLeaseRelease = onLeaseRelease;
     this.leaseRenewMs = Math.max(0, Number(leaseRenewMs) || 0);
     this.turnStore = turnStore;
+    this.sharedMemory = sharedMemory;
+    this.#configureLaneScheduler({ nodeParallelism, now });
     this.lastTurnAt = new Map();
     this.turnTimes = new Map();
     // Wall-clock attach time for agents registered after startup. Used as the
@@ -204,6 +331,7 @@ export class Gateway {
 
     this.since = new Map();
     this.processed = new Set();
+    this.seedSeq = 0;
     this.lastTs = 0;
     this.sessions = new Map();
     this.roomClients = new Map();
@@ -214,6 +342,60 @@ export class Gateway {
     this.saveTimer = null;
     this.running = false;
     this.#loadState();
+  }
+
+  #configureLaneScheduler({ nodeParallelism, now }) {
+    const missing = [];
+    let effectiveMode = "off";
+    let featureState = this.parallelismConfig?.featureState ?? "p0_config_only";
+    let blockedReason = null;
+    if (this.laneSchedulerMode === "mock") {
+      if (this.allowMockMode) {
+        effectiveMode = "mock";
+      } else {
+        missing.push("mock_mode_internal_only");
+        blockedReason = "mock_mode_internal_only";
+      }
+    } else if (this.laneSchedulerMode === "rollback") {
+      featureState = "rollback";
+      blockedReason = "rollback_requested";
+    } else if (this.laneSchedulerMode === "production") {
+      if (this.laneSchedulerRequestedFeatureState !== "p3_production") {
+        missing.push("feature_state");
+      }
+      if (!this.busMode) missing.push("bus_mode");
+      if (this.#memoryGateIssue()) {
+        missing.push("shared_memory");
+      }
+      if (!this.requireToolGate) missing.push("tool_gate");
+      if (!this.turnStore) missing.push("turn_store");
+      if (typeof this.budgetCheck !== "function") missing.push("cost_guard");
+      if (missing.length) {
+        featureState = "p2_sessions_memory";
+        blockedReason = missing[0];
+      } else {
+        effectiveMode = "production";
+        featureState = "p3_production";
+      }
+    }
+    this.laneSchedulerMissing = missing;
+    this.laneSchedulerEffectiveMode = effectiveMode;
+    this.laneSchedulerEffectiveFeatureState = featureState;
+    this.laneSchedulerBlockedReason = blockedReason;
+    this.laneScheduler =
+      effectiveMode === "off"
+        ? null
+        : new LaneScheduler({
+            maxLaneDepth: this.maxLaneDepth,
+            nodeParallelism: Math.max(
+              1,
+              Number(nodeParallelism) || Number(this.parallelismConfig?.nodeParallelism) || 4,
+            ),
+            parallelismFor: (agentId) => this.#effectiveLaneParallelism(agentId),
+            isRoomPaused: (roomId) => Boolean(this.engine.rooms.get(roomId)?.paused),
+            canStart: (agentId) => !this.fallbackDraining && !this.drainingAgents.has(agentId),
+            now,
+          });
   }
 
   #loadState() {
@@ -274,8 +456,34 @@ export class Gateway {
     if (this.running) return;
     this.running = true;
     this.runGeneration += 1;
+    if (
+      this.laneSchedulerMode === "production" ||
+      this.laneSchedulerMode === "rollback" ||
+      (this.laneSchedulerMode === "mock" && this.laneSchedulerEffectiveMode === "off")
+    ) {
+      this.audit.write({
+        kind:
+          this.laneSchedulerEffectiveMode === "production"
+            ? "parallel_feature_activated"
+            : "parallel_gate_blocked",
+        reason: this.laneSchedulerBlockedReason,
+        configuredLaneSchedulerMode: this.laneSchedulerMode,
+        effectiveLaneSchedulerMode: this.laneSchedulerEffectiveMode,
+        requestedFeatureState: this.laneSchedulerRequestedFeatureState,
+        featureState: this.laneSchedulerEffectiveFeatureState,
+        effectiveParallelism: this.#effectiveGlobalParallelism(),
+        missing: [...this.laneSchedulerMissing],
+      });
+    }
+    const memoryIssue = this.#memoryGateIssue();
+    if (memoryIssue && ["mock", "production"].includes(this.laneSchedulerMode)) {
+      this.#recordMemoryDegradedAudit(memoryIssue);
+    }
     this.lastMemberRefreshAt = this.now();
-    const stale = this.turnStore?.markStale?.() ?? 0;
+    // A new gateway process cannot still own an in-flight turn. Mark every
+    // running/awaiting receipt stale before starting sync loops so a recent
+    // receipt cannot be mistaken for a live turn after restart.
+    const stale = this.turnStore?.markStale?.({ olderThanMs: 0 }) ?? 0;
     if (stale) this.log(`[gateway] ${stale} turn receipt(s) marked unknown after restart`);
     const inboxReconciled = this.reconcileInbox();
     if (inboxReconciled) this.log(`[gateway] inbox reconciled: ${inboxReconciled}`);
@@ -290,10 +498,26 @@ export class Gateway {
     for (const roomId of this.rooms) {
       await this.#enqueue(() => this.#ensureRoom(roomId));
     }
+    if (this.laneSchedulerMode === "rollback" && this.busMode) {
+      const replayed = await this.replayInbox({
+        statuses: ["pending"],
+        reason: "rollback_restart",
+        limit: Math.min(this.maxQueueDepth, 200),
+        ttlMs: Number.MAX_SAFE_INTEGER,
+      });
+      if (replayed.replayed) {
+        this.log(`[gateway] rollback replay restored ${replayed.replayed} pending trigger(s) in serial mode`);
+      }
+    }
     this.tickTimer = setInterval(() => this.#tick(), this.tickMs);
     this.tickTimer.unref?.();
     for (const [agentId, client] of this.clients) {
       this.loops.push(this.#syncLoop(agentId, client));
+    }
+    this.#pumpMockLanes();
+    for (const key of [...this.busCoalesced.keys()]) {
+      const agentId = key.split("|")[0];
+      this.#resumeLegacyCoalesced(agentId);
     }
     this.log(
       `[gateway] started rooms=${this.rooms.join(",") || "(discover)"} agents=${[...this.clients.keys()].join(",")}`,
@@ -314,6 +538,17 @@ export class Gateway {
     await Promise.race([Promise.allSettled(this.loops), sleep(timeoutMs)]);
     await Promise.race([this.queue.catch(() => {}), sleep(timeoutMs)]);
     this.save();
+    for (const entry of [...this.activeTurnByLane.values()]) {
+      this.#endToolGateTurn(entry, "gateway_stop");
+    }
+    for (const pool of this.lanePools.values()) {
+      try {
+        await pool.close();
+      } catch (err) {
+        this.log(`[gateway] close lane pool failed: ${err.message}`);
+      }
+    }
+    this.lanePools.clear();
     for (const runtime of this.runtimes.values()) {
       try {
         await runtime.close?.();
@@ -367,13 +602,312 @@ export class Gateway {
     ).catch((err) => this.log(`[gateway] block task ${taskId} failed: ${err.message}`));
   }
 
-  #activeTurnsInRoom(roomId, threadId = "main") {
+  #activeTurnsInRoom(roomId, threadId = null) {
     return (this.turnStore?.turns ?? []).filter(
       (turn) =>
         turn.roomId === roomId &&
-        turn.threadId === threadId &&
+        (!threadId || turn.threadId === threadId) &&
         (turn.status === "running" || turn.status === "awaiting_approval"),
     );
+  }
+
+  #agentHasBusyWork(agentId) {
+    if (this.laneScheduler) {
+      const snapshot = this.laneScheduler.snapshot();
+      if ((snapshot.agentActive[agentId] ?? 0) > 0) return true;
+      if (
+        snapshot.lanes.some(
+          (lane) => lane.laneKey.startsWith(`${agentId}|`) && (lane.active || lane.waiting || lane.coalesced),
+        )
+      ) {
+        return true;
+      }
+    }
+    if (this.busLanes.has(agentId) || (this.busLaneDepth.get(agentId) ?? 0) > 0) return true;
+    for (const key of this.busCoalesced.keys()) {
+      if (key.startsWith(`${agentId}|`)) return true;
+    }
+    if ([...this.activeTurnByLane.values()].some((entry) => entry.agentId === agentId)) return true;
+    return (this.turnStore?.turns ?? []).some(
+      (turn) =>
+        turn.agentId === agentId && (turn.status === "running" || turn.status === "awaiting_approval"),
+    );
+  }
+
+  #agentHasActiveExecution(agentId = null) {
+    const owns = (id) => !agentId || id === agentId;
+    for (const [id, pool] of this.lanePools) {
+      if (owns(id) && pool.activeCount() > 0) return true;
+    }
+    for (const key of this.busLanes.keys()) {
+      if (owns(key)) return true;
+    }
+    for (const entry of this.activeTurnByLane.values()) {
+      if (owns(entry.agentId)) return true;
+    }
+    return (this.turnStore?.turns ?? []).some(
+      (turn) => owns(turn.agentId) && (turn.status === "running" || turn.status === "awaiting_approval"),
+    );
+  }
+
+  async #waitForActiveDrain({ agentId = null, timeoutMs = this.runtimeDrainTimeoutMs } = {}) {
+    const deadline = this.now() + Math.max(0, Number(timeoutMs) || 0);
+    while (this.#agentHasActiveExecution(agentId)) {
+      if (this.now() >= deadline) return false;
+      await sleep(Math.min(25, Math.max(1, deadline - this.now())));
+    }
+    return true;
+  }
+
+  #markTurnInterrupted(turnId, reason, by = null) {
+    if (!turnId || !this.turnStore) return null;
+    let turn = this.turnStore.get?.(turnId) ?? null;
+    if (!turn) return null;
+    this.interruptedTurns.add(turnId);
+    try {
+      turn =
+        this.turnStore.update(turnId, {
+          status: "failed",
+          error: reason,
+          errorCode: "interrupted",
+        }) ?? turn;
+    } catch (err) {
+      this.log(`[gateway] mark interrupted turn ${turnId} failed: ${err.message}`);
+    }
+    this.audit.write({
+      kind: "turn_interrupted",
+      agentId: turn.agentId ?? null,
+      roomId: turn.roomId ?? null,
+      threadId: turn.threadId ?? null,
+      turnId,
+      laneKey: turn.laneKey ?? null,
+      slotId: turn.slotId ?? null,
+      epoch: turn.epoch ?? null,
+      parallelism: turn.parallelism ?? 1,
+      errorCode: "interrupted",
+      reason: String(reason ?? "interrupted").slice(0, 200),
+      by: by ?? null,
+    });
+    return turn;
+  }
+
+  #auditTurnFinished(agentId, roomId, threadId, triggerId) {
+    const turn =
+      this.turnStore?.findByTrigger?.({
+        roomId,
+        threadId,
+        triggerEventId: triggerId,
+        agentId,
+      }) ?? null;
+    if (!turn || !["sent", "failed", "unknown"].includes(turn.status)) return;
+    this.audit.write({
+      kind: "turn_finished",
+      agentId,
+      roomId,
+      threadId,
+      turnId: turn.id,
+      status: turn.status,
+      errorCode: turn.errorCode ?? null,
+      laneKey: turn.laneKey ?? null,
+      slotId: turn.slotId ?? null,
+      epoch: turn.epoch ?? null,
+      parallelism: turn.parallelism ?? 1,
+      usage: turn.usage ?? null,
+      costUsd: turn.costUsd ?? null,
+    });
+  }
+
+  #laneMetrics() {
+    const snapshot = this.laneScheduler?.snapshot?.() ?? null;
+    const lanes = snapshot?.lanes ?? [];
+    const activeRoomTurns = (this.turnStore?.turns ?? []).filter(
+      (turn) => turn.status === "running" || turn.status === "awaiting_approval",
+    ).length;
+    return {
+      activeTurns: activeRoomTurns,
+      activeLanes: snapshot?.activeSlots ?? 0,
+      activeByAgent: { ...(snapshot?.agentActive ?? {}) },
+      waiting: lanes.reduce((sum, lane) => sum + (lane.waiting ?? 0), 0),
+      coalesced: lanes.filter((lane) => Boolean(lane.coalesced)).length,
+      nodeActive: snapshot?.nodeActive ?? 0,
+      nodeParallelism: this.laneScheduler?.nodeParallelism ?? this.parallelismConfig?.nodeParallelism ?? 1,
+      legacyBusAgents: this.busLanes.size,
+      drainingAgents: this.drainingAgents.size,
+      fallbackDraining: this.fallbackDraining,
+    };
+  }
+
+  activeTurnSnapshot() {
+    return [...this.activeTurnByLane.values()].map((entry) => ({ ...entry }));
+  }
+
+  /**
+   * Resolve ToolGate's stable child identity to the single live turn for that
+   * lane. The child never supplies an authoritative turn id: only the active
+   * registry created by #runTurn may bind lane + slot to turn + epoch.
+   */
+  resolveToolGateTurn({ agentId, laneKey = null, slotId = null } = {}) {
+    const cleanAgent = String(agentId ?? "").trim();
+    if (!cleanAgent) {
+      return {
+        ok: false,
+        laneScoped: true,
+        status: 400,
+        code: "tool_gate_agent_missing",
+        message: "agentId required",
+      };
+    }
+    if (!this.laneScheduler || !this.busMode) {
+      return { ok: true, laneScoped: false, agentId: cleanAgent };
+    }
+    const cleanLane = String(laneKey ?? "").trim();
+    const cleanSlot = String(slotId ?? "").trim();
+    if (!cleanLane || !cleanSlot) {
+      return {
+        ok: false,
+        laneScoped: true,
+        status: 409,
+        code: "tool_gate_lane_missing",
+        message: "laneKey and slotId are required for lane-scoped tool execution",
+      };
+    }
+    if (!cleanLane.startsWith(`${cleanAgent}|`)) {
+      return {
+        ok: false,
+        laneScoped: true,
+        status: 403,
+        code: "tool_gate_lane_mismatch",
+        message: "laneKey does not belong to this agent",
+      };
+    }
+    const key = this.#activeTurnKey(cleanAgent, cleanLane);
+    const entry = this.activeTurnByLane.get(key) ?? null;
+    const activeTurns = (this.turnStore?.turns ?? []).filter(
+      (turn) =>
+        turn.agentId === cleanAgent && (turn.status === "running" || turn.status === "awaiting_approval"),
+    );
+    const sameLane = activeTurns.filter((turn) => turn.laneKey === cleanLane);
+    if (
+      sameLane.length > 1 ||
+      activeTurns.some((turn) => turn.slotId === cleanSlot && turn.laneKey !== cleanLane)
+    ) {
+      return {
+        ok: false,
+        laneScoped: true,
+        status: 409,
+        code: "tool_gate_lane_ambiguous",
+        message: "lane and slot do not identify one unique active turn",
+      };
+    }
+    if (!entry || entry.slotId !== cleanSlot) {
+      const known = (this.turnStore?.turns ?? []).some(
+        (turn) => turn.agentId === cleanAgent && turn.laneKey === cleanLane && turn.slotId === cleanSlot,
+      );
+      return {
+        ok: false,
+        laneScoped: true,
+        status: entry || known ? 409 : 403,
+        code: entry ? "tool_gate_lane_ambiguous" : known ? "tool_gate_lane_stale" : "tool_gate_lane_missing",
+        message: entry
+          ? "slotId does not match the active lane turn"
+          : known
+            ? "the approval target turn is no longer active"
+            : "no active turn matches this lane and slot",
+      };
+    }
+    const turn = this.turnStore?.get?.(entry.turnId) ?? null;
+    const fence = entry.leaseId
+      ? this.engine.fenceReason(entry.roomId, entry.threadId, cleanAgent, {
+          leaseId: entry.leaseId,
+          floorVersion: entry.floorVersion,
+        })
+      : null;
+    if (
+      !turn ||
+      (turn.status !== "running" && turn.status !== "awaiting_approval") ||
+      sameLane.length !== 1 ||
+      sameLane[0].id !== entry.turnId ||
+      fence
+    ) {
+      this.#endToolGateTurn(entry, "turn_stale");
+      return {
+        ok: false,
+        laneScoped: true,
+        status: 409,
+        code: "tool_gate_lane_stale",
+        message: fence ? `turn lease is stale: ${fence}` : "the lane turn is no longer active",
+        turnId: entry.turnId,
+        epoch: entry.epoch,
+        laneKey: entry.laneKey,
+        slotId: entry.slotId,
+      };
+    }
+    return {
+      ok: true,
+      laneScoped: true,
+      agentId: cleanAgent,
+      laneKey: entry.laneKey,
+      slotId: entry.slotId,
+      turnId: entry.turnId,
+      epoch: entry.epoch,
+      roomId: entry.roomId,
+      threadId: entry.threadId,
+    };
+  }
+
+  #activeTurnKey(agentId, laneKey) {
+    return `${agentId}\u0000${laneKey}`;
+  }
+
+  #beginToolGateTurn({ agentId, laneKey, slotId, turnId, roomId, threadId, leaseId, floorVersion }) {
+    if (!agentId || !laneKey || !slotId || !turnId) return null;
+    const key = this.#activeTurnKey(agentId, laneKey);
+    const existing = this.activeTurnByLane.get(key);
+    if (existing && existing.turnId !== turnId) {
+      this.audit.write({
+        kind: "tool_gate_lane_ambiguous",
+        agentId,
+        laneKey,
+        slotId,
+        turnId,
+        existingTurnId: existing.turnId,
+        reason: "active_turn_conflict",
+      });
+      return null;
+    }
+    const entry = {
+      agentId,
+      laneKey,
+      slotId,
+      turnId,
+      roomId,
+      threadId,
+      leaseId: leaseId ?? null,
+      floorVersion: floorVersion ?? null,
+      epoch: `${this.runGeneration}:${++this.turnEpochSeq}`,
+      registeredAt: this.now(),
+    };
+    this.activeTurnByLane.set(key, entry);
+    return entry;
+  }
+
+  #endToolGateTurn(entry, reason = "turn_ended") {
+    if (!entry) return;
+    const key = this.#activeTurnKey(entry.agentId, entry.laneKey);
+    const current = this.activeTurnByLane.get(key);
+    if (current?.turnId !== entry.turnId || current?.epoch !== entry.epoch) return;
+    this.activeTurnByLane.delete(key);
+    try {
+      Promise.resolve(
+        this.onToolGateTurnEnd?.({
+          ...entry,
+          reason,
+          endedAt: this.now(),
+        }),
+      ).catch((err) => this.log(`[gateway] tool gate turn end callback failed: ${err.message}`));
+    } catch (err) {
+      this.log(`[gateway] tool gate turn end callback failed: ${err.message}`);
+    }
   }
 
   /**
@@ -381,19 +915,33 @@ export class Gateway {
    * no cross-agent floor to revoke, so track the active turn, interrupt the
    * local CLI, and fence the late result.
    */
-  async interruptAgent({ roomId, threadId = "main", agentId, by, reason = "interrupted by human" }) {
+  async interruptAgent({
+    scope = "lane",
+    roomId,
+    threadId = "main",
+    agentId,
+    turnId = null,
+    by,
+    reason = "interrupted by human",
+  }) {
     if (!agentId) throw new Error("agentId required");
-    const active = this.turnStore?.findActive?.({ roomId, threadId, agentId }) ?? null;
+    if (this.laneScheduler) {
+      return this.#interruptMockAgent({ scope, roomId, threadId, agentId, turnId, by, reason });
+    }
+    const active =
+      (turnId ? this.turnStore?.get?.(turnId) : null) ??
+      (scope === "agent" && agentId
+        ? (this.turnStore?.turns ?? []).find(
+            (turn) =>
+              turn.agentId === agentId && (turn.status === "running" || turn.status === "awaiting_approval"),
+          )
+        : this.turnStore?.findActive?.({ roomId, threadId, agentId })) ??
+      null;
     if (!active) {
       this.audit.write({ kind: "turn_interrupt_noop", roomId, threadId, agentId, by });
       return { ok: false, reason: "no active turn", agentId, turnId: null };
     }
-    this.interruptedTurns.add(active.id);
-    try {
-      this.turnStore.update(active.id, { status: "failed", error: reason });
-    } catch (err) {
-      this.log(`[gateway] mark interrupted turn failed: ${err.message}`);
-    }
+    this.#markTurnInterrupted(active.id, reason, by);
     if (active.triggerEventId) {
       this.#setInboxStatus(agentId, active.triggerEventId, "failed", "interrupted");
       this.#blockTaskForTrigger(agentId, roomId, threadId, active.triggerEventId, reason, active.id);
@@ -409,41 +957,235 @@ export class Gateway {
       threadId,
       agentId,
       turnId: active.id,
+      scope,
       by: by ?? null,
       reason,
     });
     this.log(`[gateway] interrupted ${agentId} in ${roomId}/${threadId} (${active.id})`);
-    return { ok: true, agentId, turnId: active.id };
+    return { ok: true, scope, agentId, turnId: active.id };
+  }
+
+  async #interruptMockAgent({
+    scope = "lane",
+    roomId = null,
+    threadId = "main",
+    agentId,
+    turnId = null,
+    by,
+    reason = "interrupted by human",
+  }) {
+    const cancelled = this.laneScheduler.cancel({
+      scope,
+      agentId,
+      roomId,
+      threadId,
+      turnId,
+    });
+    const turnIds = [];
+    for (const slot of cancelled.cancelledSlots) {
+      this.mockInterruptDrainingSlots.add(slot.slotId);
+      slot.cancelled = true;
+      slot.cancelReason = reason;
+      const active =
+        (turnId ? this.turnStore?.get?.(turnId) : null) ??
+        this.turnStore?.findActive?.({
+          roomId: slot.roomId,
+          threadId: slot.threadId,
+          agentId: slot.agentId,
+        }) ??
+        null;
+      if (active) {
+        turnIds.push(active.id);
+        this.#markTurnInterrupted(active.id, reason, by);
+        if (active.triggerEventId) {
+          this.#blockTaskForTrigger(
+            slot.agentId,
+            slot.roomId,
+            slot.threadId,
+            active.triggerEventId,
+            reason,
+            active.id,
+          );
+        }
+      }
+      const runtime = this.runtimes.get(slot.agentId);
+      const pool = this.lanePools.get(slot.agentId);
+      const session =
+        pool?.sessionForJob(slot.slotId) ?? this.mockSlotSessions.get(slot.slotId) ?? slot.session;
+      try {
+        if (pool?.sessionForJob(slot.slotId)) await pool.interruptJob(slot.slotId);
+        else await Promise.resolve(runtime?.interrupt?.(session));
+      } catch (err) {
+        this.log(`[gateway] interrupt mock ${slot.agentId} failed: ${err.message}`);
+      }
+      this.audit.write({
+        kind: "turn_interrupt",
+        roomId: slot.roomId,
+        threadId: slot.threadId,
+        agentId: slot.agentId,
+        laneKey: slot.laneKey,
+        slotId: slot.slotId,
+        turnId: active?.id ?? slot.turnId ?? null,
+        scope,
+        by: by ?? null,
+        reason,
+        schedulerMode: "mock",
+      });
+    }
+    for (const eventId of cancelled.cancelledEventIds) {
+      this.#setInboxStatus(agentId, eventId, "failed", "interrupted");
+    }
+    for (const eventId of cancelled.keptProtectedEventIds) {
+      this.#setInboxStatus(agentId, eventId, "pending", "pending_after_interrupt");
+    }
+    return {
+      ok: Boolean(cancelled.cancelledSlots.length || cancelled.cancelledEventIds.length),
+      scope,
+      agentId,
+      turnId: turnIds[0] ?? null,
+      turnIds,
+      laneKeys: cancelled.cancelledSlots.map((slot) => slot.laneKey),
+      keptProtectedEventIds: cancelled.keptProtectedEventIds,
+      schedulerMode: "mock",
+    };
+  }
+
+  async #setMockRoomPaused({ roomId, paused, by = null, reason = "room paused by human", silent = false }) {
+    if (!paused) {
+      this.engine.setRoomPaused(roomId, false, by);
+      this.#pumpMockLanes();
+      if (!silent) this.audit.write({ kind: "room_resume", roomId, by });
+      return { ok: true, roomId, paused: false, schedulerMode: "mock" };
+    }
+    const cancelled = this.laneScheduler.cancelRoom(roomId);
+    this.engine.setRoomPaused(roomId, true, by);
+    const turnIds = [];
+    for (const slot of cancelled.cancelledSlots) {
+      slot.cancelled = true;
+      slot.cancelReason = reason;
+      const active =
+        this.turnStore?.findActive?.({
+          roomId: slot.roomId,
+          threadId: slot.threadId,
+          agentId: slot.agentId,
+        }) ?? null;
+      if (active) {
+        turnIds.push(active.id);
+        this.#markTurnInterrupted(active.id, reason, by);
+        if (active.triggerEventId) {
+          this.#blockTaskForTrigger(
+            slot.agentId,
+            slot.roomId,
+            slot.threadId,
+            active.triggerEventId,
+            reason,
+            active.id,
+          );
+        }
+      }
+      const pool = this.lanePools.get(slot.agentId);
+      try {
+        if (pool?.sessionForJob(slot.slotId)) await pool.interruptJob(slot.slotId);
+        else {
+          await Promise.resolve(this.runtimes.get(slot.agentId)?.interrupt?.(slot.session ?? null));
+        }
+      } catch (err) {
+        this.log(`[gateway] pause interrupt ${slot.agentId} failed: ${err.message}`);
+      }
+      this.audit.write({
+        kind: "turn_interrupt",
+        roomId: slot.roomId,
+        threadId: slot.threadId,
+        agentId: slot.agentId,
+        laneKey: slot.laneKey,
+        slotId: slot.slotId,
+        turnId: active?.id ?? slot.turnId ?? null,
+        by,
+        reason,
+        schedulerMode: "mock",
+      });
+    }
+    const cancelledSet = new Set(cancelled.cancelledEventIds);
+    const protectedSet = new Set(cancelled.keptProtectedEventIds);
+    for (const record of this.inbox.values()) {
+      if (record.roomId !== roomId) continue;
+      if (cancelledSet.has(record.eventId)) {
+        this.#setInboxStatus(record.agentId, record.eventId, "failed", "room_paused");
+      } else if (protectedSet.has(record.eventId)) {
+        this.#setInboxStatus(record.agentId, record.eventId, "pending", "pending_after_pause");
+      }
+    }
+    if (!silent) {
+      this.audit.write({
+        kind: "room_pause",
+        roomId,
+        agentId: cancelled.cancelledSlots[0]?.agentId ?? null,
+        agents: [...new Set(cancelled.cancelledSlots.map((slot) => slot.agentId))],
+        turnIds,
+        lanes: cancelled.cancelledSlots.map((slot) => slot.laneKey),
+        keptProtected: cancelled.keptProtectedEventIds,
+        by,
+      });
+    }
+    return {
+      ok: true,
+      roomId,
+      paused: true,
+      turnIds,
+      lanes: cancelled.cancelledSlots.map((slot) => slot.laneKey),
+      keptProtectedEventIds: cancelled.keptProtectedEventIds,
+      schedulerMode: "mock",
+    };
   }
 
   async interruptTurn({
+    scope = "lane",
     roomId,
     threadId = "main",
     agentId = null,
+    turnId = null,
     by,
     reason = "interrupted by human",
   } = {}) {
     const thread = this.engine.getThread(roomId, threadId);
     if (!thread) throw new Error("unknown thread");
     if (agentId) {
-      const result = await this.interruptAgent({ roomId, threadId, agentId, by, reason });
+      const result = await this.interruptAgent({
+        scope,
+        roomId,
+        threadId,
+        agentId,
+        turnId,
+        by,
+        reason,
+      });
       if (!this.busMode && thread.floor.holder === agentId) {
         this.engine.interrupt(roomId, threadId, by, { clearQueue: true });
       }
       return result;
     }
     if (this.busMode) {
-      const active = this.#activeTurnsInRoom(roomId, threadId);
+      const active = turnId
+        ? this.#activeTurnsInRoom(roomId, threadId).filter((turn) => turn.id === turnId)
+        : this.#activeTurnsInRoom(roomId, threadId);
       const agents = [...new Set(active.map((turn) => turn.agentId))];
       for (const id of agents) {
-        await this.interruptAgent({ roomId, threadId, agentId: id, by, reason });
+        await this.interruptAgent({
+          scope,
+          roomId,
+          threadId,
+          agentId: id,
+          turnId: active.length === 1 ? active[0].id : null,
+          by,
+          reason,
+        });
       }
       const result = this.engine.interrupt(roomId, threadId, by, { clearQueue: true });
       return { ok: true, ...result, agents, turnIds: active.map((turn) => turn.id) };
     }
     const holder = thread.floor.holder && thread.floor.holder !== by ? thread.floor.holder : null;
-    let active = null;
-    if (holder && this.turnStore?.findActive) {
+    let active = turnId ? (this.turnStore?.get?.(turnId) ?? null) : null;
+    if (!active && holder && this.turnStore?.findActive) {
       try {
         active = this.turnStore.findActive({ roomId, threadId, agentId: holder });
       } catch {
@@ -452,11 +1194,7 @@ export class Gateway {
     }
     const result = this.engine.interrupt(roomId, threadId, by, { clearQueue: true });
     if (active) {
-      try {
-        await this.turnStore.update(active.id, { status: "failed", error: reason });
-      } catch (err) {
-        this.log(`[gateway] mark interrupted turn failed: ${err.message}`);
-      }
+      this.#markTurnInterrupted(active.id, reason, by);
     }
     if (holder) {
       const runtime = this.runtimes.get(holder);
@@ -471,6 +1209,7 @@ export class Gateway {
       threadId,
       agentId: holder,
       turnId: active?.id ?? null,
+      scope,
       previous: result.previous ?? null,
       by: by ?? null,
     });
@@ -491,30 +1230,32 @@ export class Gateway {
     reason = "room paused by human",
     silent = false,
   } = {}) {
-    const thread = this.engine.getThread(roomId, threadId);
-    const activeTurns = paused
-      ? this.busMode
-        ? this.#activeTurnsInRoom(roomId, threadId)
-        : (() => {
-            const holder = thread?.floor.holder && thread.floor.holder !== by ? thread.floor.holder : null;
-            if (!holder) return [];
-            const active = this.turnStore?.findActive?.({ roomId, threadId, agentId: holder }) ?? null;
-            return active ? [active] : [];
-          })()
-      : [];
+    if (this.laneScheduler) {
+      return this.#setMockRoomPaused({ roomId, paused, by, reason, silent });
+    }
+    const activeTurns = paused ? this.#activeTurnsInRoom(roomId, null) : [];
     const agents = [...new Set(activeTurns.map((turn) => turn.agentId))];
     this.engine.setRoomPaused(roomId, Boolean(paused), by);
-    for (const id of agents) {
-      await this.interruptAgent({ roomId, threadId, agentId: id, by, reason });
+    for (const active of activeTurns) {
+      await this.interruptAgent({
+        scope: "lane",
+        roomId: active.roomId ?? roomId,
+        threadId: active.threadId ?? "main",
+        agentId: active.agentId,
+        turnId: active.id,
+        by,
+        reason,
+      });
     }
     if (!silent) {
       this.audit.write({
         kind: paused ? "room_pause" : "room_resume",
         roomId,
-        threadId,
+        threadId: null,
         agentId: agents[0] ?? null,
         agents,
         turnIds: activeTurns.map((turn) => turn.id),
+        threads: [...new Set(activeTurns.map((turn) => turn.threadId ?? "main"))],
         by,
       });
     }
@@ -549,29 +1290,286 @@ export class Gateway {
     return { added: true };
   }
 
+  async #interruptActiveForDrain({ agentId = null, reason = "runtime replaced" } = {}) {
+    const owns = (id) => !agentId || id === agentId;
+    const slots = [];
+    if (this.laneScheduler) {
+      for (const slot of this.laneScheduler.activeFor(agentId)) {
+        if (!owns(slot.agentId)) continue;
+        slot.cancelled = true;
+        slot.cancelReason = reason;
+        slot.discardSession = true;
+        slot.discardReason = reason;
+        const active =
+          (slot.turnId ? this.turnStore?.get?.(slot.turnId) : null) ??
+          this.turnStore?.findActive?.({
+            roomId: slot.roomId,
+            threadId: slot.threadId,
+            agentId: slot.agentId,
+          }) ??
+          null;
+        if (active) {
+          this.#markTurnInterrupted(active.id, reason, "runtime_drain");
+          if (active.triggerEventId) {
+            this.#blockTaskForTrigger(
+              slot.agentId,
+              slot.roomId,
+              slot.threadId,
+              active.triggerEventId,
+              reason,
+              active.id,
+            );
+          }
+        }
+        const pool = this.lanePools.get(slot.agentId);
+        try {
+          if (pool?.sessionForJob(slot.slotId)) await pool.interruptJob(slot.slotId, { reason });
+          else {
+            await Promise.resolve(this.runtimes.get(slot.agentId)?.interrupt?.(slot.session ?? null));
+          }
+        } catch (err) {
+          this.log(`[gateway] drain interrupt ${slot.agentId} failed: ${err.message}`);
+        }
+        this.laneScheduler.complete(slot.slotId);
+        slots.push(slot);
+      }
+    }
+    const activeTurns = (this.turnStore?.turns ?? []).filter(
+      (turn) =>
+        owns(turn.agentId) &&
+        (turn.status === "running" || turn.status === "awaiting_approval") &&
+        !slots.some((slot) => slot.turnId === turn.id),
+    );
+    const interrupted = new Set();
+    for (const turn of activeTurns) {
+      this.#markTurnInterrupted(turn.id, reason, "runtime_drain");
+      interrupted.add(turn.agentId);
+      if (turn.triggerEventId) {
+        this.#setInboxStatus(turn.agentId, turn.triggerEventId, "failed", "interrupted");
+        this.#blockTaskForTrigger(
+          turn.agentId,
+          turn.roomId,
+          turn.threadId,
+          turn.triggerEventId,
+          reason,
+          turn.id,
+        );
+      }
+    }
+    for (const id of interrupted) {
+      const session =
+        this.sessions.get(id) ??
+        [...(this.lanePools.get(id)?.slots.values?.() ?? [])].find((slot) => slot.sessionRef)?.sessionRef;
+      await Promise.resolve(this.runtimes.get(id)?.interrupt?.(session)).catch((err) =>
+        this.log(`[gateway] drain interrupt ${id} failed: ${err.message}`),
+      );
+    }
+    return { slots, turns: activeTurns };
+  }
+
+  #resumeLegacyCoalesced(agentId) {
+    if (this.laneScheduler || this.busLanes.has(agentId)) return false;
+    for (const [key, pending] of this.busCoalesced) {
+      if (!key.startsWith(`${agentId}|`)) continue;
+      this.busCoalesced.delete(key);
+      this.#scheduleBusTurn(agentId, pending.roomId, pending.threadId, pending.trigger, pending.protected);
+      return true;
+    }
+    return false;
+  }
+
   /** Swap the runtime used by a live agent (after config updates or resume). */
-  async replaceRuntime(agentId, runtime, previousRuntime = null) {
+  async replaceRuntime(
+    agentId,
+    runtime,
+    previousRuntime = null,
+    { drainTimeoutMs = this.runtimeDrainTimeoutMs } = {},
+  ) {
     const attached = this.clients.has(agentId);
     // Callers share the runtimes Map with the host, so by the time this runs
     // the map may already point at `runtime`; take the caller's previous ref.
     const old = previousRuntime ?? this.runtimes.get(agentId);
-    if (attached) this.runtimes.set(agentId, runtime);
-    if (old && old !== runtime) {
-      try {
-        await old.close?.();
-      } catch (err) {
-        this.log(`[gateway] close replaced runtime ${agentId} failed: ${err.message}`);
+    this.drainingAgents.add(agentId);
+    if (old) this.runtimes.set(agentId, old);
+    let drained = false;
+    let cancelled = 0;
+    try {
+      drained = await this.#waitForActiveDrain({ agentId, timeoutMs: drainTimeoutMs });
+      if (!drained) {
+        const interrupted = await this.#interruptActiveForDrain({
+          agentId,
+          reason: "runtime replaced",
+        });
+        cancelled = interrupted.slots.length + interrupted.turns.length;
+        drained = await this.#waitForActiveDrain({
+          agentId,
+          timeoutMs: Math.min(Math.max(50, this.runtimeDrainTimeoutMs), 1_000),
+        });
       }
+      const pool = this.lanePools.get(agentId);
+      if (pool) {
+        try {
+          await pool.close();
+        } catch (err) {
+          this.log(`[gateway] close lane pool ${agentId} failed: ${err.message}`);
+        }
+        this.lanePools.delete(agentId);
+      }
+      if (old && old !== runtime) {
+        try {
+          await old.close?.();
+        } catch (err) {
+          this.log(`[gateway] close replaced runtime ${agentId} failed: ${err.message}`);
+        }
+      }
+      if (attached) this.runtimes.set(agentId, runtime);
+    } finally {
+      this.drainingAgents.delete(agentId);
     }
+    if (attached) {
+      this.#pumpMockLanes();
+      this.#resumeLegacyCoalesced(agentId);
+      await this.replayInbox({
+        agentId,
+        statuses: ["pending"],
+        reason: "runtime_replaced",
+        limit: Math.min(this.maxQueueDepth, 200),
+      });
+    }
+    this.audit.write({
+      kind: "runtime_replaced",
+      agentId,
+      drained,
+      cancelled,
+      featureState: this.laneSchedulerEffectiveFeatureState,
+      effectiveParallelism: this.#effectiveGlobalParallelism(),
+      preserved: {
+        waiting: this.#laneMetrics().waiting,
+        coalesced: this.#laneMetrics().coalesced,
+        pendingInbox: this.inboxList({ agentId, status: "pending", limit: 200 }).length,
+      },
+      runtime: runtime?.capabilities?.() ?? null,
+    });
     return attached;
+  }
+
+  /**
+   * Emergency fallback drain: stop opening new mock lanes, let active slots
+   * finish, and preserve waiting/coalesced/inbox work without enabling
+   * production parallelism. P3-T4 owns the actual feature-state transition.
+   */
+  async drainForFallback({ reason = "fallback", timeoutMs = this.runtimeDrainTimeoutMs } = {}) {
+    const previousMode = this.laneSchedulerEffectiveMode;
+    const metricsBefore = this.#laneMetrics();
+    this.fallbackDraining = true;
+    this.laneSchedulerEffectiveMode = "off";
+    this.laneSchedulerBlockedReason = "rollback";
+    if (previousMode === "production") this.laneSchedulerEffectiveFeatureState = "rollback";
+    let drained = await this.#waitForActiveDrain({ timeoutMs });
+    let cancelled = 0;
+    if (!drained) {
+      const interrupted = await this.#interruptActiveForDrain({
+        reason: "parallel fallback",
+      });
+      cancelled = interrupted.slots.length + interrupted.turns.length;
+      drained = await this.#waitForActiveDrain({
+        timeoutMs: Math.min(Math.max(50, timeoutMs), 1_000),
+      });
+    }
+    const metrics = this.#laneMetrics();
+    this.audit.write({
+      kind: "parallel_rollback_drain",
+      reason,
+      cancelled,
+      featureState: this.laneSchedulerEffectiveFeatureState,
+      effectiveParallelism: 1,
+      activeBefore: metricsBefore.activeLanes,
+      waitingBefore: metricsBefore.waiting,
+      coalescedBefore: metricsBefore.coalesced,
+      ...metrics,
+      pendingInbox: this.inboxList({ status: "pending", limit: 200 }).length,
+    });
+    return {
+      ok: true,
+      drained,
+      cancelled,
+      waiting: metrics.waiting,
+      coalesced: metrics.coalesced,
+      pendingInbox: this.inboxList({ status: "pending", limit: 200 }).length,
+      featureState: this.laneSchedulerEffectiveFeatureState,
+      effectiveParallelism: 1,
+    };
+  }
+
+  resumeAfterFallbackDrain() {
+    if (!this.fallbackDraining) return false;
+    this.fallbackDraining = false;
+    if (this.laneSchedulerMode === "mock") {
+      this.laneSchedulerEffectiveMode = "mock";
+      this.laneSchedulerBlockedReason = null;
+    }
+    this.#pumpMockLanes();
+    return true;
   }
 
   /** Stop syncing and remove an agent from the engine (soft delete helper). */
   async removeAgent(agentId) {
     const client = this.clients.get(agentId);
     const runtime = this.runtimes.get(agentId);
+    this.drainingAgents.add(agentId);
+    const eventIds = [];
+    let slots = 0;
+    let turns = 0;
+    if (this.laneScheduler) {
+      const removed = this.laneScheduler.removeAgent(agentId);
+      slots = removed.slots.length;
+      eventIds.push(...removed.eventIds);
+      for (const slot of removed.slots) {
+        const active =
+          (slot.turnId ? this.turnStore?.get?.(slot.turnId) : null) ??
+          this.turnStore?.findActive?.({
+            roomId: slot.roomId,
+            threadId: slot.threadId,
+            agentId,
+          }) ??
+          null;
+        if (active) {
+          this.#markTurnInterrupted(active.id, "agent removed", "agent_stop");
+          turns += 1;
+        }
+      }
+    } else {
+      const activeTurns = (this.turnStore?.turns ?? []).filter(
+        (turn) =>
+          turn.agentId === agentId && (turn.status === "running" || turn.status === "awaiting_approval"),
+      );
+      turns = activeTurns.length;
+      for (const turn of activeTurns) {
+        this.#markTurnInterrupted(turn.id, "agent removed", "agent_stop");
+        if (turn.triggerEventId) eventIds.push(turn.triggerEventId);
+      }
+      for (const [key, pending] of [...this.busCoalesced]) {
+        if (!key.startsWith(`${agentId}|`)) continue;
+        this.busCoalesced.delete(key);
+        eventIds.push(...(pending.protected ?? []).map((entry) => entry.id));
+        if (pending.trigger?.id) eventIds.push(pending.trigger.id);
+      }
+    }
+    for (const eventId of new Set(eventIds)) {
+      this.#setInboxStatus(agentId, eventId, "failed", "agent_removed");
+    }
+    await Promise.resolve(runtime?.interrupt?.(this.sessions.get(agentId))).catch(() => {});
     this.clients.delete(agentId);
     this.runtimes.delete(agentId);
+    const pool = this.lanePools.get(agentId);
+    this.lanePools.delete(agentId);
+    if (pool) {
+      try {
+        await pool.close();
+      } catch {
+        // lane pool cleanup is best-effort during delete
+      }
+    }
     try {
       await runtime?.close?.();
     } catch {
@@ -588,12 +1586,45 @@ export class Gateway {
     for (const [roomId, roomClient] of this.roomClients) {
       if (roomClient === client) this.roomClients.delete(roomId);
     }
+    this.drainingAgents.delete(agentId);
+    this.audit.write({
+      kind: "agent_stop",
+      agentId,
+      slots,
+      turns,
+      events: new Set(eventIds).size,
+      cleaned: true,
+    });
     this.log(`[gateway] agent removed ${agentId}`);
     return Boolean(client);
   }
 
   /** Drop stale turn/floor state after a hard kill; call before resume. */
   resetAfterKill() {
+    const activeSlots = this.laneScheduler?.resetActivePreservingQueue() ?? [];
+    for (const slot of activeSlots) {
+      const active =
+        (slot.turnId ? this.turnStore?.get?.(slot.turnId) : null) ??
+        this.turnStore?.findActive?.({
+          roomId: slot.roomId,
+          threadId: slot.threadId,
+          agentId: slot.agentId,
+        }) ??
+        null;
+      if (active && ["running", "awaiting_approval"].includes(active.status)) {
+        this.interruptedTurns.add(active.id);
+        try {
+          this.turnStore.update(active.id, {
+            status: "unknown",
+            error: "gateway reset after kill",
+            errorCode: "gateway_reset",
+          });
+        } catch {}
+      }
+    }
+    this.busLanes.clear();
+    this.busLaneDepth.clear();
+    this.drainingAgents.clear();
     for (const thread of this.engine.threads.values()) {
       if (thread.floor?.holder) thread.states.set(thread.floor.holder, "error");
       if (thread.floor) {
@@ -609,6 +1640,13 @@ export class Gateway {
     }
     this.queue = Promise.resolve();
     this.sessions.clear();
+    for (const entry of [...this.activeTurnByLane.values()]) {
+      this.#endToolGateTurn(entry, "gateway_reset");
+    }
+    for (const pool of this.lanePools.values()) {
+      Promise.resolve(pool.close()).catch(() => {});
+    }
+    this.lanePools.clear();
     this.lastTurnAt.clear();
     this.turnTimes.clear();
     this.log("[gateway] stale turn/floor state cleared after kill");
@@ -748,8 +1786,16 @@ export class Gateway {
         this.#setInboxStatus(record.agentId, record.eventId, "processed", "already sent");
         continue;
       }
-      if (turn && ["running", "granted", "received"].includes(turn.status)) {
+      if (turn && ["running", "awaiting_approval", "granted", "received"].includes(turn.status)) {
         record.reason = `turn ${turn.status}`;
+        continue;
+      }
+      if (this.laneScheduler?.coversTrigger?.(record.agentId, record.eventId)) {
+        if (record.status === "failed") {
+          this.#setInboxStatus(record.agentId, record.eventId, "pending", "already_scheduled");
+        } else {
+          record.reason = "already_scheduled";
+        }
         continue;
       }
       if (turn && ["unknown", "failed"].includes(turn.status)) {
@@ -782,47 +1828,121 @@ export class Gateway {
     return this.#enqueue(() => this.#ensureRoom(roomId));
   }
 
+  /** Refresh a room's member list without taking the queue (caller already holds it). */
+  async #syncRoomNow(roomId) {
+    if (!this.running) return null;
+    if (!this.engine.rooms.has(roomId)) await this.#ensureRoom(roomId);
+    if (!this.engine.rooms.has(roomId)) return null;
+    const client = await this.#clientForRoom(roomId);
+    if (!client) return null;
+    const memberIds = await client.members(roomId);
+    const room = this.engine.rooms.get(roomId);
+    if (!room) return null;
+    const before = new Set(room.members);
+    const after = new Set(memberIds);
+    const changes = [];
+    for (const memberId of before) {
+      if (!after.has(memberId)) {
+        this.engine.noteMembership(roomId, "leave", memberId);
+        this.engine.removeRoomMember(roomId, memberId);
+        changes.push({ action: "leave", id: memberId });
+      }
+    }
+    for (const memberId of after) {
+      // Only the newly added members get a watermark; existing members keep
+      // their history and context.
+      if (!before.has(memberId)) {
+        this.engine.addRoomMember(roomId, memberId, { joinedAt: this.now() });
+        this.engine.noteMembership(roomId, "join", memberId);
+        changes.push({ action: "join", id: memberId });
+      }
+    }
+    room.members = memberIds;
+    // Kind is derived from membership when a room is first discovered. A room
+    // first seen with only 2 members (e.g. mid-creation before the remaining
+    // joins landed) must be promoted to "group" once more members appear;
+    // otherwise every agent member is treated as directly mentioned forever.
+    const nextKind = memberIds.length === 2 ? "dm" : "group";
+    if (room.kind !== nextKind) {
+      changes.push({ action: "kind", from: room.kind ?? null, to: nextKind });
+      room.kind = nextKind;
+    }
+    const thread = this.engine.getThread(roomId, "main");
+    if (thread) {
+      for (const memberId of memberIds) {
+        const member = this.engine.agents.get(memberId);
+        if (member?.kind !== "agent") continue;
+        if (!thread.states.has(memberId)) thread.states.set(memberId, "idle");
+        if (!thread.seenVersion.has(memberId)) thread.seenVersion.set(memberId, thread.version);
+      }
+    }
+    if (changes.length) this.audit.write({ kind: "room_members", roomId, members: memberIds, changes });
+    return memberIds;
+  }
+
   /** Refresh a room's member list after an invite (control plane). */
   async syncRoom(roomId) {
     if (!this.running) return null;
-    return this.#enqueue(async () => {
-      if (!this.engine.rooms.has(roomId)) return this.#ensureRoom(roomId);
-      const client = await this.#clientForRoom(roomId);
-      if (!client) return null;
-      const memberIds = await client.members(roomId);
-      const room = this.engine.rooms.get(roomId);
-      const before = new Set(room.members);
-      const after = new Set(memberIds);
-      const changes = [];
-      for (const memberId of before) {
-        if (!after.has(memberId)) {
-          this.engine.noteMembership(roomId, "leave", memberId);
-          this.engine.removeRoomMember(roomId, memberId);
-          changes.push({ action: "leave", id: memberId });
-        }
-      }
-      for (const memberId of after) {
-        // Only the newly added members get a watermark; existing members keep
-        // their history and context.
-        if (!before.has(memberId)) {
-          this.engine.addRoomMember(roomId, memberId, { joinedAt: this.now() });
-          this.engine.noteMembership(roomId, "join", memberId);
-          changes.push({ action: "join", id: memberId });
-        }
-      }
-      room.members = memberIds;
-      const thread = this.engine.getThread(roomId, "main");
-      if (thread) {
-        for (const memberId of memberIds) {
-          const member = this.engine.agents.get(memberId);
-          if (member?.kind !== "agent") continue;
-          if (!thread.states.has(memberId)) thread.states.set(memberId, "idle");
-          if (!thread.seenVersion.has(memberId)) thread.seenVersion.set(memberId, thread.version);
-        }
-      }
-      if (changes.length) this.audit.write({ kind: "room_members", roomId, members: memberIds, changes });
-      return memberIds;
+    return this.#enqueue(() => this.#syncRoomNow(roomId));
+  }
+
+  /**
+   * Post the opening DM message from the requesting agent itself, inside the
+   * gateway queue, after refreshing membership from Matrix. Going through the
+   * gateway client + #ingest (with ownAgentSeed) records the message in the
+   * engine and wakes the mentioned target; a bare control-plane client would
+   * be dropped as our own agent's echo, and sending before the target is in
+   * the engine room would lose it to join watermarking.
+   */
+  async #sendRoomSeed(agentId, roomId, seed = {}) {
+    const text = String(seed.text ?? "").trim();
+    if (!text) return null;
+    const client = this.clients.get(agentId);
+    if (!client) {
+      this.audit.write({ kind: "room_seed_skipped", agentId, roomId, reason: "agent client missing" });
+      return null;
+    }
+    if (!this.engine.rooms.has(roomId)) await this.#ensureRoom(roomId, { client });
+    // Ensure newly joined targets are in the engine room (with an earlier join
+    // watermark) before the seed exists.
+    const members = await this.#syncRoomNow(roomId);
+    const room = this.engine.rooms.get(roomId);
+    if (!room) {
+      this.audit.write({ kind: "room_seed_skipped", agentId, roomId, reason: "room not discovered" });
+      return null;
+    }
+    const memberSet = new Set(members ?? room.members);
+    const wanted = Array.isArray(seed.mentions) ? seed.mentions.map(String) : [];
+    const mentions = wanted.filter((id) => id === agentId || memberSet.has(id));
+    // A repeated REQUEST_ROOM into an existing DM must deliver a fresh message
+    // (same text is not a retry of the previous transaction).
+    this.seedSeq += 1;
+    const txnId = `seed-${fnv1a(agentId + ":" + roomId + ":" + text)}-${this.now()}-${this.seedSeq}`;
+    const sent = await client.send(roomId, {
+      threadId: "main",
+      text,
+      mentions,
+      intent: seed.intent ?? "chat",
+      txnId,
     });
+    await this.#ingest(
+      {
+        id: sent.eventId,
+        roomId,
+        threadId: "main",
+        sender: agentId,
+        senderKind: "agent",
+        msgtype: "m.text",
+        text,
+        mentions,
+        intent: seed.intent ?? "chat",
+        createdAt: this.now(),
+      },
+      client,
+      { ownAgentSeed: true },
+    );
+    this.audit.write({ kind: "room_seed_sent", agentId, roomId, mentions });
+    return sent.eventId;
   }
 
   /**
@@ -1092,7 +2212,7 @@ export class Gateway {
     } catch (err) {
       this.log(`[gateway] history ${roomId} failed: ${err.message}`);
     }
-    this.audit.write({ kind: "room_ready", roomId, kind, members: memberIds });
+    this.audit.write({ kind: "room_ready", roomId, roomKind: kind, members: memberIds });
   }
 
   async #ensureThread(ev, client = null) {
@@ -1111,7 +2231,7 @@ export class Gateway {
     }
   }
 
-  async #ingest(ev, client = null) {
+  async #ingest(ev, client = null, { ownAgentSeed = false } = {}) {
     // Track the high-water mark for every event we see, including our own
     // echoes. Restart hydration uses it to include past agent replies.
     if (ev?.createdAt) this.lastTs = Math.max(this.lastTs, ev.createdAt);
@@ -1164,6 +2284,12 @@ export class Gateway {
 
     // In a 2-person room everything is addressed to the other participant.
     let mentions = [...(ev.mentions ?? [])];
+    // Fallback for human messages with no m.mentions (e.g. media captions or
+    // older clients): resolve @text against room members. parseMentionIds keeps
+    // @localpart unique and never guesses ambiguous display-name/role aliases.
+    if (ev.senderKind === "human" && mentions.length === 0 && ev.text) {
+      mentions = this.#resolveInboundMentions(ev.text, room, ev.sender);
+    }
     if (room.kind === "dm") {
       for (const m of room.members) {
         if (m !== ev.sender && this.engine.agents.get(m)?.kind === "agent" && !mentions.includes(m))
@@ -1172,9 +2298,10 @@ export class Gateway {
     }
 
     // Our own agents' messages are recorded when sent (agentAct). Ignore echoes
-    // and hydrated history.
+    // and hydrated history, except a gateway-originated room seed which is
+    // being fed back explicitly so its mentioned target wakes.
     const sender = this.engine.agents.get(ev.sender);
-    if (sender?.kind === "agent" && this.clients.has(ev.sender)) {
+    if (!ownAgentSeed && sender?.kind === "agent" && this.clients.has(ev.sender)) {
       this.processed.add(ev.id);
       return;
     }
@@ -1183,12 +2310,19 @@ export class Gateway {
     // Runtimes only receive text; after caching the media locally, give agents
     // a path they can open with their Read tool.
     const mediaPath = await this.#cacheMedia(ev, client);
-    const agentText =
+    const mediaLabel =
       ev.msgtype === "m.image"
-        ? `[图片] ${ev.text}${mediaPath ? `\n本地文件: ${mediaPath}` : ""}`
-        : ev.msgtype === "m.file"
-          ? `[文件] ${ev.text}${mediaPath ? `\n本地文件: ${mediaPath}` : ""}`
-          : ev.text;
+        ? "图片"
+        : ev.msgtype === "m.audio"
+          ? "音频"
+          : ev.msgtype === "m.video"
+            ? "视频"
+            : ev.msgtype === "m.file"
+              ? "文件"
+              : null;
+    const agentText = mediaLabel
+      ? `[${mediaLabel}] ${ev.text}${mediaPath ? `\n本地文件: ${mediaPath}` : ""}`
+      : ev.text;
     const result = this.engine.post({
       id: ev.id,
       roomId: ev.roomId,
@@ -1285,6 +2419,219 @@ export class Gateway {
       });
       if (req?.granted) await this.#dispatch(req.granted, dispatched);
     }
+  }
+
+  /**
+   * Read-only unread signal summary for an agent: non-self, non-redacted room
+   * messages created after the per-room watermark in rooms the agent belongs
+   * to. `sinceByRoom` (Map or function) carries the per-room read watermark;
+   * the plain `since` value is a global fallback. Paused rooms are skipped so a
+   * paused room's unread backlog cannot mask another room's signal.
+   */
+  selfCheckSignals(agentId, { since = 0, sinceByRoom = null, threadId = null, roomId = null } = {}) {
+    const profile = this.engine.agents.get(agentId);
+    if (!profile || profile.kind !== "agent") {
+      return {
+        count: 0,
+        mentions: 0,
+        rooms: [],
+        latest: null,
+        actionableCount: 0,
+        actionableRooms: [],
+        roomDetails: [],
+      };
+    }
+    const cutoffFor =
+      sinceByRoom instanceof Map
+        ? (roomId) => Number(sinceByRoom.get(roomId)) || 0
+        : typeof sinceByRoom === "function"
+          ? (roomId) => Number(sinceByRoom(roomId)) || 0
+          : () => Number(since) || 0;
+    const ACTIONABLE_INTENTS = new Set(["ask_human", "tool_request", "room_request"]);
+    let count = 0;
+    let mentions = 0;
+    let latest = null;
+    let actionableCount = 0;
+    const rooms = [];
+    const actionableRooms = [];
+    const roomDetails = [];
+    const latestAtByRoom = new Map();
+    for (const room of this.engine.rooms.values()) {
+      if (room.paused) continue;
+      if (roomId && room.id !== roomId) continue;
+      if (!room.members.includes(agentId)) continue;
+      const joinedAt = room.joinedAt?.get?.(agentId) ?? 0;
+      const cutoff = cutoffFor(room.id);
+      const detail = {
+        roomId: room.id,
+        kind: room.kind ?? null,
+        count: 0,
+        mentions: 0,
+        actionable: 0,
+        latestAt: 0,
+        latestId: null,
+        latestActionableAt: 0,
+        latestActionableId: null,
+        lastMessageAt: 0,
+      };
+      for (const thread of this.engine.threads.values()) {
+        if (thread.roomId !== room.id) continue;
+        if (threadId && thread.id && thread.id !== threadId) continue;
+        for (const message of thread.messages ?? []) {
+          if (!message) continue;
+          const at = Number(message.createdAt) || 0;
+          const isInternal =
+            message.senderKind === "system" ||
+            message.intent === "self_check" ||
+            message.intent === "automation" ||
+            !String(message.text ?? "").trim();
+          if (!isInternal && at > detail.lastMessageAt) detail.lastMessageAt = at;
+          if (message.redacted) continue;
+          if (message.sender === agentId) continue;
+          if (isInternal) continue;
+          if (at < joinedAt || at <= cutoff) continue;
+          count += 1;
+          detail.count += 1;
+          if (at > latestAtByRoom.get(room.id)) latestAtByRoom.set(room.id, at);
+          if (at >= detail.latestAt) {
+            detail.latestAt = at;
+            detail.latestId = message.id ?? null;
+          }
+          const mentioned = (message.mentions ?? []).includes(agentId);
+          if (mentioned) {
+            mentions += 1;
+            detail.mentions += 1;
+          }
+          // Actionable means the agent is actually addressed: explicit
+          // mention, an agent request that needs a human/agent decision, or
+          // any direct message (DM) from another participant.
+          const actionable = mentioned || ACTIONABLE_INTENTS.has(message.intent) || room.kind === "dm";
+          if (actionable) {
+            actionableCount += 1;
+            detail.actionable += 1;
+            if (at >= detail.latestActionableAt) {
+              detail.latestActionableAt = at;
+              detail.latestActionableId = message.id ?? null;
+            }
+          }
+          if (!latest || at >= (Number(latest.createdAt) || 0)) latest = message;
+          if (!rooms.includes(room.id)) rooms.push(room.id);
+          if (actionable && !actionableRooms.includes(room.id)) actionableRooms.push(room.id);
+        }
+      }
+      if (detail.count > 0) roomDetails.push(detail);
+    }
+    rooms.sort((left, right) => (latestAtByRoom.get(right) ?? 0) - (latestAtByRoom.get(left) ?? 0));
+    roomDetails.sort(
+      (left, right) =>
+        (right.latestActionableAt || right.latestAt) - (left.latestActionableAt || left.latestAt),
+    );
+    return {
+      count,
+      mentions,
+      rooms,
+      latest,
+      actionableCount,
+      actionableRooms,
+      roomDetails,
+    };
+  }
+
+  /**
+   * Wake an idle agent once for a self-check: appends an internal prompt (not
+   * posted to Matrix) and schedules a turn in that room. The agent decides
+   * whether to act or reply PASS.
+   */
+  async selfCheck(
+    agentId,
+    {
+      roomId = null,
+      threadId = null,
+      reason = "unread_messages",
+      prompt = "",
+      intent = "self_check",
+      wakeKey = null,
+      automation = null,
+    } = {},
+  ) {
+    if (!this.running) return { woken: false, reason: "not_running" };
+    const profile = this.engine.agents.get(agentId);
+    if (!profile || profile.kind !== "agent") return { woken: false, reason: "unknown_agent" };
+    if (profile.runtime === "script") return { woken: false, reason: "script_runtime" };
+    if (!this.clients.get(agentId) || !this.runtimes.get(agentId)) {
+      return { woken: false, reason: "no_runtime" };
+    }
+    const selfCheckOnly = intent === "self_check";
+    if (selfCheckOnly && this.#agentHasBusyWork(agentId)) {
+      return { woken: false, reason: "all_lanes_not_idle" };
+    }
+    const selfCheckSignals = selfCheckOnly && !roomId ? this.selfCheckSignals(agentId) : null;
+    if (selfCheckOnly && !roomId && !selfCheckSignals?.count) {
+      return { woken: false, reason: "no_signals" };
+    }
+    const rid =
+      roomId ??
+      (selfCheckOnly ? selfCheckSignals?.rooms[0] : null) ??
+      this.rooms[0] ??
+      [...this.engine.rooms.keys()][0];
+    if (!rid) return { woken: false, reason: "no_room" };
+    if (!this.engine.rooms.has(rid)) {
+      await this.#ensureRoom(rid, { client: this.clients.get(agentId) });
+    }
+    const room = this.engine.rooms.get(rid);
+    if (!room || !room.members.includes(agentId)) return { woken: false, reason: "not_member" };
+    if (room.paused) return { woken: false, reason: "room_paused" };
+    if (selfCheckOnly && this.#agentHasBusyWork(agentId)) {
+      return { woken: false, reason: "all_lanes_not_idle" };
+    }
+    const tid =
+      threadId || this.selfCheckSignals(agentId, { roomId: rid, threadId: null }).latest?.threadId || "main";
+    if (!this.engine.getThread(rid, tid)) this.engine.createThread({ roomId: rid, threadId: tid });
+    this.selfCheckSeq = (this.selfCheckSeq ?? 0) + 1;
+    const now = this.now();
+    const dedupeKey =
+      wakeKey ?? (automation?.runId ? `${automation.runId}:${automation.actionIndex ?? 0}` : null);
+    const text =
+      String(prompt || "").trim() ||
+      `[自检] 仅你可见的内部提示（sender=system 不是房间成员，不要 @system）。空闲自检发现待处理信号（${reason}）。请查看最近消息并自行判断是否需要行动；没有需要处理的事项请回复 PASS。`;
+    const appended = this.engine.appendSystemMessage({
+      id: `selfcheck-${fnv1a(
+        dedupeKey
+          ? `${agentId}:${rid}:${tid}:automation:${dedupeKey}`
+          : `${agentId}:${rid}:${tid}:${now}:${this.selfCheckSeq}`,
+      )}`,
+      roomId: rid,
+      threadId: tid,
+      sender: "system",
+      senderKind: "system",
+      text,
+      intent,
+      mentions: [agentId],
+      createdAt: now,
+      automation,
+    });
+    if (appended.duplicate) return { woken: false, reason: "duplicate" };
+    this.audit.write({
+      kind: "self_check_wake",
+      agentId,
+      roomId: rid,
+      threadId: tid,
+      reason,
+      eventId: appended.message.id,
+      wakeKey,
+      runId: automation?.runId ?? automation?.rootRunId ?? null,
+      actionIndex: automation?.actionIndex ?? null,
+    });
+    if (this.busMode) {
+      this.#scheduleBusTurn(agentId, rid, tid, appended.message);
+      return { woken: true, eventId: appended.message.id, roomId: rid };
+    }
+    await this.#enqueue(async () => {
+      const req = this.engine.requestFloor(rid, tid, agentId, { priority: 1, reason: "self_check" });
+      if (req?.granted) await this.#dispatch(req.granted);
+      return req;
+    });
+    return { woken: true, eventId: appended.message.id, roomId: rid };
   }
 
   /** External trigger for a volunteer turn (cron/script/demo). */
@@ -1385,7 +2732,46 @@ export class Gateway {
     this.#emitDelivery(eventId, roomId, { [agentId]: status });
   }
 
-  #scheduleBusTurn(agentId, roomId, threadId, trigger) {
+  #isHumanDirectMention(agentId, message) {
+    return Boolean(
+      message &&
+      message.senderKind === "human" &&
+      Array.isArray(message.mentions) &&
+      message.mentions.includes(agentId),
+    );
+  }
+
+  #pendingHumanMentions(roomId, threadId, agentId, protectedEventIds = []) {
+    const thread = this.engine.getThread(roomId, threadId);
+    const messages = Array.isArray(thread?.messages) ? thread.messages : [];
+    let lastAgentIndex = -1;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index]?.sender === agentId) {
+        lastAgentIndex = index;
+        break;
+      }
+    }
+    const selected = new Map();
+    const add = (message) => {
+      if (!message?.id || selected.has(message.id)) return;
+      if (!this.#isHumanDirectMention(agentId, message)) return;
+      if (message.redacted || !String(message.text ?? "").trim()) return;
+      selected.set(message.id, {
+        id: message.id,
+        sender: message.sender,
+        senderKind: "human",
+        createdAt: message.createdAt,
+        text: String(message.text ?? "").slice(0, 600),
+      });
+    };
+    for (const id of protectedEventIds ?? []) {
+      add(messages.find((message) => message.id === id));
+    }
+    for (const message of messages.slice(lastAgentIndex + 1)) add(message);
+    return [...selected.values()].slice(-10);
+  }
+
+  #scheduleBusTurn(agentId, roomId, threadId, trigger, inheritedProtected = null) {
     if (!trigger?.id) return;
     const record = this.#recordInbox(agentId, trigger);
     if (record && ["read", "processed"].includes(record.status)) return;
@@ -1393,10 +2779,17 @@ export class Gateway {
       this.#setInboxStatus(agentId, trigger.id, "pending", "room_paused");
       return;
     }
+    if (this.drainingAgents.has(agentId) || this.fallbackDraining) {
+      this.#setInboxStatus(agentId, trigger.id, "pending", "agent_draining");
+      return;
+    }
     if (!this.runtimes.get(agentId)) {
       this.audit.write({ kind: "no_runtime", agentId, roomId, threadId });
       this.#setInboxStatus(agentId, trigger.id, "pending", "no_runtime");
       return;
+    }
+    if (this.laneScheduler) {
+      return this.#scheduleMockBusTurn(agentId, roomId, threadId, trigger, inheritedProtected);
     }
     const depth = this.busLaneDepth.get(agentId) ?? 0;
     if (depth >= this.maxLaneDepth) {
@@ -1407,6 +2800,9 @@ export class Gateway {
         threadId,
         depth,
         limit: this.maxLaneDepth,
+        nodeParallelism: this.laneScheduler?.nodeParallelism ?? this.parallelismConfig?.nodeParallelism ?? 1,
+        featureState: this.laneSchedulerEffectiveFeatureState,
+        effectiveParallelism: this.#effectiveLaneParallelism(agentId),
       });
       this.#setInboxStatus(agentId, trigger.id, "pending", "queue_full");
       this.onEvent?.({
@@ -1419,12 +2815,34 @@ export class Gateway {
       return;
     }
     const laneKey = `${agentId}|${roomId}|${threadId}`;
-    if (depth > 0 && !trigger.taskId) {
+    const isAutomationWake =
+      trigger.intent === "automation" || Boolean(trigger.automation) || Boolean(trigger.wakeKey);
+    if (depth > 0 && !trigger.taskId && !isAutomationWake) {
       const previous = this.busCoalesced.get(laneKey);
-      if (previous && previous.trigger.id !== trigger.id) {
-        this.#setInboxStatus(agentId, previous.trigger.id, "skipped", "coalesced");
+      const protectedList = [];
+      const addProtected = (message) => {
+        if (!this.#isHumanDirectMention(agentId, message)) return;
+        if (protectedList.some((entry) => entry.id === message.id)) return;
+        protectedList.push({
+          id: message.id,
+          sender: message.sender,
+          senderKind: "human",
+          createdAt: message.createdAt,
+          text: String(message.text ?? "").slice(0, 600),
+        });
+      };
+      for (const entry of inheritedProtected ?? []) addProtected(entry);
+      if (previous) {
+        for (const entry of previous.protected ?? []) addProtected(entry);
+        if (this.#isHumanDirectMention(agentId, previous.trigger)) {
+          addProtected(previous.trigger);
+          this.#setInboxStatus(agentId, previous.trigger.id, "pending", "coalesced");
+        } else {
+          this.#setInboxStatus(agentId, previous.trigger.id, "skipped", "coalesced");
+        }
       }
-      this.busCoalesced.set(laneKey, { roomId, threadId, trigger });
+      addProtected(trigger);
+      this.busCoalesced.set(laneKey, { roomId, threadId, trigger, protected: protectedList });
       this.#setInboxStatus(agentId, trigger.id, "pending", "coalesced");
       this.audit.write({
         kind: "turn_coalesced",
@@ -1433,20 +2851,33 @@ export class Gateway {
         threadId,
         eventId: trigger.id,
         depth,
+        protectedMentions: protectedList.length,
+        protectedEventIds: protectedList.map((entry) => entry.id),
       });
       return;
     }
     this.busLaneDepth.set(agentId, depth + 1);
-    const previous = this.busLanes.get(agentId) ?? Promise.resolve();
-    const next = previous
-      .then(() => this.#runBusTurn(agentId, roomId, threadId, trigger))
+    const previousTurn = this.busLanes.get(agentId) ?? Promise.resolve();
+    const effectiveProtected = inheritedProtected ?? [];
+    this.audit.write({
+      kind: "turn_queued",
+      agentId,
+      roomId,
+      threadId,
+      eventId: trigger.id,
+      protectedMentions: effectiveProtected.length,
+      protectedEventIds: effectiveProtected.map((entry) => entry.id),
+    });
+    const next = previousTurn
+      .then(() => this.#runBusTurn(agentId, roomId, threadId, trigger, effectiveProtected))
       .catch((err) => {
         this.audit.write({
           kind: "bus_turn_error",
           agentId,
           roomId,
           threadId,
-          error: String(err),
+          laneKey: `${agentId}|${roomId}|${threadId}`,
+          errorCode: String(err?.code ?? "bus_turn_error").slice(0, 100),
         });
         this.log(`[gateway] bus turn failed ${agentId}: ${err.message}`);
       });
@@ -1456,18 +2887,381 @@ export class Gateway {
       if (left > 0) this.busLaneDepth.set(agentId, left);
       else this.busLaneDepth.delete(agentId);
       if (this.busLanes.get(agentId) === next) this.busLanes.delete(agentId);
-      const pending = this.busCoalesced.get(laneKey);
-      if (pending && !this.busLanes.has(agentId)) {
-        this.busCoalesced.delete(laneKey);
-        this.#scheduleBusTurn(agentId, pending.roomId, pending.threadId, pending.trigger);
+      // Drain any coalesced trigger for this agent, including triggers from
+      // other rooms/threads (their laneKey differs from the finished lane).
+      if (!this.busLanes.has(agentId) && !this.drainingAgents.has(agentId) && !this.fallbackDraining) {
+        for (const [key, pending] of this.busCoalesced) {
+          if (!key.startsWith(`${agentId}|`)) continue;
+          this.busCoalesced.delete(key);
+          this.#scheduleBusTurn(
+            agentId,
+            pending.roomId,
+            pending.threadId,
+            pending.trigger,
+            pending.protected,
+          );
+          break;
+        }
       }
     });
   }
 
-  async #runBusTurn(agentId, roomId, threadId, trigger) {
+  #lanePool(agentId) {
+    let pool = this.lanePools.get(agentId);
+    if (pool) return pool;
+    const runtime = this.runtimes.get(agentId);
+    if (!runtime) return null;
+    const profile = this.engine.agents.get(agentId) ?? {};
+    pool = new AgentLanePool({
+      agentId,
+      runtime,
+      runtimeName: profile.runtime ?? null,
+      sessionScope: profile.sessionScope ?? "room",
+      now: this.now,
+      onEvent: (event) => {
+        if (event.type === "slot_cleanup_error") {
+          this.audit.write({
+            kind: "slot_cleanup_error",
+            agentId: event.agentId,
+            laneKey: event.laneKey,
+            slotId: event.slotId,
+            reason: event.reason,
+            error: event.error,
+          });
+        }
+      },
+      log: this.log,
+    });
+    this.lanePools.set(agentId, pool);
+    const configured = this.agentParallelismProvider(agentId);
+    if (configured > 1 && !pool.capability.parallelEligible && !this.lanePoolAudit.has(agentId)) {
+      this.lanePoolAudit.add(agentId);
+      this.audit.write({
+        kind: "parallel_unsupported",
+        agentId,
+        configuredParallelism: configured,
+        effectiveParallelism: 1,
+        featureState: this.laneSchedulerEffectiveFeatureState,
+        missing: [...pool.capability.reasons],
+        schedulerMode: this.laneSchedulerMode,
+      });
+    }
+    return pool;
+  }
+
+  #memoryBrokerClosed() {
+    if (!this.sharedMemory) return false;
+    try {
+      if (typeof this.sharedMemory.isClosed === "function") return this.sharedMemory.isClosed() === true;
+    } catch {
+      return true;
+    }
+    return this.sharedMemory.closed === true;
+  }
+
+  #memoryGateIssue() {
+    if (!this.sharedMemory || this.sharedMemory.enabled === false) {
+      return {
+        reason: "memory_disabled",
+        blockedReason: "shared_memory_disabled",
+        missing: ["shared_memory"],
+      };
+    }
+    if (this.#memoryBrokerClosed()) {
+      return {
+        reason: "memory_broker_closed",
+        blockedReason: "memory_broker_closed",
+        missing: ["shared_memory"],
+      };
+    }
+    if (
+      typeof this.sharedMemory.snapshot !== "function" ||
+      typeof this.sharedMemory.ingestTurn !== "function"
+    ) {
+      return {
+        reason: "memory_unavailable",
+        blockedReason: "shared_memory_unavailable",
+        missing: ["shared_memory"],
+      };
+    }
+    return null;
+  }
+
+  #recordMemoryDegradedAudit(issue, agentId = null) {
+    const key = agentId ?? "*";
+    const auditKey = `${key}:${issue.reason}`;
+    if (this.memoryGateAudit.has(auditKey)) return;
+    this.memoryGateAudit.add(auditKey);
+    const configured =
+      agentId != null
+        ? Math.max(1, Number(this.agentParallelismProvider(agentId)) || 1)
+        : Math.max(
+            1,
+            Number(this.laneScheduler?.nodeParallelism) ||
+              Number(this.parallelismConfig?.nodeParallelism) ||
+              1,
+          );
+    this.audit.write({
+      kind: "parallel_degraded",
+      ...(agentId != null ? { agentId } : {}),
+      reason: issue.reason,
+      blockedReason: issue.blockedReason,
+      missing: [...issue.missing],
+      configuredParallelism: configured,
+      effectiveParallelism: 1,
+      featureState: this.laneSchedulerEffectiveFeatureState,
+      schedulerMode: this.laneSchedulerMode,
+    });
+  }
+
+  #effectiveLaneParallelism(agentId) {
+    const configured = Math.max(1, Number(this.agentParallelismProvider(agentId)) || 1);
+    if (
+      !["mock", "production"].includes(this.laneSchedulerEffectiveMode) ||
+      this.fallbackDraining ||
+      this.drainingAgents.has(agentId)
+    ) {
+      return 1;
+    }
+    const memoryIssue = this.#memoryGateIssue();
+    if (memoryIssue) {
+      this.#recordMemoryDegradedAudit(memoryIssue, agentId);
+      return 1;
+    }
+    const pool = this.#lanePool(agentId);
+    if (!pool?.capability.parallelEligible) return 1;
+    if (this.laneSchedulerEffectiveMode === "production") {
+      return Math.min(configured, this.#effectiveGlobalParallelism());
+    }
+    return configured;
+  }
+
+  #effectiveGlobalParallelism() {
+    if (this.laneSchedulerEffectiveMode !== "production") return 1;
+    if (this.#memoryGateIssue()) return 1;
+    return Math.max(1, Number(this.laneScheduler?.nodeParallelism) || 1);
+  }
+
+  parallelismGateState() {
+    const memoryIssue = this.#memoryGateIssue();
+    const memoryGated = this.laneSchedulerMode === "mock" || this.laneSchedulerMode === "production";
+    const memoryBrokerClosed = memoryIssue?.reason === "memory_broker_closed";
+    const missing = [...this.laneSchedulerMissing];
+    if (memoryIssue && (memoryGated || memoryBrokerClosed)) {
+      for (const item of memoryIssue.missing) {
+        if (!missing.includes(item)) missing.push(item);
+      }
+    }
+    return {
+      configuredMode: this.laneSchedulerMode,
+      effectiveMode: this.laneSchedulerEffectiveMode,
+      requestedFeatureState: this.laneSchedulerRequestedFeatureState,
+      featureState: this.laneSchedulerEffectiveFeatureState,
+      effectiveParallelism: this.#effectiveGlobalParallelism(),
+      nodeParallelism: Math.max(
+        1,
+        Number(this.laneScheduler?.nodeParallelism) || Number(this.parallelismConfig?.nodeParallelism) || 1,
+      ),
+      blockedReason:
+        this.laneSchedulerBlockedReason ??
+        (memoryIssue && (memoryGated || memoryBrokerClosed) ? memoryIssue.blockedReason : null),
+      missing,
+      memoryBrokerClosed,
+      memoryGateReason: memoryIssue?.reason ?? null,
+      fallbackDraining: this.fallbackDraining,
+      protection: {
+        nodeCap: true,
+        laneDepth: this.maxLaneDepth,
+        queueDepth: this.maxQueueDepth,
+        costGuard: typeof this.budgetCheck === "function",
+      },
+    };
+  }
+
+  #scheduleMockBusTurn(agentId, roomId, threadId, trigger, inheritedProtected = null) {
+    const decision = this.laneScheduler.enqueue({
+      agentId,
+      roomId,
+      threadId,
+      trigger,
+      protectedEntries: inheritedProtected ?? [],
+    });
+    if (decision.status === "ignored") return;
+    if (decision.status === "duplicate") {
+      this.audit.write({
+        kind: "lane_duplicate_skipped",
+        agentId,
+        roomId,
+        threadId,
+        laneKey: decision.laneKey,
+        eventId: trigger.id,
+        reason: decision.reason,
+      });
+      return;
+    }
+    if (decision.status === "skipped") {
+      this.#setInboxStatus(agentId, trigger.id, "skipped", decision.reason);
+      this.audit.write({
+        kind: "lane_skipped",
+        agentId,
+        roomId,
+        threadId,
+        eventId: trigger.id,
+        reason: decision.reason,
+      });
+      this.onEvent?.({ type: "skip", agentId, roomId, threadId, reason: decision.reason });
+      return;
+    }
+    if (decision.status === "overflow") {
+      const snapshot = this.laneScheduler.snapshot();
+      this.audit.write({
+        kind: "lane_overflow",
+        agentId,
+        roomId,
+        threadId,
+        eventId: trigger.id,
+        depth: decision.waiting + (decision.coalesced ? 1 : 0),
+        limit: this.maxLaneDepth,
+        activeLanes: snapshot.agentActive[agentId] ?? 0,
+        nodeActive: snapshot.nodeActive,
+        nodeParallelism: this.laneScheduler.nodeParallelism,
+        featureState: this.laneSchedulerEffectiveFeatureState,
+        effectiveParallelism: this.#effectiveLaneParallelism(agentId),
+      });
+      this.#setInboxStatus(agentId, trigger.id, "pending", "queue_full");
+      this.onEvent?.({ type: "skip", agentId, roomId, threadId, reason: "queue_full" });
+      return;
+    }
+    if (decision.status === "coalesced") {
+      const previous = decision.previousEventId;
+      if (previous && previous !== trigger.id) {
+        const protectedPrevious = decision.protectedEventIds.includes(previous);
+        this.#setInboxStatus(agentId, previous, protectedPrevious ? "pending" : "skipped", "coalesced");
+      }
+      this.#setInboxStatus(agentId, trigger.id, "pending", "coalesced");
+      this.audit.write({
+        kind: "turn_coalesced",
+        agentId,
+        roomId,
+        threadId,
+        laneKey: decision.laneKey,
+        eventId: trigger.id,
+        coalescedEventIds: decision.eventIds,
+        protectedMentions: decision.protectedEventIds.length,
+        protectedEventIds: decision.protectedEventIds,
+        priority: decision.priority,
+        schedulerMode: "mock",
+      });
+      return;
+    }
+    if (decision.status === "queued") {
+      this.audit.write({
+        kind: "turn_queued",
+        agentId,
+        roomId,
+        threadId,
+        laneKey: decision.laneKey,
+        eventId: trigger.id,
+        priority: decision.priority,
+        queuedDepth: decision.queued,
+        schedulerMode: "mock",
+      });
+      this.#pumpMockLanes();
+    }
+  }
+
+  #pumpMockLanes() {
+    if (!this.laneScheduler || !this.running || this.mockInterruptDrainingSlots.size) return;
+    while (true) {
+      const slot = this.laneScheduler.next();
+      if (!slot) break;
+      let discardReason = null;
+      const task = this.#runMockSlot(slot)
+        .catch((err) => {
+          discardReason = String(err?.message ?? err);
+          this.audit.write({
+            kind: "bus_turn_error",
+            agentId: slot.agentId,
+            roomId: slot.roomId,
+            threadId: slot.threadId,
+            laneKey: slot.laneKey,
+            slotId: slot.slotId,
+            errorCode: String(err?.code ?? "bus_turn_error").slice(0, 100),
+          });
+          this.log(`[gateway] mock lane turn failed ${slot.agentId} ${slot.laneKey}: ${err.message}`);
+        })
+        .finally(async () => {
+          const pool = this.lanePools.get(slot.agentId);
+          const shouldDiscard = Boolean(discardReason || slot.cancelled || slot.discardSession);
+          const releaseReason = discardReason
+            ? "turn_error"
+            : (slot.cancelReason ?? slot.discardReason ?? "cancelled");
+          if (pool) {
+            try {
+              await pool.release(slot.slotId, {
+                discard: shouldDiscard,
+                reason: releaseReason,
+              });
+            } catch (err) {
+              this.audit.write({
+                kind: "slot_cleanup_error",
+                agentId: slot.agentId,
+                laneKey: slot.laneKey,
+                slotId: slot.slotId,
+                reason: "pool_release",
+                error: String(err?.message ?? err),
+              });
+            }
+          }
+          this.laneScheduler?.complete(slot.slotId);
+          this.audit.write({
+            kind: "lane_slot_finished",
+            agentId: slot.agentId,
+            roomId: slot.roomId,
+            threadId: slot.threadId,
+            laneKey: slot.laneKey,
+            slotId: slot.slotId,
+            discarded: shouldDiscard,
+            discardReason: shouldDiscard ? releaseReason : null,
+            schedulerMode: "mock",
+          });
+          this.mockSlotSessions.delete(slot.slotId);
+          this.mockSlotTasks.delete(slot.slotId);
+          this.mockInterruptDrainingSlots.delete(slot.slotId);
+          this.#pumpMockLanes();
+        });
+      this.mockSlotTasks.set(slot.slotId, task);
+    }
+  }
+
+  async #runMockSlot(slot) {
+    this.audit.write({
+      kind: "lane_slot_started",
+      agentId: slot.agentId,
+      roomId: slot.roomId,
+      threadId: slot.threadId,
+      laneKey: slot.laneKey,
+      slotId: slot.slotId,
+      priority: slot.job.priority,
+      schedulerMode: "mock",
+    });
+    return this.#runBusTurn(
+      slot.agentId,
+      slot.roomId,
+      slot.threadId,
+      slot.job.trigger,
+      slot.job.protectedEntries ?? [],
+      slot,
+    );
+  }
+
+  async #runBusTurn(agentId, roomId, threadId, trigger, protectedList = [], runSlot = null) {
     const runtime = this.runtimes.get(agentId);
     const envelope = this.engine.envelopeFor(roomId, threadId, agentId, trigger);
     if (!runtime || !envelope) return;
+    const protectedIds = (protectedList ?? []).map((entry) => entry?.id).filter(Boolean);
+    const pendingDirectMentions = this.#pendingHumanMentions(roomId, threadId, agentId, protectedIds);
+    if (pendingDirectMentions.length) envelope.pendingDirectMentions = pendingDirectMentions;
     if (this.requireToolGate && !this.#agentToolProtected(agentId)) {
       this.audit.write({
         kind: "unprotected_tools_blocked",
@@ -1483,7 +3277,7 @@ export class Gateway {
     }
     this.engine.setState(roomId, threadId, agentId, "thinking");
     try {
-      await this.#runTurn(agentId, runtime, envelope, null, true);
+      await this.#runTurn(agentId, runtime, envelope, null, true, false, runSlot);
       const record = this.inbox.get(this.#inboxKey(agentId, trigger.id));
       if (record?.status === "read") {
         const turn = this.turnStore?.findByTrigger?.({
@@ -1496,12 +3290,21 @@ export class Gateway {
           this.#setInboxStatus(agentId, trigger.id, "failed", turn.error ?? "turn failed");
         } else {
           this.#setInboxStatus(agentId, trigger.id, "processed");
+          for (const entry of protectedList ?? []) {
+            if (!entry?.id || entry.id === trigger.id) continue;
+            const protectedRecord = this.inbox.get(this.#inboxKey(agentId, entry.id));
+            if (protectedRecord && !["read", "processed"].includes(protectedRecord.status)) {
+              this.#setInboxStatus(agentId, entry.id, "processed");
+            }
+          }
         }
       }
     } catch (err) {
       this.#setInboxStatus(agentId, trigger.id, "failed", err.message);
       this.engine.setState(roomId, threadId, agentId, "error");
       throw err;
+    } finally {
+      this.#auditTurnFinished(agentId, roomId, threadId, trigger.id);
     }
   }
 
@@ -1522,7 +3325,11 @@ export class Gateway {
         continue;
       }
       this.lastTurnUsage.delete(agentId);
-      current = await this.#runTurn(agentId, runtime, envelope, lease);
+      try {
+        current = await this.#runTurn(agentId, runtime, envelope, lease);
+      } finally {
+        this.#auditTurnFinished(agentId, roomId, threadId, envelope.message.id);
+      }
       try {
         await this.onTurnEnd?.({
           agentId,
@@ -1537,7 +3344,7 @@ export class Gateway {
   }
 
   /** Persist one TASK marker. Shared by the single- and multi-action paths. */
-  async #applyTaskAction(action, { agentId, roomId, threadId }) {
+  async #applyTaskAction(action, { agentId, roomId, threadId, automation = null }) {
     let created = null;
     let createError = null;
     try {
@@ -1551,6 +3358,7 @@ export class Gateway {
         acceptance: action.acceptance,
         kind: action.kind,
         mode: action.mode,
+        automation,
       });
     } catch (err) {
       createError = String(err.message ?? err);
@@ -1580,7 +3388,7 @@ export class Gateway {
   }
 
   /** Persist one ASSIGN marker. Shared by the single- and multi-action paths. */
-  async #applyAssignAction(action, { agentId, roomId, threadId }) {
+  async #applyAssignAction(action, { agentId, roomId, threadId, automation = null }) {
     const targets = this.#resolveMentions(action.body ?? "", agentId).filter((id) => id !== agentId);
     const clean = String(action.body ?? "")
       .replace(/@[\p{L}\p{N}._=-]+(?::[A-Za-z0-9.-]+)?/gu, "")
@@ -1614,6 +3422,7 @@ export class Gateway {
         title,
         dueAt,
         dependsOn,
+        automation,
       });
     } catch (err) {
       this.audit.write({ kind: "task_assign_error", agentId, error: String(err) });
@@ -1757,13 +3566,21 @@ export class Gateway {
     return null;
   }
 
-  async #runTurn(agentId, runtime, envelope, lease = null, bus = false, recovered = false) {
+  async #runTurn(agentId, runtime, envelope, lease = null, bus = false, recovered = false, runSlot = null) {
     const {
       roomId,
       threadId = envelope.message.threadId ?? "main",
       id: triggerId,
       taskId,
+      automation: triggerAutomation,
     } = envelope.message;
+    const effectAutomation = triggerAutomation
+      ? {
+          ...triggerAutomation,
+          parentRunId: triggerAutomation.runId ?? null,
+          chainDepth: Math.max(0, Math.trunc(Number(triggerAutomation.chainDepth) || 0)) + 1,
+        }
+      : null;
     const leaseId = lease?.id ?? envelope?.floor?.leaseId ?? null;
     const floorVersion = lease?.floorVersion ?? envelope?.floor?.version ?? null;
     const fence = bus ? { bus: true } : { leaseId, floorVersion };
@@ -1856,23 +3673,73 @@ export class Gateway {
       this.onEvent?.({ type: "turn_failed", agentId, roomId, threadId, reason: message });
       return this.engine.failTurn(roomId, threadId, agentId, message, { bus }).granted;
     }
+    if (runSlot?.cancelled) {
+      const reason = runSlot.cancelReason ?? "interrupted";
+      this.onEvent?.({ type: "turn_failed", agentId, roomId, threadId, reason: "interrupted" });
+      await releaseLease("interrupted");
+      return this.engine.failTurn(roomId, threadId, agentId, reason, { bus }).granted;
+    }
     this.#recordTurn(agentId);
     const thread = this.engine.getThread(roomId, threadId);
-    const turn = this.turnStore?.create({
+    let turn = this.turnStore?.create({
       roomId,
       threadId,
       triggerEventId: triggerId,
       agentId,
       floorVersion: floorVersion ?? thread?.floor?.version ?? 0,
+      parallelism: runSlot ? this.#effectiveLaneParallelism(agentId) : 1,
     });
+    if (runSlot?.job?.replayed && turn && ["failed", "unknown"].includes(turn.status)) {
+      turn = this.turnStore.reopen(turn.id, "protected replay") ?? turn;
+    }
+    if (runSlot) {
+      runSlot.turnId = turn?.id ?? null;
+    }
+    let sharedMemoryBaseVersion = null;
+    if (this.sharedMemory && turn) {
+      const snapshot = await this.#injectSharedMemory({
+        agentId,
+        roomId,
+        threadId,
+        laneKey: runSlot?.laneKey ?? turn.laneKey ?? null,
+        turn,
+        envelope,
+      });
+      if (snapshot && Number.isInteger(snapshot.memoryVersion) && snapshot.memoryVersion >= 0) {
+        sharedMemoryBaseVersion = snapshot.memoryVersion;
+        this.turnStore?.update(turn.id, { baseVersion: sharedMemoryBaseVersion });
+      }
+    }
     this.onEvent?.({ type: "turn_start", agentId, roomId, threadId });
     this.#setInboxStatus(agentId, triggerId, "read");
     const client = this.clients.get(agentId);
     let session;
+    let lanePool = null;
     try {
-      session = await runtime.ensureSession({ roomId, threadId }, execution);
-      this.sessions.set(agentId, session);
+      lanePool = runSlot ? this.#lanePool(agentId) : null;
+      if (lanePool) {
+        const acquired = await lanePool.acquire({
+          jobSlotId: runSlot.slotId,
+          laneKey: runSlot.laneKey,
+          ctx: { roomId, threadId },
+          execution,
+        });
+        session = acquired.sessionRef;
+        runSlot.poolSlotId = acquired.slotId;
+        this.sessions.set(runSlot.laneKey, session);
+      } else {
+        session = await runtime.ensureSession({ roomId, threadId }, execution);
+        this.sessions.set(agentId, session);
+      }
+      if (runSlot) {
+        runSlot.session = session;
+        this.mockSlotSessions.set(runSlot.slotId, session);
+      }
     } catch (err) {
+      if (runSlot) {
+        runSlot.discardSession = true;
+        runSlot.discardReason = "session_error";
+      }
       this.audit.write({ kind: "session_error", agentId, error: String(err), turnId: turn?.id });
       this.onEvent?.({
         type: "turn_failed",
@@ -1881,10 +3748,33 @@ export class Gateway {
         threadId,
         reason: `session: ${err.message}`,
       });
-      this.turnStore?.update(turn.id, { status: "failed", error: `session: ${err.message}` });
+      this.turnStore?.update(turn.id, {
+        status: "failed",
+        error: `session: ${err.message}`,
+        errorCode: "session_error",
+      });
       await releaseLease("session_error");
       return this.engine.failTurn(roomId, threadId, agentId, `session: ${err.message}`, { bus }).granted;
     }
+    const finishCancelledSlot = async () => {
+      const reason = runSlot.cancelReason ?? "interrupted";
+      runSlot.discardSession = true;
+      runSlot.discardReason = reason;
+      try {
+        await lanePool?.interruptJob(runSlot.slotId, { reason });
+      } catch (err) {
+        this.log(`[gateway] interrupt cancelled lane ${agentId} failed: ${err.message}`);
+      }
+      this.turnStore?.update(turn.id, {
+        status: "failed",
+        error: reason,
+        errorCode: "interrupted",
+      });
+      this.onEvent?.({ type: "turn_failed", agentId, roomId, threadId, reason: "interrupted" });
+      await releaseLease("interrupted");
+      return this.engine.failTurn(roomId, threadId, agentId, reason, { bus }).granted;
+    };
+    if (runSlot?.cancelled) return finishCancelledSlot();
 
     const collected = [];
     let finalText = "";
@@ -1912,6 +3802,7 @@ export class Gateway {
     let lastTraceSave = 0;
     let renewTimer = null;
     let leaseLost = null;
+    let activeToolGateTurn = null;
     const loseLease = (err) => {
       if (!execution?.taskId || leaseLost) return;
       leaseLost = new Error(`lease lost: ${err?.message ?? err}`);
@@ -1922,7 +3813,10 @@ export class Gateway {
         error: String(err?.message ?? err),
       });
       try {
-        const current = this.sessions.get(agentId);
+        const current = runSlot
+          ? (this.lanePools.get(agentId)?.sessionForJob(runSlot.slotId) ??
+            this.mockSlotSessions.get(runSlot.slotId))
+          : this.sessions.get(agentId);
         Promise.resolve(runtime.interrupt?.(current)).catch(() => {});
       } catch {
         // best effort; the leaseLost flag still fails the turn
@@ -1962,8 +3856,42 @@ export class Gateway {
     try {
       if (leaseLost) throw leaseLost;
       await client?.setTyping?.(roomId, true);
+      if (runSlot?.cancelled) return finishCancelledSlot();
       this.turnStore?.update(turn.id, { status: "running" });
       this.#setDelivery(triggerId, roomId, agentId, "read");
+      if (turn && runSlot?.laneKey && runSlot?.poolSlotId) {
+        activeToolGateTurn = this.#beginToolGateTurn({
+          agentId,
+          laneKey: runSlot.laneKey,
+          slotId: runSlot.poolSlotId,
+          turnId: turn.id,
+          roomId,
+          threadId,
+          leaseId,
+          floorVersion,
+        });
+        if (activeToolGateTurn) {
+          this.turnStore?.update(turn.id, {
+            laneKey: activeToolGateTurn.laneKey,
+            slotId: activeToolGateTurn.slotId,
+            epoch: activeToolGateTurn.epoch,
+            parallelism: this.#effectiveLaneParallelism(agentId),
+          });
+        }
+      }
+      if (turn) {
+        this.audit.write({
+          kind: "turn_started",
+          agentId,
+          roomId,
+          threadId,
+          turnId: turn.id,
+          laneKey: activeToolGateTurn?.laneKey ?? runSlot?.laneKey ?? null,
+          slotId: activeToolGateTurn?.slotId ?? runSlot?.poolSlotId ?? null,
+          epoch: activeToolGateTurn?.epoch ?? turn.epoch ?? null,
+          parallelism: turn.parallelism ?? 1,
+        });
+      }
       for await (const ev of runtime.send(session, envelope, execution)) {
         if (turn && this.interruptedTurns.has(turn.id)) break;
         if (leaseLost) throw leaseLost;
@@ -1989,6 +3917,10 @@ export class Gateway {
             sessionId: ev.sessionId,
             roomId,
             turnId: turn?.id,
+          });
+          this.turnStore?.update(turn.id, {
+            usage: ev.usage ?? null,
+            costUsd: Number(ev.costUsd) || 0,
           });
           this.onUsage?.(agentId, Number(ev.costUsd) || 0, ev.usage, roomId);
         } else if (ev.type === "tool_use") {
@@ -2043,11 +3975,36 @@ export class Gateway {
       }
       this.#saveTurnTrace(turn, trace);
     } catch (err) {
+      if (runSlot) {
+        runSlot.discardSession = true;
+        runSlot.discardReason = "turn_error";
+      }
       this.#saveTurnTrace(turn, trace);
-      this.audit.write({ kind: "turn_error", agentId, error: String(err), turnId: turn?.id });
+      this.audit.write({
+        kind: "turn_error",
+        agentId,
+        errorCode: String(err?.code ?? "turn_error").slice(0, 100),
+        turnId: turn?.id,
+      });
+      if (bus) {
+        this.audit.write({
+          kind: "bus_turn_error",
+          agentId,
+          roomId,
+          threadId,
+          turnId: turn?.id ?? null,
+          laneKey: runSlot?.laneKey ?? null,
+          slotId: runSlot?.poolSlotId ?? null,
+          errorCode: String(err?.code ?? "turn_error").slice(0, 100),
+        });
+      }
       if (turn && this.interruptedTurns.has(turn.id)) {
         if (turn) this.interruptedTurns.delete(turn.id);
-        this.turnStore?.update(turn.id, { status: "failed", error: "interrupted by human" });
+        this.turnStore?.update(turn.id, {
+          status: "failed",
+          error: "interrupted by human",
+          errorCode: "interrupted",
+        });
         this.#blockTaskForTrigger(
           agentId,
           roomId,
@@ -2063,7 +4020,11 @@ export class Gateway {
         return this.engine.failTurn(roomId, threadId, agentId, "interrupted", { bus }).granted;
       }
       if (leaseLost) {
-        this.turnStore?.update(turn?.id, { status: "failed", error: leaseLost.message });
+        this.turnStore?.update(turn?.id, {
+          status: "failed",
+          error: leaseLost.message,
+          errorCode: "lease_lost",
+        });
         this.#blockTaskForTrigger(
           agentId,
           roomId,
@@ -2105,7 +4066,7 @@ export class Gateway {
           error: String(err.message ?? err),
           turnId: turn?.id,
         });
-        return this.#runTurn(agentId, runtime, envelope, lease, bus, true);
+        return this.#runTurn(agentId, runtime, envelope, lease, bus, true, runSlot);
       }
       this.onEvent?.({
         type: "turn_failed",
@@ -2114,7 +4075,11 @@ export class Gateway {
         threadId,
         reason: String(err.message ?? err),
       });
-      this.turnStore?.update(turn.id, { status: "failed", error: err.message });
+      this.turnStore?.update(turn.id, {
+        status: "failed",
+        error: err.message,
+        errorCode: "turn_error",
+      });
       this.#blockTaskForTrigger(
         agentId,
         roomId,
@@ -2128,6 +4093,7 @@ export class Gateway {
       await releaseLease("turn_error");
       return this.engine.failTurn(roomId, threadId, agentId, err.message, { bus }).granted;
     } finally {
+      this.#endToolGateTurn(activeToolGateTurn, "turn_ended");
       if (renewTimer) clearInterval(renewTimer);
       await client?.setTyping?.(roomId, false);
     }
@@ -2135,7 +4101,11 @@ export class Gateway {
 
     if (turn && this.interruptedTurns.has(turn.id)) {
       if (turn) this.interruptedTurns.delete(turn.id);
-      this.turnStore?.update(turn.id, { status: "failed", error: "interrupted by human" });
+      this.turnStore?.update(turn.id, {
+        status: "failed",
+        error: "interrupted by human",
+        errorCode: "interrupted",
+      });
       this.onEvent?.({ type: "turn_failed", agentId, roomId, threadId, reason: "interrupted" });
       await releaseLease("interrupted");
       return this.engine.failTurn(roomId, threadId, agentId, "interrupted", { bus }).granted;
@@ -2144,6 +4114,10 @@ export class Gateway {
     if (
       /maximum context length|context_length_exceeded|too many tokens|requested \d+ tokens/i.test(finalText)
     ) {
+      if (runSlot) {
+        runSlot.discardSession = true;
+        runSlot.discardReason = "context_overflow";
+      }
       const message = `context overflow: ${finalText.slice(0, 300)}`;
       this.audit.write({ kind: "context_overflow", agentId, error: message, turnId: turn?.id });
       let retry = false;
@@ -2161,9 +4135,13 @@ export class Gateway {
       }
       if (retry) {
         this.audit.write({ kind: "turn_retry", agentId, roomId, threadId, error: message });
-        return this.#runTurn(agentId, runtime, envelope, lease, bus, true);
+        return this.#runTurn(agentId, runtime, envelope, lease, bus, true, runSlot);
       }
-      this.turnStore?.update(turn.id, { status: "failed", error: message });
+      this.turnStore?.update(turn.id, {
+        status: "failed",
+        error: message,
+        errorCode: "context_overflow",
+      });
       await releaseLease("context_overflow");
       return this.engine.failTurn(roomId, threadId, agentId, message, { bus }).granted;
     }
@@ -2191,6 +4169,7 @@ export class Gateway {
             taskId,
             turnId: turn?.id ?? null,
             claimEpoch: execution?.claimEpoch ?? null,
+            automation: effectAutomation,
           }),
         );
       } else if (!terminal) {
@@ -2253,9 +4232,19 @@ export class Gateway {
         tool: action.tool,
       };
     } else if (action.type === "task") {
-      outbound = await this.#applyTaskAction(action, { agentId, roomId, threadId });
+      outbound = await this.#applyTaskAction(action, {
+        agentId,
+        roomId,
+        threadId,
+        automation: effectAutomation,
+      });
     } else if (action.type === "assign") {
-      outbound = await this.#applyAssignAction(action, { agentId, roomId, threadId });
+      outbound = await this.#applyAssignAction(action, {
+        agentId,
+        roomId,
+        threadId,
+        automation: effectAutomation,
+      });
     } else if (action.type === "room_request") {
       const targets = this.#resolveMentions(action.body ?? "", agentId).filter((id) => id !== agentId);
       const kind = action.roomKind || (targets.length === 1 ? "dm" : "group");
@@ -2279,6 +4268,7 @@ export class Gateway {
             roomKind: kind,
             roomName: name,
             targets,
+            reason: action.body ?? "",
             requester: envelope.message.sender,
             requesterKind: envelope.message.senderKind,
           });
@@ -2286,12 +4276,30 @@ export class Gateway {
           this.audit.write({ kind: "room_create_error", agentId, error: String(err) });
         }
         if (created?.room) {
+          const label = kind === "dm" ? "私聊" : "群";
+          const receipt = created.existing
+            ? created.seed?.text
+              ? `已在${label}「${created.room.name}」发送消息`
+              : `已存在${label}「${created.room.name}」`
+            : `已创建${label}「${created.room.name}」`;
           outbound = {
             type: "room_created",
-            text: `已创建${kind === "dm" ? "私聊" : "群"}「${created.room.name}」`,
+            text: receipt,
             intent: "room_created",
           };
           this.audit.write({ kind: "room_created", agentId, roomId: created.room.id });
+          if (created.seed?.text) {
+            // Run after this turn's queued task finishes; #sendRoomSeed then
+            // syncs membership and feeds the seed through normal ingest/wake.
+            this.#enqueue(() => this.#sendRoomSeed(agentId, created.room.id, created.seed)).catch((err) => {
+              this.audit.write({
+                kind: "room_seed_error",
+                agentId,
+                roomId: created.room.id,
+                error: String(err?.message ?? err),
+              });
+            });
+          }
         } else {
           outbound = {
             type: "room_request",
@@ -2355,6 +4363,7 @@ export class Gateway {
             roomId,
             summary: action.reason,
             claimEpoch: execution?.claimEpoch ?? null,
+            automation: effectAutomation,
           });
           if (updated && !updated.stale) {
             this.audit.write({ kind: failed ? "task_failed" : "task_blocked", agentId, taskId });
@@ -2386,6 +4395,7 @@ export class Gateway {
             roomId,
             summary: action.reason,
             claimEpoch: execution?.claimEpoch ?? null,
+            automation: effectAutomation,
           });
           if (done && !done.stale) this.audit.write({ kind: "task_done", agentId, taskId });
         } catch (err) {
@@ -2466,6 +4476,7 @@ export class Gateway {
           roomId,
           summary: outbound.text,
           claimEpoch: execution?.claimEpoch ?? null,
+          automation: effectAutomation,
         });
         if (done && !done.stale) this.audit.write({ kind: "task_auto_done", agentId, taskId });
       } catch (err) {
@@ -2542,7 +4553,11 @@ export class Gateway {
         turnId: turn?.id,
       });
       this.onEvent?.({ type: "turn_failed", agentId, roomId, threadId, reason: "floor lost" });
-      this.turnStore?.update(turn.id, { status: "failed", error: "floor lost" });
+      this.turnStore?.update(turn.id, {
+        status: "failed",
+        error: "floor lost",
+        errorCode: "stale_reply",
+      });
       return null;
     }
     let messageId = `local-${fnv1a(agentId + ":" + triggerId)}`;
@@ -2584,7 +4599,11 @@ export class Gateway {
           reason: ackAct.reason,
           turnId: turn?.id,
         });
-        this.turnStore?.update(turn.id, { status: "failed", error: ackAct.reason ?? "stale ack" });
+        this.turnStore?.update(turn.id, {
+          status: "failed",
+          error: ackAct.reason ?? "stale ack",
+          errorCode: "stale_reply",
+        });
         return null;
       }
       this.turnStore?.update(turn.id, { status: "sent", outboundEventId: null });
@@ -2592,24 +4611,58 @@ export class Gateway {
     }
 
     if (outbound.type !== "pass" && (outbound.text ?? "").trim()) {
+      const rawText = String(outbound.text ?? "").trim();
       const txnId = `ai-${fnv1a(agentId + ":" + triggerId)}`;
       try {
-        const sent = await client.send(roomId, {
-          threadId,
-          text: outbound.text,
-          intent: outbound.intent,
-          tool: outbound.tool,
-          room: outbound.room,
-          options: outbound.options,
-          question: outbound.question,
-          turnId: turn?.id,
-          schemaVersion: "1",
-          correlationId: triggerId,
-          mentions,
-          txnId,
-        });
-        messageId = sent.eventId;
-        this.processed.add(messageId);
+        // Local image files referenced by the agent (markdown or bare path) are
+        // uploaded to Matrix and posted as m.image so chat renders them inline.
+        const { cleaned, images } = extractLocalImages(rawText);
+        const textToSend = images.length ? cleaned : rawText;
+        const sentIds = [];
+        for (let index = 0; index < images.length; index += 1) {
+          const image = images[index];
+          const bytes = readFileSync(image.path);
+          const mxc = await client.uploadMedia(bytes, {
+            contentType: image.contentType,
+            filename: image.filename,
+          });
+          const sentImage = await client.send(roomId, {
+            threadId,
+            msgtype: "m.image",
+            text: image.filename,
+            url: mxc,
+            info: { mimetype: image.contentType, size: bytes.length, name: image.filename },
+            intent: outbound.intent,
+            turnId: turn?.id,
+            schemaVersion: "1",
+            correlationId: triggerId,
+            mentions,
+            automation: effectAutomation,
+            txnId: `${txnId}-img${index}`,
+          });
+          sentIds.push(sentImage.eventId);
+          this.processed.add(sentImage.eventId);
+        }
+        if (textToSend) {
+          const sent = await client.send(roomId, {
+            threadId,
+            text: textToSend,
+            intent: outbound.intent,
+            tool: outbound.tool,
+            room: outbound.room,
+            options: outbound.options,
+            question: outbound.question,
+            turnId: turn?.id,
+            schemaVersion: "1",
+            correlationId: triggerId,
+            mentions,
+            automation: effectAutomation,
+            txnId,
+          });
+          sentIds.push(sent.eventId);
+          this.processed.add(sent.eventId);
+        }
+        if (sentIds.length) messageId = sentIds[0];
       } catch (err) {
         this.audit.write({ kind: "send_error", agentId, error: String(err), turnId: turn?.id });
         this.onEvent?.({
@@ -2619,7 +4672,11 @@ export class Gateway {
           threadId,
           reason: `send: ${err.message}`,
         });
-        this.turnStore?.update(turn.id, { status: "failed", error: `send: ${err.message}` });
+        this.turnStore?.update(turn.id, {
+          status: "failed",
+          error: `send: ${err.message}`,
+          errorCode: "send_error",
+        });
         this.#blockTaskForTrigger(
           agentId,
           roomId,
@@ -2661,7 +4718,11 @@ export class Gateway {
         threadId,
         reason: act.reason ?? "stale reply",
       });
-      this.turnStore?.update(turn.id, { status: "failed", error: act.reason ?? "stale reply" });
+      this.turnStore?.update(turn.id, {
+        status: "failed",
+        error: act.reason ?? "stale reply",
+        errorCode: "stale_reply",
+      });
       return null;
     }
     if (act.message) this.#initDelivery(act.message);
@@ -2684,6 +4745,18 @@ export class Gateway {
       turnId: turn?.id,
     });
     this.turnStore?.update(turn.id, { status: "sent", outboundEventId: messageId });
+    await this.#commitSharedMemory({
+      agentId,
+      roomId,
+      threadId,
+      laneKey: runSlot?.laneKey ?? turn?.laneKey ?? null,
+      turn,
+      envelope,
+      replyText: outbound.text ?? finalText ?? "",
+      outboundType: outbound.type,
+      toolEvents: trace.tools,
+      baseVersion: sharedMemoryBaseVersion,
+    });
     this.onEvent?.({
       type: "turn_end",
       agentId,
@@ -2694,6 +4767,95 @@ export class Gateway {
       messageId,
     });
     return act.granted ?? null;
+  }
+
+  async #injectSharedMemory({ agentId, roomId, threadId, laneKey, turn, envelope }) {
+    if (!this.sharedMemory || !turn) return null;
+    try {
+      const snapshot = await this.sharedMemory.snapshot(agentId, {
+        laneKey,
+        roomId,
+        threadId,
+        turnId: turn.id,
+      });
+      if (snapshot) {
+        envelope.sharedMemory = snapshot;
+        this.audit.write({
+          kind: "memory_injected",
+          agentId,
+          roomId,
+          threadId,
+          laneKey,
+          turnId: turn.id,
+          memoryVersion: snapshot.memoryVersion ?? 0,
+          entries: snapshot.entries?.length ?? 0,
+          readOnly: Boolean(snapshot.readOnly),
+        });
+      }
+      return snapshot ?? null;
+    } catch (err) {
+      this.audit.write({
+        kind: "memory_inject_error",
+        agentId,
+        roomId,
+        threadId,
+        laneKey,
+        turnId: turn.id,
+        error: String(err?.message ?? err),
+      });
+      return null;
+    }
+  }
+
+  async #commitSharedMemory({
+    agentId,
+    roomId,
+    threadId,
+    laneKey,
+    turn,
+    envelope,
+    replyText,
+    outboundType,
+    toolEvents,
+    baseVersion = null,
+  }) {
+    if (!this.sharedMemory || !turn?.id) return;
+    try {
+      const result = await this.sharedMemory.ingestTurn({
+        agentId,
+        turnId: turn.id,
+        laneKey,
+        roomId,
+        threadId,
+        envelope,
+        replyText,
+        outboundType,
+        toolEvents,
+        baseVersion,
+      });
+      if (result?.status === "pending" || result?.status === "failed") {
+        this.audit.write({
+          kind: "memory_commit_pending",
+          agentId,
+          roomId,
+          threadId,
+          laneKey,
+          turnId: turn.id,
+          attempts: result.attempts ?? null,
+          error: result.error ?? null,
+        });
+      }
+    } catch (err) {
+      this.audit.write({
+        kind: "memory_commit_failed",
+        agentId,
+        roomId,
+        threadId,
+        laneKey,
+        turnId: turn.id,
+        error: String(err?.message ?? err),
+      });
+    }
   }
 
   /** Download room media once so agent runtimes can Read a local file. */
@@ -2865,6 +5027,19 @@ export class Gateway {
     });
   }
 
+  /** Resolve @text mentions against the current room members (human fallback). */
+  #resolveInboundMentions(text, room, excludeId = null) {
+    const members =
+      Array.isArray(room?.members) && room.members.length ? room.members : [...this.engine.agents.keys()];
+    return parseMentionIds(text, members, {
+      includeAll: true,
+      excludeId,
+      localpartOf: (id) => String(id).replace(/^@/, "").split(":")[0],
+      displayNameOf: (id) => this.engine.agents.get(id)?.displayName ?? "",
+      agentOf: (id) => this.engine.agents.get(id),
+    });
+  }
+
   /**
    * Room-level speaking mode is applied on top of per-agent wake policies:
    * all      - keep every engine wake
@@ -2946,7 +5121,11 @@ export class Gateway {
           agentId: r.agentId,
         });
         if (timeoutTurn) {
-          this.turnStore.update(timeoutTurn.id, { status: "failed", error: "turn timeout" });
+          this.turnStore.update(timeoutTurn.id, {
+            status: "failed",
+            error: "turn timeout",
+            errorCode: "timeout",
+          });
           if (timeoutTurn.triggerEventId) {
             this.#setInboxStatus(r.agentId, timeoutTurn.triggerEventId, "failed", "turn timeout");
             this.#blockTaskForTrigger(
@@ -2984,11 +5163,33 @@ export class Gateway {
     for (const [id, runtime] of this.runtimes) {
       agents[id] = { capabilities: runtime.capabilities?.(), health: await runtime.health?.() };
     }
+    const gate = this.parallelismGateState();
     return {
       running: this.running,
       rooms: [...this.engine.rooms.keys()],
       since: Object.fromEntries(this.since),
       agents,
+      laneScheduler: {
+        ...gate,
+        ...this.#laneMetrics(),
+      },
+      ...(this.parallelismConfig
+        ? {
+            parallelism: {
+              featureState: gate.featureState,
+              configuredDefault: this.parallelismConfig.defaultParallelism,
+              configuredMax: this.parallelismConfig.maxParallelism,
+              protectionMax: this.parallelismConfig.protectionMax,
+              nodeParallelism: this.parallelismConfig.nodeParallelism,
+              effectiveParallelism: gate.effectiveParallelism,
+              rollback: {
+                available: true,
+                effectiveParallelism: 1,
+                fallbackDraining: this.fallbackDraining,
+              },
+            },
+          }
+        : {}),
     };
   }
 }

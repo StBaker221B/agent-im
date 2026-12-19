@@ -80,7 +80,18 @@ export class TurnStore {
     }
   }
 
-  create({ roomId, threadId = "main", triggerEventId, agentId, floorVersion = 0 }) {
+  create({
+    roomId,
+    threadId = "main",
+    triggerEventId,
+    agentId,
+    floorVersion = 0,
+    laneKey = null,
+    slotId = null,
+    epoch = null,
+    parallelism = 1,
+    baseVersion = null,
+  }) {
     const cleanRoom = String(roomId ?? "").trim();
     const cleanTrigger = String(triggerEventId ?? "").trim();
     const cleanAgent = String(agentId ?? "").trim();
@@ -97,6 +108,11 @@ export class TurnStore {
       threadId: String(threadId || "main"),
       triggerEventId: cleanTrigger,
       agentId: cleanAgent,
+      laneKey,
+      slotId,
+      epoch,
+      parallelism: Math.max(1, Number(parallelism) || 1),
+      baseVersion: Number.isInteger(baseVersion) && baseVersion >= 0 ? baseVersion : null,
       floorVersion: Number(floorVersion) || 0,
       status: "received",
       createdAt: ts,
@@ -104,6 +120,9 @@ export class TurnStore {
       sessionId: null,
       outboundEventId: null,
       error: null,
+      errorCode: null,
+      usage: null,
+      costUsd: null,
     };
     this.turns.push(turn);
     this.save();
@@ -125,6 +144,7 @@ export class TurnStore {
     if (!["unknown", "failed"].includes(turn.status)) return null;
     turn.status = "received";
     turn.error = null;
+    turn.errorCode = null;
     turn.attempts = (turn.attempts ?? 0) + 1;
     turn.retriedAt = nowIso(this.now);
     turn.retryReason = String(reason ?? "").slice(0, 500);
@@ -161,8 +181,21 @@ export class TurnStore {
       turn.status = patch.status;
     }
     if (patch.sessionId !== undefined) turn.sessionId = patch.sessionId;
+    if (patch.laneKey !== undefined) turn.laneKey = patch.laneKey;
+    if (patch.slotId !== undefined) turn.slotId = patch.slotId;
+    if (patch.epoch !== undefined) turn.epoch = patch.epoch;
+    if (patch.parallelism !== undefined) {
+      turn.parallelism = Math.max(1, Number(patch.parallelism) || 1);
+    }
+    if (patch.baseVersion !== undefined) {
+      turn.baseVersion =
+        Number.isInteger(patch.baseVersion) && patch.baseVersion >= 0 ? patch.baseVersion : null;
+    }
     if (patch.outboundEventId !== undefined) turn.outboundEventId = patch.outboundEventId;
     if (patch.error !== undefined) turn.error = patch.error;
+    if (patch.errorCode !== undefined) turn.errorCode = patch.errorCode;
+    if (patch.usage !== undefined) turn.usage = patch.usage;
+    if (patch.costUsd !== undefined) turn.costUsd = patch.costUsd;
     if (patch.trace !== undefined) turn.trace = patch.trace;
     turn.updatedAt = nowIso(this.now);
     this.save();
@@ -178,6 +211,7 @@ export class TurnStore {
       if (!Number.isFinite(updated) || current - updated <= olderThanMs) continue;
       turn.status = "unknown";
       turn.error = "stale after restart";
+      turn.errorCode = "stale";
       turn.updatedAt = new Date(current).toISOString();
       changed += 1;
     }

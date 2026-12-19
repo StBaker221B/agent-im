@@ -1,7 +1,7 @@
 import Icon from "./Icon";
 import OrgNetworkSection from "./OrgNetworkSection";
 
-export default function OrgNetworkView({ canAdmin = true, onBack }) {
+export default function OrgNetworkView({ canAdmin = true, onBack, onOpenSettings }) {
   return (
     <section className="settings-view org-network-view">
       <header className="view-head">
@@ -14,13 +14,20 @@ export default function OrgNetworkView({ canAdmin = true, onBack }) {
           <h2>组织网络</h2>
           <p>跨主机的联邦组织（Org Network）与组织账本；区别于「设置 → 本机租户（Tenant）」</p>
         </div>
+        {onOpenSettings ? (
+          <button type="button" className="ghost" onClick={onOpenSettings}>
+            设置 › 节点网络
+          </button>
+        ) : null}
         {onBack && (
           <button type="button" className="ghost" onClick={onBack}>
             返回工作台
           </button>
         )}
       </header>
-      <OrgNetworkSection canAdmin={canAdmin} />
+      <div className="org-network-content">
+        <OrgNetworkSection canAdmin={canAdmin} />
+      </div>
     </section>
   );
 }

@@ -31,6 +31,15 @@ export default function SessionsModal({ onClose, onLogout }) {
   }, []);
 
   async function revoke(session) {
+    if (
+      !window.confirm(
+        session.current
+          ? "登出当前会话？此设备需要重新登录才能继续使用。"
+          : `撤销 ${formatTime(session.createdAt)} 的会话？该设备会被立即登出并需要重新登录。`,
+      )
+    ) {
+      return;
+    }
     setMessage("");
     setError("");
     try {

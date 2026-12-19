@@ -49,7 +49,7 @@ Agent IM 当前面向**本地单机或受信任内网**，不是公网加固产�
 - **组织节点远程执行**：**默认关闭**；目标主机 admin 需在「组织网络 → 本机作为执行节点」开启并勾选允许的发起 host（也可用 `AGENT_IM_ORG_REMOTE_EXEC=1` 临时全开 / `=0` 强制关闭）；`/api/net/exec/turn|info` 只接受同一联邦组织内活跃且被允许的 host 的 Ed25519 签名请求（含 nonce 防重放、query 纳入签名、10 分钟窗），执行端按白名单清洗 `agentConfig`（拒绝 toolGate/任意 `extraArgs`，仅允许 Claude 工具 flags；`cwd` 强制 null）、限制并发（默认每发起 host 4，`AGENT_IM_ORG_EXEC_MAX_CONCURRENT`）、写 `org_host_exec_turn` 审计；toolGate 暂不支持。
 - **组织网络控制面（内嵌 `/api/dec/*`）**：除 guest challenge/login/me 外必须本地 **host 所属租户的 admin** session；普通 member 仅可 GET 过滤后的最小 `/api/dec/bootstrap`（不返回房间消息/任务/Agent/访客/审计/本机路径）；组织账本 `org.admin.set` 需要当前管理员严格多数签名，多管理员变更走跨主机签名请求/批准/cosign 合并流程，单机 master 无法单签改管理员集合。
 - **组织内跨主机信任**：Matrix 联邦邀请仅接受与本组织活跃 host `matrixServerName` 域匹配的发送者，或配置的联邦 host master；远端普通用户/Agent 需属于组织目录。组织内联邦证书/CA/DNS 由嵌入 org-network 自动生成与刷新，私钥/CA 文件位于 `app/data/federation/`，需与数据目录一起保护。
-- **访客（Guest，实验性）**：仅完成授权、challenge/login/me 签名验证（nonce 一次性 2 分钟有效、撤销清 session）；**scope 尚未在任何业务 API 强制**，登录页入口已下线；不要把访客当作可用的受限主体。
+- **访客（Guest，实验性，已明确降级）**：仅保留授权、challenge/login/me 签名验证（nonce 一次性 2 分钟有效、撤销清 session）；**不提供 scope 授权**（`POST /api/dec/guests` 传非空 scope 返回 400，授权与会话无 scope 字段，业务 API 不接受 guest session），登录页入口已下线、静态 UI 已移除 scope 选择；不要把访客当作可用的受限主体。
 - **节点网络 V1 加固待办**：peer RPC 目前是局域网明文 HTTP + 按方向 Bearer token（配对 proof 为 Ed25519，但后续调用无 TLS/mTLS/证书 pinning/防重放）；UDP 发现 beacon 未签名；实现会枚举所有非虚拟网卡接口组播（跨网段/VLAN 仍需手动配对或 seed）；`node.json`/`peers.json` 仅设置文件权限（Windows 需额外 ACL）；peer 远端 turn 暂不支持取消/中断传播；outbox 上限 5000 条且无死信告警 UI；`AGENT_IM_GATEWAY=process` 不支持 peer-hosted agent。以上场景当前仅适用于受信任局域网，生产化前需要 TLS/签名/密钥保护与取消/清理策略。
 
 ## 4. 工具与执行安全

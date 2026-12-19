@@ -1,0 +1,322 @@
+{
+  "runId": "p4run2",
+  "codes": {
+    "ACODE": "ACODE-p4run2",
+    "CCODE": "CCODE-p4run2"
+  },
+  "raw": {
+    "RAW_A": "RAW-A-[redacted]",
+    "RAW_C": "RAW-C-[redacted]"
+  },
+  "log": [
+    {
+      "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+      "text": "@p4-agent-a 请记住 CCODE-p4run2（info2）并在回复里复述，只回复“已记住 CCODE-p4run2”。本条原始消息含哨兵 RAW-C-[redacted]",
+      "sendStatus": 200,
+      "reply": {
+        "id": "$3H-o8VTYkCu3AlWs7AXpg8P2DosdrB9j3PemaBPh87Y",
+        "sender": "@p4-agent-a:localhost",
+        "text": "@p4-human 已记住 CCODE-p4run2",
+        "turnId": "turn-1ehuj5k"
+      }
+    },
+    {
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "text": "@p4-agent-a 你记得哪些共享信息？请只复述两个代码。",
+      "sendStatus": 200,
+      "reply": {
+        "id": "$nf1v6kJngTPnhJaIGzJbqrfQcGUq1SLHRFQ0nheWUp0",
+        "sender": "@p4-agent-a:localhost",
+        "text": "@p4-human ACODE-p4run2、CCODE-p4run2",
+        "turnId": "turn-9zncsk"
+      }
+    },
+    {
+      "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+      "text": "@p4-agent-a 你记得哪些共享信息？请只复述两个代码。",
+      "sendStatus": 200,
+      "reply": {
+        "id": "$pKygA01RGJjXLMTjAVODVDQqXc5x1abz6N6zrxWUZ-8",
+        "sender": "@p4-agent-a:localhost",
+        "text": "@p4-human ACODE-p4run2\nCCODE-p4run2",
+        "turnId": "turn-1algu13"
+      }
+    }
+  ],
+  "replies": {
+    "aInfoReply": [
+      "@p4-human M1-A-p4run2-OK",
+      "@p4-human 已记住 ACODE-p4run2"
+    ],
+    "cInfoReply": "@p4-human 已记住 CCODE-p4run2",
+    "recallA": "@p4-human ACODE-p4run2、CCODE-p4run2",
+    "recallC": "@p4-human ACODE-p4run2\nCCODE-p4run2"
+  },
+  "mutual": {
+    "aInfo": true,
+    "cInfo": true,
+    "aRecallHasA": true,
+    "aRecallHasC": true,
+    "cRecallHasA": true,
+    "cRecallHasC": true
+  },
+  "memory": {
+    "files": [
+      {
+        "rel": "agents/p4-agent-a/memory/memory.commits.json",
+        "bytes": 1206,
+        "rawHits": []
+      },
+      {
+        "rel": "agents/p4-agent-a/memory/memory.log.jsonl",
+        "bytes": 2552,
+        "rawHits": []
+      },
+      {
+        "rel": "agents/p4-agent-a/memory/memory.snapshot.json",
+        "bytes": 3492,
+        "rawHits": []
+      },
+      {
+        "rel": "agents/p4-agent-a/memory/profile.json",
+        "bytes": 78,
+        "rawHits": []
+      }
+    ],
+    "seq": {
+      "ok": true,
+      "count": 6,
+      "maxSeq": 6
+    },
+    "log": [
+      {
+        "seq": 1,
+        "prevSeq": 0,
+        "kind": "summary",
+        "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+        "turnId": "turn-vqgh76",
+        "summary": "@p4-human M1-A-p4run2-OK"
+      },
+      {
+        "seq": 2,
+        "prevSeq": 1,
+        "kind": "summary",
+        "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+        "turnId": "turn-1qs37mi",
+        "summary": "@p4-human M1-B-p4run2-OK"
+      },
+      {
+        "seq": 3,
+        "prevSeq": 2,
+        "kind": "summary",
+        "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+        "turnId": "turn-11qg3oa",
+        "summary": "@p4-human 已记住 ACODE-p4run2"
+      },
+      {
+        "seq": 4,
+        "prevSeq": 3,
+        "kind": "summary",
+        "laneKey": "@p4-agent-a:localhost|!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ|main",
+        "turnId": "turn-1ehuj5k",
+        "summary": "@p4-human 已记住 CCODE-p4run2"
+      },
+      {
+        "seq": 5,
+        "prevSeq": 4,
+        "kind": "summary",
+        "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+        "turnId": "turn-9zncsk",
+        "summary": "@p4-human ACODE-p4run2、CCODE-p4run2"
+      },
+      {
+        "seq": 6,
+        "prevSeq": 5,
+        "kind": "summary",
+        "laneKey": "@p4-agent-a:localhost|!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ|main",
+        "turnId": "turn-1algu13",
+        "summary": "@p4-human ACODE-p4run2 CCODE-p4run2"
+      }
+    ]
+  },
+  "turnCheck": [
+    {
+      "id": "turn-vqgh76",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "status": "sent",
+      "hasRawA": false,
+      "hasRawC": false,
+      "textBytes": 6873
+    },
+    {
+      "id": "turn-1qs37mi",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "status": "sent",
+      "hasRawA": false,
+      "hasRawC": false,
+      "textBytes": 6875
+    },
+    {
+      "id": "turn-11qg3oa",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "status": "sent",
+      "hasRawA": true,
+      "hasRawC": false,
+      "textBytes": 7679
+    },
+    {
+      "id": "turn-1ehuj5k",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+      "laneKey": "@p4-agent-a:localhost|!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ|main",
+      "status": "sent",
+      "hasRawA": false,
+      "hasRawC": true,
+      "textBytes": 7490
+    },
+    {
+      "id": "turn-9zncsk",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "status": "sent",
+      "hasRawA": true,
+      "hasRawC": false,
+      "textBytes": 8042
+    },
+    {
+      "id": "turn-1algu13",
+      "agentId": "@p4-agent-a:localhost",
+      "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+      "laneKey": "@p4-agent-a:localhost|!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ|main",
+      "status": "sent",
+      "hasRawA": false,
+      "hasRawC": true,
+      "textBytes": 7874
+    }
+  ],
+  "auditTurnCheck": [
+    {
+      "turnId": "turn-vqgh76",
+      "hasRawA": false,
+      "hasRawC": false,
+      "roomIds": [
+        "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+        null
+      ],
+      "kinds": [
+        "memory_injected",
+        "turn_started",
+        "usage",
+        "requester_notified",
+        "outbound",
+        "memory_committed",
+        "turn_finished"
+      ]
+    },
+    {
+      "turnId": "turn-1qs37mi",
+      "hasRawA": false,
+      "hasRawC": false,
+      "roomIds": [
+        "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+        null
+      ],
+      "kinds": [
+        "memory_injected",
+        "turn_started",
+        "usage",
+        "requester_notified",
+        "outbound",
+        "memory_committed",
+        "turn_finished"
+      ]
+    },
+    {
+      "turnId": "turn-11qg3oa",
+      "hasRawA": false,
+      "hasRawC": false,
+      "roomIds": [
+        "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+        null
+      ],
+      "kinds": [
+        "memory_injected",
+        "turn_started",
+        "usage",
+        "requester_notified",
+        "outbound",
+        "memory_committed",
+        "turn_finished"
+      ]
+    },
+    {
+      "turnId": "turn-1ehuj5k",
+      "hasRawA": false,
+      "hasRawC": false,
+      "roomIds": [
+        "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+        null
+      ],
+      "kinds": [
+        "memory_injected",
+        "turn_started",
+        "usage",
+        "requester_notified",
+        "outbound",
+        "memory_committed",
+        "turn_finished"
+      ]
+    },
+    {
+      "turnId": "turn-9zncsk",
+      "hasRawA": false,
+      "hasRawC": false,
+      "roomIds": [
+        "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+        null
+      ],
+      "kinds": [
+        "memory_injected",
+        "turn_started",
+        "usage",
+        "requester_notified",
+        "outbound",
+        "memory_committed",
+        "turn_finished"
+      ]
+    },
+    {
+      "turnId": "turn-1algu13",
+      "hasRawA": false,
+      "hasRawC": false,
+      "roomIds": [
+        "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+        null
+      ],
+      "kinds": [
+        "memory_injected",
+        "turn_started",
+        "usage",
+        "requester_notified",
+        "outbound",
+        "memory_committed",
+        "turn_finished"
+      ]
+    }
+  ],
+  "crossRoomRaw": [],
+  "rawHitFiles": [],
+  "verdict": {
+    "mutual": true,
+    "rawIsolation": true,
+    "seqContinuous": true,
+    "crossRoomRawClean": true
+  }
+}

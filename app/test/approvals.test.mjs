@@ -66,6 +66,21 @@ test("allowed approval is consumed once within its validity window", (t) => {
   assert.equal(reopened.consumeApproved(base), null);
 });
 
+test("consumeApproved can target the pending hook's exact approval id", (t) => {
+  let clock = Date.now();
+  const { store: approvals } = store(t, { now: () => clock });
+  const first = approvals.create({ ...base, waitForApproval: true });
+  const second = approvals.create({ ...base, waitForApproval: true });
+  approvals.decide(first.id, { action: "allow" });
+  approvals.decide(second.id, { action: "allow" });
+
+  const consumed = approvals.consumeApproved({ ...base, approvalId: first.id });
+  assert.equal(consumed?.id, first.id);
+  assert.equal(approvals.get(first.id).consumedAt, new Date(clock).toISOString());
+  assert.equal(approvals.get(second.id).consumedAt, undefined);
+  assert.equal(approvals.consumeApproved({ ...base, approvalId: second.id })?.id, second.id);
+});
+
 test("allowed approval expires after its consume window", (t) => {
   let clock = Date.now();
   const { store: approvals } = store(t, { now: () => clock });

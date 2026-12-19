@@ -28,6 +28,21 @@ test("composeSystemPrompt includes shared role routing for every agent", () => {
   assert.match(prompt, /committer/);
 });
 
+test("generic/coder/verifier templates load the ui-implementation skill", () => {
+  for (const templateId of ["generic", "coder", "verifier"]) {
+    const prompt = composeSystemPrompt({
+      templateId,
+      systemPrompt: "base",
+      agentHome: null,
+      runtime: "claude",
+      toolsMode: "off",
+      approvedTools: [],
+    });
+    assert.match(prompt, /界面实现与视觉规范/);
+    assert.match(prompt, /界面与功能设计知识包/);
+  }
+});
+
 test("committer template loads its own knowledge pack", () => {
   const prompt = composeSystemPrompt({
     templateId: "committer",

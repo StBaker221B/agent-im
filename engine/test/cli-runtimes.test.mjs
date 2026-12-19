@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { CliAdapter } from "../src/cli-adapter.mjs";
-import { CLI_RUNTIME_NAMES, CLI_RUNTIMES } from "../src/cli-runtimes.mjs";
+import { asUsage, normalizeClaudeUsage, CLI_RUNTIME_NAMES, CLI_RUNTIMES } from "../src/cli-runtimes.mjs";
 
 function runNode(script, env, input) {
   return new Promise((resolve, reject) => {
@@ -62,7 +62,13 @@ test("codex profile parses thread, message, usage and turn_end", () => {
   assert.equal(state.text, "hello");
   assert.deepEqual(events[0], {
     type: "usage",
-    usage: { input_tokens: 10, output_tokens: 2, cached_input_tokens: 3 },
+    usage: {
+      input_tokens: 10,
+      output_tokens: 2,
+      cached_input_tokens: 3,
+      cache_read_input_tokens: 3,
+      uncached_input_tokens: 7,
+    },
     costUsd: null,
     sessionId: "th-1",
   });
@@ -371,8 +377,14 @@ test("generated approval bridge maps the generic callback to Codex and Hermes ve
     session_id: "s1",
     tool_use_id: "tu1",
   };
+  const laneEnv = {
+    ...adapter.env,
+    AGENT_IM_LANE_KEY: "@a:localhost|!room:localhost|main",
+    AGENT_IM_SLOT_ID: "lane-session-1",
+    AGENT_IM_TURN_ID: "child-env-turn-must-not-win",
+  };
 
-  const denied = await runNode(bridge, adapter.env, payload);
+  const denied = await runNode(bridge, laneEnv, payload);
   assert.equal(denied.code, 0);
   const deniedOut = JSON.parse(denied.stdout);
   assert.equal(deniedOut.hookSpecificOutput.permissionDecision, "deny");
@@ -380,6 +392,8 @@ test("generated approval bridge maps the generic callback to Codex and Hermes ve
   assert.deepEqual(seen, {
     body: {
       agentId: "@a:localhost",
+      laneKey: "@a:localhost|!room:localhost|main",
+      slotId: "lane-session-1",
       tool: "Bash",
       input: { command: "rm -rf /" },
       toolUseId: "tu1",
@@ -390,17 +404,17 @@ test("generated approval bridge maps the generic callback to Codex and Hermes ve
   });
 
   decision = { allow: true };
-  const allowed = await runNode(bridge, adapter.env, payload);
+  const allowed = await runNode(bridge, laneEnv, payload);
   assert.equal(allowed.code, 0);
   assert.equal(allowed.stdout.trim(), "");
 
   decision = { allow: false, reason: "hermes deny" };
-  const hermes = await runNode(bridge, { ...adapter.env, AGENT_IM_APPROVAL_WIRE: "hermes" }, payload);
+  const hermes = await runNode(bridge, { ...laneEnv, AGENT_IM_APPROVAL_WIRE: "hermes" }, payload);
   assert.deepEqual(JSON.parse(hermes.stdout), { decision: "block", reason: "hermes deny" });
 
   const failedClosed = await runNode(
     bridge,
-    { ...adapter.env, AGENT_IM_TOOL_GATE_URL: "http://127.0.0.1:1/gate" },
+    { ...laneEnv, AGENT_IM_TOOL_GATE_URL: "http://127.0.0.1:1/gate" },
     payload,
   );
   assert.equal(JSON.parse(failedClosed.stdout).hookSpecificOutput.permissionDecision, "deny");
@@ -408,7 +422,7 @@ test("generated approval bridge maps the generic callback to Codex and Hermes ve
   const failedOpen = await runNode(
     bridge,
     {
-      ...adapter.env,
+      ...laneEnv,
       AGENT_IM_TOOL_GATE_URL: "http://127.0.0.1:1/gate",
       AGENT_IM_TOOL_GATE_FAIL_OPEN: "1",
     },
@@ -433,4 +447,28 @@ test("codex and dsh honor per-turn read-only execution", () => {
     execution: { readOnly: true },
   });
   assert.ok(dshWritableRole.includes("read-only"));
+});
+
+test("usage normalization preserves cache fields without double counting", () => {
+  assert.deepEqual(asUsage({ inputTokens: 100, outputTokens: 5, cacheReadTokens: 80 }), {
+    input_tokens: 100,
+    output_tokens: 5,
+    cache_read_input_tokens: 80,
+    uncached_input_tokens: 20,
+  });
+  assert.deepEqual(
+    normalizeClaudeUsage({
+      input_tokens: 10,
+      cache_read_input_tokens: 90,
+      cache_creation_input_tokens: 5,
+      output_tokens: 4,
+    }),
+    {
+      input_tokens: 105,
+      uncached_input_tokens: 15,
+      cache_read_input_tokens: 90,
+      cache_creation_input_tokens: 5,
+      output_tokens: 4,
+    },
+  );
 });

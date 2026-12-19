@@ -4,10 +4,11 @@
 
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { writeFileSync, readFileSync, mkdirSync, renameSync, mkdtempSync } from "node:fs";
+import { writeFileSync, readFileSync, mkdirSync, renameSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { buildAgentPrompt, parseReply, parseReplyAll, parseReplyAllDetailed } from "./reply.mjs";
+import { normalizeClaudeUsage } from "./cli-runtimes.mjs";
 
 export { buildAgentPrompt, parseReply, parseReplyAll, parseReplyAllDetailed };
 
@@ -133,8 +134,8 @@ export class ClaudeAdapter {
     this.sessionStorePath = opts.sessionStorePath ?? null;
     this.nativeIds = this.#loadSessionStore();
 
-    const dir = mkdtempSync(join(tmpdir(), "agent-im-claude-"));
-    this.systemPromptPath = join(dir, "system-prompt.txt");
+    this.systemPromptDir = mkdtempSync(join(tmpdir(), "agent-im-claude-"));
+    this.systemPromptPath = join(this.systemPromptDir, "system-prompt.txt");
     writeFileSync(this.systemPromptPath, this.systemPrompt, "utf8");
   }
 
@@ -184,6 +185,8 @@ export class ClaudeAdapter {
   async health() {
     return [...this.sessions.values()].map((s) => ({
       key: s.key,
+      laneKey: s.laneKey ?? null,
+      slotId: s.slotId ?? null,
       pid: s.child?.pid,
       alive: Boolean(s.child && !s.exited),
       sessionId: s.sessionId,
@@ -192,6 +195,7 @@ export class ClaudeAdapter {
   }
 
   keyFor(ctx) {
+    if (ctx?.forceLaneSession) return `${ctx.roomId}/${ctx.threadId}`;
     if (this.sessionScope === "agent") return `agent:${this.agentId}`;
     return `${ctx.roomId}/${ctx.threadId}`;
   }
@@ -226,20 +230,26 @@ export class ClaudeAdapter {
     });
 
     const useShell = process.platform === "win32";
+    const env = {
+      ...this.env,
+      AGENT_IM_AGENT_ID: this.agentId,
+      ...(ctx.laneKey ? { AGENT_IM_LANE_KEY: ctx.laneKey } : {}),
+      ...(ctx.slotId ? { AGENT_IM_SLOT_ID: ctx.slotId } : {}),
+    };
     const child = useShell
       ? this.spawnFn(
           process.env.ComSpec || "cmd.exe",
           ["/d", "/s", "/c", [this.command, ...args].map(quoteArg).join(" ")],
           {
             cwd,
-            env: this.env,
+            env,
             stdio: ["pipe", "pipe", "pipe"],
             windowsHide: true,
           },
         )
       : this.spawnFn(this.command, args, {
           cwd,
-          env: this.env,
+          env,
           stdio: ["pipe", "pipe", "pipe"],
         });
 
@@ -254,7 +264,16 @@ export class ClaudeAdapter {
       cwd,
       execution: execution ? { ...execution } : null,
       executionKey: executionKey(execution),
-      ctx: { roomId: ctx.roomId, threadId: ctx.threadId },
+      ctx: {
+        roomId: ctx.roomId,
+        threadId: ctx.threadId,
+        laneKey: ctx.laneKey ?? null,
+        slotId: ctx.slotId ?? null,
+        forceLaneSession: Boolean(ctx.forceLaneSession),
+      },
+      laneKey: ctx.laneKey ?? null,
+      slotId: ctx.slotId ?? null,
+      forceLaneSession: Boolean(ctx.forceLaneSession),
     };
 
     session.rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -286,7 +305,19 @@ export class ClaudeAdapter {
 
   async *send(sessionRef, envelope, execution = null) {
     const ctx = { roomId: envelope.message.roomId, threadId: envelope.message.threadId };
-    const session = this.#ensureForExecution(ctx, execution);
+    let session =
+      sessionRef?.child && !sessionRef.exited ? sessionRef : this.sessions.get(sessionRef?.key ?? "");
+    if (!session) {
+      session = this.#ensureForExecution(
+        {
+          ...ctx,
+          laneKey: sessionRef?.laneKey ?? ctx.laneKey,
+          slotId: sessionRef?.slotId ?? ctx.slotId,
+          forceLaneSession: Boolean(sessionRef?.forceLaneSession ?? ctx.forceLaneSession),
+        },
+        execution,
+      );
+    }
     if (session.pending) throw new Error("a turn is already in progress for this session");
 
     const queue = createQueue();
@@ -403,7 +434,7 @@ export class ClaudeAdapter {
       turn.sessionId = ev.session_id ?? turn.sessionId;
       session.sessionId = turn.sessionId ?? session.sessionId;
       this.#rememberSession(session.key, session.sessionId);
-      turn.usage = ev.usage ?? null;
+      turn.usage = normalizeClaudeUsage(ev.usage ?? null);
       turn.cost = ev.total_cost_usd ?? null;
       turn.queue.push({
         type: "usage",
@@ -453,6 +484,10 @@ export class ClaudeAdapter {
     return this.#spawn(ctx, session.sessionId, execution);
   }
 
+  async releaseSession(sessionRef) {
+    if (sessionRef?.key) this.sessions.delete(sessionRef.key);
+  }
+
   #kill(session) {
     try {
       session.rl?.close();
@@ -485,5 +520,6 @@ export class ClaudeAdapter {
   async close() {
     this.closed = true;
     for (const session of this.sessions.values()) this.#kill(session);
+    rmSync(this.systemPromptDir, { recursive: true, force: true });
   }
 }

@@ -134,6 +134,7 @@ export class FakeBus {
       taskId: payload.taskId,
       taskOwner: payload.taskOwner,
       artifact: payload.artifact,
+      automation: payload.automation ?? null,
       createdAt: this.now(),
       txnId: payload.txnId,
     };

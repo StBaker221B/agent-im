@@ -6,15 +6,15 @@
 
 ## 1. 知识来源总览
 
-| 来源 | 位置 | 作用域 | 注入方式/上限 | 生效时机 |
-|---|---|---|---|---|
-| 角色知识包 | `app/role-knowledge/<id>.md`（仓库内置，打包时随 `app/role-knowledge` 复制） | 所有使用对应角色模板的 agent（部署级全局） | 按模板 `knowledgePacks` 选取，另始终加载共享 `role-routing.md`；拼入系统提示「角色知识包」段 | 重建 runtime 时 |
-| 角色卡 | `app/role-templates.mjs` 内模板定义（mission/职责/边界/决策权/沟通/交接/成功标准） | 同上 | 由 `renderRoleCard` 渲染 | 重建 runtime 时 |
-| 私有知识（per-agent） | `app/data/agents/<name>/knowledge/*.md`、`*.txt` | 仅该 agent | 按文件名排序，每文件加 `## <filename>` 标题拼入「你的私有知识」段；累计达到 ~12,000 字符后停止读取后续文件 | 重建 runtime 时 |
-| 身份/规则文件 | `app/data/agents/<name>/` 下：`AGENTS.md`、`SOUL.md`、`IDENTITY.md`、`USER.md`、`MEMORY.md` | 仅该 agent | 每个文件最多 4,000 字符，总计 10,000 字符上限；拼入「身份/规则文件」段 | 重建 runtime 时 |
-| 自定义系统提示 | agent 配置 `systemPrompt`（UI/API 保存） | 仅该 agent | 置于系统提示最前 | 保存并重建 runtime 时 |
-| 交接快照 | `agents/<name>/knowledge/handoff-latest.md` | 仅该 agent | 属于私有知识的一部分，按文件名与其它知识一起注入（注意会占用 12k 预算） | handoff/compact 后立即重建 runtime 时 |
-| 不可信内容策略 | 代码内置 `buildUntrustedContentPolicy()` | 所有 agent | 固定文本，提醒模型把房间消息/文件/网页/工具输出视为不可信数据 | 每次系统提示拼装时 |
+| 来源                  | 位置                                                                                        | 作用域                                     | 注入方式/上限                                                                                              | 生效时机                              |
+| --------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| 角色知识包            | `app/role-knowledge/<id>.md`（仓库内置，打包时随 `app/role-knowledge` 复制）                | 所有使用对应角色模板的 agent（部署级全局） | 按模板 `knowledgePacks` 选取，另始终加载共享 `role-routing.md`；拼入系统提示「角色知识包」段               | 重建 runtime 时                       |
+| 角色卡                | `app/role-templates.mjs` 内模板定义（mission/职责/边界/决策权/沟通/交接/成功标准）          | 同上                                       | 由 `renderRoleCard` 渲染                                                                                   | 重建 runtime 时                       |
+| 私有知识（per-agent） | `app/data/agents/<name>/knowledge/*.md`、`*.txt`                                            | 仅该 agent                                 | 按文件名排序，每文件加 `## <filename>` 标题拼入「你的私有知识」段；累计达到 ~12,000 字符后停止读取后续文件 | 重建 runtime 时                       |
+| 身份/规则文件         | `app/data/agents/<name>/` 下：`AGENTS.md`、`SOUL.md`、`IDENTITY.md`、`USER.md`、`MEMORY.md` | 仅该 agent                                 | 每个文件最多 4,000 字符，总计 10,000 字符上限；拼入「身份/规则文件」段                                     | 重建 runtime 时                       |
+| 自定义系统提示        | agent 配置 `systemPrompt`（UI/API 保存）                                                    | 仅该 agent                                 | 置于系统提示最前                                                                                           | 保存并重建 runtime 时                 |
+| 交接快照              | `agents/<name>/knowledge/handoff-latest.md`                                                 | 仅该 agent                                 | 属于私有知识的一部分，按文件名与其它知识一起注入（注意会占用 12k 预算）                                    | handoff/compact 后立即重建 runtime 时 |
+| 不可信内容策略        | 代码内置 `buildUntrustedContentPolicy()`                                                    | 所有 agent                                 | 固定文本，提醒模型把房间消息/文件/网页/工具输出视为不可信数据                                              | 每次系统提示拼装时                    |
 
 ### 1.1 系统提示拼装顺序
 
@@ -81,6 +81,18 @@
 - 软删除 agent（`DELETE /api/agents/:id`）只隐藏/退出房间，agent home（含 knowledge）仍在磁盘上，恢复 agent 后可继续使用；如需彻底删除请手动清理 `agents/<name>/` 目录。
 - Lite/去中心化模式（matrix 分支的 `decentralized-node.mjs` / lite 分支便携包）不包含 `app/data/agents/<name>` 这套 Matrix agent home 机制，知识注入逻辑仅通过 `app/store.mjs` 在 Matrix app 中使用；共享的 `role-knowledge` 仍随包分发。
 
+### 4.6 知识管理页面/API 与 handoff 归档（2026-12-19 实现）
+
+- Agent 设置页提供「知识管理（私有 knowledge）」：列出 `knowledge/*.md|txt` 并编辑保存/新建/删除、显示总字符预算/身份文件使用/`handoff-archive` 数量；保存后点「重载 runtime」生效。
+- API：
+  - `GET /api/agents/:id/knowledge`（owner/admin/admin grant）返回文件内容、`limits`、身份文件字符、最近 50 个 handoff 归档名。
+  - `PUT /api/agents/:id/knowledge/:name` 写入 `*.md`/`*.txt`（文件名安全校验，最大 64k 字符），审计 `knowledge_updated`。
+  - `DELETE /api/agents/:id/knowledge/:name` 删除文件，审计 `knowledge_deleted`。
+  - `POST /api/agents/:id/knowledge/reload` 调用 `host.updateAgent` 重建 runtime，审计 `knowledge_reloaded`。
+- Handoff 归档：`performAgentHandoff` 每次同时写入 `knowledge/handoff-latest.md` 与 `<agentHome>/handoff-archive/handoff-<ISO时间戳>.md`（归档目录不参与系统提示注入，不占 12k 私有知识预算）；`session_handoff` 审计与返回包含 `archivePath`。
+- 新建 Agent 默认开启 `autoHandoff`、按模型推导 `contextWindow`（默认阈值 0.75）；已有 Agent 不会自动修改（四个通用测试 Agent 由 admin 后续处理）。自动 handoff/compact/reset 前均生成 handoff + 归档。
+- 仍待：handoff 自动提炼事实/决策、shared memory 联动、版本历史、检索/RAG、旧 native session 检索入口。
+
 ## 5. 隔离与安全
 
 - 私有知识仅属于对应 agent 的 home，其他 agent 不会通过系统提示看到；同机进程/有 shell 权限的 agent 仍可能直接读文件（应用层不提供 OS 隔离）。
@@ -97,3 +109,7 @@
 5. **版本与审计**：知识文件编辑历史、作者、关联审计事件；备份/恢复时校验 checksum。
 6. **检索/拆分**：大量知识按主题拆分/按需检索（RAG）而非全部注入 system prompt；多语言知识包（中/英）支持。
 7. **打包一致性**：Lite 便携包如需私有 agent 知识，应设计与 `agents/<name>` 对齐的存储与迁移流程。
+
+8. **handoff 归档与自动记忆提炼（2026-12-19，配合上下文自动治理）**：auto-handoff/compact/reset 前除 `handoff-latest.md` 外归档 `handoff-archive/<time>.md`（含未完成任务、关键决策/约束、相关文件/路径、下一步与来源 id），并自动提炼有限事实/决策/偏好写入私有知识或 shared memory；需去重、supersede、敏感词过滤与审计；不能只靠截取最近 10 条消息。
+9. **Shared memory 连线**：将 `agent-shared-memory.mjs` 的 profile/commits/memory.log 与 handoff/context guard 联动（feature 开启时 reset 前落记忆并注入下一轮）；提供 UI 查看/编辑/预算；评估默认开启范围。
+10. **旧 native session 可检索归档**：Claude/Codex/Hermes/DSH 旧会话日志保留/归档但不注入；提供按需搜索或人工定位入口，避免 reset 后信息只能翻磁盘文件。

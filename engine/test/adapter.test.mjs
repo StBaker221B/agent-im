@@ -328,8 +328,89 @@ test("buildAgentPrompt includes timestamps, room, sender, attention, and markers
   assert.match(prompt, /due=<ISO>/);
   assert.match(prompt, /kind=work\|verify/);
   assert.match(prompt, /must start its own line/);
-  assert.match(prompt, /prose before or after/);
+  assert.match(prompt, /Action-marker replies run only the markers/);
+  assert.match(prompt, /surrounding prose is NOT posted/);
   assert.doesNotMatch(prompt, /never create rooms/i);
+  assert.doesNotMatch(prompt, /never write @system/, "ordinary prompts omit the internal-system hint");
+});
+
+test("buildAgentPrompt lists unanswered human direct mentions and asks for each", () => {
+  const prompt = buildAgentPrompt({
+    message: {
+      roomId: "r1",
+      threadId: "t1",
+      sender: "human",
+      senderKind: "human",
+      mentions: ["claude-dev"],
+      text: "third question",
+      createdAt: Date.parse("2026-11-17T08:13:00+08:00"),
+    },
+    recentMessages: [],
+    attention: "direct_mention",
+    pendingDirectMentions: [
+      {
+        id: "$q2",
+        sender: "human",
+        createdAt: Date.parse("2026-11-17T08:12:00+08:00"),
+        text: "second question",
+      },
+      {
+        id: "$q3",
+        sender: "human",
+        createdAt: Date.parse("2026-11-17T08:13:00+08:00"),
+        text: "third question",
+      },
+    ],
+  });
+  assert.match(prompt, /Unanswered direct @ mentions from humans/);
+  assert.match(prompt, /do not answer only the newest/);
+  assert.match(prompt, /\[\$q2\].*second question/);
+  assert.match(prompt, /\[\$q3\].*third question/);
+});
+
+test("buildAgentPrompt warns that the internal system sender is not a room member", () => {
+  const selfCheckPrompt = buildAgentPrompt({
+    message: {
+      roomId: "r1",
+      threadId: "t1",
+      sender: "system",
+      senderKind: "system",
+      mentions: ["claude-dev"],
+      text: "[自检] 1 条未读消息",
+      intent: "self_check",
+      createdAt: Date.parse("2026-11-17T08:11:00+08:00"),
+    },
+    recentMessages: [
+      {
+        sender: "system",
+        senderKind: "system",
+        text: "[自检] 1 条未读消息",
+        createdAt: Date.parse("2026-11-17T08:11:00+08:00"),
+      },
+    ],
+    attention: "direct_mention",
+  });
+  assert.match(selfCheckPrompt, /never write @system/);
+  // A normal newest message whose recent history still carries an internal
+  // self-check prompt also gets the hint.
+  const mixedPrompt = buildAgentPrompt({
+    ...envelopeFixture(),
+    recentMessages: [
+      {
+        sender: "system",
+        senderKind: "system",
+        text: "[自检] 旧提示",
+        createdAt: Date.parse("2026-11-17T08:10:00+08:00"),
+      },
+      {
+        sender: "human",
+        senderKind: "human",
+        text: "hello",
+        createdAt: Date.parse("2026-11-17T08:11:00+08:00"),
+      },
+    ],
+  });
+  assert.match(mixedPrompt, /never write @system/);
 });
 
 function envelopeFixture() {

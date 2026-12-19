@@ -1,0 +1,253 @@
+{
+  "at": "2026-12-19T02:03:53.332Z",
+  "instance": {
+    "pid": 7412,
+    "startedAt": "2026-12-19T01:59:29.3804963Z",
+    "status": "running",
+    "serverPidFile": "7412"
+  },
+  "health": {
+    "ok": true,
+    "running": true,
+    "uptimeSec": 266,
+    "parallelism": {
+      "featureState": "rollback",
+      "configuredDefault": 2,
+      "configuredMax": 4,
+      "protectionMax": 64,
+      "nodeParallelism": 2,
+      "nodeProtectionMax": 1024,
+      "effectiveParallelism": 1,
+      "rollback": {
+        "available": true,
+        "strategy": "drain_to_serial",
+        "effectiveParallelism": 1
+      }
+    },
+    "laneScheduler": {
+      "configuredMode": "rollback",
+      "effectiveMode": "off",
+      "requestedFeatureState": "rollback",
+      "featureState": "rollback",
+      "effectiveParallelism": 1,
+      "nodeParallelism": 2,
+      "blockedReason": "rollback_requested",
+      "missing": [],
+      "memoryBrokerClosed": false,
+      "memoryGateReason": null,
+      "fallbackDraining": false,
+      "protection": {
+        "nodeCap": true,
+        "laneDepth": 32,
+        "queueDepth": 1000,
+        "costGuard": true
+      },
+      "activeTurns": 0,
+      "activeLanes": 0,
+      "activeByAgent": {},
+      "waiting": 0,
+      "coalesced": 0,
+      "nodeActive": 0,
+      "legacyBusAgents": 0,
+      "drainingAgents": 0
+    }
+  },
+  "agent": {
+    "activeTurnCount": 0,
+    "activeTurns": [],
+    "effectiveParallelism": 1
+  },
+  "rollbackScript": {
+    "pass": 13,
+    "fail": 0,
+    "skip": 0,
+    "manual": 8
+  },
+  "rollbackApi": {
+    "status": 200,
+    "json": {
+      "ok": true,
+      "drained": true,
+      "cancelled": 2,
+      "waiting": 1,
+      "coalesced": 2,
+      "pendingInbox": 3,
+      "featureState": "rollback",
+      "effectiveParallelism": 1,
+      "restartRequired": true,
+      "nextLaneSchedulerMode": "rollback"
+    }
+  },
+  "inboxPreserved": [
+    {
+      "eventId": "$XgxFu3S1zwXJTUGNs9s8cpHYyi8YB_hVYcD83aZKNEU",
+      "status": "pending",
+      "reason": null,
+      "attempts": 0,
+      "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ"
+    },
+    {
+      "eventId": "$rTcQUxKVcCtS6LJENdGZzf0hgP_PKLnUXyaANzjSM6c",
+      "status": "pending",
+      "reason": "coalesced",
+      "attempts": 0,
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA"
+    },
+    {
+      "eventId": "$3O99fX3vRBSlfBYE_kmlIxitKpq72Z7DzIK8DFhZuE4",
+      "status": "pending",
+      "reason": "coalesced",
+      "attempts": 0,
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog"
+    }
+  ],
+  "tags": {
+    "A": {
+      "RB-A1-": {
+        "count": 0,
+        "turns": [],
+        "ids": [],
+        "chars": []
+      },
+      "RB-A2-": {
+        "count": 0,
+        "turns": [],
+        "ids": [],
+        "chars": []
+      }
+    },
+    "B": {
+      "RB-B1-": {
+        "count": 0,
+        "turns": [],
+        "ids": [],
+        "chars": []
+      },
+      "RB-B2-": {
+        "count": 0,
+        "turns": [],
+        "ids": [],
+        "chars": []
+      }
+    },
+    "C": {
+      "RB-C-": {
+        "count": 0,
+        "turns": [],
+        "ids": [],
+        "chars": []
+      }
+    }
+  },
+  "turns": {
+    "total": 42,
+    "running": 0,
+    "uniqueIds": true,
+    "newAfterRestart": []
+  },
+  "memory": {
+    "entries": 34,
+    "maxSeq": 34,
+    "commits": 34,
+    "contiguous": true,
+    "noDecreaseFromRollback": true
+  },
+  "nativeSessions": {
+    "mapEntries": 3,
+    "uniqueValues": 3,
+    "values": 3
+  },
+  "auditSinceRestart": {
+    "count": 13,
+    "kinds": {
+      "parallel_gate_blocked": 1,
+      "room_ready": 6,
+      "quiescent": 6
+    }
+  },
+  "rollbackAudit": [
+    {
+      "kind": "parallel_feature_activated",
+      "ts": "2026-12-18T17:57:42.944Z",
+      "reason": null,
+      "featureState": "p3_production",
+      "effectiveParallelism": 2
+    },
+    {
+      "kind": "parallel_enabled",
+      "ts": "2026-12-18T17:57:43.411Z",
+      "featureState": "p3_production",
+      "effectiveParallelism": 2
+    },
+    {
+      "kind": "parallel_enabled",
+      "ts": "2026-12-18T17:57:43.447Z",
+      "featureState": "p3_production",
+      "effectiveParallelism": 2
+    },
+    {
+      "kind": "parallel_feature_activated",
+      "ts": "2026-12-19T01:49:24.076Z",
+      "reason": null,
+      "featureState": "p3_production",
+      "effectiveParallelism": 2
+    },
+    {
+      "kind": "parallel_feature_activated",
+      "ts": "2026-12-19T01:56:12.603Z",
+      "reason": null,
+      "featureState": "p3_production",
+      "effectiveParallelism": 2
+    },
+    {
+      "kind": "parallel_rollback_drain",
+      "ts": "2026-12-19T01:58:09.115Z",
+      "reason": "p4-t2-rollback-p4run2",
+      "cancelled": 2,
+      "waiting": 1,
+      "coalesced": 2,
+      "pendingInbox": 3,
+      "featureState": "rollback",
+      "effectiveParallelism": 1
+    },
+    {
+      "kind": "parallelism_admin_rollback_requested",
+      "ts": "2026-12-19T01:58:09.116Z",
+      "reason": "p4-t2-rollback-p4run2",
+      "cancelled": 2,
+      "waiting": 1,
+      "coalesced": 2,
+      "pendingInbox": 3,
+      "featureState": "rollback",
+      "effectiveParallelism": 1
+    },
+    {
+      "kind": "parallel_gate_blocked",
+      "ts": "2026-12-19T01:59:27.568Z",
+      "reason": "rollback_requested",
+      "featureState": "rollback",
+      "effectiveParallelism": 1
+    }
+  ],
+  "serverLogLines": [
+    "[gateway] quiescent: !cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA/main",
+    "[gateway] quiescent: !i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog/main",
+    "[gateway] quiescent: !e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ/main",
+    "[gateway] quiescent: !8HLIrD4lzjyeZ2vLiiUQ9fW8Z-xzPHX4etoR0AU_uqw/main",
+    "[gateway] quiescent: !8fvPaVsOJQO1GSwP-UGiHHxiGdIE1VXi0oQK3pfUlHs/main",
+    "[gateway] quiescent: !QoMRpWhjYERzRgtwPVaJCmWhJAPggWZABym163CmPSE/main"
+  ],
+  "verdict": {
+    "rollbackState": true,
+    "fallbackDrained": true,
+    "rollbackScriptPass": true,
+    "noRunningTurns": true,
+    "uniqueTurnIds": true,
+    "memoryNoDecrease": true,
+    "memoryContiguous": true,
+    "noDuplicateReplies": true,
+    "noDuplicateNativeSessions": true,
+    "newPidDifferent": true,
+    "inboxAllSettled": false
+  }
+}

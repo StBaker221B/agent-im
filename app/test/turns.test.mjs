@@ -30,6 +30,42 @@ test("turn trace persists and survives a restart", (t) => {
   assert.equal(saved.trace.tools[0].name, "Read");
 });
 
+test("turn lane identity persists for tool-gate resolution", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agentim-turns-lane-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "turns.json");
+  const store = new TurnStore(path);
+  const turn = store.create({
+    roomId: "!room:test",
+    triggerEventId: "$lane-event",
+    agentId: "@agent:test",
+    parallelism: 2,
+  });
+  store.update(turn.id, {
+    status: "running",
+    laneKey: "@agent:test|!room:test|main",
+    slotId: "lane-session-1",
+    epoch: "1:2",
+    baseVersion: 0,
+    usage: { input_tokens: 10, output_tokens: 4 },
+    costUsd: 0.25,
+  });
+  const saved = new TurnStore(path).get(turn.id);
+  assert.equal(saved.laneKey, "@agent:test|!room:test|main");
+  assert.equal(saved.slotId, "lane-session-1");
+  assert.equal(saved.epoch, "1:2");
+  assert.equal(saved.parallelism, 2);
+  assert.equal(saved.baseVersion, 0);
+  assert.equal(saved.usage.input_tokens, 10);
+  assert.equal(saved.costUsd, 0.25);
+  store.update(turn.id, {
+    status: "failed",
+    error: "interrupted",
+    errorCode: "interrupted",
+  });
+  assert.equal(new TurnStore(path).get(turn.id).errorCode, "interrupted");
+});
+
 test("reopen moves a failed turn back to received exactly once", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "agentim-turns-retry-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

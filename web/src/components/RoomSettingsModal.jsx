@@ -24,7 +24,7 @@ function leaderOptionsFor(room) {
 export default function RoomSettingsModal({ room, onClose, onSaved }) {
   const [visibility, setVisibility] = useState(room?.visibility ?? "private");
   const [invitePolicy, setInvitePolicy] = useState(room?.invitePolicy ?? "members");
-  const [speakingMode, setSpeakingMode] = useState(room?.speakingMode ?? "all");
+  const [speakingMode, setSpeakingMode] = useState(room?.speakingMode ?? "lead");
   const [dailyBudgetUsd, setDailyBudgetUsd] = useState(() => String(Number(room?.dailyBudgetUsd ?? 0)));
   const [leaderId, setLeaderId] = useState(room?.leaderId ?? "");
   const [saving, setSaving] = useState(false);
@@ -61,7 +61,7 @@ export default function RoomSettingsModal({ room, onClose, onSaved }) {
     const patch = {};
     if (visibility !== (room.visibility ?? "private")) patch.visibility = visibility;
     if (invitePolicy !== (room.invitePolicy ?? "members")) patch.invitePolicy = invitePolicy;
-    if (speakingMode !== (room.speakingMode ?? "all")) patch.speakingMode = speakingMode;
+    if (speakingMode !== (room.speakingMode ?? "lead")) patch.speakingMode = speakingMode;
     if (budget !== Number(room.dailyBudgetUsd ?? 0)) patch.dailyBudgetUsd = budget;
     if (leaderId !== (room.leaderId ?? "")) patch.leaderId = leaderId || null;
 
@@ -149,8 +149,8 @@ export default function RoomSettingsModal({ room, onClose, onSaved }) {
                     onChange={(e) => change(setSpeakingMode, e.target.value)}
                   >
                     <option value="all">全员判断（慢，每条人类消息所有 agent 都跑）</option>
-                    <option value="lead">仅 leader 先判断（推荐，leader 可 @ 其他人）</option>
-                    <option value="mentions">仅 @ / 回复（最安静）</option>
+                    <option value="lead">仅 leader 先判断（默认；leader 可 @ 其他人）</option>
+                    <option value="mentions">仅 @ / 回复（最安静，无 @ 时不响应）</option>
                   </select>
                 </label>
               </div>

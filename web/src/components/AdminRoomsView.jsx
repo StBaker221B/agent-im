@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import Icon from "./Icon";
 import AdminRoomDetailModal from "./AdminRoomDetailModal";
+import EmptyState from "./EmptyState";
+import LoadingState from "./LoadingState";
 
 const FILTERS = [
   { id: "", label: "全部" },
@@ -117,8 +119,23 @@ export default function AdminRoomsView({ onOpenRoom, onBack }) {
         <span className="tasks-count">{visible.length} 个房间</span>
       </div>
 
-      {error && <p className="form-error">{error}</p>}
-      {loading && !rooms.length && <p className="muted">加载中…</p>}
+      {error ? (
+        <div className="inline-error" role="alert">
+          <span className="inline-error-title">载入失败</span>
+          <span className="form-error">{error}</span>
+          <button
+            type="button"
+            className="ghost small"
+            onClick={() => {
+              setLoading(true);
+              load(query);
+            }}
+          >
+            重试
+          </button>
+        </div>
+      ) : null}
+      {loading && !rooms.length ? <LoadingState label="正在加载管理台…" rows={3} cards /> : null}
 
       <div className="task-list">
         {visible.map((room) => {
@@ -170,7 +187,27 @@ export default function AdminRoomsView({ onOpenRoom, onBack }) {
             </article>
           );
         })}
-        {!visible.length && !loading && <p className="muted">没有匹配的房间。</p>}
+        {!visible.length && !loading ? (
+          <EmptyState
+            icon="org"
+            title={query || filter ? "没有匹配的房间" : "还没有房间"}
+            description={
+              query || filter
+                ? "试试清空搜索或切换筛选条件；也可以刷新获取最新房间列表。"
+                : "成员创建群聊或私聊后，房间会出现在这里。"
+            }
+            actionLabel={query || filter ? "清空筛选" : "刷新"}
+            onAction={() => {
+              if (query || filter) {
+                setQuery("");
+                setFilter("");
+              } else {
+                setLoading(true);
+                load("");
+              }
+            }}
+          />
+        ) : null}
       </div>
 
       {detailId && (

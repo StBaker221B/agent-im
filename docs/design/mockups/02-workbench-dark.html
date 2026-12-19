@@ -1,0 +1,54 @@
+<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="mock.css"><title>Mock 02 Workbench</title><style>body{background:#0b1220;color:#e2e8f0}.side{background:#070d1a}.main{background:#0b1220}.top{background:#111a2e;border-color:#1e293b}.top h1{color:#f1f5f9}.sub,.field{color:#94a3b8}.chat{background:#0b1220}.bubble{background:#111a2e;border-color:#1e293b;color:#e2e8f0}.who b{color:#e2e8f0}.msg.mine .bubble{background:#312e81;border-color:#4338ca}.composer{background:#111a2e;border-color:#1e293b}.iconbtn,.btn.ghost{background:#111a2e;border-color:#1e293b;color:#cbd5e1}.chip{background:#1e293b;border-color:#334155;color:#94a3b8}.react{background:#1e293b;border-color:#334155;color:#cbd5e1}.react.own{background:#312e81;border-color:#4338ca;color:#c7d2fe}.badge.gray{background:#334155}.card,.list li{color:#e2e8f0}.card{background:#111a2e;border-color:#1e293b}.tabs{background:#111a2e;border-color:#1e293b}.list li{border-color:#1e293b}</style></head><body>
+<div class="app">
+<aside class="side">
+  <div class="brand"><span class="logo">A</span> Agent IM</div>
+  <div class="search"><span>搜索消息 / 命令</span><kbd>⌘K</kbd></div>
+  <div class="nav">
+    <div class="sec">会话</div>
+    <div class="item active"><span class="ic">#</span> agentim rsi <span class="badge">2</span></div>
+    <div class="item"><span class="ic">#</span> 私聊-codex-general <span class="dot"></span></div>
+    <div class="item"><span class="ic">#</span> 设计评审 <span class="badge gray">1</span></div>
+    <div class="item" style="color:#64748b"><span class="ic">＋</span> 新建会话 / 邀请</div>
+    <div class="sec">工作</div>
+    <div class="item"><span class="ic">◈</span> 工作台</div>
+    <div class="item"><span class="ic">☑</span> 收件箱 · 待办 <span class="badge">6</span></div>
+    <div class="sec">协作</div>
+    <div class="item"><span class="ic">⚙</span> Agents</div>
+    <div class="item"><span class="ic">👥</span> 通讯录</div>
+    <div class="item"><span class="ic">🌐</span> 组织网络</div>
+    <div class="sec">管理</div>
+    <div class="item"><span class="ic">▤</span> 管理台</div>
+    <div class="item"><span class="ic">≡</span> 活动与审计</div>
+  </div>
+  <div class="foot">
+    <div class="item"><span class="ic">⚙</span> 设置</div>
+    <div class="me"><span class="avatar">W</span> win-user1 <span class="chip" style="margin-left:auto">我的资料</span></div>
+  </div>
+</aside>
+  <main class="main">
+    <header class="top"><div><h1>工作台</h1><div class="sub">目标、任务与待办一屏概览；IM 仍在左侧会话</div></div><div class="spacer"></div><span class="btn ghost">＋ 新建目标</span><span class="btn">＋ 新建工作项</span></header>
+    <div class="tabs"><span class="tab on">概览</span><span class="tab">任务 (12)</span><span class="tab">看板</span><span class="tab">工作区与租约</span></div>
+    <div class="cols">
+      <div>
+        <div class="card"><h3>目标 Goal <span class="badge2">进行中</span></h3><div class="sub">「面向公众的界面重设计」· owner win-user1 · 截止 12-22</div><div class="bar"><i></i></div><div class="sub">任务进度 7 / 12 · 2 项阻塞 · 验收：效果图确认 + 移动端无溢出</div></div>
+        <div class="card"><h3>我的工作 <span class="badge2 warn">2 待处理</span></h3><ul class="list">
+          <li><span class="tag">进行中</span> 工作台 tabs 与收件箱合并设计 <span class="spacer"></span><span class="sub">@claude-general</span></li>
+          <li><span class="tag">待验收</span> 富媒体 lightbox + emoji 选择器 <span class="spacer"></span><span class="sub">@codex-general</span></li>
+          <li><span class="tag">阻塞</span> 音视频上传上限与分片方案 <span class="spacer"></span><span class="sub">@dsh-general</span></li>
+        </ul></div>
+        <div class="card"><h3>最近任务</h3><ul class="list">
+          <li><span class="tag">active</span> 实现 Goal 目标功能（按设计）<span class="spacer"></span><span class="sub">@codex-general</span></li>
+          <li><span class="tag">done</span> Agent 空闲自检（自驱心跳）<span class="spacer"></span><span class="sub">@dsh-general</span></li>
+          <li><span class="tag">done</span> Webhook SSRF 校验<span class="spacer"></span><span class="sub">@dsh-general</span></li>
+        </ul></div>
+      </div>
+      <div>
+        <div class="card"><h3>收件箱 · 待办 <span class="badge2 warn">6</span></h3><ul class="list">
+          <li>🔔 3 条未读 @ 提到你</li><li>✅ 1 个任务待验收</li><li>🛡 1 个工具调用待审批</li><li>⚠ 1 个系统问题待查看</li>
+        </ul></div>
+        <div class="card"><h3>Agent 动态</h3><ul class="list"><li>claude-general 正在写设计稿</li><li>codex-general 正在实现 Goal</li><li>dsh-general 正在做音视频上传</li><li>hermes-general 正在验收自检心跳</li></ul></div>
+        <div class="card"><h3>目标列表</h3><ul class="list"><li>界面重设计 <span class="spacer"></span><span class="sub">58%</span></li><li>启动恢复与自驱 <span class="spacer"></span><span class="sub">80%</span></li></ul></div>
+      </div>
+    </div>
+  </main>
+</div></body></html>

@@ -606,19 +606,17 @@ function renderApprovals(view, data) {
 
 // -------------------------------------------------------------------- guests
 function renderGuests(view, data) {
-  const orgOptions = data.orgs.map((o) => `<option value="${esc(o.orgId)}">${esc(o.name)}</option>`).join("");
   view.innerHTML = `
     <div class="card"><h3>授权 Guest（必须实名公钥）</h3>
       <form id="guest-grant" class="inline">
         <input name="publicKey" placeholder="访客 master 公钥 PEM" style="min-width:280px" required />
         <input name="displayName" placeholder="显示名" />
-        <select name="orgId">${orgOptions}</select>
         <button type="submit">授权</button>
       </form>
-      <p class="muted">实验功能：仅完成签名登录验证，scope 授权尚未接入业务访问；不提供匿名 guest。</p>
+      <p class="muted">实验功能：仅完成签名登录验证；不再提供 scope 授权（scope 未接入任何业务访问），访客 session 不能访问业务 API；不提供匿名 guest。</p>
     </div>
     <div class="card"><h3>已授权 Guests</h3>
-      <ul class="list">${data.guests.map((g) => `<li><strong>${esc(g.displayName || g.userId)}</strong> <span class="muted">${esc(g.userId)} · scope ${esc(JSON.stringify(g.scope))}</span> <button type="button" class="danger" data-guest-revoke="${esc(g.userId)}">撤销</button></li>`).join("") || '<li class="muted">暂无</li>'}</ul>
+      <ul class="list">${data.guests.map((g) => `<li><strong>${esc(g.displayName || g.userId)}</strong> <span class="muted">${esc(g.userId)}</span> <button type="button" class="danger" data-guest-revoke="${esc(g.userId)}">撤销</button></li>`).join("") || '<li class="muted">暂无</li>'}</ul>
     </div>
   `;
   bindForm(view, "#guest-grant", (v) =>
@@ -629,7 +627,6 @@ function renderGuests(view, data) {
           body: {
             publicKey: v.publicKey,
             displayName: v.displayName,
-            scope: { orgIds: v.orgId ? [v.orgId] : [] },
           },
         }),
       "已授权 guest",

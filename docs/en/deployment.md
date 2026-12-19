@@ -111,7 +111,14 @@ After changing code, prefer pausing agents / waiting for in-flight turns to fini
 | `AGENT_IM_WEB_DIST`                                                                                                 | `web/dist`                                                | Static Web build directory                                                                                                                                                                      |
 | `AGENT_IM_DATA_DIR`                                                                                                 | `app/data`                                                | Data directory (state/secrets/tokens, etc.)                                                                                                                                                     |
 | `AGENT_IM_WORKSPACE_ROOT`                                                                                           | — (unset keeps the existing agentHome/workspace behavior) | Node-level workspace root (config `paths.workspaceRoot`): agent default `<root>/agents/<name>/`, non-recurring tasks auto-create `<root>/tasks/<taskId>/`; also applies to remote runtime hosts |
-| `AGENT_IM_BUS`                                                                                                      | `0` (startup script sets `1`)                             | `1` enables bus mode (mention-only, per-agent parallel)                                                                                                                                         |
+| `AGENT_IM_BUS`                                                                                                      | `0` (startup script sets `1`)                             | `1` enables bus mode; serial by default. Production parallelism also requires the P3-T4 gate                                                                                                  |
+| `AGENT_IM_AGENT_PARALLELISM`                                                                                        | `2`                                                       | Default `configuredParallelism` for new agents (1–64); script forced to 1; actual `effectiveParallelism` is gate/node-cap controlled                                                 |
+| `AGENT_IM_AGENT_PARALLELISM_MAX`                                                                                    | `4`                                                       | Default maximum for agent `parallelism`; may be raised up to protection ceiling 64 and must be ≥ default; invalid env refuses startup                                                       |
+| `AGENT_IM_NODE_PARALLELISM`                                                                                         | `4`                                                       | Node-wide concurrency protection cap (1–1024); enforced by LaneScheduler when the production gate is open                                                                                   |
+| `AGENT_IM_LANE_SCHEDULER`                                                                                           | `off`                                                     | Host env accepts only `off / production / rollback`; `mock` is retained for direct in-process Gateway tests and is forced to off/effective=1 with `mock_mode_internal_only` when supplied through host env. `production` opens only when every P3-T4 gate passes; otherwise effectiveParallelism stays 1. `rollback` forces serial mode |
+| `AGENT_IM_SHARED_MEMORY`                                                                                            | `0` (off)                                                 | `1` enables the per-agent shared-memory broker (`<agentHome>/memory/memory.log.jsonl`, `profile.json`, `memory.commits.json`, `memory.snapshot.json`); also a required production gate; off creates/writes nothing and keeps existing logs |
+| `AGENT_IM_REQUIRE_TOOL_GATE`                                                                                        | `0`                                                       | `1` requires tool protection; P3-T4 production also requires turnStore/lane identity resolution and stays serial if this gate is missing                                                   |
+| `AGENT_IM_RUNTIME_DRAIN_TIMEOUT_MS`                                                                                 | `5000`                                                    | Maximum runtime-replace/rollback drain wait in milliseconds; on timeout only active slots are interrupted while waiting/coalesced/inbox work is preserved                                                          |
 | `AGENT_IM_AUTH`                                                                                                     | enabled                                                   | `disabled`/`0` disables authentication (local single-user only)                                                                                                                                 |
 | `AGENT_IM_SECRETS`                                                                                                  | enabled                                                   | `disabled` disables the file secret store                                                                                                                                                       |
 | `AGENT_IM_ADMIN_USER`                                                                                               | — (required, or created by init-instance)                 | Username for creating the admin on first start when auth is enabled and no users exist                                                                                                          |
@@ -141,8 +148,95 @@ After changing code, prefer pausing agents / waiting for in-flight turns to fini
 | `AGENT_IM_DISCOVERY_INTERVAL_MS`                                                                                    | `5000`                                                    | Beacon interval                                                                                                                                                                                 |
 | `AGENT_IM_DISCOVERY_TTL_MS`                                                                                         | `15000`                                                   | Time without heartbeat before a peer is considered offline                                                                                                                                      |
 | `AGENT_IM_PEER_PING_MS`                                                                                             | `15000`                                                   | Paired-peer health check interval (`0`/`disabled` turns off); failures mark the peer `offline`, inbound calls or a successful ping restore `active`                                             |
+| `AGENT_IM_ORG_EXEC_MAX_CONCURRENT`                                                                                  | `4`                                                       | Per-sender concurrent remote-turn limit on this host; excess requests return 429                                                                                                                |
+| `AGENT_IM_ORG_EXEC_RUNTIME_TTL_MS`                                                                                  | `1800000`                                                 | Idle TTL for org remote-execution runtimes (minimum 60s); only non-leased instances are pruned, and shutdown closes the whole pool                                                          |
+| `AGENT_IM_TASK_HEARTBEAT_MS`                                                                                        | `300000`                                                  | Idle-agent task heartbeat cooldown in milliseconds (`0` disables); each scheduler pass redispatches at most one unscheduled pending task per idle owner, with actual granularity bounded by the 30s scheduler tick                              |
+| `AGENT_IM_GOAL_STALL_MS`                                                                                            | `86400000`                                                | Idle time for an active Goal to trigger a stalled reminder in milliseconds (minimum 60s); reminder only sets needsAttention and never changes Goal status                                                                                         |
+| `AGENT_IM_AGENT_SELF_CHECK_MS`                                                                                      | `300000`                                                  | Idle-agent self-check cooldown in milliseconds (minimum 30s; `0` disables; actual granularity bounded by the 30s scheduler tick); wakes an idle agent once when it has unread messages/@ or ready tasks, never without a signal; override per agent with `selfCheck`/`selfCheckMs` |
+| `AGENT_IM_AUTOMATION_MAX_RUNS`                                                                                      | `5000`                                                    | Maximum records in `automation-runs.json` (minimum 100; active runs are never evicted)                                                                                                                            |
+| `AGENT_IM_AUTOMATION_RUN_RETENTION_MS`                                                                              | `2592000000`                                              | Retention for terminal automation runs in milliseconds (default 30 days)                                                                                                                                       |
+| `AGENT_IM_AUTOMATION_WEBHOOK_ALLOWLIST`                                                                             | —                                                         | Optional comma-separated exact `host:port` entries explicitly allowing trusted-LAN private webhook targets; loopback/link-local/metadata remain blocked                                                          |
+| `AGENT_IM_UPLOAD_MAX_MB`                                                                                            | `25`                                                      | Per-attachment size limit in MB (1–200), shared by audio/video/image/file uploads; larger payloads return 400; chunked upload totals are bounded by the same limit                                    |
+| `AGENT_IM_UPLOAD_TTL_MS`                                                                                            | `900000`                                                  | Expiry for unfinished chunked upload sessions in milliseconds (minimum 60s); expired sessions/buffers are cleaned up by the periodic sweep                                                          |
+| `AGENT_IM_UPLOAD_SWEEP_MS`                                                                                          | `30000`                                                   | Periodic chunked-upload session sweep interval in milliseconds (1s–60s); removes sessions older than the TTL                                                                    |
+| `AGENT_IM_UPLOAD_MAX_SESSIONS`                                                                                      | `20`                                                      | Global cap on concurrent chunked upload sessions; when full, new init returns 429 without evicting other sessions                                                              |
+| `AGENT_IM_UPLOAD_MAX_SESSIONS_PER_USER`                                                                             | `4`                                                       | Per-user cap on concurrent chunked upload sessions; when full, new init returns 429 without affecting other users                                                              |
 
 Full list can be found by searching the code for `AGENT_IM_`.
+
+**Parallelism and production activation**: defaults are `laneSchedulerMode=off`,
+`featureState=p0_config_only`, and `effectiveParallelism=1`. `configuredParallelism`
+is only configuration, not proof of active parallelism. Production parallelism is
+allowed only after admin approval on an isolated/target instance by setting
+`AGENT_IM_BUS=1`, `AGENT_IM_LANE_SCHEDULER=production`, `AGENT_IM_SHARED_MEMORY=1`,
+and `AGENT_IM_REQUIRE_TOOL_GATE=1`, then restarting. Gateway additionally requires
+`featureState=p3_production`, shared-memory `snapshot+ingestTurn`, TurnStore,
+cost-budget checks, and node/queue protection. Any missing prerequisite keeps
+`effectiveParallelism=1` and reports `missing`/`blockedReason` under
+`/api/health.laneScheduler`. Only local runtimes supporting `multi_session && interrupt`
+can actually run more than one slot; script, remote, peer, and org runtimes lacking
+either capability degrade to 1. `/api/agents` and `/api/health` expose configured and
+effective values separately. Invalid `AGENT_IM_*PARALLELISM*` env refuses startup;
+invalid agent API values return 400.
+
+**Emergency rollback**: do not enable parallelism on production directly; rehearse in an
+isolated instance first. While production is active, admin first calls
+`POST /api/admin/parallelism/rollback` (optional `{reason,timeoutMs}`): Gateway blocks new
+slots, waits or interrupts active work on timeout, and preserves waiting/coalesced/pending
+inbox plus `agentHome/memory/`. After the `restartRequired:true` response, set
+`AGENT_IM_LANE_SCHEDULER=rollback` (or `off`) and restart. Starting in `rollback` reports
+`featureState=rollback`, `effectiveMode=off`, and `effectiveParallelism=1`; memory, queues,
+and turn history are never deleted. On startup in durable `rollback` mode, retained `pending`
+inbox records (including drain-preserved protected/coalesced triggers) are replayed once through
+the serial bus without manual intervention, after which new serial messages continue normally.
+Activation and the durable rollback mode take effect only after restart.
+
+**Shared memory (Slice D) note**: each turn captures its start snapshot's `memoryVersion`
+as the turn's `baseVersion` and commits through the single write entry
+`MemoryBroker.ingestTurn`; log entries, commit records, and audits persist `baseVersion`.
+If memory advanced before commit, entries still append in order with `baseVersionStale`, and
+a later entry for the same key records `supersedes`. `sharedMemory=null` (feature off via
+`AGENT_IM_SHARED_MEMORY`), `enabled:false`, a broker missing `snapshot`/`ingestTurn`, or
+`MemoryBroker.close()` must all fail the memory gate: in both `mock` and `production`
+Gateway forces `effectiveParallelism=1`, reports `shared_memory` in
+`/api/health.laneScheduler.missing`, sets `blockedReason` to `shared_memory_disabled` /
+`shared_memory_unavailable` / `memory_broker_closed` (mirrored in `memoryGateReason`), and
+writes a one-shot `parallel_degraded` audit. A closed broker also rejects new commits
+(`status=skipped, reason=broker_closed` plus
+`memory_commit_failed{error=memory_broker_closed}`) without deleting existing logs. Mock
+tests that need parallelism must explicitly inject a usable broker.
+
+**Slice C (P2a) note**: the lane-session registry and capability gate are merged;
+`mock` is for internal/MockRuntime tests, while `production` must pass P3-T4. Any
+blocked production request keeps the legacy serial flow and `effectiveParallelism=1`.
+Parallel eligibility requires both `multi_session &&
+interrupt`; script and remote/peer/org runtimes missing either capability degrade
+to 1 with an audit event. Persistent Claude/CLI processes receive only stable
+`AGENT_IM_AGENT_ID`, `AGENT_IM_LANE_KEY`, and `AGENT_IM_SLOT_ID` variables, never
+`AGENT_IM_TURN_ID`; interrupt resumes the native session id for that lane. The code
+requires a restart to load; actual production parallelism is controlled by P3-T4.
+
+**Slice E (P2c) note**: ToolGate hooks send only stable `agentId`, `laneKey`,
+and `slotId`; they neither forward nor trust a child-process `turnId`. On the
+mock lane path, Gateway's `activeTurnByLane` resolves the unique `turnId/epoch`
+for `agentId+laneKey` and validates slot↔lane ownership plus lease freshness.
+Missing lanes, mismatched slots, ambiguity, or canceled turns fail closed, and
+old pending/approved requests become `stale` with an `approval_stale` audit.
+The default `off`/blocked serial path keeps the legacy agent-only lookup; after
+the production gate opens, resolution is lane-scoped. The code requires a restart
+to load and defaults to `effectiveParallelism=1`.
+
+**Slice F (P3-T1/T2/T3) note**: selfCheck appends an internal prompt only when every
+lane for the agent is idle; automation `agent.wake` targets its room/thread lane,
+dedupes by `runId:actionIndex`, and preserves internal-only visibility plus
+causation/loop suppression. Cancellation supports exact `turnId` or `scope=agent`,
+and room pause covers every thread. Runtime replacement blocks new dispatch, drains
+active lanes, interrupts only on timeout, closes the old runtime, and replays pending
+work. TurnStore now persists `parallelism/errorCode/usage/costUsd`; audits add
+`turn_started/turn_finished/turn_interrupted`; `/api/agents` exposes
+`activeTurns/activeTurnCount`; `/api/health.laneScheduler` exposes active/waiting/
+coalesced and node-cap metrics. The P3-T4 gate is off by default, so production stays
+`effectiveParallelism=1`; the code requires a restart to load.
 
 ## 7. Authentication, Accounts, and Secrets
 
@@ -156,7 +250,7 @@ Full list can be found by searching the code for `AGENT_IM_`.
 
 - On startup, if the latest backup is older than 24 hours, automatically back up to `app/data/backups/agentim-<timestamp>/`, keeping the latest 7.
 - Manual backup: settings page "Backup → Back Up Now" or `POST /api/admin/backup` (admin).
-- The backup includes state/tasks/turns/approvals/auth/secrets/gateway-state/node/peers/peer-events; it excludes audit (export with `GET /api/audit/export`).
+- The backup includes state/tasks/goals/automations/automation-runs/turns/approvals/auth/secrets/gateway-state/node/peers/peer-events; it excludes audit (export with `GET /api/audit/export`).
 - Optional encryption: set `AGENT_IM_BACKUP_KEY` and backups are `.enc` (AES-256-GCM, key is not in the backup). Decrypt: `AGENT_IM_BACKUP_KEY=... npm run restore:decrypt -- <backup-dir> <out-dir>`.
 - Restore: stop app → back up current `app/data` → copy the target backup files back into `app/data` (keeping the corresponding secrets) → start → run the health check and `npm run smoke`.
 

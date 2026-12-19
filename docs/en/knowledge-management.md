@@ -6,15 +6,15 @@
 
 ## 1. Knowledge Sources
 
-| Source | Location | Scope | Injection / limit | When it takes effect |
-|---|---|---|---|---|
-| Role knowledge packs | `app/role-knowledge/<id>.md` (repo; copied by packagers) | All agents using that role template (deployment-wide) | Selected by template `knowledgePacks`, plus shared `role-routing.md`; injected as role knowledge section | When runtime is built |
-| Role card | `app/role-templates.mjs` definitions | Same as above | Rendered by `renderRoleCard` | When runtime is built |
-| Private knowledge | `app/data/agents/<name>/knowledge/*.md`, `*.txt` | That agent only | Sorted by filename, each prefixed `## <file>`; reading stops after ~12,000 chars accumulated | When runtime is built |
-| Identity/rule files | `agents/<name>/`: `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md` | That agent only | 4,000 chars each, 10,000 total cap | When runtime is built |
-| Custom system prompt | Agent config `systemPrompt` | That agent only | First section | On save + runtime rebuild |
-| Handoff snapshot | `agents/<name>/knowledge/handoff-latest.md` | That agent only | Part of private knowledge (counts toward 12k budget) | Runtime is rebuilt right after handoff/compact |
-| Untrusted-content policy | Built-in `buildUntrustedContentPolicy()` | All agents | Constant text treating room messages/files/web/tool output as untrusted data | Every prompt assembly |
+| Source                   | Location                                                                        | Scope                                                 | Injection / limit                                                                                        | When it takes effect                           |
+| ------------------------ | ------------------------------------------------------------------------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| Role knowledge packs     | `app/role-knowledge/<id>.md` (repo; copied by packagers)                        | All agents using that role template (deployment-wide) | Selected by template `knowledgePacks`, plus shared `role-routing.md`; injected as role knowledge section | When runtime is built                          |
+| Role card                | `app/role-templates.mjs` definitions                                            | Same as above                                         | Rendered by `renderRoleCard`                                                                             | When runtime is built                          |
+| Private knowledge        | `app/data/agents/<name>/knowledge/*.md`, `*.txt`                                | That agent only                                       | Sorted by filename, each prefixed `## <file>`; reading stops after ~12,000 chars accumulated             | When runtime is built                          |
+| Identity/rule files      | `agents/<name>/`: `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md` | That agent only                                       | 4,000 chars each, 10,000 total cap                                                                       | When runtime is built                          |
+| Custom system prompt     | Agent config `systemPrompt`                                                     | That agent only                                       | First section                                                                                            | On save + runtime rebuild                      |
+| Handoff snapshot         | `agents/<name>/knowledge/handoff-latest.md`                                     | That agent only                                       | Part of private knowledge (counts toward 12k budget)                                                     | Runtime is rebuilt right after handoff/compact |
+| Untrusted-content policy | Built-in `buildUntrustedContentPolicy()`                                        | All agents                                            | Constant text treating room messages/files/web/tool output as untrusted data                             | Every prompt assembly                          |
 
 ### 1.1 System Prompt Assembly Order
 
@@ -79,6 +79,18 @@
 - Soft-deleting an agent keeps its agent home (including knowledge) on disk; restore reuses it; delete `agents/<name>/` manually for complete removal.
 - Lite/decentralized mode (matrix branch `decentralized-node.mjs` / lite branch) does not use Matrix agent homes; knowledge injection is used by the Matrix app `app/store.mjs`; shared `role-knowledge` ships with packages.
 
+### 4.6 Knowledge management page/API and handoff archive (implemented 2026-12-19)
+
+- Agent Settings exposes “Knowledge Management (private knowledge)”: lists `knowledge/*.md|txt` with edit/save/new/delete, shows total character budget / identity file usage / number of `handoff-archive` files; click “Reload runtime” after saving.
+- APIs:
+  - `GET /api/agents/:id/knowledge` (owner/admin/admin grant) returns file contents, `limits`, identity file chars and the latest 50 handoff archive names.
+  - `PUT /api/agents/:id/knowledge/:name` writes `*.md`/`*.txt` (safe filename validation, max 64k chars), audit event `knowledge_updated`.
+  - `DELETE /api/agents/:id/knowledge/:name` deletes a file, audit event `knowledge_deleted`.
+  - `POST /api/agents/:id/knowledge/reload` calls `host.updateAgent` to rebuild the runtime, audit event `knowledge_reloaded`.
+- Handoff archive: `performAgentHandoff` writes both `knowledge/handoff-latest.md` and `<agentHome>/handoff-archive/handoff-<ISO timestamp>.md` (archive directory is not injected into system prompts and does not consume the 12k private knowledge budget); `session_handoff` audit/response includes `archivePath`.
+- New agents default to `autoHandoff` enabled with model-derived `contextWindow` (default threshold 0.75); existing agents are not changed automatically (the four general test agents are handled later by admin). Auto handoff/compact/reset all generate and archive a handoff snapshot.
+- Remaining: automatic handoff fact/decision extraction, shared memory integration, version history, search/RAG, searchable old native session entry.
+
 ## 5. Isolation & Security
 
 - Private knowledge belongs to the agent's home and is not injected into other agents' prompts; however agents with shell/file tools or local processes can still read files—there is no OS isolation.
@@ -95,3 +107,7 @@
 5. **Versioning/audit**: edit history, author, checksums on backup/restore.
 6. **Retrieval/split**: topic splitting or on-demand retrieval instead of injecting everything; multilingual packs.
 7. **Lite packaging alignment**: if Lite needs per-agent private knowledge, design storage/migration matching `agents/<name>`.
+
+8. **Handoff archive & automatic memory extraction (2026-12-19, with context auto-governance)**: before auto-handoff/compact/reset, besides `handoff-latest.md`, archive `handoff-archive/<time>.md` (open tasks, key decisions/constraints, relevant files/paths, next steps and source ids) and automatically extract limited facts/decisions/preferences into private knowledge or shared memory; require dedupe, supersede, secret filtering and audit—not just truncating the last 10 messages.
+9. **Shared memory integration**: connect `agent-shared-memory.mjs` profile/commits/memory.log with handoff/context guard (when enabled, commit memory before reset and inject into the next turn); add UI view/edit/budget; evaluate default scope.
+10. **Searchable archive of old native sessions**: keep/archive old Claude/Codex/Hermes/DSH logs without injecting them; provide on-demand search/manual lookup so reset does not force digging through disk files.

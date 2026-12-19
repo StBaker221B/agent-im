@@ -74,6 +74,7 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
   const [autoHandoffPercent, setAutoHandoffPercent] = useState(
     Math.round(Number(agent.autoHandoffPercent ?? 0.9) * 100),
   );
+  const [onboarding, setOnboarding] = useState(agent.onboarding ?? null);
   const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [selfCheck, setSelfCheck] = useState(agent.selfCheck !== false);
   const [selfCheckMinutes, setSelfCheckMinutes] = useState(
@@ -102,6 +103,10 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
   const [saved, setSaved] = useState(false);
   const [dirty, setDirty] = useState(false);
   const template = templates.find((t) => t.id === templateId) ?? null;
+
+  useEffect(() => {
+    setOnboarding(agent.onboarding ?? null);
+  }, [agent.id, agent.onboarding]);
 
   useEffect(() => {
     let alive = true;
@@ -750,14 +755,12 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
         </div>
       )}
 
-      {agent.onboarding ? (
+      {onboarding ? (
         <div className="settings-note">
-          初始化状态：<strong>{agent.onboarding.status}</strong> · 模板版本{" "}
-          {agent.onboarding.templateVersion ?? "—"} · 技能{" "}
-          {(agent.onboarding.installedSkills ?? []).map((s) => s.id).join(", ") || "无"}
-          {agent.onboarding.missingSkills?.length
-            ? ` · 缺失技能：${agent.onboarding.missingSkills.join(", ")}`
-            : ""}
+          初始化状态：<strong>{onboarding.status}</strong> · 模板 {onboarding.templateId ?? "—"} · 模板版本{" "}
+          {onboarding.templateVersion ?? "—"} · 技能{" "}
+          {(onboarding.installedSkills ?? []).map((s) => s.id).join(", ") || "无"}
+          {onboarding.missingSkills?.length ? ` · 缺失技能：${onboarding.missingSkills.join(", ")}` : ""}
           <div className="settings-savebar" style={{ marginTop: 6 }}>
             <button
               type="button"
@@ -765,7 +768,8 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
               onClick={async () => {
                 setOnboardingBusy(true);
                 try {
-                  await api.refreshAgentOnboarding(agent.id);
+                  const res = await api.refreshAgentOnboarding(agent.id);
+                  setOnboarding(res?.onboarding ?? onboarding);
                   setSaved(true);
                   setTimeout(() => setSaved(false), 2000);
                 } finally {
@@ -778,11 +782,12 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
             <button
               type="button"
               className="primary"
-              disabled={onboardingBusy || agent.onboarding.status === "completed"}
+              disabled={onboardingBusy || onboarding.status === "completed"}
               onClick={async () => {
                 setOnboardingBusy(true);
                 try {
-                  await api.completeAgentOnboarding(agent.id);
+                  const res = await api.completeAgentOnboarding(agent.id);
+                  setOnboarding(res?.onboarding ?? onboarding);
                   setSaved(true);
                   setTimeout(() => setSaved(false), 2000);
                 } finally {

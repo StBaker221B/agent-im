@@ -191,7 +191,7 @@ import { writeFileAtomic } from "../engine/src/atomic-write.mjs";
 import { FixedWindowLimiter, KeyedConcurrencyLimiter } from "./rate-limit.mjs";
 import { OrgExecRuntimePool, streamRuntimeTurn } from "./org-exec-runtimes.mjs";
 import { TEMPLATE_IDS, TEMPLATE_LIST, getTemplate, publicTemplate } from "./role-templates.mjs";
-import { completeAgentOnboarding, ensureAgentOnboarding } from "./agent-onboarding.mjs";
+import { completeAgentOnboarding, ensureAgentOnboarding, onboardingView } from "./agent-onboarding.mjs";
 import { canInviteInRoom } from "./room-invite-policy.mjs";
 
 import { TEAM_LIST, getTeamTemplate, publicTeam, shortRoleName } from "./team-templates.mjs";
@@ -3942,6 +3942,7 @@ function agentCard(agent) {
     status: host.agentStatus(agent.id),
     security: runtimeSecurity(agent.runtime, agent),
     capabilities: host.runtimes.get(agent.id)?.capabilities?.() ?? null,
+    onboarding: onboardingView(agent.onboarding),
     ...parallelismForAgent(agent),
   };
 }
@@ -13360,7 +13361,7 @@ async function handleApi(req, res, url) {
     store.save();
     await host.updateAgent(agent);
     writeAudit({ kind: "agent_onboarding_refreshed", agentId: agent.id, by: authUser?.id ?? "local" });
-    return json(res, 200, { ok: true, onboarding: agent.onboarding });
+    return json(res, 200, { ok: true, onboarding: onboardingView(agent.onboarding) });
   }
 
   if (
@@ -13377,7 +13378,7 @@ async function handleApi(req, res, url) {
       store.save();
       await host.updateAgent(agent);
       writeAudit({ kind: "agent_onboarding_completed", agentId: agent.id, by: authUser?.id ?? "local" });
-      return json(res, 200, { ok: true, onboarding: agent.onboarding });
+      return json(res, 200, { ok: true, onboarding: onboardingView(agent.onboarding) });
     } catch (err) {
       return json(res, err.status ?? 500, { error: err.message });
     }

@@ -2639,6 +2639,7 @@ export class Gateway {
     const profile = this.engine.agents.get(agentId);
     if (!profile || profile.kind !== "agent") return { woken: false, reason: "unknown_agent" };
     if (profile.runtime === "script") return { woken: false, reason: "script_runtime" };
+    if (profile.driver === "external") return { woken: false, reason: "external_driver" };
     if (!this.clients.get(agentId) || !this.runtimes.get(agentId)) {
       return { woken: false, reason: "no_runtime" };
     }
@@ -2784,6 +2785,16 @@ export class Gateway {
     if (selfCheckMessageClass(agentId, room, message, repliedSender) !== "addressed") {
       return rejectFound("not_addressed");
     }
+    if (profile.driver === "external") {
+      const record = this.#recordInbox(agentId, message);
+      if (record) {
+        record.status = "pending";
+        record.reason = "external_driver";
+        record.updatedAt = this.now();
+        this.#scheduleSave();
+      }
+      return rejectFound("external_driver", { handled: true });
+    }
     if (!this.runtimes.get(agentId)) return rejectFound("no_runtime");
     const turn = this.turnStore?.findByTrigger?.({
       roomId: room.id,
@@ -2903,6 +2914,196 @@ export class Gateway {
       attempts,
     });
     return { replayed: true, ...resolvedBase, attempts };
+  }
+
+  /** Acknowledge one inbox record without deleting or replaying it. */
+  ackInbox(agentId, eventId, status) {
+    const record = this.inbox.get(this.#inboxKey(agentId, eventId));
+    if (!record) return null;
+    const terminal = record.status === "processed" || record.status === "skipped";
+    const next = status === "read" && terminal ? record.status : status;
+    if (next !== record.status) {
+      record.status = next;
+      record.reason = null;
+      record.updatedAt = this.now();
+      this.#scheduleSave();
+    } else if (status === next && record.reason != null) {
+      record.reason = null;
+      record.updatedAt = this.now();
+      this.#scheduleSave();
+    }
+    return { ...record, status: next };
+  }
+
+  /**
+   * Switch an agent's driver. gateway -> external requires no active turn and
+   * cancels queued/coalesced wakes while preserving them as pending inbox rows;
+   * external -> gateway simply flips the flag (pending inbox is not auto-replayed).
+   */
+  setDriver(agentId, driver) {
+    const profile = this.engine.agents.get(agentId);
+    if (!profile) return { ok: false, reason: "unknown_agent" };
+    const next = driver === "external" ? "external" : "gateway";
+    const current = profile.driver === "external" ? "external" : "gateway";
+    if (next === current) return { ok: true, unchanged: true, cancelled: 0 };
+    if (next === "external") {
+      const activeTurns = (this.turnStore?.turns ?? []).filter(
+        (turn) =>
+          turn.agentId === agentId &&
+          ["received", "granted", "running", "awaiting_approval"].includes(turn.status),
+      );
+      const activeSlot = (this.laneScheduler?.activeFor?.(agentId) ?? []).length > 0;
+      const activeLane = [...this.activeTurnByLane.values()].some((entry) => entry.agentId === agentId);
+      const legacyActive = this.busLanes.has(agentId);
+      if (activeTurns.length || activeSlot || activeLane || legacyActive) {
+        return { ok: false, reason: "active_turn" };
+      }
+      let cancelled = 0;
+      if (typeof this.laneScheduler?.clearAgentQueue === "function") {
+        const cleared = this.laneScheduler.clearAgentQueue(agentId);
+        cancelled += cleared.removed ?? 0;
+        for (const eventId of cleared.eventIds ?? []) {
+          this.#setInboxStatus(agentId, eventId, "pending", "pending_after_switch");
+        }
+      }
+      for (const [key, pending] of [...this.busCoalesced]) {
+        if (!key.startsWith(`${agentId}|`)) continue;
+        this.busCoalesced.delete(key);
+        cancelled += 1;
+        const eventId = pending?.trigger?.id;
+        if (eventId) this.#setInboxStatus(agentId, eventId, "pending", "pending_after_switch");
+      }
+      profile.driver = "external";
+      this.audit.write({ kind: "external_driver_switch", agentId, to: "external", cancelled });
+      return { ok: true, cancelled };
+    }
+    profile.driver = "gateway";
+    this.audit.write({ kind: "external_driver_switch", agentId, to: "gateway", cancelled: 0 });
+    return { ok: true, cancelled: 0 };
+  }
+
+  /**
+   * External-driver send: parse the agent's reply text with the same marker
+   * pipeline as gateway turns, apply side effects, post the outbound message
+   * and wake other agents. No runtime/turn is created.
+   */
+  async externalSend(
+    agentId,
+    { roomId, threadId = "main", text = "", taskId = null, correlationId = null } = {},
+  ) {
+    if (!this.running) {
+      throw Object.assign(new Error("gateway not running"), { status: 503, code: "agent_unavailable" });
+    }
+    const profile = this.engine.agents.get(agentId);
+    if (!profile || profile.kind !== "agent") {
+      throw Object.assign(new Error("agent not found"), { status: 404, code: "agent_not_found" });
+    }
+    if (profile.driver !== "external") {
+      throw Object.assign(new Error("agent is driven by gateway"), {
+        status: 409,
+        code: "agent_driven_by_gateway",
+      });
+    }
+    const rid = String(roomId ?? "").trim();
+    const room = this.engine.rooms.get(rid);
+    if (!room) {
+      throw Object.assign(new Error("room not found"), { status: 404, code: "room_not_found" });
+    }
+    if (!room.members.includes(agentId)) {
+      throw Object.assign(new Error("not a room member"), { status: 403, code: "not_room_member" });
+    }
+    const tid = String(threadId ?? "").trim() || "main";
+    const client = this.clients.get(agentId);
+    if (!client) {
+      throw Object.assign(new Error("agent client not available"), {
+        status: 503,
+        code: "agent_unavailable",
+      });
+    }
+    if (!this.engine.getThread(rid, tid)) this.engine.createThread({ roomId: rid, threadId: tid });
+    const correlation =
+      String(correlationId ?? "").trim() ||
+      `ext-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const { outbound, mentions } = await this.#applyReplyText({
+      agentId,
+      roomId: rid,
+      threadId: tid,
+      text: String(text ?? ""),
+      taskId: taskId ?? null,
+      turnId: null,
+      claimEpoch: null,
+      automation: null,
+      requester: null,
+      requesterKind: null,
+      client,
+    });
+    const result = {
+      action: outbound.type,
+      sent: false,
+      eventId: null,
+      roomId: rid,
+      threadId: tid,
+      createdAt: Date.now(),
+    };
+    if (outbound.type === "ack") {
+      this.audit.write({
+        kind: "message_ack",
+        agentId,
+        roomId: rid,
+        threadId: tid,
+        messageId: String(outbound.messageId ?? ""),
+      });
+      return result;
+    }
+    const body = String(outbound.text ?? "").trim();
+    let messageId = `local-${fnv1a(agentId + ":" + correlation)}`;
+    if (outbound.type !== "pass" && body) {
+      const sent = await client.send(rid, {
+        threadId: tid,
+        text: body,
+        intent: outbound.intent,
+        tool: outbound.tool,
+        room: outbound.room,
+        options: outbound.options,
+        question: outbound.question,
+        schemaVersion: "1",
+        correlationId: correlation,
+        mentions,
+        txnId: `ext-${fnv1a(agentId + ":" + correlation)}`,
+      });
+      messageId = sent.eventId;
+      this.processed.add(sent.eventId);
+      result.sent = true;
+      result.eventId = sent.eventId;
+      result.createdAt = Date.now();
+    }
+    const act = this.engine.agentAct(rid, tid, agentId, {
+      id: messageId,
+      ...outbound,
+      mentions,
+      bus: true,
+    });
+    if (act?.duplicate) return result;
+    if (act?.message) {
+      this.#initDelivery(act.message);
+      if (act.wake?.length) {
+        const targets = this.#filterWake(rid, { wake: act.wake, message: act.message });
+        for (const target of new Set(targets)) {
+          this.#scheduleBusTurn(target, rid, tid, act.message);
+        }
+      }
+    }
+    this.audit.write({
+      kind: "external_send",
+      agentId,
+      roomId: rid,
+      threadId: tid,
+      action: outbound.type,
+      sent: result.sent,
+      eventId: result.eventId,
+      correlationId: correlation,
+    });
+    return result;
   }
 
   /** External trigger for a volunteer turn (cron/script/demo). */
@@ -3052,6 +3253,11 @@ export class Gateway {
     }
     if (this.drainingAgents.has(agentId) || this.fallbackDraining) {
       this.#setInboxStatus(agentId, trigger.id, "pending", "agent_draining");
+      return;
+    }
+    if (this.engine.agents.get(agentId)?.driver === "external") {
+      // External driver owns turns; gateway only records wakes in the durable inbox.
+      this.#setInboxStatus(agentId, trigger.id, "pending", "external_driver");
       return;
     }
     if (!this.runtimes.get(agentId)) {
@@ -3837,6 +4043,360 @@ export class Gateway {
     return null;
   }
 
+  async #applyReplyText({
+    agentId,
+    roomId,
+    threadId,
+    text,
+    taskId = null,
+    turnId = null,
+    claimEpoch = null,
+    automation = null,
+    requester = null,
+    requesterKind = null,
+    client = null,
+  }) {
+    const { actions, dropped } = parseReplyAllDetailed(text);
+    // Side-effect markers (TASK/ASSIGN/CLAIM/RELEASE/ARTIFACT) are applied in
+    // message order. Exactly one terminal action (the first non-side-effect
+    // marker) supplies the room-facing effects; later terminals are dropped
+    // with a receipt + audit. The terminal effect itself is evaluated after the
+    // side effects; if a side effect appeared after it, that fact is audited.
+    const sideTypes = new Set(["task", "assign", "claim", "release", "artifact"]);
+    const sideResults = [];
+    const droppedTerminals = [];
+    let terminal = null;
+    let sawTerminal = false;
+    let sideEffectsAfterTerminal = 0;
+    for (const item of actions) {
+      if (sideTypes.has(item.type)) {
+        if (sawTerminal) sideEffectsAfterTerminal += 1;
+        sideResults.push(
+          await this.#applySideAction(item, {
+            agentId,
+            roomId,
+            threadId,
+            taskId,
+            turnId,
+            claimEpoch,
+            automation,
+          }),
+        );
+      } else if (!terminal) {
+        terminal = item;
+        sawTerminal = true;
+      } else {
+        droppedTerminals.push(item);
+      }
+    }
+    const action = terminal ?? { type: "pass" };
+    let outbound;
+    if (!terminal) {
+      outbound = combineActionOutbounds(sideResults);
+    } else if (action.type === "pass" || (action.type === "message" && !action.text.trim())) {
+      outbound = { type: "pass" };
+    } else if (action.type === "reaction") {
+      try {
+        const target = await client.getEvent(roomId, action.messageId);
+        if (!target?.text) throw new Error("target message not found");
+        await client.sendReaction(roomId, action.messageId, action.key);
+        this.audit.write({
+          kind: "reaction",
+          agentId,
+          roomId,
+          messageId: action.messageId,
+          key: action.key,
+        });
+        outbound = { type: "pass" };
+      } catch (err) {
+        this.audit.write({ kind: "reaction_error", agentId, error: String(err) });
+        outbound = {
+          type: "message",
+          text: `Reaction 失败：${err.message}`,
+          intent: "chat",
+        };
+      }
+    } else if (action.type === "ack") {
+      outbound = { type: "ack", messageId: action.messageId };
+    } else if (action.type === "ask_human") {
+      if (taskId) {
+        try {
+          await this.onTaskAwaiting?.({ taskId, agentId, roomId, summary: action.question });
+          this.audit.write({ kind: "task_awaiting", agentId, taskId });
+        } catch (err) {
+          this.audit.write({ kind: "task_awaiting_error", agentId, taskId, error: String(err) });
+        }
+      }
+      outbound = {
+        type: "ask_human",
+        question: action.question,
+        text: action.question,
+        intent: "ask_human",
+        options: action.options ?? [],
+      };
+    } else if (action.type === "tool_request") {
+      outbound = {
+        type: "tool_request",
+        text: `申请工具：${action.tool}${action.reason ? `（${action.reason}）` : ""}`,
+        intent: "tool_request",
+        tool: action.tool,
+      };
+    } else if (action.type === "task") {
+      outbound = await this.#applyTaskAction(action, {
+        agentId,
+        roomId,
+        threadId,
+        automation,
+      });
+    } else if (action.type === "assign") {
+      outbound = await this.#applyAssignAction(action, {
+        agentId,
+        roomId,
+        threadId,
+        automation,
+      });
+    } else if (action.type === "room_request") {
+      const targets = this.#resolveMentions(action.body ?? "", agentId).filter((id) => id !== agentId);
+      const kind = action.roomKind || (targets.length === 1 ? "dm" : "group");
+      if (!targets.length || (kind === "dm" && targets.length !== 1)) {
+        outbound = {
+          type: "message",
+          text:
+            kind === "dm"
+              ? "申请房间失败：私聊需要且只能 @ 一个 agent。"
+              : "申请房间失败：需要 @ 至少一个 agent。",
+          intent: "chat",
+        };
+      } else {
+        const names = targets.map((id) => this.engine.agents.get(id)?.displayName ?? id);
+        const name = kind === "group" ? action.roomName || `群聊-${names.join("-")}` : `私聊-${names[0]}`;
+        let created = null;
+        try {
+          created = await this.onRoomRequest?.({
+            agentId,
+            roomId,
+            roomKind: kind,
+            roomName: name,
+            targets,
+            reason: action.body ?? "",
+            requester,
+            requesterKind,
+          });
+        } catch (err) {
+          this.audit.write({ kind: "room_create_error", agentId, error: String(err) });
+        }
+        if (created?.room) {
+          const label = kind === "dm" ? "私聊" : "群";
+          const receipt = created.existing
+            ? created.seed?.text
+              ? `已在${label}「${created.room.name}」发送消息`
+              : `已存在${label}「${created.room.name}」`
+            : `已创建${label}「${created.room.name}」`;
+          outbound = {
+            type: "room_created",
+            text: receipt,
+            intent: "room_created",
+          };
+          this.audit.write({ kind: "room_created", agentId, roomId: created.room.id });
+          if (created.seed?.text) {
+            // Run after this turn's queued task finishes; #sendRoomSeed then
+            // syncs membership and feeds the seed through normal ingest/wake.
+            this.#enqueue(() => this.#sendRoomSeed(agentId, created.room.id, created.seed)).catch((err) => {
+              this.audit.write({
+                kind: "room_seed_error",
+                agentId,
+                roomId: created.room.id,
+                error: String(err?.message ?? err),
+              });
+            });
+          }
+        } else {
+          outbound = {
+            type: "room_request",
+            text:
+              kind === "dm"
+                ? `申请创建私聊：${names.map((n) => `@${n}`).join("、")}（人类可见）`
+                : `申请创建群「${name}」：${names.map((n) => `@${n}`).join("、")}`,
+            intent: "room_request",
+            room: { kind, name, agentIds: targets },
+          };
+        }
+      }
+    } else if (action.type === "invite") {
+      const members = this.engine.rooms.get(roomId)?.members ?? [];
+      const targets = this.#resolveMentions(action.body ?? "", agentId).filter((id) => !members.includes(id));
+      if (!targets.length) {
+        outbound = {
+          type: "message",
+          text: "邀请失败：请 @ 至少一个不在本房间的 agent。",
+          intent: "chat",
+        };
+      } else {
+        let invited = null;
+        try {
+          invited = await this.onRoomInvite?.({ agentId, roomId, targets });
+        } catch (err) {
+          this.audit.write({ kind: "room_invite_error", agentId, roomId, error: String(err) });
+        }
+        if (invited?.added?.length) {
+          const names = invited.added.map(
+            (id) => this.engine.agents.get(id)?.displayName ?? String(id).replace(/^@/, ""),
+          );
+          outbound = {
+            type: "message",
+            text: `已邀请 ${names.join("、")} 加入本房间。`,
+            intent: "chat",
+          };
+          this.audit.write({ kind: "room_invited", agentId, roomId, added: invited.added });
+        } else {
+          const reasons =
+            invited?.skipped?.map((item) => `${item.id}: ${item.reason}`).join("；") ||
+            invited?.error ||
+            "没有权限，或目标不在同一 tenant";
+          outbound = { type: "message", text: `邀请失败：${reasons}`, intent: "chat" };
+        }
+      }
+    } else if (action.type === "claim" || action.type === "release") {
+      outbound = await this.#applyClaimReleaseAction(action, { agentId, roomId, threadId });
+    } else if (action.type === "block" || action.type === "fail") {
+      const failed = action.type === "fail";
+      outbound = {
+        type: failed ? "failed" : "blocked",
+        text: `${failed ? "任务失败" : "任务阻塞"}：${action.reason}`,
+        intent: failed ? "failed" : "blocked",
+      };
+      if (taskId) {
+        try {
+          const updated = await (failed ? this.onTaskFailed : this.onTaskBlocked)?.({
+            taskId,
+            agentId,
+            roomId,
+            summary: action.reason,
+            claimEpoch,
+            automation,
+          });
+          if (updated && !updated.stale) {
+            this.audit.write({ kind: failed ? "task_failed" : "task_blocked", agentId, taskId });
+          }
+        } catch (err) {
+          this.audit.write({
+            kind: "task_status_error",
+            agentId,
+            taskId,
+            error: String(err),
+          });
+        }
+      }
+    } else if (action.type === "artifact") {
+      outbound = await this.#applyArtifactAction(action, {
+        agentId,
+        roomId,
+        threadId,
+        taskId,
+        turnId,
+      });
+    } else if (action.type === "done") {
+      outbound = { type: "done", reason: action.reason, text: action.reason, intent: "done" };
+      if (taskId) {
+        try {
+          const done = await this.onTaskDone?.({
+            taskId,
+            agentId,
+            roomId,
+            summary: action.reason,
+            claimEpoch,
+            automation,
+          });
+          if (done && !done.stale) this.audit.write({ kind: "task_done", agentId, taskId });
+        } catch (err) {
+          this.audit.write({ kind: "task_done_error", agentId, taskId, error: String(err) });
+        }
+      }
+    } else if (action.type === "message") {
+      outbound = {
+        type: "message",
+        text: action.text,
+        intent: action.intent ?? "chat",
+        ...(action.options?.length ? { options: action.options } : {}),
+        ...(action.question ? { question: action.question } : {}),
+      };
+    } else {
+      outbound = { type: "message", text: action.text, intent: "chat" };
+    }
+    if (terminal && sideResults.length) {
+      const prefix = sideResults
+        .map((item) => String(item?.text ?? "").trim())
+        .filter(Boolean)
+        .join("\n");
+      if (prefix) {
+        if (outbound.type === "pass") {
+          // A PASS reply would silently hide side effects; surface receipts.
+          outbound = { type: "message", text: prefix, intent: "task" };
+        } else {
+          outbound.text = `${prefix}\n${outbound.text ?? ""}`.trim();
+        }
+      }
+    }
+    const droppedNotes = [];
+    if (dropped > 0) {
+      this.audit.write({ kind: "reply_markers_truncated", agentId, dropped });
+      droppedNotes.push(`另有 ${dropped} 个标记超出单条回复动作标记上限未处理`);
+    }
+    if (droppedTerminals.length) {
+      const labels = droppedTerminals.map((item) => (item.decision ? "DECISION" : item.type.toUpperCase()));
+      const types = droppedTerminals.map((item) => (item.decision ? "decision" : item.type));
+      this.audit.write({ kind: "reply_actions_dropped", agentId, types });
+      droppedNotes.push(`忽略后续动作：${labels.join("、")}`);
+    }
+    if (sideEffectsAfterTerminal > 0) {
+      this.audit.write({
+        kind: "reply_actions_reordered",
+        agentId,
+        terminal: terminal?.type ?? null,
+        sideEffectsAfterTerminal,
+      });
+    }
+    if (droppedNotes.length) {
+      const note = `（${droppedNotes.join("；")}）`;
+      if (outbound.type === "pass") outbound = { type: "message", text: note, intent: "chat" };
+      else outbound.text = `${outbound.text ?? ""}\n${note}`.trim();
+    }
+    // The engine renders done/blocked/failed messages from `reason`, while the
+    // transport sends `text`; keep both on the merged room-facing receipt.
+    if (["done", "blocked", "failed"].includes(outbound.type)) {
+      outbound.reason = outbound.text;
+    }
+    // The engine renders ask_human text from `question`; keep the prefixed
+    // receipts visible while preserving the options.
+    if (outbound.type === "ask_human") {
+      outbound.question = outbound.text;
+    }
+    // Multi-action turns must not trip the prose-based auto-close heuristic;
+    // their terminal path already owns completion.
+    const multiAction = sideResults.length > 0 || dropped > 0 || droppedTerminals.length > 0;
+    const mentions = this.#resolveMentions(outbound.text ?? "", agentId);
+    // A task owner may report a strong completion in prose instead of using
+    // DONE:. Close the task so it does not stay active forever; keep DONE as
+    // the explicit path and skip partial/blocked/next-step reports.
+    if (outbound.type === "message" && taskId && !multiAction && this.#strongTaskCompletion(outbound.text)) {
+      try {
+        const done = await this.onTaskDone?.({
+          taskId,
+          agentId,
+          roomId,
+          summary: outbound.text,
+          claimEpoch,
+          automation,
+        });
+        if (done && !done.stale) this.audit.write({ kind: "task_auto_done", agentId, taskId });
+      } catch (err) {
+        this.audit.write({ kind: "task_auto_done_error", agentId, taskId, error: String(err) });
+      }
+    }
+
+    return { outbound, mentions };
+  }
+
   async #runTurn(agentId, runtime, envelope, lease = null, bus = false, recovered = false, runSlot = null) {
     const {
       roomId,
@@ -3856,6 +4416,18 @@ export class Gateway {
     const floorVersion = lease?.floorVersion ?? envelope?.floor?.version ?? null;
     const fence = bus ? { bus: true } : { leaseId, floorVersion };
     const profile = this.engine.agents.get(agentId);
+    if (profile?.driver === "external") {
+      this.#setInboxStatus(agentId, triggerId, "pending", "external_driver");
+      this.audit.write({
+        kind: "external_driver_skip",
+        agentId,
+        roomId,
+        threadId,
+        eventId: triggerId,
+      });
+      if (bus) return null;
+      return this.engine.failTurn(roomId, threadId, agentId, "external_driver").granted;
+    }
     if (profile?.paused) {
       this.audit.write({ kind: "paused_skip", agentId, roomId, threadId });
       this.#setInboxStatus(agentId, triggerId, "skipped", "paused");
@@ -4424,343 +4996,19 @@ export class Gateway {
       return this.engine.failTurn(roomId, threadId, agentId, message, { bus }).granted;
     }
 
-    const { actions, dropped } = parseReplyAllDetailed(finalText);
-    // Side-effect markers (TASK/ASSIGN/CLAIM/RELEASE/ARTIFACT) are applied in
-    // message order. Exactly one terminal action (the first non-side-effect
-    // marker) supplies the room-facing effects; later terminals are dropped
-    // with a receipt + audit. The terminal effect itself is evaluated after the
-    // side effects; if a side effect appeared after it, that fact is audited.
-    const sideTypes = new Set(["task", "assign", "claim", "release", "artifact"]);
-    const sideResults = [];
-    const droppedTerminals = [];
-    let terminal = null;
-    let sawTerminal = false;
-    let sideEffectsAfterTerminal = 0;
-    for (const item of actions) {
-      if (sideTypes.has(item.type)) {
-        if (sawTerminal) sideEffectsAfterTerminal += 1;
-        sideResults.push(
-          await this.#applySideAction(item, {
-            agentId,
-            roomId,
-            threadId,
-            taskId,
-            turnId: turn?.id ?? null,
-            claimEpoch: execution?.claimEpoch ?? null,
-            automation: effectAutomation,
-          }),
-        );
-      } else if (!terminal) {
-        terminal = item;
-        sawTerminal = true;
-      } else {
-        droppedTerminals.push(item);
-      }
-    }
-    const action = terminal ?? { type: "pass" };
-    let outbound;
-    if (!terminal) {
-      outbound = combineActionOutbounds(sideResults);
-    } else if (action.type === "pass" || (action.type === "message" && !action.text.trim())) {
-      outbound = { type: "pass" };
-    } else if (action.type === "reaction") {
-      try {
-        const target = await client.getEvent(roomId, action.messageId);
-        if (!target?.text) throw new Error("target message not found");
-        await client.sendReaction(roomId, action.messageId, action.key);
-        this.audit.write({
-          kind: "reaction",
-          agentId,
-          roomId,
-          messageId: action.messageId,
-          key: action.key,
-        });
-        outbound = { type: "pass" };
-      } catch (err) {
-        this.audit.write({ kind: "reaction_error", agentId, error: String(err) });
-        outbound = {
-          type: "message",
-          text: `Reaction 失败：${err.message}`,
-          intent: "chat",
-        };
-      }
-    } else if (action.type === "ack") {
-      outbound = { type: "ack", messageId: action.messageId };
-    } else if (action.type === "ask_human") {
-      if (taskId) {
-        try {
-          await this.onTaskAwaiting?.({ taskId, agentId, roomId, summary: action.question });
-          this.audit.write({ kind: "task_awaiting", agentId, taskId });
-        } catch (err) {
-          this.audit.write({ kind: "task_awaiting_error", agentId, taskId, error: String(err) });
-        }
-      }
-      outbound = {
-        type: "ask_human",
-        question: action.question,
-        text: action.question,
-        intent: "ask_human",
-        options: action.options ?? [],
-      };
-    } else if (action.type === "tool_request") {
-      outbound = {
-        type: "tool_request",
-        text: `申请工具：${action.tool}${action.reason ? `（${action.reason}）` : ""}`,
-        intent: "tool_request",
-        tool: action.tool,
-      };
-    } else if (action.type === "task") {
-      outbound = await this.#applyTaskAction(action, {
-        agentId,
-        roomId,
-        threadId,
-        automation: effectAutomation,
-      });
-    } else if (action.type === "assign") {
-      outbound = await this.#applyAssignAction(action, {
-        agentId,
-        roomId,
-        threadId,
-        automation: effectAutomation,
-      });
-    } else if (action.type === "room_request") {
-      const targets = this.#resolveMentions(action.body ?? "", agentId).filter((id) => id !== agentId);
-      const kind = action.roomKind || (targets.length === 1 ? "dm" : "group");
-      if (!targets.length || (kind === "dm" && targets.length !== 1)) {
-        outbound = {
-          type: "message",
-          text:
-            kind === "dm"
-              ? "申请房间失败：私聊需要且只能 @ 一个 agent。"
-              : "申请房间失败：需要 @ 至少一个 agent。",
-          intent: "chat",
-        };
-      } else {
-        const names = targets.map((id) => this.engine.agents.get(id)?.displayName ?? id);
-        const name = kind === "group" ? action.roomName || `群聊-${names.join("-")}` : `私聊-${names[0]}`;
-        let created = null;
-        try {
-          created = await this.onRoomRequest?.({
-            agentId,
-            roomId,
-            roomKind: kind,
-            roomName: name,
-            targets,
-            reason: action.body ?? "",
-            requester: envelope.message.sender,
-            requesterKind: envelope.message.senderKind,
-          });
-        } catch (err) {
-          this.audit.write({ kind: "room_create_error", agentId, error: String(err) });
-        }
-        if (created?.room) {
-          const label = kind === "dm" ? "私聊" : "群";
-          const receipt = created.existing
-            ? created.seed?.text
-              ? `已在${label}「${created.room.name}」发送消息`
-              : `已存在${label}「${created.room.name}」`
-            : `已创建${label}「${created.room.name}」`;
-          outbound = {
-            type: "room_created",
-            text: receipt,
-            intent: "room_created",
-          };
-          this.audit.write({ kind: "room_created", agentId, roomId: created.room.id });
-          if (created.seed?.text) {
-            // Run after this turn's queued task finishes; #sendRoomSeed then
-            // syncs membership and feeds the seed through normal ingest/wake.
-            this.#enqueue(() => this.#sendRoomSeed(agentId, created.room.id, created.seed)).catch((err) => {
-              this.audit.write({
-                kind: "room_seed_error",
-                agentId,
-                roomId: created.room.id,
-                error: String(err?.message ?? err),
-              });
-            });
-          }
-        } else {
-          outbound = {
-            type: "room_request",
-            text:
-              kind === "dm"
-                ? `申请创建私聊：${names.map((n) => `@${n}`).join("、")}（人类可见）`
-                : `申请创建群「${name}」：${names.map((n) => `@${n}`).join("、")}`,
-            intent: "room_request",
-            room: { kind, name, agentIds: targets },
-          };
-        }
-      }
-    } else if (action.type === "invite") {
-      const members = this.engine.rooms.get(roomId)?.members ?? [];
-      const targets = this.#resolveMentions(action.body ?? "", agentId).filter((id) => !members.includes(id));
-      if (!targets.length) {
-        outbound = {
-          type: "message",
-          text: "邀请失败：请 @ 至少一个不在本房间的 agent。",
-          intent: "chat",
-        };
-      } else {
-        let invited = null;
-        try {
-          invited = await this.onRoomInvite?.({ agentId, roomId, targets });
-        } catch (err) {
-          this.audit.write({ kind: "room_invite_error", agentId, roomId, error: String(err) });
-        }
-        if (invited?.added?.length) {
-          const names = invited.added.map(
-            (id) => this.engine.agents.get(id)?.displayName ?? String(id).replace(/^@/, ""),
-          );
-          outbound = {
-            type: "message",
-            text: `已邀请 ${names.join("、")} 加入本房间。`,
-            intent: "chat",
-          };
-          this.audit.write({ kind: "room_invited", agentId, roomId, added: invited.added });
-        } else {
-          const reasons =
-            invited?.skipped?.map((item) => `${item.id}: ${item.reason}`).join("；") ||
-            invited?.error ||
-            "没有权限，或目标不在同一 tenant";
-          outbound = { type: "message", text: `邀请失败：${reasons}`, intent: "chat" };
-        }
-      }
-    } else if (action.type === "claim" || action.type === "release") {
-      outbound = await this.#applyClaimReleaseAction(action, { agentId, roomId, threadId });
-    } else if (action.type === "block" || action.type === "fail") {
-      const failed = action.type === "fail";
-      outbound = {
-        type: failed ? "failed" : "blocked",
-        text: `${failed ? "任务失败" : "任务阻塞"}：${action.reason}`,
-        intent: failed ? "failed" : "blocked",
-      };
-      if (taskId) {
-        try {
-          const updated = await (failed ? this.onTaskFailed : this.onTaskBlocked)?.({
-            taskId,
-            agentId,
-            roomId,
-            summary: action.reason,
-            claimEpoch: execution?.claimEpoch ?? null,
-            automation: effectAutomation,
-          });
-          if (updated && !updated.stale) {
-            this.audit.write({ kind: failed ? "task_failed" : "task_blocked", agentId, taskId });
-          }
-        } catch (err) {
-          this.audit.write({
-            kind: "task_status_error",
-            agentId,
-            taskId,
-            error: String(err),
-          });
-        }
-      }
-    } else if (action.type === "artifact") {
-      outbound = await this.#applyArtifactAction(action, {
-        agentId,
-        roomId,
-        threadId,
-        taskId,
-        turnId: turn?.id ?? null,
-      });
-    } else if (action.type === "done") {
-      outbound = { type: "done", reason: action.reason, text: action.reason, intent: "done" };
-      if (taskId) {
-        try {
-          const done = await this.onTaskDone?.({
-            taskId,
-            agentId,
-            roomId,
-            summary: action.reason,
-            claimEpoch: execution?.claimEpoch ?? null,
-            automation: effectAutomation,
-          });
-          if (done && !done.stale) this.audit.write({ kind: "task_done", agentId, taskId });
-        } catch (err) {
-          this.audit.write({ kind: "task_done_error", agentId, taskId, error: String(err) });
-        }
-      }
-    } else if (action.type === "message") {
-      outbound = {
-        type: "message",
-        text: action.text,
-        intent: action.intent ?? "chat",
-        ...(action.options?.length ? { options: action.options } : {}),
-        ...(action.question ? { question: action.question } : {}),
-      };
-    } else {
-      outbound = { type: "message", text: action.text, intent: "chat" };
-    }
-    if (terminal && sideResults.length) {
-      const prefix = sideResults
-        .map((item) => String(item?.text ?? "").trim())
-        .filter(Boolean)
-        .join("\n");
-      if (prefix) {
-        if (outbound.type === "pass") {
-          // A PASS reply would silently hide side effects; surface receipts.
-          outbound = { type: "message", text: prefix, intent: "task" };
-        } else {
-          outbound.text = `${prefix}\n${outbound.text ?? ""}`.trim();
-        }
-      }
-    }
-    const droppedNotes = [];
-    if (dropped > 0) {
-      this.audit.write({ kind: "reply_markers_truncated", agentId, dropped });
-      droppedNotes.push(`另有 ${dropped} 个标记超出单条回复动作标记上限未处理`);
-    }
-    if (droppedTerminals.length) {
-      const labels = droppedTerminals.map((item) => (item.decision ? "DECISION" : item.type.toUpperCase()));
-      const types = droppedTerminals.map((item) => (item.decision ? "decision" : item.type));
-      this.audit.write({ kind: "reply_actions_dropped", agentId, types });
-      droppedNotes.push(`忽略后续动作：${labels.join("、")}`);
-    }
-    if (sideEffectsAfterTerminal > 0) {
-      this.audit.write({
-        kind: "reply_actions_reordered",
-        agentId,
-        terminal: terminal?.type ?? null,
-        sideEffectsAfterTerminal,
-      });
-    }
-    if (droppedNotes.length) {
-      const note = `（${droppedNotes.join("；")}）`;
-      if (outbound.type === "pass") outbound = { type: "message", text: note, intent: "chat" };
-      else outbound.text = `${outbound.text ?? ""}\n${note}`.trim();
-    }
-    // The engine renders done/blocked/failed messages from `reason`, while the
-    // transport sends `text`; keep both on the merged room-facing receipt.
-    if (["done", "blocked", "failed"].includes(outbound.type)) {
-      outbound.reason = outbound.text;
-    }
-    // The engine renders ask_human text from `question`; keep the prefixed
-    // receipts visible while preserving the options.
-    if (outbound.type === "ask_human") {
-      outbound.question = outbound.text;
-    }
-    // Multi-action turns must not trip the prose-based auto-close heuristic;
-    // their terminal path already owns completion.
-    const multiAction = sideResults.length > 0 || dropped > 0 || droppedTerminals.length > 0;
-    const mentions = this.#resolveMentions(outbound.text ?? "", agentId);
-    // A task owner may report a strong completion in prose instead of using
-    // DONE:. Close the task so it does not stay active forever; keep DONE as
-    // the explicit path and skip partial/blocked/next-step reports.
-    if (outbound.type === "message" && taskId && !multiAction && this.#strongTaskCompletion(outbound.text)) {
-      try {
-        const done = await this.onTaskDone?.({
-          taskId,
-          agentId,
-          roomId,
-          summary: outbound.text,
-          claimEpoch: execution?.claimEpoch ?? null,
-          automation: effectAutomation,
-        });
-        if (done && !done.stale) this.audit.write({ kind: "task_auto_done", agentId, taskId });
-      } catch (err) {
-        this.audit.write({ kind: "task_auto_done_error", agentId, taskId, error: String(err) });
-      }
-    }
+    const { outbound, mentions } = await this.#applyReplyText({
+      agentId,
+      roomId,
+      threadId,
+      text: finalText,
+      taskId,
+      turnId: turn?.id ?? null,
+      claimEpoch: execution?.claimEpoch ?? null,
+      automation: effectAutomation,
+      requester: envelope.message?.sender ?? null,
+      requesterKind: envelope.message?.senderKind ?? null,
+      client,
+    });
     // Completion feedback: if this looks like a substantive result, make sure
     // the human/agent who triggered the turn is mentioned, so the assigner
     // gets a notification instead of having to poll the room.

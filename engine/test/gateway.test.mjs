@@ -2997,6 +2997,84 @@ test("selfCheckSignals classifies DM, reply-to-agent and owned-task messages as 
   }
 });
 
+test("external driver keeps wakes in inbox, skips replay and sends via shared reply markers", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-external-driver-"));
+  const auditEvents = [];
+  let gatewayRef = null;
+  try {
+    const { gateway, bus, mock } = await setup(dir, {
+      busMode: true,
+      audit: { write: (event) => auditEvents.push(event) },
+      mockReply: () => "PASS",
+    });
+    gatewayRef = gateway;
+    await gateway.start();
+    const switched = gateway.setDriver(CLAUDE, "external");
+    assert.equal(switched.ok, true);
+    const mention = await bus.clientFor(HUMAN).send(GROUP, {
+      text: "@claude-dev hello while external",
+      mentions: [CLAUDE],
+    });
+    await waitFor(
+      () =>
+        gateway
+          .inboxList({ agentId: CLAUDE })
+          .some(
+            (record) =>
+              record.eventId === mention.eventId &&
+              record.status === "pending" &&
+              record.reason === "external_driver",
+          ),
+      "wake lands in inbox pending",
+    );
+    assert.equal(mock.calls.length, 0, "external driver never pulls runtime");
+    const replay = await gateway.selfCheckReplay(CLAUDE, {
+      eventId: mention.eventId,
+      roomId: GROUP,
+      threadId: "main",
+    });
+    assert.equal(replay.replayed, false);
+    assert.equal(replay.reason, "external_driver");
+    assert.equal(replay.handled, true);
+    assert.equal(mock.calls.length, 0, "self-check replay respects external driver");
+    const pass = await gateway.externalSend(CLAUDE, {
+      roomId: GROUP,
+      text: "PASS",
+      correlationId: "ext-pass",
+    });
+    assert.equal(pass.action, "pass");
+    assert.equal(pass.sent, false);
+    assert.equal(pass.eventId, null);
+    const out = await gateway.externalSend(CLAUDE, {
+      roomId: GROUP,
+      text: "hello external",
+      correlationId: "ext-msg",
+    });
+    assert.equal(out.action, "message");
+    assert.equal(out.sent, true);
+    assert.equal(typeof out.eventId, "string");
+    await waitFor(
+      () => bus.events.some((event) => event.sender === CLAUDE && event.text === "hello external"),
+      "external message delivered",
+    );
+    assert.equal(mock.calls.length, 0, "external send does not start a turn");
+    assert.equal(
+      auditEvents.some((ev) => ev.kind === "external_send" && ev.agentId === CLAUDE && ev.sent === true),
+      true,
+    );
+    const back = gateway.setDriver(CLAUDE, "gateway");
+    assert.equal(back.ok, true);
+    await assert.rejects(
+      () => gateway.externalSend(CLAUDE, { roomId: GROUP, text: "nope" }),
+      (err) => err.status === 409 && err.code === "agent_driven_by_gateway",
+    );
+    await gateway.stop();
+  } finally {
+    await gatewayRef?.stop().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("automation wake stays internal and propagates causation to the agent reply", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-automation-wake-"));
   let automationEnvelope = null;

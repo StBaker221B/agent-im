@@ -680,6 +680,8 @@ export class Store {
         cwd: a.cwd ?? null,
         worktree: a.worktree ?? null,
         onboarding: onboardingView(a.onboarding),
+        driver: a.driver === "external" ? "external" : "gateway",
+        lastSeenAt: a.lastSeenAt ?? null,
         status: a.status,
       };
     });

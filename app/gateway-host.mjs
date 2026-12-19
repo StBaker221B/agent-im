@@ -55,6 +55,7 @@ function engineProfile(agent, humanId, busMode = false) {
     displayName: agent.displayName,
     role: agent.role,
     paused: agent.status === "paused",
+    driver: agent.driver === "external" ? "external" : "gateway",
     owner: humanId,
     roles: agent.roles ?? [],
     domains: agent.domains ?? [],

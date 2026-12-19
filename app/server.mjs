@@ -13,7 +13,7 @@
 import "../engine/src/config.mjs";
 import httpModule, { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import net from "node:net";
 import {
@@ -62,6 +62,7 @@ import {
   tokenFromHeaders,
 } from "./auth.mjs";
 import { AVATAR_MAX_BYTES, AvatarStore, normalizeAvatarContentType } from "./avatars.mjs";
+import { AgentTokenStore } from "./agent-tokens.mjs";
 import {
   coerceAgentParallelism,
   globalParallelismState,
@@ -294,6 +295,20 @@ const writeLimiter = new FixedWindowLimiter({
   limit: Math.max(10, Number(process.env.AGENT_IM_WRITE_RATE_LIMIT) || 120),
   windowMs: 60_000,
 });
+const agentTokens = new AgentTokenStore(join(dataDir, "agent-tokens.json"));
+const agentApiReadLimiter = new FixedWindowLimiter({
+  limit: Math.max(1, Number(process.env.AGENT_IM_AGENT_API_READ_RPM) || 240),
+  windowMs: 60_000,
+});
+const agentApiWriteLimiter = new FixedWindowLimiter({
+  limit: Math.max(1, Number(process.env.AGENT_IM_AGENT_API_WRITE_RPM) || 60),
+  windowMs: 60_000,
+});
+const agentApiWaitLimiter = new KeyedConcurrencyLimiter({
+  limit: Math.max(1, Number(process.env.AGENT_IM_AGENT_API_WAIT_CONCURRENCY) || 2),
+});
+const EXTERNAL_STALE_MS = Math.max(1000, Number(process.env.AGENT_IM_EXTERNAL_STALE_MS) || 900_000);
+const agentApiIdempotency = new Map();
 const approvals = new ApprovalStore({ path: join(dataDir, "approvals.json") });
 const backups = new BackupManager({ dataDir, key: process.env.AGENT_IM_BACKUP_KEY ?? null });
 const hosts = new HostStore({ path: join(dataDir, "hosts.json") });
@@ -3354,6 +3369,8 @@ async function createAgent(body, actor = null) {
     autoHandoffPercent: Number(agent.autoHandoffPercent ?? 0.75),
     selfCheck: agent.selfCheck !== false,
     selfCheckMs: agent.selfCheckMs ?? null,
+    driver: agentDriver(agent),
+    lastSeenAt: agent.lastSeenAt ?? null,
     triage: agent.triage ?? {},
     security: runtimeSecurity(agent.runtime, agent),
     ...parallelismForAgent(agent),
@@ -3616,6 +3633,30 @@ async function updateAgent(agentId, body, actor = null) {
   }
   if (body.selfCheck !== undefined) patch.selfCheck = Boolean(body.selfCheck);
   if (body.selfCheckMs !== undefined) patch.selfCheckMs = parseSelfCheckMs(body.selfCheckMs);
+  let driverSwitch = null;
+  if (body.driver !== undefined) {
+    if (!["gateway", "external"].includes(body.driver)) {
+      throw Object.assign(new Error("invalid driver"), { status: 400, code: "invalid_driver" });
+    }
+    const currentDriver = agentDriver(agent);
+    if (body.driver !== currentDriver) {
+      const switched = host.gateway?.setDriver?.(agent.id, body.driver);
+      if (switched && switched.ok === false) {
+        if (switched.reason === "active_turn") {
+          throw Object.assign(new Error("agent has active turn"), {
+            status: 409,
+            code: "agent_has_active_turn",
+          });
+        }
+        throw Object.assign(new Error(`driver switch failed: ${switched.reason}`), {
+          status: 409,
+          code: "agent_driver_switch_failed",
+        });
+      }
+      patch.driver = body.driver;
+      driverSwitch = { from: currentDriver, to: body.driver };
+    }
+  }
   if (body.triage !== undefined) {
     patch.triage = { ...(agent.triage ?? {}), ...normalizeTriage(body.triage) };
   }
@@ -3641,6 +3682,15 @@ async function updateAgent(agentId, body, actor = null) {
     await admin.setDisplayName(agent.accessToken, agent.id, patch.displayName).catch(() => {});
   }
   store.save();
+  if (driverSwitch) {
+    writeAudit({
+      kind: "agent_driver_changed",
+      agentId: agent.id,
+      from: driverSwitch.from,
+      to: driverSwitch.to,
+      by: actor?.id ?? "local",
+    });
+  }
   if (patch.status === "paused") releaseAgentLeases(agent.id, "agent_paused");
   const engineAgent = host.engine.agents.get(agent.id);
   if (engineAgent) {
@@ -3650,6 +3700,7 @@ async function updateAgent(agentId, body, actor = null) {
     if (patch.status) engineAgent.paused = patch.status === "paused";
     if (patch.sessionScope) engineAgent.sessionScope = patch.sessionScope;
     if (patch.parallelism !== undefined) engineAgent.parallelism = patch.parallelism;
+    if (patch.driver) engineAgent.driver = patch.driver;
     if (templateChanged) engineAgent.role = template.role;
     if (fullAccessChanged) engineAgent.toolGate = Boolean(agent.toolGate && !agent.fullAccess);
   }
@@ -3693,6 +3744,8 @@ async function updateAgent(agentId, body, actor = null) {
     autoHandoffPercent: Number(agent.autoHandoffPercent ?? 0.75),
     selfCheck: agent.selfCheck !== false,
     selfCheckMs: agent.selfCheckMs ?? null,
+    driver: agentDriver(agent),
+    lastSeenAt: agent.lastSeenAt ?? null,
     ...parallelismForAgent(agent),
     triage: agent.triage ?? {},
     approvedTools: agent.approvedTools ?? [],
@@ -3909,6 +3962,22 @@ async function setAllToolsMode(mode) {
   return { ok: true, mode, count, failed };
 }
 
+function agentDriver(agent) {
+  return agent?.driver === "external" ? "external" : "gateway";
+}
+
+function agentPendingInbox(agentId, roomId = null) {
+  const rows = host.gateway?.inboxList?.({ agentId, status: "pending", limit: 1000 }) ?? [];
+  return roomId ? rows.filter((row) => row.roomId === roomId).length : rows.length;
+}
+
+function agentExternalStale(agent, now = Date.now(), pendingCount = null) {
+  if (agentDriver(agent) !== "external") return false;
+  const pending = pendingCount ?? agentPendingInbox(agent.id);
+  if (!pending) return false;
+  return now - Number(agent.lastSeenAt ?? 0) > EXTERNAL_STALE_MS;
+}
+
 function agentCard(agent) {
   const template = getTemplate(agent.templateId) ?? getTemplate(agent.role) ?? getTemplate("generic");
   return {
@@ -3943,6 +4012,9 @@ function agentCard(agent) {
     security: runtimeSecurity(agent.runtime, agent),
     capabilities: host.runtimes.get(agent.id)?.capabilities?.() ?? null,
     onboarding: onboardingView(agent.onboarding),
+    driver: agent.driver === "external" ? "external" : "gateway",
+    lastSeenAt: agent.lastSeenAt ?? null,
+    externalStale: agentExternalStale(agent),
     ...parallelismForAgent(agent),
   };
 }
@@ -9349,8 +9421,439 @@ function proxyOrgRequest(req, res, url) {
   });
 }
 
+function agentApiError(res, status, error, code, extra = {}) {
+  return json(res, status, { error, code, ...extra });
+}
+
+async function readAgentJsonBody(req) {
+  try {
+    const body = await readBody(req, 128 * 1024);
+    return { ok: true, body: body && typeof body === "object" ? body : {} };
+  } catch (err) {
+    if (err.status === 413) {
+      return { ok: false, status: 413, error: "request body too large", code: "invalid_request" };
+    }
+    if (/invalid JSON/i.test(err.message ?? "")) {
+      return { ok: false, status: 400, error: "invalid json", code: "invalid_json" };
+    }
+    return {
+      ok: false,
+      status: err.status ?? 400,
+      error: err.message ?? "invalid request",
+      code: "invalid_request",
+    };
+  }
+}
+
+function agentBearerToken(req) {
+  const match = /^Bearer\s+(.+)$/i.exec(String(req.headers.authorization ?? ""));
+  return match ? match[1].trim() : null;
+}
+
+function encodeAgentCursor(record) {
+  return Buffer.from(`v1:${Number(record.createdAt) || 0}:${record.eventId}`, "utf8").toString("base64url");
+}
+
+function decodeAgentCursor(value) {
+  try {
+    const raw = Buffer.from(String(value), "base64url").toString("utf8");
+    const match = /^v1:(\d+):(.+)$/s.exec(raw);
+    if (!match) return null;
+    const createdAt = Number(match[1]);
+    if (!Number.isFinite(createdAt)) return null;
+    return { createdAt, eventId: match[2] };
+  } catch {
+    return null;
+  }
+}
+
+function compareInboxOrder(left, right) {
+  const at = (Number(left.createdAt) || 0) - (Number(right.createdAt) || 0);
+  return at !== 0 ? at : String(left.eventId).localeCompare(String(right.eventId));
+}
+
+function inboxEventsForAgent(agentId) {
+  return (host.gateway?.inboxList?.({ agentId, limit: 1000 }) ?? []).slice().sort(compareInboxOrder);
+}
+
+function afterAgentCursor(record, cursor) {
+  if (!cursor) return true;
+  const at = Number(record.createdAt) || 0;
+  if (at !== cursor.createdAt) return at > cursor.createdAt;
+  return String(record.eventId) > cursor.eventId;
+}
+
+function agentApiMessage(roomId, thread, message) {
+  const base = {
+    eventId: message.id,
+    roomId,
+    threadId: message.threadId ?? thread?.id ?? "main",
+    sender: message.sender ?? null,
+    senderKind: message.senderKind ?? "human",
+    createdAt: Number(message.createdAt) || 0,
+  };
+  if (message.redacted) return { ...base, redacted: true };
+  const full = String(message.text ?? "");
+  const truncated = full.length > 4000;
+  return {
+    ...base,
+    text: truncated ? full.slice(0, 4000) : full,
+    ...(truncated ? { truncated: true } : {}),
+    ...(Array.isArray(message.mentions) && message.mentions.length
+      ? { mentions: [...message.mentions] }
+      : {}),
+  };
+}
+
+function touchAgentApiSeen(agent, tokenRecord, now) {
+  agentTokens.touch(tokenRecord.id, now);
+  if (!agent.lastSeenAt || now - Number(agent.lastSeenAt) >= 60_000) {
+    agent.lastSeenAt = now;
+    store.save();
+  }
+}
+
+async function handleAgentApi(req, res, url, parts) {
+  const now = Date.now();
+  const rawToken = agentBearerToken(req);
+  const tokenRecord = rawToken ? agentTokens.verify(rawToken, now) : null;
+  if (!tokenRecord) return agentApiError(res, 401, "unauthorized", "invalid_agent_token");
+  const agent = store.agent(tokenRecord.agentId);
+  if (
+    !agent ||
+    agent.status === "deleted" ||
+    (agent.tenantId ?? "default") !== (tokenRecord.tenantId ?? "default")
+  ) {
+    return agentApiError(res, 401, "unauthorized", "invalid_agent_token");
+  }
+  const staleBefore = agentExternalStale(agent, now);
+  touchAgentApiSeen(agent, tokenRecord, now);
+  const method = req.method ?? "GET";
+  const sub = parts.slice(3);
+  const isWhoami = method === "GET" && sub.length === 1 && sub[0] === "whoami";
+  const isRooms = method === "GET" && sub.length === 1 && sub[0] === "rooms";
+  const isMessages =
+    sub.length === 3 &&
+    sub[0] === "rooms" &&
+    sub[2] === "messages" &&
+    (method === "GET" || method === "POST");
+  const isWait = method === "GET" && sub.length === 1 && sub[0] === "wait";
+  const isAck = method === "POST" && sub.length === 3 && sub[0] === "inbox" && sub[2] === "ack";
+  if (!isWhoami && !isRooms && !isMessages && !isWait && !isAck) {
+    return agentApiError(res, 404, "not found", "invalid_request");
+  }
+  const requiredScope = isWhoami ? null : isMessages && method === "POST" ? "agent:send" : "agent:read";
+  if (requiredScope && !(tokenRecord.scopes ?? []).includes(requiredScope)) {
+    return agentApiError(res, 403, "insufficient scope", "insufficient_scope", {
+      required: requiredScope,
+    });
+  }
+  const isWrite = isAck || (isMessages && method === "POST");
+  const limiter = isWrite ? agentApiWriteLimiter : agentApiReadLimiter;
+  const rate = limiter.check(tokenRecord.id);
+  if (!rate.allowed) {
+    res.setHeader("Retry-After", String(Math.max(1, Math.ceil(rate.retryAfterMs / 1000))));
+    return agentApiError(res, 429, "rate limited", "rate_limited");
+  }
+  if (isWhoami) {
+    return json(res, 200, {
+      agent: {
+        id: agent.id,
+        name: agent.name,
+        role: agent.role,
+        templateId: agent.templateId,
+        tenantId: agent.tenantId ?? "default",
+        driver: agentDriver(agent),
+      },
+      scopes: [...(tokenRecord.scopes ?? [])],
+      lastSeenAt: agent.lastSeenAt ?? null,
+      externalStale: staleBefore,
+      pendingInbox: agentPendingInbox(agent.id),
+      serverTime: now,
+    });
+  }
+  if (isRooms) {
+    const tenantId = agent.tenantId ?? "default";
+    const pending = inboxEventsForAgent(agent.id).filter((record) => record.status === "pending");
+    const rooms = store.rooms
+      .filter(
+        (room) =>
+          (room.tenantId ?? "default") === tenantId &&
+          Array.isArray(room.memberIds) &&
+          room.memberIds.includes(agent.id),
+      )
+      .map((room) => {
+        let lastMessageAt = null;
+        for (const thread of host.engine.threads.values()) {
+          if (thread.roomId !== room.id || (thread.id ?? "main") !== "main") continue;
+          for (const message of thread.messages ?? []) {
+            if (!message) continue;
+            if (
+              message.senderKind === "system" ||
+              message.intent === "self_check" ||
+              message.intent === "automation"
+            ) {
+              continue;
+            }
+            const at = Number(message.createdAt) || 0;
+            if (lastMessageAt === null || at > lastMessageAt) lastMessageAt = at;
+          }
+        }
+        return {
+          id: room.id,
+          name: room.name ?? "",
+          kind: room.kind ?? "group",
+          memberCount: room.memberIds.length,
+          pendingInbox: pending.filter((record) => record.roomId === room.id).length,
+          lastMessageAt,
+        };
+      });
+    return json(res, 200, { rooms });
+  }
+  if (isMessages) {
+    const roomId = decodeURIComponent(sub[1]);
+    const room = store.room(roomId);
+    if (!room || (room.tenantId ?? "default") !== (agent.tenantId ?? "default")) {
+      return agentApiError(res, 404, "room not found", "room_not_found");
+    }
+    if (!Array.isArray(room.memberIds) || !room.memberIds.includes(agent.id)) {
+      return agentApiError(res, 403, "not a room member", "not_room_member");
+    }
+    if (method === "GET") {
+      const limitRaw = url.searchParams.get("limit");
+      let limit = 50;
+      if (limitRaw !== null && limitRaw !== "") {
+        const parsed = Number(limitRaw);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+          return agentApiError(res, 400, "limit must be an integer between 1 and 100", "invalid_request");
+        }
+        limit = parsed;
+      }
+      const afterRaw = url.searchParams.get("after");
+      const after = afterRaw !== null && afterRaw !== "" ? afterRaw : null;
+      const visible = [];
+      for (const thread of host.engine.threads.values()) {
+        if (thread.roomId !== room.id) continue;
+        for (const message of thread.messages ?? []) {
+          if (!message) continue;
+          if (
+            message.senderKind === "system" ||
+            message.intent === "self_check" ||
+            message.intent === "automation"
+          ) {
+            continue;
+          }
+          if (!message.redacted && !String(message.text ?? "").trim()) continue;
+          visible.push({ thread, message });
+        }
+      }
+      visible.sort(
+        (left, right) =>
+          (Number(left.message.createdAt) || 0) - (Number(right.message.createdAt) || 0) ||
+          String(left.message.id).localeCompare(String(right.message.id)),
+      );
+      let startIndex = 0;
+      if (after) {
+        const index = visible.findIndex((entry) => entry.message.id === after);
+        if (index < 0) {
+          return agentApiError(res, 409, "cursor expired", "cursor_expired");
+        }
+        startIndex = index + 1;
+      }
+      const rest = visible.slice(startIndex);
+      const page = after === null ? (rest.length > limit ? rest.slice(-limit) : rest) : rest.slice(0, limit);
+      const hasMore = after === null ? false : rest.length > page.length;
+      const nextCursor = page.length ? page[page.length - 1].message.id : after;
+      return json(res, 200, {
+        messages: page.map((entry) => agentApiMessage(room.id, entry.thread, entry.message)),
+        nextCursor,
+        hasMore,
+      });
+    }
+    if (agentDriver(agent) !== "external") {
+      return agentApiError(res, 409, "agent is driven by gateway", "agent_driven_by_gateway");
+    }
+    const parsedBody = await readAgentJsonBody(req);
+    if (!parsedBody.ok) {
+      return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
+    }
+    const body = parsedBody.body;
+    const text = typeof body.text === "string" ? body.text : "";
+    const headerKey = req.headers["idempotency-key"];
+    const idemRaw = (Array.isArray(headerKey) ? headerKey[0] : headerKey) ?? body.clientMessageId ?? null;
+    const idemKey = idemRaw === null || idemRaw === undefined ? null : String(idemRaw).trim() || null;
+    if (idemKey !== null && idemKey.length > 128) {
+      return agentApiError(res, 400, "idempotency key must be 1-128 characters", "invalid_request");
+    }
+    const idemCacheKey = idemKey ? `${agent.id}\n${idemKey}` : null;
+    if (idemCacheKey) {
+      const cached = agentApiIdempotency.get(idemCacheKey);
+      if (cached && cached.expiresAt > Date.now()) return json(res, 200, cached.result);
+      if (cached) agentApiIdempotency.delete(idemCacheKey);
+    }
+    if (!text.trim()) return agentApiError(res, 400, "empty message", "empty_message");
+    if (text.length > 16000) return agentApiError(res, 400, "text too long", "text_too_long");
+    const threadId = String(body.threadId ?? "main").trim() || "main";
+    const replyTo = body.replyTo === undefined || body.replyTo === null ? null : String(body.replyTo);
+    if (replyTo) {
+      let found = false;
+      for (const thread of host.engine.threads.values()) {
+        if (thread.roomId !== room.id) continue;
+        if ((thread.messages ?? []).some((message) => message?.id === replyTo)) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) return agentApiError(res, 404, "reply target not found", "reply_target_not_found");
+    }
+    const taskId = body.taskId === undefined || body.taskId === null ? null : String(body.taskId);
+    try {
+      const sent = await host.gateway.externalSend(agent.id, {
+        roomId: room.id,
+        threadId,
+        text,
+        taskId,
+        correlationId: randomUUID(),
+      });
+      const status = sent.sent ? 201 : 200;
+      const result = {
+        action: sent.action,
+        sent: Boolean(sent.sent),
+        eventId: sent.eventId ?? null,
+        roomId: sent.roomId ?? room.id,
+        threadId: sent.threadId ?? threadId,
+        createdAt: sent.createdAt ?? Date.now(),
+      };
+      if (idemCacheKey) {
+        const nowMs = Date.now();
+        for (const [key, entry] of agentApiIdempotency) {
+          if (entry.expiresAt <= nowMs) agentApiIdempotency.delete(key);
+        }
+        agentApiIdempotency.set(idemCacheKey, {
+          expiresAt: nowMs + 24 * 60 * 60 * 1000,
+          result,
+        });
+      }
+      writeAudit({
+        kind: "agent_api",
+        tokenId: tokenRecord.id,
+        agentId: agent.id,
+        action: "send",
+        roomId: room.id,
+        eventId: result.eventId,
+        status,
+      });
+      return json(res, status, result);
+    } catch (err) {
+      const status = err.status ?? 502;
+      const code = err.code ?? "agent_unavailable";
+      writeAudit({
+        kind: "agent_api",
+        tokenId: tokenRecord.id,
+        agentId: agent.id,
+        action: "send",
+        roomId: room.id,
+        eventId: null,
+        status,
+      });
+      return agentApiError(res, status, err.message ?? "send failed", code);
+    }
+  }
+  if (isAck) {
+    const eventId = decodeURIComponent(sub[1]);
+    const parsedBody = await readAgentJsonBody(req);
+    if (!parsedBody.ok) {
+      return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
+    }
+    const status = parsedBody.body.status;
+    if (!["read", "processed", "skipped"].includes(status)) {
+      return agentApiError(res, 400, "invalid status", "invalid_status");
+    }
+    const updated = host.gateway?.ackInbox?.(agent.id, eventId, status);
+    if (!updated) return agentApiError(res, 404, "inbox event not found", "inbox_event_not_found");
+    writeAudit({
+      kind: "agent_api",
+      tokenId: tokenRecord.id,
+      agentId: agent.id,
+      action: "ack",
+      roomId: updated.roomId ?? null,
+      eventId,
+      status: 200,
+    });
+    return json(res, 200, { ok: true, eventId, status: updated.status });
+  }
+  if (isWait) {
+    const timeoutRaw = url.searchParams.get("timeout");
+    let timeout = 25;
+    if (timeoutRaw !== null && timeoutRaw !== "") {
+      const parsed = Number(timeoutRaw);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 30) {
+        return agentApiError(res, 400, "timeout must be between 0 and 30 seconds", "invalid_timeout");
+      }
+      timeout = parsed;
+    }
+    const afterRaw = url.searchParams.get("after");
+    const after = afterRaw !== null && afterRaw !== "" ? afterRaw : null;
+    let cursor = null;
+    if (after !== null) {
+      cursor = decodeAgentCursor(after);
+      if (!cursor) return agentApiError(res, 400, "invalid cursor", "invalid_cursor");
+    }
+    if (!agentApiWaitLimiter.tryAcquire(tokenRecord.id)) {
+      res.setHeader("Retry-After", "1");
+      return agentApiError(res, 429, "wait concurrency limit", "wait_concurrency_limit");
+    }
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      agentApiWaitLimiter.release(tokenRecord.id);
+    };
+    let closed = false;
+    res.on("close", () => {
+      if (!res.writableEnded) closed = true;
+    });
+    try {
+      const deadline = Date.now() + timeout * 1000;
+      let batch = [];
+      let hasMore = false;
+      while (true) {
+        const pending = inboxEventsForAgent(agent.id).filter((record) => afterAgentCursor(record, cursor));
+        batch = pending.slice(0, 20);
+        hasMore = pending.length > 20;
+        if (batch.length || closed || Date.now() >= deadline) break;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      if (closed) return undefined;
+      const nextCursor = batch.length ? encodeAgentCursor(batch[batch.length - 1]) : after;
+      return json(res, 200, {
+        events: batch.map((record) => ({
+          eventId: record.eventId,
+          roomId: record.roomId,
+          threadId: record.threadId ?? "main",
+          createdAt: Number(record.createdAt) || 0,
+          status: record.status,
+          statusReason: record.reason ?? null,
+          attempts: Number(record.attempts) || 0,
+        })),
+        nextCursor,
+        hasMore,
+      });
+    } finally {
+      release();
+    }
+  }
+  return agentApiError(res, 404, "not found", "invalid_request");
+}
+
 async function handleApi(req, res, url) {
   const parts = url.pathname.split("/").filter(Boolean); // ["api", ...]
+  const agentV1 = parts[1] === "agent" && parts[2] === "v1";
+  if (agentV1) return await handleAgentApi(req, res, url, parts);
+  const authHeader = String(req.headers.authorization ?? "");
+  if (/^Bearer\s+aim_agt_/i.test(authHeader)) {
+    return agentApiError(res, 401, "unauthorized", "invalid_agent_token");
+  }
   const sessionToken = authEnabled ? tokenFromHeaders(req.headers) : null;
   const authUser = authEnabled ? auth.verify(sessionToken) : null;
   if (authUser) {
@@ -10808,11 +11311,14 @@ async function handleApi(req, res, url) {
       const agent = store.agent(decodeURIComponent(parts[2]));
       if (!agent || !canSeeAgentRead(authUser, agent)) {
         auditDeny(req, "agent_not_visible", { agentId: decodeURIComponent(parts[2]) });
-        return json(res, 404, { error: "agent not found" });
+        return json(res, 404, { error: "agent not found", code: "agent_not_found" });
       }
       if (req.method !== "GET" && !canManageAgent(authUser, agent)) {
         auditDeny(req, "agent_forbidden", { agentId: agent.id });
-        return json(res, 403, { error: "only the owner, an admin or an admin grant can change this agent" });
+        return json(res, 403, {
+          error: "only the owner, an admin or an admin grant can change this agent",
+          code: "forbidden",
+        });
       }
     }
     if (parts[1] === "rooms" && parts.length >= 3 && parts[2] !== "directory") {
@@ -13273,6 +13779,75 @@ async function handleApi(req, res, url) {
     return json(res, 200, await createAgent(body, authUser));
   }
 
+  if (
+    parts[1] === "agents" &&
+    parts[3] === "tokens" &&
+    ((parts.length === 4 && ["GET", "POST"].includes(req.method)) ||
+      (parts.length === 5 && req.method === "DELETE"))
+  ) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") {
+      return agentApiError(res, 404, "agent not found", "agent_not_found");
+    }
+    if (authEnabled && authUser) {
+      if (!sameTenant(agent, authUser)) {
+        return agentApiError(res, 404, "agent not found", "agent_not_found");
+      }
+      if (!canManageAgent(authUser, agent)) {
+        return agentApiError(res, 403, "forbidden", "forbidden");
+      }
+    }
+    const actorId = authUser?.id ?? store.human.id;
+    if (req.method === "GET") {
+      return json(res, 200, { tokens: agentTokens.list(agent.id) });
+    }
+    if (req.method === "POST") {
+      const parsed = await readAgentJsonBody(req);
+      if (!parsed.ok) return agentApiError(res, parsed.status, parsed.error, parsed.code);
+      try {
+        const created = agentTokens.create(agent, {
+          name: parsed.body.name,
+          scopes: parsed.body.scopes,
+          expiresInDays: parsed.body.expiresInDays,
+          createdBy: actorId,
+        });
+        writeAudit({
+          kind: "agent_token_created",
+          agentId: agent.id,
+          tokenId: created.record.id,
+          name: created.record.name,
+          prefix: created.record.prefix,
+          scopes: created.record.scopes,
+          by: actorId,
+        });
+        return json(res, 201, {
+          id: created.record.id,
+          token: created.token,
+          name: created.record.name,
+          prefix: created.record.prefix,
+          scopes: created.record.scopes,
+          createdAt: created.record.createdAt,
+          expiresAt: created.record.expiresAt,
+        });
+      } catch (err) {
+        return agentApiError(res, err.status ?? 500, err.message, err.code ?? "invalid_request");
+      }
+    }
+    const tokenId = decodeURIComponent(parts[4]);
+    try {
+      const revoked = agentTokens.revoke(agent.id, tokenId);
+      writeAudit({
+        kind: "agent_token_revoked",
+        agentId: agent.id,
+        tokenId: revoked.id,
+        by: actorId,
+      });
+      return json(res, 200, { ok: true, id: revoked.id, revokedAt: revoked.revokedAt });
+    } catch (err) {
+      return agentApiError(res, err.status ?? 500, err.message, err.code ?? "invalid_request");
+    }
+  }
+
   if (req.method === "PATCH" && parts[1] === "agents" && parts.length === 3) {
     const agentId = decodeURIComponent(parts[2]);
     const body = await readBody(req);
@@ -13581,7 +14156,9 @@ const requestHandler = async (req, res) => {
       ["POST", "PATCH", "DELETE"].includes(req.method) &&
       authEnabled &&
       !machineEndpoint &&
-      !automationHookEndpoint
+      !automationHookEndpoint &&
+      url.pathname !== "/api/agent/v1" &&
+      !url.pathname.startsWith("/api/agent/v1/")
     ) {
       const gate = writeLimiter.check(req.socket.remoteAddress ?? "local");
       if (!gate.allowed) {
@@ -13610,7 +14187,7 @@ const requestHandler = async (req, res) => {
       }
     }
     log(`[app] ${req.method} ${url.pathname} -> ${status} ${err.message}`);
-    json(res, status, { error: err.message ?? String(err) });
+    json(res, status, { error: err.message ?? String(err), ...(err.code ? { code: err.code } : {}) });
   }
 };
 

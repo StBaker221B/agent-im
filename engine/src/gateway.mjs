@@ -3842,9 +3842,10 @@ export class Gateway {
       roomId,
       threadId = envelope.message.threadId ?? "main",
       id: triggerId,
-      taskId,
+      taskId: messageTaskId,
       automation: triggerAutomation,
     } = envelope.message;
+    let taskId = messageTaskId;
     const effectAutomation = triggerAutomation
       ? {
           ...triggerAutomation,
@@ -4633,27 +4634,31 @@ export class Gateway {
         text: `${failed ? "任务失败" : "任务阻塞"}：${action.reason}`,
         intent: failed ? "failed" : "blocked",
       };
-      if (taskId) {
-        try {
-          const updated = await (failed ? this.onTaskFailed : this.onTaskBlocked)?.({
-            taskId,
-            agentId,
-            roomId,
-            summary: action.reason,
-            claimEpoch: execution?.claimEpoch ?? null,
-            automation: effectAutomation,
-          });
-          if (updated && !updated.stale) {
-            this.audit.write({ kind: failed ? "task_failed" : "task_blocked", agentId, taskId });
-          }
-        } catch (err) {
+      try {
+        const updated = await (failed ? this.onTaskFailed : this.onTaskBlocked)?.({
+          taskId,
+          agentId,
+          roomId,
+          summary: action.reason,
+          claimEpoch: execution?.claimEpoch ?? null,
+          automation: effectAutomation,
+        });
+        const resolved = updated && !updated.stale ? String(updated.id ?? updated.taskId ?? "").trim() : "";
+        if (resolved && !taskId) taskId = resolved;
+        if (updated && !updated.stale && taskId) {
           this.audit.write({
-            kind: "task_status_error",
+            kind: failed ? "task_failed" : "task_blocked",
             agentId,
             taskId,
-            error: String(err),
           });
         }
+      } catch (err) {
+        this.audit.write({
+          kind: "task_status_error",
+          agentId,
+          taskId,
+          error: String(err),
+        });
       }
     } else if (action.type === "artifact") {
       outbound = await this.#applyArtifactAction(action, {
@@ -4665,20 +4670,27 @@ export class Gateway {
       });
     } else if (action.type === "done") {
       outbound = { type: "done", reason: action.reason, text: action.reason, intent: "done" };
-      if (taskId) {
-        try {
-          const done = await this.onTaskDone?.({
-            taskId,
-            agentId,
-            roomId,
-            summary: action.reason,
-            claimEpoch: execution?.claimEpoch ?? null,
-            automation: effectAutomation,
-          });
-          if (done && !done.stale) this.audit.write({ kind: "task_done", agentId, taskId });
-        } catch (err) {
-          this.audit.write({ kind: "task_done_error", agentId, taskId, error: String(err) });
+      try {
+        const done = await this.onTaskDone?.({
+          taskId,
+          agentId,
+          roomId,
+          summary: action.reason,
+          claimEpoch: execution?.claimEpoch ?? null,
+          automation: effectAutomation,
+        });
+        const resolved = done && !done.stale ? String(done.id ?? done.taskId ?? "").trim() : "";
+        if (resolved && !taskId) taskId = resolved;
+        if (done && !done.stale && taskId) {
+          this.audit.write({ kind: "task_done", agentId, taskId });
         }
+      } catch (err) {
+        this.audit.write({
+          kind: "task_done_error",
+          agentId,
+          taskId,
+          error: String(err),
+        });
       }
     } else if (action.type === "message") {
       outbound = {

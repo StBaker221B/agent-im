@@ -71,7 +71,7 @@ import {
   parallelismState,
   readParallelismConfig,
 } from "./agent-parallelism.mjs";
-import { TaskStore, roomStateForTask } from "./tasks.mjs";
+import { TASK_STATUSES, TaskStore, roomStateForTask } from "./tasks.mjs";
 import { GOAL_STATUSES, GoalStore, goalAttentionReason, goalProgress, goalTasksFor } from "./goals.mjs";
 import {
   AUTOMATION_TRIGGER_TYPES,
@@ -9583,6 +9583,36 @@ function touchAgentApiSeen(agent, tokenRecord, now) {
   }
 }
 
+const AGENT_TASK_LIST_LIMIT = 500;
+
+function agentTaskVisible(agent, task) {
+  if (!agent || !task) return false;
+  const tenantId = agentTenantId(agent);
+  if (task.tenantId && task.tenantId !== tenantId) return false;
+  const taskTenant = taskTenantOf(task);
+  if (taskTenant && taskTenant !== tenantId) return false;
+  const room = task.roomId ? store.room(task.roomId) : null;
+  if (task.owner === agent.id || task.claim?.agentId === agent.id || task.createdBy === agent.id) {
+    return true;
+  }
+  if (!room) return false;
+  return (
+    roomTenantId(room) === tenantId && Array.isArray(room.memberIds) && room.memberIds.includes(agent.id)
+  );
+}
+
+function agentTaskArtifactView(artifact) {
+  return {
+    id: artifact.id,
+    kind: artifact.kind,
+    ref: artifact.ref,
+    title: artifact.title ?? "",
+    url: artifact.url ?? null,
+    agentId: artifact.agentId ?? null,
+    createdAt: artifact.createdAt ?? null,
+  };
+}
+
 async function handleAgentApi(req, res, url, parts) {
   const now = Date.now();
   const rawToken = agentBearerToken(req);
@@ -9609,7 +9639,12 @@ async function handleAgentApi(req, res, url, parts) {
     (method === "GET" || method === "POST");
   const isWait = method === "GET" && sub.length === 1 && sub[0] === "wait";
   const isAck = method === "POST" && sub.length === 3 && sub[0] === "inbox" && sub[2] === "ack";
-  if (!isWhoami && !isRooms && !isMessages && !isWait && !isAck) {
+  const isTaskList = method === "GET" && sub.length === 1 && sub[0] === "tasks";
+  const isTaskDetail = method === "GET" && sub.length === 2 && sub[0] === "tasks";
+  const isTaskEventList = method === "GET" && sub.length === 3 && sub[0] === "tasks" && sub[2] === "events";
+  const isTaskRead = isTaskList || isTaskDetail || isTaskEventList;
+  const isKnowledge = method === "GET" && sub.length === 1 && sub[0] === "knowledge";
+  if (!isWhoami && !isRooms && !isMessages && !isWait && !isAck && !isTaskRead && !isKnowledge) {
     return agentApiError(res, 404, "not found", "invalid_request");
   }
   const requiredScope = isWhoami ? null : isMessages && method === "POST" ? "agent:send" : "agent:read";
@@ -9682,6 +9717,72 @@ async function handleAgentApi(req, res, url, parts) {
         };
       });
     return json(res, 200, { rooms });
+  }
+  if (isTaskRead) {
+    const tenantId = agentTenantId(agent);
+    if (isTaskList) {
+      let statusFilter = null;
+      const statusRaw = url.searchParams.get("status");
+      if (statusRaw !== null && statusRaw.trim() !== "") {
+        const requested = statusRaw.split(",").map((value) => value.trim());
+        if (requested.some((value) => !TASK_STATUSES.includes(value))) {
+          return agentApiError(res, 400, "invalid status", "invalid_request");
+        }
+        statusFilter = new Set(requested);
+      }
+      let roomFilter = null;
+      const roomRaw = String(url.searchParams.get("roomId") ?? "").trim();
+      if (roomRaw) {
+        const room = store.room(roomRaw);
+        if (!room || roomTenantId(room) !== tenantId) {
+          return agentApiError(res, 404, "room not found", "room_not_found");
+        }
+        if (!Array.isArray(room.memberIds) || !room.memberIds.includes(agent.id)) {
+          return agentApiError(res, 403, "not a room member", "not_room_member");
+        }
+        roomFilter = room.id;
+      }
+      let rows = tasks.list().filter((task) => agentTaskVisible(agent, task));
+      if (statusFilter) rows = rows.filter((task) => statusFilter.has(task.status));
+      if (roomFilter) rows = rows.filter((task) => task.roomId === roomFilter);
+      rows.sort(
+        (left, right) =>
+          String(right.updatedAt ?? "").localeCompare(String(left.updatedAt ?? "")) ||
+          String(left.id).localeCompare(String(right.id)),
+      );
+      const total = rows.length;
+      const page = rows.slice(0, AGENT_TASK_LIST_LIMIT);
+      return json(res, 200, {
+        tasks: page.map(taskView),
+        total,
+        truncated: total > page.length,
+      });
+    }
+    let taskId;
+    try {
+      taskId = decodeURIComponent(sub[1]);
+    } catch {
+      return agentApiError(res, 404, "task not found", "task_not_found");
+    }
+    const task = tasks.get(taskId);
+    if (!task || !agentTaskVisible(agent, task)) {
+      return agentApiError(res, 404, "task not found", "task_not_found");
+    }
+    if (isTaskEventList) {
+      const detail = await taskEvents(task.id);
+      return json(res, 200, {
+        ...detail,
+        artifacts: detail.artifacts.map(agentTaskArtifactView),
+      });
+    }
+    return json(res, 200, {
+      task: taskView(task),
+      artifacts: artifacts.list({ taskId: task.id }).map(agentTaskArtifactView),
+      verificationHistory: task.verificationHistory ?? [],
+    });
+  }
+  if (isKnowledge) {
+    return json(res, 200, knowledgeSnapshot(agent));
   }
   if (isMessages) {
     const roomId = decodeURIComponent(sub[1]);

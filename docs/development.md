@@ -126,3 +126,15 @@ PowerShell 便捷脚本位于 `scripts/`（启动/重启/备份/恢复/打包/�
 - `npm run check:redaction` / CI `Public redaction check` 扫描 PR 新增行：个人用户路径、私钥/token、内部 `*.agentim.lan` 主机名、敏感文件名（`.env`/secrets/私钥等），违反即失败。
 - 通用角色知识包（`app/role-knowledge/core-*.md` 与角色包）禁止包含 P3/P4、端口、分支/PR/测试环境等团队部署策略；这些写在 agentHome `AGENTS.md`/`knowledge/` 或团队文档。
 - 新 Agent/模板变更执行 onboarding（`agent.onboarding`）；存量 Agent 用 `npm run sync:agent-onboarding -- --state <state.json> --apply` 同步并备份；技能安装到 `skills/<id>/SKILL.md`。
+
+### 分支命名规范（2026-12-19 补充）
+
+- **格式**：`<type>/<kebab-case-scope>`；`type` 取 `feat`（新功能/能力）、`fix`（缺陷修复）、`docs`（文档）、`refactor`（重构）、`test`（测试）、`chore`（构建/配置/维护）。可选带任务号或短 scope，例如：
+  - `feat/external-agent-s1`
+  - `fix/task-done-reply-binding`
+  - `docs/external-agent-design`
+  - `feat/task-graph-topology-layout`
+  - `feat/model-policy-forbid-v4-pro`
+- **不要**：按角色/人名命名长期分支（如 `rsi2/lead`、`rsi2/reviewer`）；不要用中文、空格、日期或含义不明的缩写；不要把 worktree 目录名当成永久分支名。
+- **生命周期**：一个任务/改动从最新 `main` 建一个任务分支；PR 合并后删除远端与本地分支。worktree 目录可按 Agent 长期保留（如 `D:\leisure\agent-im-wt\rsi2-coder`），同一 worktree 内切换/新建任务分支即可；只读/审核 Agent 可直接检出 `main`，不需要长期推送分支。
+- **当前整改**：角色占位分支 `rsi2/lead`、`rsi2/reviewer`、`rsi2/designer` 不再作为开发分支推送；`rsi2/designer` 上的设计文档改到 `docs/...` 分支走 PR 或归档；已合并的任务分支与临时 worktree 在确认无引用后清理。

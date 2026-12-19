@@ -126,3 +126,15 @@ After submitting a PR (including stacked PRs), the Checks section on the PR page
 - `npm run check:redaction` / CI `Public redaction check` scans added PR lines for personal user paths, private keys/tokens, internal `*.agentim.lan` hosts and sensitive filenames (`.env`/secrets/private keys); violations fail.
 - Generic role knowledge packs (`app/role-knowledge/core-*.md` and role packs) must not contain P3/P4, ports, branch/PR/test-environment deployment policies; those belong in agentHome `AGENTS.md`/`knowledge/` or team docs.
 - New agents/template changes run onboarding (`agent.onboarding`); existing agents sync via `npm run sync:agent-onboarding -- --state <state.json> --apply` with backup; skills install to `skills/<id>/SKILL.md`.
+
+### Branch naming convention (added 2026-12-19)
+
+- **Format**: `<type>/<kebab-case-scope>`, where `type` is `feat` (new capability), `fix` (bug fix), `docs` (documentation), `refactor`, `test`, or `chore` (build/config/maintenance). Optionally include a task id or short scope, e.g.:
+  - `feat/external-agent-s1`
+  - `fix/task-done-reply-binding`
+  - `docs/external-agent-design`
+  - `feat/task-graph-topology-layout`
+  - `feat/model-policy-forbid-v4-pro`
+- **Do not** use role/person-named long-lived branches (e.g., `rsi2/lead`, `rsi2/reviewer`), Chinese/spaces/dates, or ambiguous abbreviations; do not treat a worktree directory name as a permanent branch.
+- **Lifecycle**: create one task branch from latest `main` per task/change; delete remote and local branches after PR merge. Worktree directories may persist per agent (e.g., `D:\leisure\agent-im-wt\rsi2-coder`); switch/create task branches inside the same worktree. Read-only/reviewer agents can check out `main` directly and do not need a long-lived pushed branch.
+- **Current cleanup**: role placeholder branches `rsi2/lead`, `rsi2/reviewer`, `rsi2/designer` are no longer pushed as development branches; design docs on `rsi2/designer` should move to a `docs/...` branch/PR or be archived; merged task branches and temporary worktrees should be cleaned after confirming no references.

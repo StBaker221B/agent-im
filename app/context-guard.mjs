@@ -2,7 +2,7 @@
 // write a handoff snapshot and start a fresh session instead of silently
 // letting the next turn overflow. Pure decision logic, tested without a model.
 
-export const DEFAULT_AUTO_HANDOFF_PERCENT = 0.9;
+export const DEFAULT_AUTO_HANDOFF_PERCENT = 0.75;
 export const DEFAULT_AUTO_HANDOFF_COOLDOWN_MS = 30 * 60_000;
 export const DEFAULT_CONTEXT_WINDOW = 200_000;
 

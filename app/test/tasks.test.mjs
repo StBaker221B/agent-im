@@ -121,6 +121,61 @@ test("markStale flags active tasks after a restart threshold", () => {
   }
 });
 
+test("startup recovery requeues interrupted local tasks and leaves remote tasks active", () => {
+  const { dir, path, store } = tempStore();
+  try {
+    const dueAt = new Date(Date.now() - 1000).toISOString();
+    const local = store.create({ title: "local task", owner: "@local:test", dueAt });
+    const remote = store.create({ title: "remote task", owner: "@remote:test", dueAt });
+    store.dispatch(local.id);
+    store.dispatch(remote.id);
+    store.update(local.id, {
+      claim: {
+        agentId: "@local:test",
+        leaseUntil: Date.now() + 60_000,
+        claimedAt: new Date().toISOString(),
+      },
+    });
+
+    const reloaded = new TaskStore(path);
+    const result = reloaded.recoverInterruptedActive({
+      shouldRecover: (task) => task.owner === "@local:test",
+    });
+    assert.deepEqual(result.recovered, [local.id]);
+    assert.deepEqual(result.failed, []);
+    assert.equal(reloaded.get(local.id).status, "pending");
+    assert.equal(reloaded.get(local.id).claim, null);
+    assert.equal(reloaded.get(local.id).retryCount, 1);
+    assert.equal(
+      reloaded.due().some((task) => task.id === local.id),
+      true,
+    );
+    assert.equal(reloaded.get(remote.id).status, "active");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("startup recovery uses the retry budget and stops a repeatedly interrupted task", () => {
+  const { dir, store } = tempStore();
+  try {
+    const task = store.create({
+      title: "crash loop task",
+      owner: "@local:test",
+      maxRetries: 0,
+    });
+    store.dispatch(task.id);
+    const result = store.recoverInterruptedActive();
+    assert.equal(result.recovered.length, 0);
+    assert.deepEqual(result.failed, [task.id]);
+    assert.equal(store.get(task.id).status, "failed");
+    assert.equal(store.get(task.id).needsAttention, true);
+    assert.match(store.get(task.id).lastError, /restart/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("checkpoints append and invalid updates are rejected", () => {
   const { dir, store } = tempStore();
   try {
@@ -163,6 +218,30 @@ test("awaiting tasks are not due and can be manually resumed", () => {
     store.update(task.id, { status: "active", needsAttention: false });
     assert.equal(store.get(task.id).status, "active");
     assert.equal(store.due().length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("task revision increments on persisted mutations and reports previous status", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agentim-tasks-revision-"));
+  const changes = [];
+  try {
+    const store = new TaskStore(join(dir, "tasks.json"), {
+      onChange: (task, action, meta) => changes.push({ task, action, meta }),
+    });
+    const task = store.create({ title: "Revisioned" });
+    assert.equal(task.revision, 1);
+    store.update(task.id, { status: "active" });
+    assert.equal(store.get(task.id).revision, 2);
+    assert.equal(changes.at(-1).meta.previousStatus, "pending");
+    store.dispatch(task.id, "test");
+    assert.equal(store.get(task.id).revision, 3);
+    store.addCheckpoint(task.id, "checkpoint", "test");
+    assert.equal(store.get(task.id).revision, 4);
+    store.update(task.id, { status: "done" });
+    assert.equal(store.get(task.id).revision, 5);
+    assert.equal(changes.at(-1).meta.previousStatus, "active");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

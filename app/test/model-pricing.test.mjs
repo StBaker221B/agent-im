@@ -61,3 +61,26 @@ test("unknown models return null", () => {
   assert.equal(estimateCost({ model: null, usage }), null);
   assert.equal(estimateCost({ model: "mystery-model", usage }), null);
 });
+
+test("normalized cache fields use uncached input without double counting", () => {
+  const cost = estimateCost({
+    model: "deepseek-flash",
+    usage: {
+      input_tokens: 2_000_000,
+      uncached_input_tokens: 1_000_000,
+      cache_read_input_tokens: 1_000_000,
+      output_tokens: 1_000_000,
+    },
+    at: new Date("2026-11-23T04:00:00Z"),
+  });
+  assert.equal(cost.cny, 0.02 + 1 + 4);
+});
+
+test("legacy cached_input_tokens subtracts cached from input", () => {
+  const cost = estimateCost({
+    model: "deepseek-flash",
+    usage: { input_tokens: 2_000_000, cached_input_tokens: 1_000_000, output_tokens: 0 },
+    at: new Date("2026-11-23T04:00:00Z"),
+  });
+  assert.equal(cost.cny, 0.02 + 1);
+});

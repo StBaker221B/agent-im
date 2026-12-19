@@ -10,6 +10,9 @@ function setup(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "state.json"), '{"human":{}}\n');
   writeFileSync(join(dir, "tasks.json"), '{"tasks":[]}\n');
+  writeFileSync(join(dir, "goals.json"), '{"goals":[]}\n');
+  writeFileSync(join(dir, "automations.json"), '{"automations":[]}\n');
+  writeFileSync(join(dir, "automation-runs.json"), '{"runs":[]}\n');
   writeFileSync(join(dir, "auth.json"), '{"users":[]}\n');
   writeFileSync(join(dir, "secrets.json"), '{"secrets":{}}\n');
   return dir;
@@ -19,12 +22,20 @@ test("backup copies data files and writes a manifest", (t) => {
   const dir = setup(t);
   const backups = new BackupManager({ dataDir: dir });
   const result = backups.create();
-  assert.deepEqual(result.files.sort(), ["auth.json", "secrets.json", "state.json", "tasks.json"]);
+  assert.deepEqual(result.files.sort(), [
+    "auth.json",
+    "automation-runs.json",
+    "automations.json",
+    "goals.json",
+    "secrets.json",
+    "state.json",
+    "tasks.json",
+  ]);
   assert.equal(existsSync(join(result.dir, "state.json")), true);
   const manifest = JSON.parse(readFileSync(join(result.dir, "manifest.json"), "utf8"));
-  assert.equal(manifest.files.length, 4);
+  assert.equal(manifest.files.length, 7);
   const latest = backups.latest();
-  assert.equal(latest.files.length, 4);
+  assert.equal(latest.files.length, 7);
   assert.equal(latest.createdAt, manifest.createdAt);
 });
 

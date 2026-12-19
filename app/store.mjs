@@ -14,6 +14,11 @@ import { fileURLToPath } from "node:url";
 import { FULL_TOOL_LIST, getTemplate, readRoleKnowledge, renderRoleCard } from "./role-templates.mjs";
 import { hydrateState, stripSecrets } from "./secrets.mjs";
 import { ensureTenants } from "./tenants.mjs";
+import {
+  coerceAgentParallelism,
+  normalizeStoredAgentParallelism,
+  readParallelismConfig,
+} from "./agent-parallelism.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appRoot = here;
@@ -129,10 +134,15 @@ export function composeSystemPrompt(agent) {
   const roleKnowledge = readRoleKnowledge(["role-routing", ...packs]);
   const identity = readIdentityFiles(agent.agentHome);
   const knowledge = readKnowledge(agent.agentHome);
+  // fullAccess is the explicit operator override: it ignores the role
+  // template's tool allowlist (and toolsMode=off), matching toolArgsFor /
+  // runtime permission mapping. The prompt's tool line must say so, otherwise
+  // agents see "Read, Glob, Grep" and believe their tools were downgraded.
+  const fullAccess = Boolean(agent.fullAccess);
   const baseTools =
-    agent.runtime === "script" || agent.toolsMode === "off"
+    agent.runtime === "script" || (agent.toolsMode === "off" && !fullAccess)
       ? []
-      : agent.toolsMode === "full"
+      : fullAccess || agent.toolsMode === "full"
         ? FULL_TOOL_LIST
         : (template.tools?.allow ?? []);
   const tools = [...new Set([...baseTools, ...(agent.approvedTools ?? [])])];
@@ -164,10 +174,11 @@ function readJson(path, fallback = null) {
 }
 
 export class Store {
-  constructor({ dataDir: rootDir = dataDir, secretStore = null } = {}) {
+  constructor({ dataDir: rootDir = dataDir, secretStore = null, parallelismConfig = null } = {}) {
     this.dataDir = rootDir;
     this.statePath = join(rootDir, "state.json");
     this.secretStore = secretStore;
+    this.parallelismConfig = parallelismConfig ?? readParallelismConfig(process.env);
     mkdirSync(rootDir, { recursive: true });
     const agentRoot = String(process.env.AGENT_IM_AGENTS_DIR ?? "").trim()
       ? agentsDir
@@ -228,6 +239,7 @@ export class Store {
       if (agent.dshProfile === undefined) agent.dshProfile = null;
       if (agent.hermesProfile === undefined) agent.hermesProfile = null;
       if (!Array.isArray(agent.grants)) agent.grants = [];
+      agent.parallelism = normalizeStoredAgentParallelism(agent, this.parallelismConfig);
       mkdirSync(join(agent.agentHome ?? join(this.agentRoot, agent.name), "knowledge"), {
         recursive: true,
       });
@@ -243,7 +255,9 @@ export class Store {
       room.visibility = room.visibility ?? "private";
       room.ownerId = room.ownerId ?? this.state.human.id;
       room.paused = Boolean(room.paused);
-      room.speakingMode = ["all", "mentions", "lead"].includes(room.speakingMode) ? room.speakingMode : "all";
+      room.speakingMode = ["all", "mentions", "lead"].includes(room.speakingMode)
+        ? room.speakingMode
+        : "lead";
     }
     this.state.teams = Array.isArray(this.state.teams) ? this.state.teams : [];
     this.state.workspaces = Array.isArray(this.state.workspaces) ? this.state.workspaces : [];
@@ -519,6 +533,10 @@ export class Store {
 
   addAgent(agent) {
     if (this.agent(agent.id)) throw new Error(`agent exists: ${agent.id}`);
+    agent.parallelism = coerceAgentParallelism(agent.parallelism, {
+      runtime: agent.runtime,
+      config: this.parallelismConfig,
+    });
     this.state.agents.push(agent);
     this.save();
     return agent;
@@ -531,7 +549,7 @@ export class Store {
       visibility: "private",
       ownerId: this.human.id,
       paused: false,
-      speakingMode: "all",
+      speakingMode: "lead",
       ...room,
     });
     this.save();
@@ -638,9 +656,12 @@ export class Store {
         toolsMode: a.toolsMode,
         toolsEnabled: Boolean(a.toolsEnabled),
         dailyBudgetUsd: Number(a.dailyBudgetUsd ?? 0),
+        parallelism: Number(a.parallelism),
         contextWindow: Number(a.contextWindow ?? 0),
         autoHandoff: a.autoHandoff !== false,
-        autoHandoffPercent: Number(a.autoHandoffPercent ?? 0.9),
+        autoHandoffPercent: Number(a.autoHandoffPercent ?? 0.75),
+        selfCheck: a.selfCheck !== false,
+        selfCheckMs: a.selfCheckMs ?? null,
         toolGate: Boolean(a.toolGate),
         fullAccess: Boolean(a.fullAccess),
         workspaceOnly: Boolean(a.workspaceOnly),

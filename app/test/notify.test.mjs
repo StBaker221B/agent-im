@@ -36,3 +36,39 @@ test("generic webhook omits feishu fields", async () => {
   assert.equal(calls[0].title, "T");
   assert.equal(calls[0].msg_type, undefined);
 });
+
+test("operator notifier blocks unsafe webhook destinations at send time", async () => {
+  for (const webhookUrl of [
+    "http://169.254.169.254/latest/meta-data",
+    "http://[fe80::1]/hook",
+    "http://metadata.google.internal/hook",
+    "http://[::ffff:169.254.169.254]/hook",
+    "http://127.0.0.1/hook",
+    "http://localhost/hook",
+    "file:///etc/passwd",
+    "ftp://hooks.example.com/hook",
+  ]) {
+    let called = false;
+    const notifier = new OperatorNotifier({
+      getPolicy: () => ({ operator: { webhookUrl } }),
+      fetchImpl: async () => {
+        called = true;
+        return { ok: true, status: 200 };
+      },
+    });
+    const attempts = await notifier.notify({ title: "T", text: "B" });
+    assert.equal(called, false, `must not fetch unsafe webhook: ${webhookUrl}`);
+    assert.deepEqual(attempts, ["webhook:blocked"]);
+  }
+  const calls = [];
+  const notifier = new OperatorNotifier({
+    getPolicy: () => ({ operator: { webhookUrl: "https://hooks.example.com/agent-im" } }),
+    fetchImpl: async (url) => {
+      calls.push(url);
+      return { ok: true, status: 200 };
+    },
+  });
+  const attempts = await notifier.notify({ title: "T", text: "B" });
+  assert.deepEqual(attempts, ["webhook"]);
+  assert.equal(calls.length, 1);
+});

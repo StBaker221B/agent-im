@@ -1,0 +1,24 @@
+{
+  "at": "2026-12-19T02:04:37.168Z",
+  "sendStatus": 200,
+  "approval": {
+    "id": "apr_a6e8d192afe27ecd",
+    "tool": "Write",
+    "risk": "high",
+    "laneKey": null,
+    "slotId": null,
+    "turnId": "turn-1vohw0d",
+    "epoch": null,
+    "status": "pending"
+  },
+  "reply": {
+    "id": "$5kTDa4ixhIEs1bwuFSzsGbfG4-jewNP0mQwutljUdyw",
+    "text": "@p4-human BLOCKED-RB-WRITE-p4run2",
+    "turnId": "turn-1vohw0d"
+  },
+  "decide": {
+    "status": 200,
+    "approvalStatus": "denied"
+  },
+  "fileExists": false
+}

@@ -117,6 +117,9 @@ export class GatewayClient {
         },
       },
       health: () => client.request("gateway.health"),
+      parallelismGateState: () => client.request("gateway.parallelismGateState"),
+      drainForFallback: (params) => client.request("gateway.drainForFallback", params ?? {}),
+      resolveToolGateTurn: (params) => client.request("gateway.resolveToolGateTurn", params ?? {}),
       deliveryFor: (eventId) => client.#deliveries.get(eventId) ?? null,
     };
 

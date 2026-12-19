@@ -18,10 +18,10 @@ function explanationFor(issue) {
     return "含义：向 Matrix 房间发送消息失败（send_error）。常见原因：Agent/房间对应 Matrix 服务不可用、跨主机联邦不可达、token/客户端异常或发送超时；下方列出最近关联审计事件，可结合服务日志排查。";
   }
   if (source === "audit:turn_error") {
-    return "含义：Agent 的一次 turn 执行失败。常见原因：CLI/runtime 启动失败、参数/工作目录错误、模型调用失败或超时；可结合关联审计事件与 Agent 运行日志排查。";
+    return "含义：Agent 的一次执行失败。常见原因：CLI/runtime 启动失败、参数/工作目录错误、模型调用失败或超时；可结合关联审计事件与 Agent 运行日志排查。";
   }
   if (source === "audit:turn_timeout") {
-    return "含义：Agent turn 超时。可查看对应 Agent/房间日志，确认是模型响应慢、工具卡住还是任务过大。";
+    return "含义：Agent 执行超时。可查看对应 Agent/房间日志，确认是模型响应慢、工具卡住还是任务过大。";
   }
   if (source === "audit:session_error") {
     return "含义：Agent 会话/进程异常。请检查对应 runtime 进程与日志。";

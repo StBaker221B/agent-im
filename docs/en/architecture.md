@@ -50,6 +50,10 @@ Matrix homeserver (default 127.0.0.1:8008, e.g. Tuwunel)
 | `app/role-templates.mjs`                                                    | 21 built-in role templates and knowledge pack rendering                                                                                                                            |
 | `app/team-templates.mjs`                                                    | 5 team templates                                                                                                                                                                   |
 | `app/tasks.mjs` / `app/task-graph.mjs` / `app/task-wiring.mjs`              | Persistent task ledger, task graph projection, task wiring to rooms/workspaces                                                                                                     |
+| `app/goals.mjs`                                                             | Persistent Goal ledger, state/checkpoints, linked-task progress, due/stalled detection                                                                                             |
+| `app/automations.mjs`                                                       | Automation rule ledger and strict validation, webhook publicId/secretRef, HMAC verification, replay checks, body hashing and bounded inbound limiting                              |
+| `app/automation-runner.mjs`                                                 | Automation run history, schedule/task/webhook matching, conditions/templates, five action types, dedupe/rate limits/loop prevention and effect causation                           |
+| `app/outbound-url.mjs`                                                      | Outbound webhook validation, full DNS resolution/pinned IPs, private/metadata blocking, no redirects and response-size caps                                                        |
 | `app/turns.mjs`                                                             | Persistent turn receipts (`turns.json`, state machine, `markStale`)                                                                                                                |
 | `app/workspaces.mjs` / `app/worktrees.mjs` / `app/orca-workspaces.mjs`      | Workspaces, git worktrees, Orca worktree provider                                                                                                                                  |
 | `app/approvals.mjs` / `app/tool-gate.mjs`                                   | Approval state machine and pre-execution tool gate                                                                                                                                 |
@@ -69,25 +73,28 @@ Matrix homeserver (default 127.0.0.1:8008, e.g. Tuwunel)
 
 The data directory defaults to `app/data/` (overridable via `AGENT_IM_DATA_DIR`; gitignored, contains sensitive information):
 
-| File/Directory       | Contents                                                                                          |
-| -------------------- | ------------------------------------------------------------------------------------------------- |
-| `state.json`         | Human and agent identities (tokens stored as references only), rooms, policies, workspaces, teams |
-| `secrets.json`       | File secret store: plaintext values such as Matrix tokens and passwords (permissions 0600)        |
-| `auth.json`          | Application users (username/password hash/role/tenant) and session hashes                         |
-| `tasks.json`         | Persistent task ledger (tasks, dependencies, checkpoints, verification, leases)                   |
-| `turns.json`         | Turn receipts: status, trace, tool calls, context metadata                                        |
-| `approvals.json`     | Persisted pre-execution approval state machine                                                    |
-| `gateway-state.json` | Per-agent Matrix sync since, processed events, lastTs                                             |
-| `audit.jsonl`        | Append-only audit event log: inbound/outbound/usage/tool/turn/task/admin, etc.                    |
-| `agents/<name>/`     | Agent home: workspace, sessions, knowledge, artifacts                                             |
-| `media/`             | Room image/file cache                                                                             |
-| `backups/`           | Backup archives                                                                                   |
+| File/Directory         | Contents                                                                                                                                                        |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `state.json`           | Human and agent identities (tokens stored as references only), rooms, policies, workspaces, teams                                                               |
+| `secrets.json`         | File secret store: plaintext values such as Matrix tokens and passwords (permissions 0600)                                                                      |
+| `auth.json`            | Application users (username/password hash/role/tenant) and session hashes                                                                                       |
+| `tasks.json`           | Persistent task ledger (tasks, dependencies, checkpoints, verification, leases)                                                                                 |
+| `goals.json`           | Persistent Goal ledger (status, owner, acceptance, checkpoints; task progress is dynamic)                                                                       |
+| `automations.json`     | Automation rule definitions (trigger, conditions, actions, enabled state, owner, revision; webhook rules keep publicId/secretRef only, never plaintext secrets) |
+| `automation-runs.json` | Bounded automation run history (rule revision snapshot, trigger summary, dedupe key, step results; default 30 days/5000 records, cursor-paged)                  |
+| `turns.json`           | Turn receipts: status, trace, tool calls, context metadata                                                                                                      |
+| `approvals.json`       | Persisted pre-execution approval state machine                                                                                                                  |
+| `gateway-state.json`   | Per-agent Matrix sync since, processed events, lastTs                                                                                                           |
+| `audit.jsonl`          | Append-only audit event log: inbound/outbound/usage/tool/turn/task/admin, etc.                                                                                  |
+| `agents/<name>/`       | Agent home: workspace, sessions, knowledge, artifacts                                                                                                           |
+| `media/`               | Room image/file cache                                                                                                                                           |
+| `backups/`             | Backup archives                                                                                                                                                 |
 
 Key entities in `state.json`:
 
 - **human**: the Matrix identity associated with the service human / admin account (default seed `admin`, overridable via `AGENT_IM_ADMIN_USER`). In multi-human mode, each logged-in user has an independent Matrix identity (MXID), with its token stored in secrets.
 - **agent**: permanent Matrix identity, runtime, role template, systemPrompt, wakePolicy, toolsMode, model, budget, contextWindow, sessionScope, fullAccess, workspaceOnly, hostId, etc.
-- **room**: `kind: dm | group`, members (humans + agents), owner, leader, visibility, invitePolicy, speakingMode, paused, dailyBudgetUsd, tenantId, etc.
+- **room**: `kind: dm | group`, members (humans + agents), owner, leader, visibility, invitePolicy, speakingMode (defaults to `lead`; `mentions`/`all` are opt-in and control wake routing), mode (`brief|discussion` metadata editable only by owner/admin via admin room detail or `PATCH /api/rooms/:id`, not exposed in regular room settings), paused, dailyBudgetUsd, tenantId, etc.
 - **policy**: agent room-creation/contact policies, approval policies, automatic replay/retry, etc.
 
 ## 4. Messages and agent flow
@@ -127,6 +134,7 @@ See [protocol.md](protocol.md) and [runtimes.md](runtimes.md) for details.
 
 - Default home page `#/workbench`: work graph, work item cockpit, "Needs Me", Agents/leases views; `#/chat` retains the full IM experience.
 - Work items are `Task` entries in `tasks.json`; workspaces are in `state.json.workspaces` (providers: `local | git | folder | orca`); claiming/dispatching creates leases (exclusive rw, shared ro), and DONE/BLOCK/FAIL/cancel/interrupt/pause release leases.
+- Goals are long-running outcomes in `goals.json`; Tasks link through an independent `goalId`, and Goal progress rolls up linked tasks (including descendants of compatibility `taskIds` roots) dynamically. Only owner/creator/host admin change Goal status explicitly.
 - Supports parent-child tasks/dependencies, task-dedicated rooms, acceptance criteria, independent `verify` tasks, artifacts and snapshots, human verification.
 - See [workbench.md](workbench.md) for details.
 
@@ -142,7 +150,7 @@ See [protocol.md](protocol.md) and [runtimes.md](runtimes.md) for details.
 See [matrix-vs-lite.md](matrix-vs-lite.md) for the full comparison:
 
 - **Matrix mode**: `app/server.mjs` control plane + gateway + React UI (`web/src`), with Matrix/Tuwunel as chat/identity source of truth; embedded `DecentralizedHost` supplies org ledger/LAN invites/directory; multi-host Matrix federation through Tuwunel.
-- **Standalone decentralized / Lite mode**: `scripts/decentralized-node.mjs` runs one `DecentralizedHost` (no Matrix/Tuwunel) with `/api/dec/*`, signed event logs (org/room/task DAGs), LAN discovery/sync, and `web/decentralized` UI (lite branch: portable React UI + packagers).
+- **Standalone decentralized / Lite mode**: `scripts/decentralized-node.mjs` runs one `DecentralizedHost` (no Matrix/Tuwunel) with `/api/dec/*`, signed event logs (org/room/task DAGs), LAN discovery/sync, and `web/decentralized` UI (lite branch: portable React UI + packagers). Peer sync is an incremental delta keyed by per-peer acknowledged event IDs (persisted `peerSync` cursors); the sender chunks payloads by `syncChunkBytes` (default 3MiB) to stay under the 4MiB request-body cap, and oversized raw requests return 413.
 - **Remote Runtime Host**: external process registers at `POST /api/hosts`, polls host/turn protocol without Matrix tokens.
 - **Peer nodes**: another install executes `hostId=peer:<nodeId>` agents via `/api/peer/turn`; Matrix identity/rooms/tasks stay on the control plane.
 - **Org hosts**: an active host in the same federated org can be an execution location `hostId=org:<hostId>`: the control plane sends a turn over signed `/api/net/exec/turn` to the target org host, which runs `createLocalRuntime` locally and creates the workspace (`org-exec-hosts/<sender>/` or `WORKSPACE_ROOT/org-hosts/<sender>/`), auditing `org_host_exec_turn`; disable with `AGENT_IM_ORG_REMOTE_EXEC=0`; toolGate is not yet supported. Communication (org ledger/Matrix) is decoupled from execution—no centralized execution.
@@ -163,3 +171,11 @@ See [matrix-vs-lite.md](matrix-vs-lite.md) for the full comparison:
 - **Matrix package**: `scripts/package-matrix.mjs` bundles Node runtime + server bundle + web/dist + Tuwunel WSL2 rootfs + launcher/WSL helpers; `package-matrix-installer.ps1` builds `agent-im-matrix-setup.exe` via Inno Setup.
 - **Lite/decentralized package**: lite branch `package-decentralized.mjs` + installer; matrix branch ships `decentralized-node.mjs` and `decentralized-restore.mjs`.
 - Config/env reference: [deployment.md](deployment.md); issue history: [issue-log.md](issue-log.md).
+
+## 13. Automation Rules
+
+- `app/automations.mjs` persists rules and strictly validates trigger (`schedule`/`task`/`message`/`attachment`/`webhook`), condition paths, actions (`room.message`/`task.create`/`task.dispatch`/`agent.wake`/`webhook.post`), targets and owner; management APIs are host-admin only and tenant-isolated.
+- `app/automation-runner.mjs` runs a bounded single-process queue in the control plane: schedule ticks, task state events and inbound webhooks create runs; conditions/templates are evaluated before serial actions, with persisted run/step results, idempotent dedupe, per-rule/tenant rate limits, same-rule overlap skipping and causation loop prevention.
+- `room.message` uses deterministic Matrix transaction ids and automation metadata; `task.create`/`task.dispatch` reuse TaskStore and record automation origin; `agent.wake` injects an internal prompt only for the target Agent and never writes Matrix; `webhook.post` uses `app/outbound-url.mjs` DNS pinning and SSRF protections.
+- `POST /api/automation-hooks/:publicId` is the only public automation entrypoint: HMAC-SHA256, ±300-second timestamp, canonical body-hash dedupe for 10 minutes, 64 KiB/depth-8 limits, per-publicId/IP rate limits and verification backoff; unknown or invalid requests return a uniform 401 without exposing the reason, and audit omits body/signature/secret/IP.
+- Run history and audit are available through `GET /api/automations/:id/runs` (`status`/`limit`/`cursor`; readable from snapshots after rule deletion), `GET /api/automation-runs/:runId` and `GET /api/audit?ruleId&runId`; rule definitions do not participate in federation sync.

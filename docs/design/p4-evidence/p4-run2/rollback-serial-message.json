@@ -1,0 +1,40 @@
+{
+  "at": "2026-12-19T02:04:15.670Z",
+  "sendStatus": 200,
+  "reply": {
+    "id": "$VI3mOew839fHQ-SqLTd1xk7EMUOsCLgrQ2q3V1pNMeY",
+    "text": "@p4-human RB-SERIAL-p4run2-OK",
+    "turnId": "turn-1wd0nyb"
+  },
+  "pendingAfter": [
+    {
+      "eventId": "$XgxFu3S1zwXJTUGNs9s8cpHYyi8YB_hVYcD83aZKNEU",
+      "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+      "status": "pending",
+      "reason": null
+    },
+    {
+      "eventId": "$rTcQUxKVcCtS6LJENdGZzf0hgP_PKLnUXyaANzjSM6c",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "status": "pending",
+      "reason": "coalesced"
+    },
+    {
+      "eventId": "$3O99fX3vRBSlfBYE_kmlIxitKpq72Z7DzIK8DFhZuE4",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "status": "pending",
+      "reason": "coalesced"
+    }
+  ],
+  "health": {
+    "featureState": "rollback",
+    "effectiveParallelism": 1,
+    "lane": {
+      "effectiveMode": "off",
+      "effectiveParallelism": 1,
+      "activeTurns": 0,
+      "waiting": 0,
+      "coalesced": 0
+    }
+  }
+}

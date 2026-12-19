@@ -17,6 +17,54 @@
     "query": "smoke"
   },
   {
+    "type": "appearance",
+    "name": "appearance theme/skin/style"
+  },
+  {
+    "type": "sidebar",
+    "name": "sidebar groups, command palette, filter, hidden toggle & nav"
+  },
+  {
+    "type": "inbox",
+    "name": "inbox merge, type chips & filters"
+  },
+  {
+    "type": "workbench",
+    "name": "workbench tabs (overview/tasks/goals/leases) & pause-all"
+  },
+  {
+    "type": "settings",
+    "name": "settings 6 groups, 20 h3 sections & local filter"
+  },
+  {
+    "type": "mobile",
+    "name": "mobile 390/360 drawer, bottom nav & page layouts"
+  },
+  {
+    "type": "a11y",
+    "name": "a11y 12px typography / focus-visible / 44px touch targets / lightbox"
+  },
+  {
+    "type": "states",
+    "name": "states empty/loading/error/focus/aria/terminology audit"
+  },
+  {
+    "type": "hardening",
+    "name": "hardening room menu R1-R7 / inbox inline actions / search jump / sessions / mobile back"
+  },
+  {
+    "type": "graph",
+    "name": "task topology graph nodes / edges / layered layout / hover / pan-zoom / detail / empty"
+  },
+  {
+    "type": "message-menu",
+    "name": "message context menu copy/reply/reactions/thread/link/trace/edit/retract + mobile long press"
+  },
+  {
+    "type": "contacts",
+    "name": "contacts page card grid / hierarchical chips / search / tabs / mobile layout"
+  },
+  {
     "type": "logout",
     "name": "logout"
   }

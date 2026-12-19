@@ -409,3 +409,200 @@ test("Codex Bash hook tool matches platform shell allowlists and approvals", () 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("toolgate-two-lanes-same-tool keeps approval records lane-scoped", () => {
+  const { dir, approvals } = setup();
+  try {
+    const laneA = {
+      laneKey: "@a:localhost|!room:localhost|main",
+      slotId: "lane-session-1",
+      turnId: "turn-a",
+      epoch: "1:1",
+    };
+    const laneB = {
+      laneKey: "@a:localhost|!room:localhost|thread-2",
+      slotId: "lane-session-2",
+      turnId: "turn-b",
+      epoch: "1:2",
+    };
+    const request = (scope) =>
+      decideToolGate({
+        agent: { ...agent, cwd: dir },
+        template,
+        tool: "Write",
+        toolInput: { file_path: join(dir, "a.txt") },
+        roomId: "!room:localhost",
+        approvals,
+        ...scope,
+      });
+
+    const firstA = request(laneA);
+    const firstB = request(laneB);
+    assert.equal(firstA.reason, "created");
+    assert.equal(firstB.reason, "created");
+    assert.notEqual(firstA.approvalId, firstB.approvalId);
+    const savedA = approvals.get(firstA.approvalId);
+    assert.equal(savedA.laneKey, laneA.laneKey);
+    assert.equal(savedA.slotId, laneA.slotId);
+    assert.equal(savedA.turnId, laneA.turnId);
+    assert.equal(savedA.epoch, laneA.epoch);
+
+    approvals.decide(firstA.approvalId, { action: "allow" });
+    assert.equal(
+      approvals.consumeApproved({
+        agentId: agent.id,
+        roomId: "!room:localhost",
+        tool: "Write",
+        ...laneB,
+      }),
+      null,
+    );
+    assert.equal(request(laneB).approvalId, firstB.approvalId);
+    const consumedA = approvals.consumeApproved({
+      agentId: agent.id,
+      roomId: "!room:localhost",
+      tool: "Write",
+      ...laneA,
+    });
+    assert.equal(consumedA.id, firstA.approvalId);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("toolgate-stale-after-cancel blocks old approvals from another turn", () => {
+  const { dir, approvals } = setup();
+  try {
+    const scope = {
+      laneKey: "@a:localhost|!room:localhost|main",
+      slotId: "lane-session-1",
+      turnId: "turn-a",
+      epoch: "1:1",
+    };
+    const created = decideToolGate({
+      agent: { ...agent, cwd: dir },
+      template,
+      tool: "Write",
+      toolInput: { file_path: join(dir, "a.txt") },
+      roomId: "!room:localhost",
+      approvals,
+      ...scope,
+    });
+    const nextAttempt = approvals.create({
+      agentId: agent.id,
+      roomId: "!room:localhost",
+      tool: "Write",
+      risk: "high",
+      ...scope,
+      epoch: "1:2",
+    });
+    const stale = approvals.markStale({
+      agentId: agent.id,
+      laneKey: scope.laneKey,
+      slotId: scope.slotId,
+      turnId: scope.turnId,
+      epoch: scope.epoch,
+      reason: "turn_cancelled",
+    });
+    assert.deepEqual(
+      stale.map((approval) => approval.id),
+      [created.approvalId],
+    );
+    assert.equal(approvals.get(created.approvalId).status, "stale");
+    assert.equal(approvals.get(nextAttempt.id).status, "pending");
+    assert.equal(approvals.decide(created.approvalId, { action: "allow" }).status, "stale");
+    assert.equal(
+      approvals.consumeApproved({
+        agentId: agent.id,
+        roomId: "!room:localhost",
+        tool: "Write",
+        ...scope,
+      }),
+      null,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("waiting tool gate polls the same approval and consumes it once after approval", () => {
+  const { dir, approvals } = setup();
+  try {
+    const scope = {
+      roomId: "!room:localhost",
+      laneKey: "@a:localhost|!room:localhost|main",
+      slotId: "lane-session-1",
+      turnId: "turn-wait",
+      epoch: "1:1",
+    };
+    const request = (approvalId = null) =>
+      decideToolGate({
+        agent: { ...agent, cwd: dir },
+        template,
+        tool: "Write",
+        toolInput: { file_path: join(dir, "a.txt") },
+        approvals,
+        waitForApproval: true,
+        approvalId,
+        ...scope,
+      });
+
+    const created = request();
+    assert.equal(created.reason, "created");
+    assert.equal(created.wait, true);
+    assert.equal(approvals.get(created.approvalId).waitForApproval, true);
+
+    const waiting = request(created.approvalId);
+    assert.equal(waiting.reason, "pending");
+    assert.equal(waiting.wait, true);
+    assert.equal(waiting.approvalId, created.approvalId);
+    assert.equal(approvals.list({ limit: 100 }).length, 1, "polling must not create another approval");
+
+    approvals.decide(created.approvalId, { action: "allow" });
+    const approved = request(created.approvalId);
+    assert.equal(approved.allow, true);
+    assert.equal(approved.reason, "approved_once");
+
+    const spent = request(created.approvalId);
+    assert.equal(spent.allow, false);
+    assert.equal(spent.final, true);
+    assert.equal(spent.reason, "approval_no_longer_valid");
+    assert.equal(approvals.list({ limit: 100 }).length, 1, "consumed approval is not recreated");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a denied pending approval stays final instead of creating a new approval", () => {
+  const { dir, approvals } = setup();
+  try {
+    const scope = {
+      roomId: "!room:localhost",
+      laneKey: "@a:localhost|!room:localhost|main",
+      slotId: "lane-session-2",
+      turnId: "turn-deny",
+      epoch: "1:2",
+    };
+    const request = (approvalId = null) =>
+      decideToolGate({
+        agent: { ...agent, cwd: dir },
+        template,
+        tool: "Write",
+        toolInput: { file_path: join(dir, "b.txt") },
+        approvals,
+        waitForApproval: true,
+        approvalId,
+        ...scope,
+      });
+
+    const created = request();
+    approvals.decide(created.approvalId, { action: "deny", reason: "no" });
+    const denied = request(created.approvalId);
+    assert.equal(denied.allow, false);
+    assert.equal(denied.final, true);
+    assert.equal(denied.reason, "denied");
+    assert.equal(approvals.list({ limit: 100 }).length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

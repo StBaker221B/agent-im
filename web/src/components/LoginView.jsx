@@ -128,7 +128,7 @@ export default function LoginView({ onSuccess }) {
                       <strong>{guestSession.displayName || guestSession.userId}</strong>
                       <span>{guestSession.userId}</span>
                       <span style={{ wordBreak: "break-all" }}>
-                        权限范围：{JSON.stringify(guestSession.scope || {})} · 到期：
+                        不授予业务权限 · 到期：
                         {guestSession.expiresAt ? new Date(guestSession.expiresAt).toLocaleString() : "—"}
                       </span>
                     </div>
@@ -275,8 +275,8 @@ export default function LoginView({ onSuccess }) {
           </>
         )}
         <p className="login-sub" style={{ marginTop: 10 }}>
-          访客登录（Guest）目前仅完成签名流程验证，尚未接入业务权限（scope
-          未强制执行），已从登录入口暂时下线。
+          访客登录（Guest）目前仅完成签名流程验证，不提供 scope 授权、也不能访问业务
+          API，已从登录入口暂时下线。
         </p>
       </form>
     </div>

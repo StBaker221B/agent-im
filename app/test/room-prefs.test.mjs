@@ -67,3 +67,21 @@ test("room prefs reject unknown rooms", (t) => {
   const { store } = tempStore(t);
   assert.equal(store.updateRoomPref("@admin:localhost", "!missing:localhost", { pinned: true }), null);
 });
+
+test("rooms default to lead speaking mode and keep explicit values", (t) => {
+  const { dir, store } = tempStore(t);
+  assert.equal(
+    store.room("!r:localhost").speakingMode,
+    "lead",
+    "legacy room without speakingMode normalizes to lead",
+  );
+  store.addRoom({ id: "!new:localhost", kind: "group", name: "New", memberIds: [] });
+  assert.equal(store.room("!new:localhost").speakingMode, "lead");
+  assert.equal(new Store({ dataDir: dir }).room("!new:localhost").speakingMode, "lead");
+  store.updateRoom("!new:localhost", { speakingMode: "all" });
+  assert.equal(
+    new Store({ dataDir: dir }).room("!new:localhost").speakingMode,
+    "all",
+    "an explicit speakingMode survives reload",
+  );
+});

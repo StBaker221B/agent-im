@@ -1,7 +1,9 @@
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import { applyAppearance, loadAppearance, systemPrefersDark } from "./appearance.mjs";
 import "./styles.css";
 
+applyAppearance(loadAppearance(), undefined, { prefersDark: systemPrefersDark() });
 createRoot(document.getElementById("root")).render(<App />);
 
 if (import.meta.env.PROD && "serviceWorker" in navigator) {

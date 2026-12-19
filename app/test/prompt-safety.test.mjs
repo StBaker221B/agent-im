@@ -67,6 +67,27 @@ test("policy keeps role knowledge and identity/knowledge ordering", () => {
   }
 });
 
+test("fullAccess expands the prompt tool line beyond a read-only role template", () => {
+  const generic = agentFixture(null, {
+    templateId: "generic",
+    role: "generic",
+    runtime: "dsh",
+    toolsMode: "template",
+    fullAccess: false,
+  });
+  const limited = composeSystemPrompt(generic);
+  assert.match(limited, /当前可用工具：Read, Glob, Grep。/);
+  assert.doesNotMatch(limited, /当前可用工具：[^\n]*PowerShell/);
+
+  for (const fullAccess of [{ fullAccess: true }, { fullAccess: true, toolsMode: "off" }]) {
+    const full = composeSystemPrompt({ ...generic, ...fullAccess });
+    assert.match(full, /当前可用工具：Read, Glob, Grep, Bash, PowerShell, Edit, Write。/);
+  }
+
+  const script = composeSystemPrompt({ ...generic, runtime: "script", fullAccess: true });
+  assert.match(script, /当前没有工具权限/);
+});
+
 test("composeSystemPrompt does not interpolate agent secrets", () => {
   const secrets = [
     "syt_fake_matrix_access_token",

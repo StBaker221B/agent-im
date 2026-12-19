@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import Icon from "./Icon";
+import EmptyState from "./EmptyState";
+import LoadingState from "./LoadingState";
 
 const KINDS = [
   { value: "", label: "全部事件" },
@@ -41,6 +43,7 @@ export default function ActivityView({ data, onBack }) {
   const [asc, setAsc] = useState(false);
   const [error, setError] = useState("");
   const [updatedAt, setUpdatedAt] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const agents = useMemo(() => data?.agents ?? [], [data?.agents]);
   const names = useMemo(() => new Map(agents.map((agent) => [agent.id, agent.displayName])), [agents]);
@@ -72,7 +75,7 @@ export default function ActivityView({ data, onBack }) {
       alive = false;
       clearInterval(timer);
     };
-  }, [kind, agentId, turnId, taskId, roomId, asc]);
+  }, [kind, agentId, turnId, taskId, roomId, asc, reloadKey]);
 
   return (
     <section className="activity-view">
@@ -82,7 +85,7 @@ export default function ActivityView({ data, onBack }) {
         </button>
         <div className="view-title">
           <h2>活动 / 审计</h2>
-          <p>最近 250 条 gateway 事件；管理员只读视图</p>
+          <p>最近 250 条服务事件；管理员只读视图</p>
         </div>
       </header>
 
@@ -98,16 +101,16 @@ export default function ActivityView({ data, onBack }) {
           </select>
         </label>
         <label className="field compact">
-          <span>turnId</span>
-          <input value={turnId} onChange={(e) => setTurnId(e.target.value)} placeholder="turn-..." />
+          <span>轮次 ID</span>
+          <input value={turnId} onChange={(e) => setTurnId(e.target.value)} placeholder="轮次 ID…" />
         </label>
         <label className="field compact">
-          <span>taskId</span>
-          <input value={taskId} onChange={(e) => setTaskId(e.target.value)} placeholder="task-..." />
+          <span>任务 ID</span>
+          <input value={taskId} onChange={(e) => setTaskId(e.target.value)} placeholder="任务 ID…" />
         </label>
         <label className="field compact">
-          <span>roomId</span>
-          <input value={roomId} onChange={(e) => setRoomId(e.target.value)} placeholder="!room:..." />
+          <span>房间 ID</span>
+          <input value={roomId} onChange={(e) => setRoomId(e.target.value)} placeholder="房间 ID…" />
         </label>
         <label className="field compact">
           <span>Agent</span>
@@ -134,7 +137,16 @@ export default function ActivityView({ data, onBack }) {
         </a>
       </div>
 
-      {error && <p className="form-error">{error}</p>}
+      {error ? (
+        <div className="inline-error" role="alert">
+          <span className="inline-error-title">载入失败</span>
+          <span className="form-error">{error}</span>
+          <button type="button" className="ghost small" onClick={() => setReloadKey((value) => value + 1)}>
+            重试
+          </button>
+        </div>
+      ) : null}
+      {!updatedAt && !error ? <LoadingState label="正在加载审计事件…" rows={3} cards /> : null}
 
       <div className="activity-list">
         <div className="activity-row activity-head-row" aria-hidden="true">
@@ -153,7 +165,22 @@ export default function ActivityView({ data, onBack }) {
             <span className="activity-cost">{event.costUsd != null ? USD.format(event.costUsd) : ""}</span>
           </div>
         ))}
-        {!events.length && !error && <p className="muted">暂时没有事件。</p>}
+        {!events.length && !error && updatedAt ? (
+          <EmptyState
+            icon="activity"
+            title="暂时没有事件"
+            description="调整筛选条件或清除筛选后查看全部审计事件。"
+            actionLabel="清空筛选"
+            onAction={() => {
+              setKind("");
+              setAgentId("");
+              setTurnId("");
+              setTaskId("");
+              setRoomId("");
+              setAsc(false);
+            }}
+          />
+        ) : null}
       </div>
     </section>
   );

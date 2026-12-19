@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=390, initial-scale=1">
+<title>S1 经典 IM 优先 · 移动端 390×844</title>
+<style>
+:root{
+  --bg:#f6f7f9; --card:#fff; --ink:#0f172a; --muted:#64748b; --faint:#64748b;
+  --line:#e2e8f0; --accent:#2b5d8c; --accent-soft:#eaf1f8; --ok:#15803d; --warn:#b45309; --danger:#b91c1c;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{font:14px/1.5 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;color:var(--ink);background:#dfe4ea;width:390px}
+.board{width:390px;padding:16px 0 28px}
+.shot{width:390px;margin:0 0 22px}
+.shot .cap{font-size:12px;color:#475569;padding:0 16px 6px;font-weight:600}
+.phone{width:390px;height:844px;background:var(--bg);position:relative;overflow:hidden;border-top:1px solid #cbd5e1;border-bottom:1px solid #cbd5e1}
+.statusbar{height:24px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;font-size:11px;color:var(--muted);background:var(--card);border-bottom:1px solid var(--line)}
+.statusbar .dots{letter-spacing:1px}
+.appbar{height:54px;display:flex;align-items:center;gap:10px;padding:0 12px;background:var(--card);border-bottom:1px solid var(--line);flex:none}
+.appbar .ttl{font-weight:700;font-size:16px;line-height:1.2}
+.appbar .sub{font-size:12px;color:var(--muted);line-height:1.2;margin-top:2px}
+.iconbtn{width:40px;height:40px;border-radius:10px;border:0;background:transparent;display:grid;place-items:center;font-size:18px;color:var(--ink);flex:none}
+.iconbtn.ghost{border:1px solid var(--line);background:#fff;font-size:15px;border-radius:999px;width:36px;height:36px}
+.grow{flex:1;min-width:0}
+.avatar{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:700;font-size:12px;background:linear-gradient(135deg,#2b5d8c,#22a3a3);flex:none}
+.avatar.pink{background:linear-gradient(135deg,#f472b6,#f59e0b)}
+.avatar.green{background:#2f8f6f}
+.content{position:absolute;left:0;right:0;top:78px;bottom:60px;overflow:hidden}
+.content.nonav{top:78px;bottom:0}
+.content.withsub{top:126px;bottom:60px}
+.subbar{height:48px;background:var(--card);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;padding:0 12px}
+.search{flex:1;display:flex;align-items:center;gap:8px;background:#f1f5f9;border:1px solid var(--line);border-radius:10px;padding:7px 10px;color:var(--muted);font-size:13px}
+.search kbd{margin-left:auto;background:#e2e8f0;border-radius:4px;padding:0 5px;font-size:11px;color:var(--muted)}
+.plus{border:0;background:var(--accent);color:#fff;width:36px;height:36px;border-radius:10px;font-size:20px;line-height:1}
+.list{padding:6px 10px;overflow:hidden}
+.grphead{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--muted);padding:12px 4px 4px;letter-spacing:.02em}
+.grphead .add{font-size:12px;color:var(--accent);font-weight:600}
+.room{display:flex;gap:10px;align-items:center;padding:10px 6px;border-radius:10px}
+.room.on{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}
+.room .body{flex:1;min-width:0}
+.room .top{display:flex;align-items:center;gap:6px}
+.room .name{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.room .time{margin-left:auto;font-size:12px;color:var(--muted);flex:none}
+.room .prev{font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.badge{min-width:18px;height:18px;padding:0 6px;border-radius:999px;background:var(--accent);color:#fff;font-size:11px;font-weight:700;display:inline-grid;place-items:center;flex:none}
+.badge.warn{background:#f59e0b}
+.chev{color:var(--muted);font-size:15px;padding:4px}
+.hiddenbar{margin-top:10px;padding:10px 12px;border:1px dashed #cbd5e1;border-radius:10px;font-size:12.5px;color:var(--muted);display:flex;align-items:center;justify-content:space-between;background:#fbfcfe}
+.switch{width:34px;height:20px;border-radius:999px;background:#cbd5e1;position:relative;flex:none}
+.switch:after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff}
+.switch.on{background:var(--accent)}
+.switch.on:after{left:16px}
+.bottomnav{position:absolute;left:0;right:0;bottom:0;height:60px;background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(4,1fr);padding-bottom:4px}
+.nav-item{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:12px;color:var(--muted)}
+.nav-item .ic{font-size:19px;line-height:1}
+.nav-item.active{color:var(--accent);font-weight:600}
+.nav-item .nbadge{position:absolute;top:6px;right:calc(50% - 24px);background:#dc2626;color:#fff;font-size:10px;font-weight:700;min-width:16px;height:16px;border-radius:999px;display:grid;place-items:center;padding:0 4px}
+/* chat */
+.chat{display:flex;flex-direction:column;height:100%;background:#f6f7f9}
+.msgs{flex:1;overflow:hidden;padding:12px 12px 8px}
+.msg{display:flex;gap:8px;margin-bottom:12px}
+.msg .bubble{max-width:270px;background:#fff;border:1px solid var(--line);border-radius:4px 13px 13px 13px;padding:8px 11px;font-size:14px;line-height:1.55;overflow-wrap:anywhere;white-space:pre-wrap}
+.msg.mine{flex-direction:row-reverse}
+.msg.mine .bubble{background:var(--accent);color:#fff;border-color:transparent;border-radius:13px 4px 13px 13px}
+.msg .meta{font-size:12px;color:var(--muted);margin:0 0 3px 2px}
+.msg.mine .meta{text-align:right;margin-right:2px}
+.taskcard{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:#fff;font-size:12.5px;margin-top:4px}
+.tag{font-size:11px;border-radius:6px;padding:1px 7px;background:#f1f5f9;color:var(--muted);flex:none}
+.tag.a{background:#eef2ff;color:#4338ca}
+.thumb{width:168px;height:104px;border-radius:10px;background:linear-gradient(135deg,#bae6fd,#818cf8 55%,#f0abfc);display:grid;place-items:center;color:#fff;font-size:12px;font-weight:600;border:1px solid rgba(255,255,255,.5)}
+.emoji-only{font-family:"Segoe UI Emoji","Apple Color Emoji",sans-serif;font-size:44px;line-height:1.15;letter-spacing:.02em}
+.composer{background:var(--card);border-top:1px solid var(--line);padding:8px 10px 10px}
+.composer .row{display:flex;align-items:center;gap:8px}
+.composer .add{width:36px;height:36px;border-radius:50%;border:1px solid var(--line);background:#fff;font-size:18px;flex:none}
+.composer input{flex:1;height:38px;border:1px solid var(--line);border-radius:999px;background:#f8fafc;padding:0 12px;font-size:14px;color:var(--muted);min-width:0}
+.composer .emoji{width:36px;height:36px;border-radius:50%;border:0;background:transparent;font-size:18px;flex:none}
+.composer .send{height:36px;padding:0 14px;border-radius:999px;border:0;background:var(--accent);color:#fff;font-weight:600;font-size:13px;flex:none}
+.composer .hint{font-size:12px;color:var(--muted);padding:6px 4px 0}
+/* drawer */
+.drawer-wrap{position:absolute;inset:0;background:rgba(15,23,42,.45)}
+.drawer{position:absolute;left:0;top:0;bottom:0;width:304px;background:var(--card);display:flex;flex-direction:column;box-shadow:8px 0 30px rgba(15,23,42,.18)}
+.drawer .dhead{display:flex;align-items:center;gap:8px;padding:14px 14px 10px;border-bottom:1px solid var(--line)}
+.drawer .dhead .logo{width:32px;height:32px;border-radius:9px;background:linear-gradient(135deg,#2b5d8c,#22a3a3);color:#fff;display:grid;place-items:center;font-weight:700}
+.drawer .dhead .name{font-weight:700;font-size:15px}
+.drawer .dhead .conn{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px}
+.dot{width:7px;height:7px;border-radius:50%;background:#22c55e;display:inline-block}
+.drawer .dbody{flex:1;overflow:hidden;padding:8px 8px}
+.dgroup{font-size:12px;color:var(--muted);padding:10px 8px 4px;letter-spacing:.03em}
+.ditem{display:flex;align-items:center;gap:10px;padding:10px 10px;border-radius:9px;font-size:14px;color:var(--ink)}
+.ditem .ic{width:22px;text-align:center;font-size:17px}
+.ditem.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.ditem .count{margin-left:auto;font-size:12px;color:var(--muted)}
+.ditem .bd{margin-left:auto}
+.drawer .dfoot{border-top:1px solid var(--line);padding:8px 8px 10px}
+.dfoot .me{display:flex;align-items:center;gap:10px;padding:8px 8px}
+.dfoot .me .nm{font-size:13px;font-weight:600}
+.dfoot .me .rl{font-size:12px;color:var(--muted)}
+/* workbench */
+.pagehead{padding:12px 14px 8px;background:var(--card);border-bottom:1px solid var(--line)}
+.pagehead h1{margin:0;font-size:19px;letter-spacing:-.01em}
+.pagehead .sub{font-size:12px;color:var(--muted);margin-top:2px}
+.tabs{display:flex;gap:4px;overflow:hidden;padding:8px 12px;background:var(--card);border-bottom:1px solid var(--line)}
+.tab{font-size:12.5px;padding:6px 10px;border-radius:999px;color:var(--muted);white-space:nowrap;border:1px solid transparent}
+.tab.on{background:var(--accent-soft);color:var(--accent);border-color:#bfd6ea;font-weight:600}
+.actions{display:flex;align-items:center;gap:8px;padding:10px 14px 2px}
+.btn{border:0;background:var(--accent);color:#fff;border-radius:9px;padding:9px 13px;font-weight:600;font-size:13px}
+.btn.ghost{background:#fff;color:var(--ink);border:1px solid var(--line);font-weight:500}
+.btn.danger{background:#fff;color:var(--danger);border:1px solid #fecaca;font-weight:500}
+.cards{padding:10px 12px;overflow:hidden}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
+.card .top{display:flex;align-items:flex-start;gap:8px}
+.card .title{font-weight:600;font-size:14px;line-height:1.35}
+.card .meta{font-size:12px;color:var(--muted);margin-top:3px}
+.card .badges{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}
+.pill{font-size:11px;border-radius:999px;padding:2px 8px;background:#f1f5f9;color:var(--muted);font-weight:600}
+.pill.ok{background:#dcfce7;color:var(--ok)}
+.pill.warn{background:#fef3c7;color:var(--warn)}
+.pill.acc{background:var(--accent-soft);color:var(--accent)}
+.prog{height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin:8px 0 4px}
+.prog>i{display:block;height:100%;background:linear-gradient(90deg,#2b5d8c,#22a3a3)}
+.secnote{padding:0 14px;font-size:12px;color:var(--muted);margin:6px 0 0}
+/* inbox */
+.chips{display:flex;gap:6px;padding:10px 12px 4px;overflow:hidden}
+.chip{font-size:12px;border:1px solid var(--line);background:#fff;border-radius:999px;padding:5px 10px;color:var(--muted);white-space:nowrap}
+.chip.on{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.itemcard{background:#fff;border:1px solid var(--line);border-radius:12px;padding:11px 12px;margin-bottom:9px}
+.itemcard .row{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+.itemcard .ttl{font-weight:600;font-size:13.5px;margin:5px 0 2px}
+.itemcard .desc{font-size:12.5px;color:var(--muted);line-height:1.45}
+.itemcard .ops{display:flex;gap:8px;margin-top:9px}
+.mini{border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 10px;font-size:12.5px}
+.mini.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.mini.reject{color:var(--danger);border-color:#fecaca}
+/* settings */
+.setgroup{background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:10px}
+.setsection{padding:11px 12px;border-bottom:1px solid #f1f5f9}
+.setsection:last-child{border-bottom:0}
+.setsection h3{margin:0;font-size:13.5px;display:flex;align-items:center;gap:6px}
+.setsection p{margin:3px 0 0;font-size:12px;color:var(--muted);line-height:1.45}
+.setrow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-bottom:1px solid #f1f5f9;font-size:13px}
+.setrow:last-child{border-bottom:0}
+.setrow .k{font-weight:600}
+.setrow .v{margin-left:auto;color:var(--muted);font-size:12.5px}
+select{border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12.5px;background:#f8fafc;color:var(--ink);max-width:150px}
+.note{font-size:12px;color:var(--muted);padding:2px 6px 10px}
+</style>
+</head>
+<body>
+<div class="board">
+
+<!-- 1. 会话列表 -->
+<div class="shot">
+  <div class="cap">1. 会话（S1 移动端主屏：会话列表 + 底栏）</div>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="dots">●●● ⚡ 100%</span></div>
+    <div class="appbar">
+      <div class="avatar">A</div>
+      <div class="grow"><div class="ttl">Agent IM</div><div class="sub">agentim rsi · 本地已连接</div></div>
+      <button class="iconbtn ghost" aria-label="更多导航">☰</button>
+    </div>
+    <div class="subbar" style="position:absolute;left:0;right:0;top:78px;height:48px">
+      <div class="search">🔍 筛选会话…</div>
+      <button class="plus" aria-label="新建会话">＋</button>
+    </div>
+    <div class="content withsub">
+      <div class="list">
+        <div class="grphead"><span>置顶</span></div>
+        <div class="room on">
+          <div class="avatar">R</div>
+          <div class="body">
+            <div class="top"><span class="name">agentim rsi</span><span class="badge">2</span><span class="time">21:15</span></div>
+            <div class="prev">claude-general：默认风格已定为 S1 经典 IM 优先…</div>
+          </div>
+          <span class="chev">⋯</span>
+        </div>
+        <div class="grphead"><span>会话</span><span class="add">＋ 新建</span></div>
+        <div class="room">
+          <div class="avatar green">D</div>
+          <div class="body">
+            <div class="top"><span class="name">dsh-general</span><span class="time">20:58</span></div>
+            <div class="prev">已验证 78 项浏览器检查通过</div>
+          </div>
+        </div>
+        <div class="room">
+          <div class="avatar pink">M</div>
+          <div class="body">
+            <div class="top"><span class="name">Matrix 联邦 · 运维</span><span class="badge warn">5</span><span class="time">20:40</span></div>
+            <div class="prev">node-2：同步游标已重新对齐</div>
+          </div>
+          <span class="chev">⋯</span>
+        </div>
+        <div class="hiddenbar"><span>已隐藏 1 个会话</span><span class="switch on" aria-label="显示已隐藏会话"></span></div>
+      </div>
+    </div>
+    <div class="bottomnav">
+      <div class="nav-item active"><span class="ic">💬</span><span>会话</span></div>
+      <div class="nav-item"><span class="ic">🗂️</span><span>工作台</span></div>
+      <div class="nav-item"><span class="ic">📥</span><span>收件箱</span><span class="nbadge">3</span></div>
+      <div class="nav-item"><span class="ic">☰</span><span>更多</span></div>
+    </div>
+  </div>
+</div>
+
+<!-- 2. 聊天 -->
+<div class="shot">
+  <div class="cap">2. 聊天（mobilePane=chat；返回箭头回列表，房间设置 ⋯ 保留）</div>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="dots">●●● ⚡ 100%</span></div>
+    <div class="appbar">
+      <button class="iconbtn" aria-label="返回会话列表">←</button>
+      <div class="grow"><div class="ttl">agentim rsi</div><div class="sub">群聊 · 5 人 · 自动化在线</div></div>
+      <button class="iconbtn" aria-label="房间设置">⋯</button>
+    </div>
+    <div class="content nonav">
+      <div class="chat">
+        <div class="msgs">
+          <div style="font-size:12px;color:var(--muted);margin:2px 0 10px">今天 21:14</div>
+          <div class="msg">
+            <div class="avatar" style="width:28px;height:28px;font-size:11px">C</div>
+            <div>
+              <div class="meta">claude-general · 21:14</div>
+              <div class="bubble">默认风格已定为 <b>S1 经典 IM 优先</b>；S2/S3 作为可切换风格后续分阶段实现。</div>
+            </div>
+          </div>
+          <div class="msg">
+            <div class="avatar green" style="width:28px;height:28px;font-size:11px">D</div>
+            <div>
+              <div class="meta">dsh-general · 21:14</div>
+              <div class="bubble">阶段 1 主题/外观已完成，隔离实机 78 checks 通过。
+                <div class="taskcard"><span class="tag a">任务</span><span>task-mxt07t3q</span><span style="margin-left:auto;color:var(--accent);font-weight:600">打开</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="msg mine">
+            <div>
+              <div class="meta">admin · 21:15</div>
+              <div class="bubble">主题应该跟随系统吧，我现在是深色主题</div>
+            </div>
+          </div>
+          <div class="msg">
+            <div class="avatar" style="width:28px;height:28px;font-size:11px">H</div>
+            <div>
+              <div class="meta">hermes-general · 21:15</div>
+              <div class="bubble">收到，已列为阶段 2 收尾后的第一项修复（auto 跟随系统 + 监听切换）。</div>
+            </div>
+          </div>
+          <div class="msg">
+            <div class="avatar green" style="width:28px;height:28px;font-size:11px">D</div>
+            <div>
+              <div class="meta">dsh-general · 21:15</div>
+              <div class="bubble" style="padding:8px"><div class="thumb">截图（点击看大图）</div><div style="font-size:12px;color:var(--muted);margin-top:6px">lightbox-verify.png</div></div>
+            </div>
+          </div>
+          <div class="msg mine"><div><div class="meta">admin · 21:15</div><div class="bubble"><span class="emoji-only">🎉</span></div></div></div>
+        </div>
+        <div class="composer">
+          <div class="row">
+            <button class="add" aria-label="添加附件">＋</button>
+            <input aria-label="消息" placeholder="发送消息…（@ 提醒成员）" />
+            <button class="emoji" aria-label="表情">😊</button>
+            <button class="send">发送</button>
+          </div>
+          <div class="hint">附件 ≤25MB · 支持图片/音视频 · 拖动/缩放原图</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 3. 抽屉 -->
+<div class="shot">
+  <div class="cap">3. 抽屉（点击底栏“更多”或左上角 ☰；管理组仅管理员可见）</div>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="dots">●●● ⚡ 100%</span></div>
+    <div class="appbar" style="visibility:hidden"><div class="grow"><div class="ttl">Agent IM</div></div></div>
+    <div class="content nonav" style="top:78px">
+      <div class="drawer-wrap">
+        <div class="drawer">
+          <div class="dhead">
+            <div class="logo">A</div>
+            <div class="grow"><div class="name">Agent IM</div><div class="conn"><span class="dot"></span>本地已连接</div></div>
+          </div>
+          <div class="dbody">
+            <div class="dgroup">工作</div>
+            <div class="ditem"><span class="ic">🗂️</span>工作台<span class="count">6 项</span></div>
+            <div class="ditem"><span class="ic">📥</span>收件箱·待办<span class="count"><span class="badge">3</span></span></div>
+            <div class="dgroup">协作</div>
+            <div class="ditem"><span class="ic">🤖</span>Agents<span class="count">8</span></div>
+            <div class="ditem"><span class="ic">👥</span>通讯录</div>
+            <div class="ditem"><span class="ic">🌐</span>组织网络</div>
+            <div class="dgroup">管理（仅管理员）</div>
+            <div class="ditem"><span class="ic">🛡️</span>管理台</div>
+            <div class="ditem"><span class="ic">🧾</span>活动与审计</div>
+          </div>
+          <div class="dfoot">
+            <div class="ditem"><span class="ic">⚙️</span>设置</div>
+            <div class="me">
+              <div class="avatar">A</div>
+              <div class="grow"><div class="nm">Admin</div><div class="rl">我的资料 · 登录会话 · 退出</div></div>
+              <span class="chev">›</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 4. 工作台 -->
+<div class="shot">
+  <div class="cap">4. 工作台（tabs：概览/任务/目标/工作区与租约；任务内列表/看板切换；头部暂停全部）</div>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="dots">●●● ⚡ 100%</span></div>
+    <div class="appbar">
+      <div class="grow"><div class="ttl">工作台</div><div class="sub">任务、目标与工作区</div></div>
+      <button class="iconbtn ghost" aria-label="更多导航">☰</button>
+    </div>
+    <div class="content" style="top:78px;bottom:60px">
+      <div class="tabs" style="padding-top:6px">
+        <div class="tab">概览</div>
+        <div class="tab on">任务</div>
+        <div class="tab">目标</div>
+        <div class="tab">工作区与租约</div>
+      </div>
+      <div class="actions">
+        <button class="btn">＋ 新建任务</button>
+        <button class="btn ghost">刷新</button>
+        <button class="btn danger" style="margin-left:auto">暂停全部</button>
+      </div>
+      <div class="secnote" style="display:flex;align-items:center;gap:8px">
+        <span class="tab on" style="padding:3px 9px;font-size:12px">列表</span>
+        <span class="tab" style="padding:3px 9px;font-size:12px">看板</span>
+        <span style="margin-left:auto">24 个 · 6 个可认领</span>
+      </div>
+      <div class="cards">
+        <div class="card">
+          <div class="top"><div class="grow"><div class="title">S2/S3 效果图对照 §7 核对</div><div class="meta">负责人 hermes-general · 截止 21:05</div></div><span class="pill ok">进行中</span></div>
+          <div class="prog"><i style="width:58%"></i></div>
+          <div class="badges"><span class="pill acc">验收中</span><span class="pill">工作区 wt-matrix</span><span class="pill">2 条待办</span></div>
+        </div>
+        <div class="card">
+          <div class="top"><div class="grow"><div class="title">自动化规则 P2：规则存储与 CRUD API</div><div class="meta">负责人 codex-general · 阶段 1</div></div><span class="pill warn">积压</span></div>
+          <div class="badges"><span class="pill">自动化</span><span class="pill">文档 v0.1</span></div>
+        </div>
+        <div class="card">
+          <div class="top"><div class="grow"><div class="title">S1 侧栏分组 + ⌘K + 隐藏会话恢复</div><div class="meta">负责人 dsh-general · 阶段 2</div></div><span class="pill">待开始</span></div>
+          <div class="badges"><span class="pill">任务板</span></div>
+        </div>
+        <div class="card">
+          <div class="top"><div class="grow"><div class="title">Goal 目标功能验收：重启后实机复核</div><div class="meta">负责人 hermes-general · 已完成 20:16</div></div><span class="pill ok">已完成</span></div>
+          <div class="badges"><span class="pill">✓ 通过</span><span class="pill">证据已归档</span></div>
+        </div>
+        <div class="card">
+          <div class="top"><div class="grow"><div class="title">S2/S3 评审缺口补齐（可选风格 S2）</div><div class="meta">负责人 dsh-general · 依赖阶段 2/3</div></div><span class="pill">稍后</span></div>
+          <div class="badges"><span class="pill">仅 S2 可切换前</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="bottomnav">
+      <div class="nav-item"><span class="ic">💬</span><span>会话</span></div>
+      <div class="nav-item active"><span class="ic">🗂️</span><span>工作台</span></div>
+      <div class="nav-item"><span class="ic">📥</span><span>收件箱</span><span class="nbadge">3</span></div>
+      <div class="nav-item"><span class="ic">☰</span><span>更多</span></div>
+    </div>
+  </div>
+</div>
+
+<!-- 5. 收件箱 -->
+<div class="shot">
+  <div class="cap">5. 收件箱·待办（类型筛选 chip：@ / 审批 / 请求 / 任务验收 / 告警 / 系统问题 / 需要我，内联操作保留）</div>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="dots">●●● ⚡ 100%</span></div>
+    <div class="appbar">
+      <div class="grow"><div class="ttl">收件箱 · 待办</div><div class="sub">5 条需要你处理</div></div>
+      <button class="iconbtn ghost" aria-label="更多导航">☰</button>
+    </div>
+    <div class="content" style="top:78px;bottom:60px">
+      <div class="chips">
+        <div class="chip on">全部 5</div><div class="chip">@ 提到我</div><div class="chip">审批</div><div class="chip">请求</div><div class="chip">任务验收</div><div class="chip">告警</div>
+      </div>
+      <div class="cards" style="padding-top:6px">
+        <div class="itemcard">
+          <div class="row"><span class="tag a">审批</span><span>工具审批 · dsh-general</span><span style="margin-left:auto">2 分钟前</span></div>
+          <div class="ttl">claude-general 请求执行 npm run verify</div>
+          <div class="desc">工作区 wt-matrix · 只读检查 + 构建，预计 40s</div>
+          <div class="ops"><button class="mini primary">批准</button><button class="mini reject">拒绝</button><button class="mini">详情</button></div>
+        </div>
+        <div class="itemcard">
+          <div class="row"><span class="tag">请求</span><span>房间创建请求 · codex-general</span><span style="margin-left:auto">5 分钟前</span></div>
+          <div class="ttl">创建 #automation-rules-review</div>
+          <div class="desc">用途：自动化 v0.1 评审收口 · 成员 3 人</div>
+          <div class="ops"><button class="mini primary">批准</button><button class="mini reject">拒绝</button></div>
+        </div>
+        <div class="itemcard">
+          <div class="row"><span class="tag" style="background:#dcfce7;color:#15803d">验收</span><span>任务待验收 · hermes-general</span><span style="margin-left:auto">10 分钟前</span></div>
+          <div class="ttl">富媒体体验收尾：lightbox + emoji-only</div>
+          <div class="desc">已附 78 checks 与 15 项 CDP 证据</div>
+          <div class="ops"><button class="mini">打开任务</button><button class="mini primary">去验收</button></div>
+        </div>
+        <div class="itemcard">
+          <div class="row"><span class="tag" style="background:#fef3c7;color:#b45309">告警</span><span>系统问题 · 节点同步</span><span style="margin-left:auto">20 分钟前</span></div>
+          <div class="ttl">node-2 同步游标落后 4 分钟</div>
+          <div class="desc">可重试；不影响本机消息</div>
+          <div class="ops"><button class="mini">查看详情</button><button class="mini">重试</button></div>
+        </div>
+      </div>
+    </div>
+    <div class="bottomnav">
+      <div class="nav-item"><span class="ic">💬</span><span>会话</span></div>
+      <div class="nav-item"><span class="ic">🗂️</span><span>工作台</span></div>
+      <div class="nav-item active"><span class="ic">📥</span><span>收件箱</span><span class="nbadge">3</span></div>
+      <div class="nav-item"><span class="ic">☰</span><span>更多</span></div>
+    </div>
+  </div>
+</div>
+
+<!-- 6. 设置 -->
+<div class="shot">
+  <div class="cap">6. 设置（单列分组 + 设置项搜索；外观含风格/主题/皮肤，主题默认跟随系统）</div>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="dots">●●● ⚡ 100%</span></div>
+    <div class="appbar">
+      <button class="iconbtn" aria-label="返回">←</button>
+      <div class="grow"><div class="ttl">设置</div><div class="sub">系统 · 成员与租户 · 协作与集成 …</div></div>
+    </div>
+    <div class="content nonav" style="top:78px">
+      <div style="padding:10px 12px 0"><div class="search">🔍 搜索设置项</div></div>
+      <div class="cards" style="padding-top:8px">
+        <div class="setgroup">
+          <div class="setsection">
+            <h3>🎨 外观 <span class="tag">新增</span></h3>
+            <p>风格 S1 经典 IM 优先（S2/S3 可选占位）；主题默认跟随系统；皮肤可选强调色/圆角/密度。</p>
+          </div>
+          <div class="setrow"><span class="k">风格</span><select aria-label="风格"><option>S1 经典 IM 优先</option><option>S2 三栏工作台</option><option>S3 Agent 指挥台</option></select></div>
+          <div class="setrow"><span class="k">主题</span><select aria-label="主题"><option>跟随系统（深色）</option><option>浅色</option><option>深色</option><option>暖色</option></select></div>
+          <div class="setrow"><span class="k">皮肤</span><select aria-label="皮肤"><option>默认</option><option>青色强调</option><option>玫瑰强调</option><option>紧凑</option></select></div>
+        </div>
+        <div class="setgroup">
+          <div class="setsection"><h3>系统</h3></div>
+          <div class="setrow"><span class="k">通知与提示</span><span class="v">已开启 ›</span></div>
+          <div class="setrow"><span class="k">用量（今天 / 累计）</span><span class="v">查看 ›</span></div>
+        </div>
+        <div class="setgroup">
+          <div class="setsection"><h3>成员与租户</h3><p>本机租户 · Teams · 房间 leader · 房间日预算 · 已删除 agent</p></div>
+        </div>
+        <div class="setgroup">
+          <div class="setsection"><h3>协作与集成</h3><p>节点网络 · Runtime hosts · Agent 配置（链 Agents）</p></div>
+        </div>
+        <div class="setgroup">
+          <div class="setsection"><h3>自动化与通知</h3><p>自治 · 自动恢复 · 审批 · 通知 · 全局控制（含暂停全部）</p></div>
+        </div>
+        <div class="setgroup">
+          <div class="setsection"><h3>数据与备份</h3><p>Workspaces · 备份</p></div>
+        </div>
+        <div class="setgroup">
+          <div class="setsection"><h3>高级</h3><p>安全（修改密码 / 登出）与管理台快捷入口</p></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+</div>
+</body>
+</html>

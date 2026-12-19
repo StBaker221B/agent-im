@@ -25,6 +25,11 @@
 | [workbench.md](workbench.md)                       | 工作台：工作图、任务生命周期、工作区与租约、产物/验收/验证                                                       |
 | [roles-and-teams.md](roles-and-teams.md)           | 21 个角色模板、知识包、工具模式、5 个团队模板                                                                    |
 | [knowledge-management.md](knowledge-management.md) | **知识库管理**：角色知识包、私有知识、身份/规则文件、handoff 快照、拼装顺序、预算、热更新、备份与改进路线        |
+| [agent-concurrency-design.md](agent-concurrency-design.md) | **同一 Agent 跨对话并行与共享记忆设计**：lane/并发/共享记忆、生命周期、迁移与测试（v0.4 设计门禁通过） |
+| [p0-impl-notes.md](p0-impl-notes.md)               | **P0 只读落地调研**：现有代码接口对照、文件/函数级改动点、slot/session 生命周期、风险与迁移（中文）         |
+| [agent-concurrency-review-checklist.md](agent-concurrency-review-checklist.md) | **v0.4 独立评审门禁**：M1–M8 必改项、S01–S10 验收场景、证据映射与通过结论（中英双语）                  |
+| [agent-concurrency-impl-plan.md](agent-concurrency-impl-plan.md) | **v0.4 实现拆分**：P0–P4 可派发任务、owner、依赖、验收、feature gate、回滚与重启关系（含英文摘要） |
+| [app-packaging-design.md](app-packaging-design.md) | **桌面 App 打包就绪**：单节点安装、本地服务发现、鉴权、原生能力、升级安全与 Web 共存                     |
 
 ## 部署、网络与版本
 

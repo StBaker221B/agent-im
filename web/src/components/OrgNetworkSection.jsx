@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import EmptyState from "./EmptyState";
 
 async function decApi(path, { method = "GET", body } = {}) {
   const res = await fetch(`/api/dec${path}`, {
@@ -146,7 +147,7 @@ export default function OrgNetworkSection({ canAdmin = false } = {}) {
           <div className="settings-subhead">本机作为执行节点（远程 Agent 执行授权）</div>
           <p className="settings-note">
             默认关闭。开启后，只有下方勾选的组织节点可以通过签名请求在本机部署/运行 Agent；执行使用本机 CLI
-            凭证与额度，workspace/session 落在本机；toolGate 暂不支持。
+            凭证与额度，工作区与会话数据落在本机；工具门禁暂不支持。
             {hostExec.source === "env"
               ? " 当前由环境变量 AGENT_IM_ORG_REMOTE_EXEC 覆盖，页面保存的策略将在移除该环境变量后生效。"
               : ""}
@@ -285,7 +286,14 @@ export default function OrgNetworkSection({ canAdmin = false } = {}) {
           </div>
         ))}
         {!discovered.length ? (
-          <p className="settings-note">暂未发现同局域网其他主机（确认对方已启动、防火墙允许 UDP 47890）。</p>
+          <EmptyState
+            className="compact"
+            icon="org"
+            title="暂未发现同局域网其他主机"
+            description="确认对方已启动 Agent IM、防火墙允许 UDP 47890，然后刷新重试。"
+            actionLabel="刷新发现列表"
+            onAction={() => refresh()}
+          />
         ) : null}
       </div>
 
@@ -641,7 +649,13 @@ export default function OrgNetworkSection({ canAdmin = false } = {}) {
         );
       })}
       {!orgs.length ? (
-        <p className="settings-note">还没有加入任何联邦组织；可以创建联邦组织或接受发现主机的邀请。</p>
+        <EmptyState
+          icon="org"
+          title="还没有加入任何联邦组织"
+          description="可以创建联邦组织、邀请发现的主机，或接受其他主机发来的组织邀请。"
+          actionLabel="刷新组织列表"
+          onAction={() => refresh()}
+        />
       ) : null}
       {canAdmin ? (
         <>

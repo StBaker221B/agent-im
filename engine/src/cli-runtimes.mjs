@@ -24,12 +24,73 @@ const hasDshExe = Boolean(DSH_EXE) && existsSync(DSH_EXE);
 // the Electron binary can load it (same path the shipped dsh.cmd uses).
 const dshArgsPrefix = hasDshExe && DSH_CLI ? ["--expose-internals", DSH_CLI] : [];
 
-function asUsage(tokens) {
+function firstNumber(obj, keys) {
+  if (!obj || typeof obj !== "object") return null;
+  for (const key of keys) {
+    const value = Number(obj[key]);
+    if (obj[key] !== undefined && obj[key] !== null && Number.isFinite(value)) return value;
+  }
+  return null;
+}
+
+// Normalize provider usage into one shape:
+//   input_tokens          total prompt tokens (context occupancy)
+//   uncached_input_tokens prompt tokens billed as cache miss
+//   cache_read_input_tokens / cache_creation_input_tokens (when reported)
+// Provider inputs differ: OpenAI/Codex input includes cached tokens, while
+// Claude input_tokens excludes cache_read/cache_creation. estimateCost relies on
+// uncached_input_tokens to avoid double counting.
+export function asUsage(tokens) {
   if (!tokens || typeof tokens !== "object") return null;
+  const input = firstNumber(tokens, ["input", "inputTokens", "input_tokens", "prompt_tokens"]);
+  const output = firstNumber(tokens, ["output", "outputTokens", "output_tokens", "completion_tokens"]);
+  const total = firstNumber(tokens, ["total", "totalTokens", "total_tokens"]);
+  const cacheRead = firstNumber(tokens, [
+    "cache_read_input_tokens",
+    "cached_input_tokens",
+    "cachedInputTokens",
+    "cache_read_tokens",
+    "cacheReadTokens",
+    "prompt_cache_hit_tokens",
+  ]);
+  const cacheCreation = firstNumber(tokens, [
+    "cache_creation_input_tokens",
+    "cacheCreationInputTokens",
+    "cacheCreationTokens",
+  ]);
+  const explicitUncached = firstNumber(tokens, ["uncached_input_tokens", "uncachedInputTokens"]);
+  const out = {};
+  if (input !== null) out.input_tokens = input;
+  if (output !== null) out.output_tokens = output;
+  if (total !== null) out.total_tokens = total;
+  if (cacheRead !== null) out.cache_read_input_tokens = cacheRead;
+  if (cacheCreation !== null) out.cache_creation_input_tokens = cacheCreation;
+  if (explicitUncached !== null) {
+    out.uncached_input_tokens = explicitUncached;
+  } else if (input !== null && (cacheRead !== null || cacheCreation !== null)) {
+    // Treat a reported cache value as a subset of input_tokens when it fits
+    // (Codex/Hermes-style totals); otherwise input is already uncached (Claude).
+    const read = cacheRead ?? 0;
+    const creation = cacheCreation ?? 0;
+    out.uncached_input_tokens =
+      input >= read + creation ? Math.max(0, input - read - creation) : input + creation;
+  }
+  return out;
+}
+
+export function normalizeClaudeUsage(usage) {
+  if (!usage || typeof usage !== "object") return usage;
+  const uncached = firstNumber(usage, ["input_tokens", "inputTokens"]) ?? 0;
+  const cacheRead = firstNumber(usage, ["cache_read_input_tokens"]) ?? 0;
+  const cacheCreation = firstNumber(usage, ["cache_creation_input_tokens"]) ?? 0;
+  const output = firstNumber(usage, ["output_tokens", "outputTokens"]) ?? 0;
   return {
-    input_tokens: tokens.input ?? tokens.inputTokens ?? tokens.input_tokens,
-    output_tokens: tokens.output ?? tokens.outputTokens ?? tokens.output_tokens,
-    total_tokens: tokens.total ?? tokens.totalTokens ?? tokens.total_tokens,
+    ...usage,
+    input_tokens: uncached + cacheRead + cacheCreation,
+    uncached_input_tokens: uncached + cacheCreation,
+    cache_read_input_tokens: cacheRead,
+    cache_creation_input_tokens: cacheCreation,
+    output_tokens: output,
   };
 }
 
@@ -133,10 +194,19 @@ export const CLI_RUNTIMES = {
         out.push({ type: "progress" });
       } else if (ev.type === "turn.completed") {
         const u = ev.usage ?? {};
+        const input = firstNumber(u, ["input_tokens", "input"]);
+        const cached = firstNumber(u, ["cached_input_tokens", "cache_read_input_tokens"]);
+        const output = firstNumber(u, ["output_tokens", "output"]);
         state.usage = {
-          input_tokens: u.input_tokens,
-          output_tokens: u.output_tokens,
-          cached_input_tokens: u.cached_input_tokens,
+          ...(input !== null ? { input_tokens: input } : {}),
+          ...(output !== null ? { output_tokens: output } : {}),
+          ...(cached !== null
+            ? {
+                cached_input_tokens: cached,
+                cache_read_input_tokens: cached,
+                uncached_input_tokens: Math.max(0, (input ?? 0) - cached),
+              }
+            : {}),
         };
         out.push({ type: "usage", usage: state.usage, costUsd: null, sessionId: state.sessionId });
         out.push({ type: "turn_end", text: state.text.trim(), sessionId: state.sessionId });

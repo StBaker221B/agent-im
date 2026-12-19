@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Avatar from "./Avatar";
 import Icon from "./Icon";
+import AppearanceControls from "./AppearanceControls";
 import { api } from "../api";
 import { runtimeLabel } from "../runtime";
 import { agentLocationLabel, visibilityLabel } from "../agent-meta";
@@ -37,11 +38,16 @@ function asItems(value) {
 export default function ProfileModal({
   profile,
   auth,
+  appearance = null,
+  prefersDark = false,
+  onAppearanceChange = null,
   notifications = false,
   peers = [],
   orgHosts = [],
   onToggleNotifications,
   onUpdateProfile,
+  onAvatarUpload,
+  onAvatarRemove,
   onOpenSettings,
   onSessions,
   onLogout,
@@ -56,6 +62,14 @@ export default function ProfileModal({
   const [savingName, setSavingName] = useState(false);
   const [nameMessage, setNameMessage] = useState("");
   const [nameError, setNameError] = useState("");
+  const [avatarBusy, setAvatarBusy] = useState(null); // null | "upload" | "remove"
+  const [avatarError, setAvatarError] = useState("");
+  const [avatarMessage, setAvatarMessage] = useState("");
+  const [avatarPending, setAvatarPending] = useState(null);
+  const [avatarOverride, setAvatarOverride] = useState(undefined);
+  const avatarInputRef = useRef(null);
+  const AVATAR_MAX_BYTES = 1024 * 1024;
+  const AVATAR_TYPES = ["image/png", "image/jpeg", "image/webp"];
 
   useEffect(() => {
     let alive = true;
@@ -78,12 +92,77 @@ export default function ProfileModal({
     setNameError("");
   }, [profile?.id, profile?.displayName, profile?.name]);
 
+  useEffect(() => {
+    setAvatarBusy(null);
+    setAvatarError("");
+    setAvatarMessage("");
+    setAvatarPending(null);
+    setAvatarOverride(undefined);
+  }, [profile?.id]);
+
   if (!profile) return null;
   const isAgent = profile.kind === "agent";
   const selfIds = [auth?.user?.id, auth?.user?.matrixId].filter(Boolean);
   const isSelf = !isAgent && (!auth?.enabled || selfIds.includes(profile.id));
   const user = isSelf ? { ...profile, ...(auth?.user ?? {}) } : profile;
-  const title = user.displayName || user.name;
+  const title = user.displayName || user.name || user.username || "?";
+  const avatarSrc = avatarOverride !== undefined ? avatarOverride : (user.avatarUrl ?? null);
+  const avatarBusyBool = Boolean(avatarBusy);
+
+  async function uploadAvatarFile(file) {
+    if (!file || !onAvatarUpload) return;
+    setAvatarBusy("upload");
+    setAvatarError("");
+    setAvatarMessage("");
+    try {
+      const res = await onAvatarUpload(file);
+      const nextUrl = res?.avatarUrl ?? res?.user?.avatarUrl ?? null;
+      setAvatarOverride(nextUrl);
+      setAvatarPending(null);
+      setAvatarMessage("头像已更新");
+    } catch (err) {
+      setAvatarError(err.message || "头像上传失败，请重试");
+      setAvatarPending(file);
+    } finally {
+      setAvatarBusy(null);
+    }
+  }
+
+  function chooseAvatarFile(file) {
+    setAvatarError("");
+    setAvatarMessage("");
+    if (!file) return;
+    const type = String(file.type || "").toLowerCase();
+    if (!AVATAR_TYPES.includes(type)) {
+      setAvatarPending(null);
+      setAvatarError(`仅支持 PNG、JPEG 或 WebP 图片（当前：${type || "未知类型"}）`);
+      return;
+    }
+    if (file.size > AVATAR_MAX_BYTES) {
+      setAvatarPending(null);
+      setAvatarError(`头像大小不能超过 1MB（当前 ${(file.size / 1024 / 1024).toFixed(2)} MB）`);
+      return;
+    }
+    setAvatarPending(file);
+    void uploadAvatarFile(file);
+  }
+
+  async function removeAvatar() {
+    if (!onAvatarRemove || avatarBusyBool) return;
+    setAvatarBusy("remove");
+    setAvatarError("");
+    setAvatarMessage("");
+    try {
+      await onAvatarRemove();
+      setAvatarOverride(null);
+      setAvatarPending(null);
+      setAvatarMessage("头像已移除，已回退为姓名首字母");
+    } catch (err) {
+      setAvatarError(err.message || "移除头像失败，请重试");
+    } finally {
+      setAvatarBusy(null);
+    }
+  }
 
   async function saveName(event) {
     event.preventDefault();
@@ -126,7 +205,7 @@ export default function ProfileModal({
 
         <div className="profile-body">
           <div className="profile-identity">
-            <Avatar name={title || user.name} size={64} />
+            <Avatar name={title || user.name} src={avatarSrc} alt={title} size={64} />
             <h3>{title}</h3>
             <p className="profile-handle">@{user.username || user.name}</p>
             {isSelf && auth?.enabled && user.role ? (
@@ -271,6 +350,74 @@ export default function ProfileModal({
             </>
           ) : (
             <>
+              {isSelf && onAvatarUpload && onAvatarRemove ? (
+                <div className="profile-section profile-avatar-section" aria-busy={avatarBusyBool}>
+                  <h4>头像</h4>
+                  <div className="profile-avatar-row">
+                    <div className="profile-avatar-preview">
+                      <Avatar name={title || user.name} src={avatarSrc} alt={title} size={64} />
+                    </div>
+                    <div className="profile-avatar-actions">
+                      <input
+                        ref={avatarInputRef}
+                        type="file"
+                        className="sr-only"
+                        accept="image/png,image/jpeg,image/webp"
+                        tabIndex={-1}
+                        disabled={avatarBusyBool}
+                        aria-label="选择头像图片"
+                        onChange={(event) => {
+                          const file = event.target.files?.[0] ?? null;
+                          event.target.value = "";
+                          chooseAvatarFile(file);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="ghost small"
+                        disabled={avatarBusyBool}
+                        aria-label={avatarSrc ? "更换头像" : "上传头像"}
+                        onClick={() => avatarInputRef.current?.click()}
+                      >
+                        {avatarBusy === "upload" ? "上传中…" : avatarSrc ? "更换头像" : "上传头像"}
+                      </button>
+                      {avatarSrc ? (
+                        <button
+                          type="button"
+                          className="ghost small danger"
+                          disabled={avatarBusyBool}
+                          aria-label="移除头像"
+                          onClick={removeAvatar}
+                        >
+                          {avatarBusy === "remove" ? "移除中…" : "移除头像"}
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                  <p className="profile-note">支持 PNG / JPEG / WebP，最大 1MB；未设置时显示姓名首字母。</p>
+                  {avatarError ? (
+                    <div className="profile-avatar-error" role="alert">
+                      <span className="form-error">{avatarError}</span>
+                      {avatarPending ? (
+                        <button
+                          type="button"
+                          className="ghost small"
+                          disabled={avatarBusyBool}
+                          onClick={() => uploadAvatarFile(avatarPending)}
+                        >
+                          重试
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {avatarMessage ? (
+                    <p className="settings-saved profile-saved" role="status">
+                      {avatarMessage}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+
               {isSelf && auth?.enabled && onUpdateProfile ? (
                 <form className="profile-section" onSubmit={saveName}>
                   <h4>显示名</h4>
@@ -325,6 +472,19 @@ export default function ProfileModal({
                 </dl>
                 {!isSelf && <p className="profile-note">这是同一房间里的其他人类成员。</p>}
               </div>
+
+              {isSelf && appearance && onAppearanceChange ? (
+                <div className="profile-section">
+                  <h4>外观快捷切换</h4>
+                  <AppearanceControls
+                    appearance={appearance}
+                    onChange={onAppearanceChange}
+                    prefersDark={prefersDark}
+                    compact
+                    idPrefix="profile"
+                  />
+                </div>
+              ) : null}
 
               {isSelf && auth?.enabled ? (
                 <>

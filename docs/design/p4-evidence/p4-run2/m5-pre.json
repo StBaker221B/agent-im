@@ -1,0 +1,152 @@
+{
+  "at": "2026-12-18T18:24:38.508Z",
+  "backup": {
+    "dir": "C:\\Users\\user\\AppData\\Local\\Temp\\agent-im-p4-p4-run2\\backups\\m5-pre",
+    "fileCount": 41,
+    "files": [
+      "agents/p4-agent-a/memory/memory.commits.json",
+      "agents/p4-agent-a/memory/memory.log.jsonl",
+      "agents/p4-agent-a/memory/memory.snapshot.json",
+      "agents/p4-agent-a/memory/profile.json",
+      "agents/p4-agent-a/sessions/claude.json",
+      "agents/p4-agent-a/tool-gate-settings.json",
+      "agents/p4-agent-a/workspace/p4-m6-b.txt",
+      "agents/p4-agent-a/workspace/p4-m6b-b.txt",
+      "agents/p4-agent-a/workspace/p4-marker-a.txt",
+      "agents/p4-agent-b/memory/memory.commits.json",
+      "agents/p4-agent-b/memory/memory.log.jsonl",
+      "agents/p4-agent-b/memory/memory.snapshot.json",
+      "agents/p4-agent-b/memory/profile.json",
+      "agents/p4-agent-b/sessions/approval-hook.mjs",
+      "agents/p4-agent-b/sessions/codex.json",
+      "agents/p4-agent-b/workspace/p4-marker-b.txt",
+      "approvals.json",
+      "audit.jsonl",
+      "auth.json",
+      "automation-runs.json",
+      "automations.json",
+      "backups/agentim-2026-12-18T17-57-42-947Z/auth.json",
+      "backups/agentim-2026-12-18T17-57-42-947Z/automation-runs.json",
+      "backups/agentim-2026-12-18T17-57-42-947Z/automations.json",
+      "backups/agentim-2026-12-18T17-57-42-947Z/gateway-state.json",
+      "backups/agentim-2026-12-18T17-57-42-947Z/goals.json",
+      "backups/agentim-2026-12-18T17-57-42-947Z/manifest.json",
+      "backups/agentim-2026-12-18T17-57-42-947Z/node.json",
+      "backups/agentim-2026-12-18T17-57-42-947Z/secrets.json",
+      "backups/agentim-2026-12-18T17-57-42-947Z/state.json",
+      "backups/agentim-2026-12-18T17-57-42-947Z/tasks.json",
+      "backups/agentim-2026-12-18T17-57-42-947Z/turns.json",
+      "gateway-state.json",
+      "gateway.lock",
+      "goals.json",
+      "issues.json",
+      "node.json",
+      "secrets.json",
+      "state.json",
+      "tasks.json",
+      "turns.json"
+    ]
+  },
+  "health": {
+    "ok": true,
+    "running": true,
+    "uptimeSec": 1616,
+    "laneScheduler": {
+      "configuredMode": "production",
+      "effectiveMode": "production",
+      "requestedFeatureState": "p3_production",
+      "featureState": "p3_production",
+      "effectiveParallelism": 2,
+      "nodeParallelism": 2,
+      "blockedReason": null,
+      "missing": [],
+      "memoryBrokerClosed": false,
+      "memoryGateReason": null,
+      "fallbackDraining": false,
+      "protection": {
+        "nodeCap": true,
+        "laneDepth": 32,
+        "queueDepth": 1000,
+        "costGuard": true
+      },
+      "activeTurns": 0,
+      "activeLanes": 0,
+      "activeByAgent": {},
+      "waiting": 0,
+      "coalesced": 0,
+      "nodeActive": 0,
+      "legacyBusAgents": 0,
+      "drainingAgents": 0
+    },
+    "parallelism": {
+      "featureState": "p3_production",
+      "configuredDefault": 2,
+      "configuredMax": 4,
+      "protectionMax": 64,
+      "nodeParallelism": 2,
+      "nodeProtectionMax": 1024,
+      "effectiveParallelism": 2,
+      "rollback": {
+        "available": true,
+        "strategy": "drain_to_serial",
+        "effectiveParallelism": 1
+      }
+    }
+  },
+  "agent": {
+    "id": "@p4-agent-a:localhost",
+    "activeTurnCount": 0,
+    "activeTurns": [],
+    "effectiveParallelism": 2
+  },
+  "turns": {
+    "count": 30,
+    "active": [],
+    "uniqueIds": true
+  },
+  "memory": {
+    "entries": 25,
+    "maxSeq": 25,
+    "commits": 25
+  },
+  "audit": {
+    "lines": 472,
+    "counts": {
+      "parallel_feature_activated": 1,
+      "parallel_enabled": 2,
+      "agent_created": 2,
+      "room_ready": 6,
+      "room_invite_accepted": 6,
+      "quiescent": 23,
+      "inbound": 30,
+      "turn_queued": 29,
+      "lane_slot_started": 34,
+      "memory_recovered": 2,
+      "memory_injected": 34,
+      "turn_started": 33,
+      "usage": 29,
+      "requester_notified": 25,
+      "outbound": 29,
+      "memory_committed": 29,
+      "turn_finished": 34,
+      "lane_slot_finished": 34,
+      "tool_use": 17,
+      "tool_gate": 19,
+      "tool_result": 17,
+      "access_deny": 2,
+      "approval_stale": 11,
+      "approval_decision": 6,
+      "turn_interrupted": 4,
+      "turn_interrupt": 4,
+      "turn_error": 4,
+      "bus_turn_error": 4,
+      "session_error": 1,
+      "turn_coalesced": 1
+    }
+  },
+  "roomLast": {
+    "A": [],
+    "B": [],
+    "C": []
+  }
+}

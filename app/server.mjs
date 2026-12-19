@@ -16,7 +16,15 @@ import { createServer as createHttpsServer } from "node:https";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import net from "node:net";
-import { existsSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,7 +61,30 @@ import {
   sessionCookie,
   tokenFromHeaders,
 } from "./auth.mjs";
+import { AVATAR_MAX_BYTES, AvatarStore, normalizeAvatarContentType } from "./avatars.mjs";
+import {
+  coerceAgentParallelism,
+  globalParallelismState,
+  parallelismAuditEntries,
+  parallelismState,
+  readParallelismConfig,
+} from "./agent-parallelism.mjs";
 import { TaskStore, roomStateForTask } from "./tasks.mjs";
+import { GOAL_STATUSES, GoalStore, goalAttentionReason, goalProgress, goalTasksFor } from "./goals.mjs";
+import {
+  AUTOMATION_TRIGGER_TYPES,
+  AUTOMATION_WEBHOOK_MAX_BYTES,
+  AutomationStore,
+  AutomationWebhookLimiter,
+  automationWebhookBodyHash,
+  automationWebhookSecretRef,
+  automationWebhookDummySignature,
+  automationWebhookJsonDepthWithin,
+  normalizeAutomationWebhookEventId,
+  parseAutomationWebhookTimestamp,
+  verifyAutomationWebhookSignature,
+} from "./automations.mjs";
+import { AUTOMATION_RUN_STATUSES, AutomationEngine, AutomationRunStore } from "./automation-runner.mjs";
 import { auditEntryTenant, auditTenantMismatch, filterAuditTextByTenant } from "./audit-tenant.mjs";
 import { adminRoomSettings, buildAdminRoomDetail, humanRoster } from "./admin-room-detail.mjs";
 import {
@@ -100,11 +131,13 @@ import {
   planRoomArchiveSafety,
   planClaimSubmit,
   planTaskDispatch,
+  planTaskDeleteBlockers,
   planTaskDone,
   planTerminalClaimRelease,
   planLeaseExpiry,
   planLeaseRelease,
   planLeaseRenew,
+  planIdleTaskHeartbeat,
   planTaskOwnerChange,
   planTaskPatch,
   planTaskRetryReset,
@@ -114,7 +147,12 @@ import {
   stableDecomposeKey,
   assignedTaskDueAt,
 } from "./task-wiring.mjs";
-import { resolveRoomInitiator, roomAfterHumanLeave, roomRequestMembers } from "./room-lifecycle.mjs";
+import {
+  dmSeedText,
+  resolveRoomInitiator,
+  roomAfterHumanLeave,
+  roomRequestMembers,
+} from "./room-lifecycle.mjs";
 import { isMembershipLeftError } from "./matrix-errors.mjs";
 import { ApprovalStore } from "./approvals.mjs";
 import { BackupManager } from "./backups.mjs";
@@ -125,10 +163,12 @@ import { MediaIndex } from "./media-index.mjs";
 import { IssueStore } from "./issues.mjs";
 import { ArtifactStore } from "./artifacts.mjs";
 import { OperatorNotifier } from "./notify.mjs";
+import { safeOutboundWebhookFetch, validateOutboundWebhookUrl } from "./outbound-url.mjs";
+import { UploadSessionStore } from "./upload-sessions.mjs";
 import { LogPatrol } from "./log-patrol.mjs";
 import { SmtpClient, smtpConfigFromEnv } from "./smtp.mjs";
 import { buildHandoffMarkdown } from "./handoff.mjs";
-import { autoHandoffDecision, sessionRotationDecision } from "./context-guard.mjs";
+import { autoHandoffDecision, contextWindowForModel, sessionRotationDecision } from "./context-guard.mjs";
 import { presenceSummary } from "./presence.mjs";
 import { toEnvelope } from "./message-envelope.mjs";
 import { applyAutoRecoveryPolicy } from "./auto-recovery.mjs";
@@ -148,7 +188,8 @@ import { canDecideApproval } from "./approval-policy.mjs";
 import { canManageTask } from "./task-policy.mjs";
 import { countUnreadByThread } from "./threads.mjs";
 import { writeFileAtomic } from "../engine/src/atomic-write.mjs";
-import { FixedWindowLimiter } from "./rate-limit.mjs";
+import { FixedWindowLimiter, KeyedConcurrencyLimiter } from "./rate-limit.mjs";
+import { OrgExecRuntimePool, streamRuntimeTurn } from "./org-exec-runtimes.mjs";
 import { TEMPLATE_IDS, TEMPLATE_LIST, getTemplate, publicTemplate } from "./role-templates.mjs";
 import { canInviteInRoom } from "./room-invite-policy.mjs";
 
@@ -230,7 +271,9 @@ if (sanitizedEnvKeys.length) {
 // references, disabling this requires restoring the pre-migration backup.
 const secretsDisabled = /^(0|false|off|disabled)$/i.test(String(process.env.AGENT_IM_SECRETS ?? "").trim());
 const secretStore = secretsDisabled ? null : new FileSecretStore({ path: join(dataDir, "secrets.json") });
-const store = new Store({ dataDir, secretStore });
+const parallelismConfig = readParallelismConfig(process.env);
+let parallelismGateSnapshot = null;
+const store = new Store({ dataDir, secretStore, parallelismConfig });
 if (secretStore) log("[app] secrets enabled; state.json stores references only");
 
 // Auth is on by default. Set AGENT_IM_AUTH=disabled for local single-user
@@ -244,6 +287,7 @@ const sessionTtlMs =
   !Number.isFinite(ttlHours) || ttlHours <= 0 ? 0 : Math.min(720, ttlHours) * 60 * 60 * 1000;
 const secureCookies = process.env.AGENT_IM_SECURE_COOKIES === "1";
 const auth = new AuthStore({ dataDir, sessionTtlMs });
+const avatarStore = new AvatarStore({ dataDir });
 const loginLimiter = new LoginLimiter();
 const writeLimiter = new FixedWindowLimiter({
   limit: Math.max(10, Number(process.env.AGENT_IM_WRITE_RATE_LIMIT) || 120),
@@ -253,6 +297,88 @@ const approvals = new ApprovalStore({ path: join(dataDir, "approvals.json") });
 const backups = new BackupManager({ dataDir, key: process.env.AGENT_IM_BACKUP_KEY ?? null });
 const hosts = new HostStore({ path: join(dataDir, "hosts.json") });
 const mediaIndex = new MediaIndex({ path: join(dataDir, "media-index.json") });
+const uploadMaxMb = (() => {
+  const raw = Number(process.env.AGENT_IM_UPLOAD_MAX_MB);
+  if (!Number.isFinite(raw) || raw <= 0) return 25;
+  return Math.min(200, Math.max(1, raw));
+})();
+const uploadMaxBytes = Math.floor(uploadMaxMb * 1024 * 1024);
+const uploadChunkBytes = Math.min(uploadMaxBytes, 4 * 1024 * 1024);
+const uploadBodyLimit = Math.ceil((uploadMaxBytes * 4) / 3) + 1024 * 1024;
+const uploadSessionTtlMs = Math.max(60_000, Number(process.env.AGENT_IM_UPLOAD_TTL_MS) || 15 * 60_000);
+const uploadMaxSessions = Math.max(1, Number(process.env.AGENT_IM_UPLOAD_MAX_SESSIONS) || 20);
+const uploadMaxSessionsPerUser = Math.max(1, Number(process.env.AGENT_IM_UPLOAD_MAX_SESSIONS_PER_USER) || 4);
+const uploadSweepMs = Math.min(
+  60_000,
+  Math.max(1_000, Number(process.env.AGENT_IM_UPLOAD_SWEEP_MS) || 30_000),
+);
+const uploadSessions = new UploadSessionStore({
+  ttlMs: uploadSessionTtlMs,
+  maxSessions: uploadMaxSessions,
+  maxPerUser: uploadMaxSessionsPerUser,
+  sweepMs: uploadSweepMs,
+});
+
+function attachmentMsgtype(contentType) {
+  const type = String(contentType ?? "").toLowerCase();
+  if (type.startsWith("image/")) return "m.image";
+  if (type.startsWith("audio/")) return "m.audio";
+  if (type.startsWith("video/")) return "m.video";
+  return "m.file";
+}
+
+async function uploadAttachmentMessage(roomId, room, sender, { filename, contentType, caption, bytes }) {
+  const msgtype = attachmentMsgtype(contentType);
+  const info = { mimetype: contentType, size: bytes.length, name: filename };
+  const mentions = caption ? mentionIdsIn(caption, room) : [];
+  let mxc;
+  let sent;
+  try {
+    mxc = await sender.client.uploadMedia(bytes, { contentType, filename });
+    mediaIndex.add(mxc, roomId);
+    sent = await sender.client.send(roomId, {
+      threadId: "main",
+      msgtype,
+      text: caption || filename,
+      mentions,
+      url: mxc,
+      info,
+    });
+  } catch (err) {
+    if (isMembershipLeftError(err)) {
+      const dropped = await dropStaleRoomMember(roomId, sender.id);
+      err.leftRoom = dropped;
+    }
+    throw err;
+  }
+  store.markRead(roomId, Date.now(), sender.id);
+  return {
+    eventId: sent.eventId,
+    mentions,
+    message: {
+      id: sent.eventId,
+      sender: sender.id,
+      senderName: sender.name,
+      displayName: sender.displayName,
+      kind: "human",
+      msgtype,
+      text: caption || filename,
+      url: mxc,
+      fileInfo: info,
+      mentions,
+      createdAt: Date.now(),
+    },
+  };
+}
+
+function leftRoomErrorResponse(res, dropped) {
+  return json(res, 403, {
+    error: dropped.deleted
+      ? "你已不在这个房间，会话已移除"
+      : "你已不在这个房间（可能已退出或被移除），已刷新会话",
+    code: "left_room",
+  });
+}
 const issues = new IssueStore({ path: join(dataDir, "issues.json") });
 const artifacts = new ArtifactStore({ path: join(dataDir, "artifacts.json") });
 const nodeIdentity = loadOrCreateNodeIdentity({ dataDir, name: process.env.AGENT_IM_NODE_NAME });
@@ -467,7 +593,9 @@ async function peerRuntimeFor(peer, agentConfig, taskId = null, toolGate = null)
 }
 const ORG_REMOTE_EXEC_PATH = join(dataDir, "org-remote-exec.json");
 const ORG_EXEC_RUNTIMES = new Set(["claude", "codex", "hermes", "openclaw", "dsh", "script"]);
-const orgExecActive = new Map();
+const orgExecActive = new KeyedConcurrencyLimiter({
+  limit: Math.max(1, Number(process.env.AGENT_IM_ORG_EXEC_MAX_CONCURRENT) || 4),
+});
 
 function readOrgRemoteExecPolicy() {
   try {
@@ -568,7 +696,14 @@ function sanitizeOrgExecConfig(config) {
   return safe;
 }
 
-const orgExecRuntimes = new Map();
+const orgExecRuntimes = new OrgExecRuntimePool({
+  maxEntries: 200,
+  idleMs: Math.max(60_000, Number(process.env.AGENT_IM_ORG_EXEC_RUNTIME_TTL_MS) || 30 * 60_000),
+});
+const orgExecRuntimeTimer = setInterval(() => {
+  orgExecRuntimes.prune().catch((err) => log(`[org-exec] runtime prune failed: ${err.message}`));
+}, 60_000);
+orgExecRuntimeTimer.unref?.();
 
 async function orgExecRuntimeFor(senderHostId, agentConfig, taskId = null) {
   const safeSender =
@@ -580,36 +715,18 @@ async function orgExecRuntimeFor(senderHostId, agentConfig, taskId = null) {
     .digest("hex")
     .slice(0, 16);
   const key = `${safeSender}:${agentConfig.id ?? agentConfig.name ?? "agent"}:${taskId ?? ""}:${configHash}`;
-  const existing = orgExecRuntimes.get(key);
-  if (existing && existing.type === agentConfig.runtime) return existing.runtime;
-  try {
-    await existing?.runtime?.close?.();
-  } catch {
-    // best effort
-  }
   const hostData = join(dataDir, "org-exec-hosts", safeSender);
   const nodeRoot = workspaceRootFromEnv();
   const workspaceRoot = nodeRoot ? join(nodeRoot, "org-hosts", safeSender) : null;
-  const runtime = await createLocalRuntime(agentConfig, {
-    hostData,
-    workspaceRoot,
-    taskId,
-    toolGate: null,
-    log: (...args) => log(`[org-exec:${safeSender}]`, ...args),
-  });
-  if (orgExecRuntimes.size >= 200) {
-    const [oldestKey, oldest] = orgExecRuntimes.entries().next().value ?? [];
-    if (oldestKey) {
-      orgExecRuntimes.delete(oldestKey);
-      try {
-        await oldest?.runtime?.close?.();
-      } catch {
-        // best effort
-      }
-    }
-  }
-  orgExecRuntimes.set(key, { type: agentConfig.runtime, runtime });
-  return runtime;
+  return orgExecRuntimes.acquire(key, agentConfig.runtime, () =>
+    createLocalRuntime(agentConfig, {
+      hostData,
+      workspaceRoot,
+      taskId,
+      toolGate: null,
+      log: (...args) => log(`[org-exec:${safeSender}]`, ...args),
+    }),
+  );
 }
 
 function sendOrgExecJson(res, status, payload) {
@@ -656,21 +773,20 @@ async function handleOrgHostExecRequest({ res, rawBody, senderHostId }) {
     sendOrgExecJson(res, err.status ?? 400, { error: err.message });
     return;
   }
-  const maxConcurrent = Math.max(1, Number(process.env.AGENT_IM_ORG_EXEC_MAX_CONCURRENT) || 4);
-  const active = orgExecActive.get(senderHostId) ?? 0;
-  if (active >= maxConcurrent) {
+  if (!orgExecActive.tryAcquire(senderHostId)) {
     sendOrgExecJson(res, 429, { error: "remote execution concurrency limit reached" });
     return;
   }
   const taskId = String(body?.taskId ?? body?.envelope?.message?.taskId ?? "").trim() || null;
-  let runtime;
+  let lease;
   try {
-    runtime = await orgExecRuntimeFor(senderHostId, safeConfig, taskId);
+    lease = await orgExecRuntimeFor(senderHostId, safeConfig, taskId);
   } catch (err) {
+    orgExecActive.release(senderHostId);
     sendOrgExecJson(res, 400, { error: err.message });
     return;
   }
-  orgExecActive.set(senderHostId, active + 1);
+  const runtime = lease.runtime;
   writeAudit({
     kind: "org_host_exec_turn",
     senderHostId,
@@ -678,26 +794,33 @@ async function handleOrgHostExecRequest({ res, rawBody, senderHostId }) {
     runtime: safeConfig.runtime,
     ...(taskId ? { taskId } : {}),
   });
-  res.writeHead(200, {
-    "Content-Type": "application/x-ndjson; charset=utf-8",
-    "Cache-Control": "no-cache",
-  });
+  let discardRuntime = false;
   try {
+    res.writeHead(200, {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-cache",
+    });
     const session = await runtime.ensureSession({
       roomId: body?.envelope?.message?.roomId ?? "!unknown",
       threadId: body?.envelope?.message?.threadId ?? "main",
     });
-    for await (const event of runtime.send(session, body?.envelope ?? {})) {
-      res.write(`${JSON.stringify(event)}\n`);
-    }
+    const streamed = await streamRuntimeTurn({
+      runtime,
+      session,
+      envelope: body?.envelope ?? {},
+      res,
+    });
+    discardRuntime = streamed.discarded;
   } catch (err) {
-    res.write(`${JSON.stringify({ type: "error", error: err.message ?? String(err) })}\n`);
+    discardRuntime = true;
+    if (!res.writableEnded && !res.destroyed) {
+      res.write(`${JSON.stringify({ type: "error", error: err.message ?? String(err) })}\n`);
+    }
   } finally {
-    const left = (orgExecActive.get(senderHostId) ?? 1) - 1;
-    if (left > 0) orgExecActive.set(senderHostId, left);
-    else orgExecActive.delete(senderHostId);
+    orgExecActive.release(senderHostId);
+    await lease.release({ discard: discardRuntime || res.destroyed });
+    if (!res.writableEnded && !res.destroyed) res.end();
   }
-  res.end();
 }
 handleOrgHostExecRequest.capability = ({ senderHostId } = {}) => ({
   enabled: orgRemoteExecStatus().enabled,
@@ -728,13 +851,37 @@ if (authEnabled) {
   log("[app] auth disabled (AGENT_IM_AUTH=disabled)");
 }
 
+const goals = new GoalStore(join(dataDir, "goals.json"));
+const automationRuns = new AutomationRunStore(join(dataDir, "automation-runs.json"), {
+  maxRuns: Number(process.env.AGENT_IM_AUTOMATION_MAX_RUNS) || 5000,
+  retentionMs: Number(process.env.AGENT_IM_AUTOMATION_RUN_RETENTION_MS) || 30 * 24 * 60 * 60_000,
+});
+let automationEngine = null;
 const tasks = new TaskStore(join(dataDir, "tasks.json"), {
   maxTerminalTasks: Number(process.env.AGENT_IM_MAX_TASKS) || 5000,
+  onChange: (task, action, meta) => {
+    if (task?.goalId) goals.noteTaskActivity(task.goalId, tasks.list());
+    notifyAutomationTaskChange(task, action, meta);
+  },
 });
-{
-  const stale = tasks.markStale();
-  if (stale) log(`[app] ${stale} active task(s) marked needsAttention after startup`);
-}
+const automations = new AutomationStore(join(dataDir, "automations.json"), {
+  validate: (rule, previous) => validateAutomationRuleTargets(rule, previous),
+});
+automationEngine = new AutomationEngine({
+  rules: automations,
+  runs: automationRuns,
+  sendRoom: (roomId, payload) => sendAsRoom(roomId, payload),
+  resolveRoom: (rule, roomId) => resolveAutomationRoom(rule, roomId),
+  resolveMentions: (text, room, explicit) => strictAutomationMentionIds(text, room, explicit),
+  createTask: (rule, run, step, input) => automationCreateTask(rule, run, step, input),
+  dispatchTask: (rule, run, step, input) => automationDispatchTask(rule, run, step, input),
+  wakeAgent: (rule, run, step, input) => automationWakeAgent(rule, run, step, input),
+  postWebhook: (rule, run, step, input) => automationPostWebhook(rule, run, step, input),
+  canRunRule: automationOwnerIsValid,
+  audit: writeAudit,
+  log,
+});
+const automationWebhookLimiter = new AutomationWebhookLimiter();
 const admin = createMatrixAdmin({
   homeserver: store.homeserver,
   registrationToken: store.registrationToken,
@@ -1092,6 +1239,62 @@ if (gatewayMode === "inprocess") {
   log("[app] gateway process mode: the child process owns the gateway lease");
 }
 
+const KNOWLEDGE_LIMITS_VIEW = { privateChars: 12000, identityPerFile: 4000, identityTotal: 10000 };
+
+function agentHomeDir(agent) {
+  return agent.agentHome ?? join(agentsDir, agent.name);
+}
+
+function safeKnowledgeName(raw) {
+  const name = String(raw ?? "").trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.(md|txt)$/.test(name)) {
+    throw Object.assign(new Error("knowledge file name must be *.md or *.txt"), { status: 400 });
+  }
+  return name;
+}
+
+function readKnowledgeDir(dir, filter) {
+  try {
+    return readdirSync(dir)
+      .filter(filter)
+      .sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+}
+
+function knowledgeSnapshot(agent) {
+  const home = agentHomeDir(agent);
+  const dir = join(home, "knowledge");
+  const names = readKnowledgeDir(dir, (name) => /\.(md|txt)$/i.test(name));
+  const files = names.map((name) => {
+    let content = "";
+    try {
+      content = readFileSync(join(dir, name), "utf8");
+    } catch {
+      // unreadable file: present with empty content
+    }
+    return { name, chars: content.length, bytes: Buffer.byteLength(content, "utf8"), content };
+  });
+  const archiveDir = join(home, "handoff-archive");
+  const archives = readKnowledgeDir(archiveDir, (name) => name.endsWith(".md")).slice(-50);
+  const identityFiles = ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md", "MEMORY.md"].map((name) => {
+    try {
+      const content = readFileSync(join(home, name), "utf8");
+      return { name, chars: content.length };
+    } catch {
+      return { name, chars: 0 };
+    }
+  });
+  return {
+    files,
+    identityFiles,
+    archives,
+    limits: KNOWLEDGE_LIMITS_VIEW,
+    totalChars: files.reduce((sum, file) => sum + file.chars, 0),
+  };
+}
+
 async function performAgentHandoff(agent, { reason = "manual", percent = null } = {}) {
   const rooms = [];
   for (const room of store.rooms.filter((item) => item.memberIds?.includes(agent.id))) {
@@ -1107,8 +1310,13 @@ async function performAgentHandoff(agent, { reason = "manual", percent = null } 
     .filter((task) => task.owner === agent.id && !["done", "cancelled"].includes(task.status))
     .map(taskView);
   const markdown = buildHandoffMarkdown({ agent, rooms, tasks: openTasks });
-  const home = agent.agentHome ?? join(agentsDir, agent.name);
+  const home = agentHomeDir(agent);
   mkdirSync(join(home, "knowledge"), { recursive: true });
+  const archiveDir = join(home, "handoff-archive");
+  mkdirSync(archiveDir, { recursive: true });
+  const archiveName = `handoff-${new Date().toISOString().replace(/[:.]/g, "-")}.md`;
+  const archivePath = join(archiveDir, archiveName);
+  writeFileAtomic(archivePath, markdown);
   const path = join(home, "knowledge", "handoff-latest.md");
   writeFileAtomic(path, markdown);
   const reset = await host.resetAgentSession(agent.id);
@@ -1128,6 +1336,7 @@ async function performAgentHandoff(agent, { reason = "manual", percent = null } 
     kind: "session_handoff",
     agentId: agent.id,
     path,
+    archivePath,
     reset,
     reloaded,
     reason,
@@ -1135,6 +1344,7 @@ async function performAgentHandoff(agent, { reason = "manual", percent = null } 
   });
   return {
     path,
+    archivePath,
     reset: Boolean(reset),
     reloaded,
     rooms: rooms.map((room) => room.id),
@@ -1285,7 +1495,7 @@ async function contextWatchdog() {
       .map((turn) => turn.agentId),
   );
   for (const row of usage.agents) {
-    if (row.contextPercent === null || row.contextPercent < (row.autoHandoffPercent ?? 0.9)) continue;
+    if (row.contextPercent === null || row.contextPercent < (row.autoHandoffPercent ?? 0.75)) continue;
     const agent = store.agent(row.id);
     if (!agent || agent.status !== "active" || agent.autoHandoff === false) continue;
     if (active.has(row.id)) continue;
@@ -1492,7 +1702,32 @@ function expireTaskLeases(now = Date.now()) {
   return expired;
 }
 
+function taskAwarenessFor({ roomId = null, agentId = null } = {}) {
+  return tasks
+    .list()
+    .filter((task) => !["done", "cancelled"].includes(task.status))
+    .filter((task) => (roomId && task.roomId === roomId) || (agentId && task.owner === agentId))
+    .map(taskView);
+}
+
+function goalAwarenessFor({ roomId = null, agentId = null } = {}) {
+  const allTasks = tasks.list();
+  return goals
+    .list({
+      status: "active",
+      shouldInclude: (goal) =>
+        Boolean(
+          (agentId && goal.ownerId === agentId) ||
+          (roomId && goal.roomId === roomId) ||
+          (agentId && allTasks.some((task) => task.goalId === goal.id && task.owner === agentId)),
+        ),
+    })
+    .map((goal) => ({ ...goal, progress: goalProgress(goal, allTasks), ownerName: goalOwnerName(goal) }));
+}
+
 const hostHandlers = {
+  taskProvider: taskAwarenessFor,
+  goalProvider: goalAwarenessFor,
   onEvent: (event) => {
     if (event?.type === "progress") {
       observeAgentEvent(event);
@@ -1509,6 +1744,29 @@ const hostHandlers = {
     maybeSessionRotation(payload.agentId).catch((err) =>
       log(`[app] session rotation check failed: ${err.message}`),
     );
+  },
+  onToolGateTurnEnd: (payload) => {
+    const stale = approvals.markStale({
+      agentId: payload?.agentId,
+      laneKey: payload?.laneKey,
+      slotId: payload?.slotId,
+      turnId: payload?.turnId,
+      epoch: payload?.epoch ?? null,
+      reason: payload?.reason ?? "turn_ended",
+    });
+    for (const approval of stale) {
+      writeAudit({
+        kind: "approval_stale",
+        approvalId: approval.id,
+        agentId: approval.agentId,
+        roomId: approval.roomId ?? null,
+        laneKey: approval.laneKey ?? null,
+        slotId: approval.slotId ?? null,
+        turnId: approval.turnId ?? null,
+        epoch: approval.epoch ?? null,
+        reason: payload?.reason ?? "turn_ended",
+      });
+    }
   },
   onTaskCreate: taskCreatedByAgent,
   onTaskAssign: taskAssignedByAgent,
@@ -1550,6 +1808,7 @@ const host =
     : await createHost({
         store,
         dataDir,
+        parallelismConfig,
         kinds,
         ...hostHandlers,
         onInviteReceived: ({ sender }) => federatedInviterAllowed(sender),
@@ -1570,6 +1829,7 @@ const host =
         log,
       });
 await host.start();
+await refreshParallelismGateCache();
 applyAutoRecoveryPolicy(host.gateway, store.policy);
 for (const room of store.rooms) {
   if (room.paused) {
@@ -1582,6 +1842,23 @@ for (const room of store.rooms) {
 // stale regardless of age. (The old positional call silently used the 30min
 // default, leaving ghost "running" turns after a restart.)
 await host.turnStore.markStale({ olderThanMs: 0 });
+{
+  const stale = tasks.markStale();
+  if (stale) log(`[app] ${stale} active task(s) marked needsAttention after startup`);
+  const recovery = tasks.recoverInterruptedActive({
+    shouldRecover(task) {
+      const owner = task.owner ? store.agent(task.owner) : null;
+      return Boolean(owner && owner.status !== "deleted" && (!owner.hostId || owner.hostId === "local"));
+    },
+  });
+  if (recovery.recovered.length) {
+    log(`[app] ${recovery.recovered.length} interrupted task(s) queued for recovery after restart`);
+  }
+  if (recovery.failed.length) {
+    log(`[app] ${recovery.failed.length} interrupted task(s) exhausted retries after restart`);
+    for (const taskId of recovery.failed) applyAncestorRollup(taskId);
+  }
+}
 
 // Catch context-overflow agents even when their last turn failed (so no
 // onTurnEnd usage arrived). This is the safety net behind the per-turn handoff.
@@ -1936,6 +2213,23 @@ async function applyKilled(kill) {
 // persisted, so a restart does not lose them; an active task is not re-sent.
 const taskTimer = setInterval(tickTasks, 30_000);
 taskTimer.unref?.();
+const taskHeartbeatRaw = process.env.AGENT_IM_TASK_HEARTBEAT_MS;
+const taskHeartbeatMs =
+  taskHeartbeatRaw === undefined
+    ? 5 * 60_000
+    : Number(taskHeartbeatRaw) === 0
+      ? 0
+      : Math.max(30_000, Number(taskHeartbeatRaw) || 5 * 60_000);
+const taskHeartbeatAt = new Map();
+const selfCheckRaw = process.env.AGENT_IM_AGENT_SELF_CHECK_MS;
+const agentSelfCheckMs =
+  selfCheckRaw === undefined
+    ? 10 * 60_000
+    : Number(selfCheckRaw) === 0
+      ? 0
+      : Math.max(1000, Number(selfCheckRaw) || 10 * 60_000);
+const agentSelfCheckAt = new Map();
+const selfCheckWatermarks = new Map();
 let hostStatus = new Map(hosts.list().map((host) => [host.id, host.status]));
 const hostTimer = setInterval(() => {
   const diff = diffHostStatus(hostStatus, hosts.list());
@@ -1955,6 +2249,7 @@ const hostTimer = setInterval(() => {
 hostTimer.unref?.();
 const taskBootTimer = setTimeout(tickTasks, 5_000);
 taskBootTimer.unref?.();
+automationEngine.recover();
 
 function json(res, status, body) {
   const payload = JSON.stringify(body);
@@ -1985,6 +2280,17 @@ async function readBody(req, limit = 256 * 1024) {
   }
 }
 
+async function readRawBody(req, limit = 1024 * 1024) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw Object.assign(new Error("request body too large"), { status: 413 });
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 const nameOf = new Map([store.human.id, ...store.agents.map((a) => a.id)].map((id) => [id, localpart(id)]));
 for (const user of auth.listUsers()) {
   if (user.matrixId) nameOf.set(user.matrixId, user.username);
@@ -1999,6 +2305,42 @@ function displayOf(id) {
   const remoteUser = remoteUserDirectory.get(id);
   if (remoteUser) return remoteUser.displayName || remoteUser.name || localpart(id);
   return localpart(id);
+}
+
+function resolveLocalAvatarUser(identity) {
+  const clean = String(identity ?? "").trim();
+  if (!clean) return null;
+  const user = auth.listUsers().find((item) => item.id === clean || item.matrixId === clean);
+  if (user) {
+    return {
+      userId: user.id,
+      matrixId: user.matrixId ?? null,
+      tenantId: user.tenantId ?? "default",
+      user,
+    };
+  }
+  if (clean === store.human.id || (store.human.matrixId && clean === store.human.matrixId)) {
+    return {
+      userId: store.human.id,
+      matrixId: store.human.matrixId ?? null,
+      tenantId: store.human.tenantId ?? "default",
+      user: store.human,
+    };
+  }
+  return null;
+}
+
+function avatarUrlFor(identity) {
+  const direct = avatarStore.urlFor(identity);
+  if (direct) return direct;
+  const target = resolveLocalAvatarUser(identity);
+  if (!target) return null;
+  return avatarStore.urlFor(target.userId) ?? avatarStore.urlFor(target.matrixId);
+}
+
+function withAvatar(user) {
+  if (!user) return null;
+  return { ...user, avatarUrl: avatarUrlFor(user.matrixId ?? user.id) };
 }
 
 function isHumanId(id) {
@@ -2023,6 +2365,42 @@ function mentionIdsIn(text, room) {
     displayNameOf: mentionDisplayName,
     agentOf: (id) => store.agent(id),
   });
+}
+
+function strictAutomationMentionIds(text, room, explicit = []) {
+  const members = [...new Set(room?.memberIds ?? [])];
+  const memberSet = new Set(members);
+  const out = [];
+  const add = (id) => {
+    if (!memberSet.has(id)) {
+      throw Object.assign(new Error(`mention is not a room member: ${id}`), {
+        code: "unresolved_mention",
+      });
+    }
+    if (!out.includes(id)) out.push(id);
+  };
+  for (const id of explicit ?? []) add(String(id));
+  const options = {
+    includeAll: false,
+    localpartOf: localpart,
+    displayNameOf: mentionDisplayName,
+    agentOf: (id) => store.agent(id),
+  };
+  const raw = String(text ?? "");
+  const tokens = raw.matchAll(
+    /(?<![\p{L}\p{N}._=-])@([\p{L}\p{N}](?:[\p{L}\p{N}._=-]*[\p{L}\p{N}])?(?::[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)?)/gu,
+  );
+  for (const match of tokens) {
+    const token = `@${match[1]}`;
+    const resolved = parseMentionIds(token, members, options);
+    if (resolved.length !== 1) {
+      throw Object.assign(new Error(`unresolved mention: ${token}`), {
+        code: "unresolved_mention",
+      });
+    }
+    add(resolved[0]);
+  }
+  return out;
 }
 
 async function roomMessagesPage(
@@ -2077,6 +2455,9 @@ async function roomMessagesPage(
   const threadCounts = {};
   const threadMessages = [];
   for (const event of visibleMessages) {
+    // Redacted entries are tombstones; a removed reaction must not keep
+    // appearing in the reactions aggregate.
+    if (event.redacted) continue;
     if (event.kind === "reaction" && event.targetId) {
       (reactions[event.targetId] ??= []).push({
         id: event.id,
@@ -2112,7 +2493,7 @@ async function roomThreadPage(roomId, rootId, { limit = 100, from = null, viewer
   }
   const reactions = {};
   for (const event of page.messages) {
-    if (event.kind !== "reaction" || !event.targetId) continue;
+    if (event.redacted || event.kind !== "reaction" || !event.targetId) continue;
     (reactions[event.targetId] ??= []).push({
       id: event.id,
       key: event.key,
@@ -2133,6 +2514,7 @@ function messageView(m) {
     sender: m.sender,
     senderName: nameOf.get(m.sender) ?? localpart(m.sender),
     displayName: displayOf(m.sender),
+    avatarUrl: avatarUrlFor(m.sender),
     kind: m.senderKind,
     msgtype: m.msgtype ?? "m.text",
     text: m.text,
@@ -2228,6 +2610,7 @@ async function roomSummary(room, viewer = null) {
       id,
       name: nameOf.get(id) ?? localpart(id),
       displayName: displayOf(id),
+      avatarUrl: avatarUrlFor(id),
       kind: isHumanId(id) ? "human" : "agent",
       role: store.agent(id)?.role ?? null,
       isSelf: id === viewerId,
@@ -2393,6 +2776,7 @@ async function bootstrap(user = null) {
         ? { hostName: orgHostNameById.get(agent.hostId) }
         : {}),
       security: runtimeSecurity(agent.runtime, agent),
+      ...parallelismForAgent(agent),
     }));
   const viewer = user ?? store.human;
   const viewerId = viewer.matrixId ?? viewer.id ?? store.human.id;
@@ -2410,6 +2794,7 @@ async function bootstrap(user = null) {
           id: item.matrixId,
           name: item.username,
           displayName: item.displayName || item.username,
+          avatarUrl: avatarUrlFor(item.matrixId ?? item.id),
           role: item.role ?? "member",
           kind: "human",
         }))
@@ -2499,21 +2884,34 @@ async function bootstrap(user = null) {
       }
     }
   }
+  const goalRows = goals
+    .list({
+      tenantId: viewer.tenantId ?? "default",
+      shouldInclude: (goal) => goalVisible(goal, user),
+    })
+    .map((goal) => goalView(goal, user));
   return {
     human: {
       id: viewerId,
       name: viewer.username ?? viewer.name ?? localpart(viewer.matrixId ?? viewer.id ?? ""),
       displayName: viewer.displayName ?? viewer.name ?? store.human.displayName,
+      avatarUrl: avatarUrlFor(viewerId),
       role: viewer.role ?? null,
     },
-    humans,
+    humans: humans.map((item) => ({
+      ...item,
+      avatarUrl: item.avatarUrl ?? avatarUrlFor(item.matrixId ?? item.id) ?? null,
+    })),
     orgs,
     homeserver: store.homeserver,
     serverName: store.serverName,
     agents: [...agents, ...orgAgents],
+    goals: goalRows,
     presence: presenceFor(viewer),
     rooms,
     policy: store.policy,
+    parallelism: globalParallelismState(parallelismConfig, gatewayParallelismGate()),
+    upload: { maxMb: uploadMaxMb, maxBytes: uploadMaxBytes, chunkBytes: uploadChunkBytes },
     node: publicNodeInfo(nodeIdentity, { endpoint: nodeEndpoint }),
     orgHosts,
     nodePeers: peerStore.list().map((peer) => ({
@@ -2551,6 +2949,10 @@ async function usageSummary(user = null) {
         lastInputTokens: 0,
         contextPercent: null,
         overBudget: false,
+        cacheReadTokens: 0,
+        uncachedInputTokens: 0,
+        outputTokens: 0,
+        cacheHitRate: null,
       },
     ]),
   );
@@ -2598,6 +3000,24 @@ async function usageSummary(user = null) {
     }
     const inputTokens = Number(entry.usage?.input_tokens ?? entry.usage?.inputTokens ?? 0);
     if (Number.isFinite(inputTokens) && inputTokens > 0) row.lastInputTokens = inputTokens;
+    const cacheRead = Number(
+      entry.usage?.cache_read_input_tokens ??
+        entry.usage?.cached_input_tokens ??
+        entry.usage?.cachedInputTokens ??
+        entry.usage?.prompt_cache_hit_tokens ??
+        0,
+    );
+    const uncachedReported = Number(
+      entry.usage?.uncached_input_tokens ??
+        (entry.usage?.prompt_cache_miss_tokens != null ? entry.usage.prompt_cache_miss_tokens : NaN),
+    );
+    const uncached = Number.isFinite(uncachedReported)
+      ? Math.max(0, uncachedReported)
+      : Math.max(0, inputTokens - (Number.isFinite(cacheRead) ? cacheRead : 0));
+    const outputTokens = Number(entry.usage?.output_tokens ?? entry.usage?.completion_tokens ?? 0);
+    if (Number.isFinite(cacheRead) && cacheRead > 0) row.cacheReadTokens += cacheRead;
+    if (Number.isFinite(uncached) && uncached > 0) row.uncachedInputTokens += uncached;
+    if (Number.isFinite(outputTokens) && outputTokens > 0) row.outputTokens += outputTokens;
     row.totalTurns += 1;
     row.totalCost += cost;
     if (String(entry.ts ?? "").slice(0, 10) === today) {
@@ -2612,6 +3032,8 @@ async function usageSummary(user = null) {
       row.contextWindow > 0 && row.lastInputTokens > 0
         ? Math.min(1, row.lastInputTokens / row.contextWindow)
         : null;
+    const billedInput = row.cacheReadTokens + row.uncachedInputTokens;
+    row.cacheHitRate = billedInput > 0 ? row.cacheReadTokens / billedInput : null;
   }
   const owners = groupUsageByOwner(agents, authEnabled ? auth.listUsers() : []);
   return {
@@ -2623,6 +3045,14 @@ async function usageSummary(user = null) {
     estimatedCost: agents.reduce((n, a) => n + a.estimatedCost, 0),
     todayTurns: agents.reduce((n, a) => n + a.todayTurns, 0),
     todayCost: agents.reduce((n, a) => n + a.todayCost, 0),
+    cacheReadTokens: agents.reduce((n, a) => n + a.cacheReadTokens, 0),
+    uncachedInputTokens: agents.reduce((n, a) => n + a.uncachedInputTokens, 0),
+    outputTokens: agents.reduce((n, a) => n + a.outputTokens, 0),
+    cacheHitRate:
+      agents.reduce((n, a) => n + a.cacheReadTokens + a.uncachedInputTokens, 0) > 0
+        ? agents.reduce((n, a) => n + a.cacheReadTokens, 0) /
+          agents.reduce((n, a) => n + a.cacheReadTokens + a.uncachedInputTokens, 0)
+        : null,
   };
 }
 
@@ -2758,6 +3188,10 @@ async function createAgent(body, actor = null) {
   const displayName = String(body.displayName ?? "").trim() || username;
   const allowedRuntimes = new Set(["claude", "script", ...CLI_RUNTIME_NAMES]);
   const runtime = allowedRuntimes.has(body.runtime) ? body.runtime : "claude";
+  const parallelism = coerceAgentParallelism(body.parallelism, {
+    runtime,
+    config: parallelismConfig,
+  });
   if (body.toolGate && !TOOL_GATE_RUNTIMES.has(runtime)) {
     throw Object.assign(new Error("toolGate is supported for Claude and Codex runtimes"), {
       status: 400,
@@ -2807,6 +3241,8 @@ async function createAgent(body, actor = null) {
     }
   }
 
+  const model = body.model ? String(body.model).trim() : undefined;
+  const defaultContextWindow = contextWindowForModel(model ?? defaultModelForRuntime(runtime));
   const agent = {
     id: account.userId,
     name: username,
@@ -2815,7 +3251,7 @@ async function createAgent(body, actor = null) {
     password,
     accessToken: account.accessToken,
     runtime,
-    model: body.model ? String(body.model).trim() : undefined,
+    model,
     hermesProfile,
     tenantId,
     ownerId,
@@ -2843,15 +3279,24 @@ async function createAgent(body, actor = null) {
     toolsMode,
     toolsEnabled,
     dailyBudgetUsd: Math.max(0, Number(body.dailyBudgetUsd) || 0),
+    parallelism,
     // Operator policy: no app-side context threshold by default. The model's
     // own window still applies; set a positive contextWindow per agent to
     // re-enable the usage alert and auto-handoff.
-    contextWindow: body.contextWindow !== undefined ? Math.max(0, Number(body.contextWindow) || 0) : 0,
+    contextWindow:
+      body.contextWindow !== undefined ? Math.max(0, Number(body.contextWindow) || 0) : defaultContextWindow,
     toolGate: Boolean(body.toolGate),
     fullAccess: body.fullAccess !== false,
     workspaceOnly: Boolean(body.workspaceOnly),
-    autoHandoff: body.autoHandoff === true,
-    autoHandoffPercent: 0.9,
+    autoHandoff: body.autoHandoff !== false,
+    autoHandoffPercent:
+      body.autoHandoffPercent !== undefined
+        ? Math.min(1, Math.max(0.5, Number(body.autoHandoffPercent) || 0.75))
+        : 0.75,
+    ...(body.selfCheck !== undefined ? { selfCheck: Boolean(body.selfCheck) } : {}),
+    ...(parseSelfCheckMs(body.selfCheckMs) !== undefined
+      ? { selfCheckMs: parseSelfCheckMs(body.selfCheckMs) }
+      : {}),
     triage: normalizeTriage(body.triage),
     extraArgs: toolArgsFor(template, toolsMode, runtime, [], body.fullAccess !== false),
     approvedTools: [],
@@ -2862,6 +3307,7 @@ async function createAgent(body, actor = null) {
   };
   store.addAgent(agent);
   await host.attachAgent(agent);
+  auditParallelism(agent, actor?.id ?? "local");
   writeAudit({
     kind: "agent_created",
     agentId: agent.id,
@@ -2892,14 +3338,18 @@ async function createAgent(body, actor = null) {
     toolsMode: agent.toolsMode,
     toolsEnabled: agent.toolsEnabled,
     dailyBudgetUsd: Number(agent.dailyBudgetUsd ?? 0),
+    parallelism: Number(agent.parallelism),
     contextWindow: Number(agent.contextWindow ?? 0),
     toolGate: Boolean(agent.toolGate),
     fullAccess: Boolean(agent.fullAccess),
     workspaceOnly: Boolean(agent.workspaceOnly),
     autoHandoff: agent.autoHandoff !== false,
-    autoHandoffPercent: Number(agent.autoHandoffPercent ?? 0.9),
+    autoHandoffPercent: Number(agent.autoHandoffPercent ?? 0.75),
+    selfCheck: agent.selfCheck !== false,
+    selfCheckMs: agent.selfCheckMs ?? null,
     triage: agent.triage ?? {},
     security: runtimeSecurity(agent.runtime, agent),
+    ...parallelismForAgent(agent),
     status: "idle",
   };
 }
@@ -2914,7 +3364,16 @@ const WAKE_POLICIES = new Set([
   "digest",
 ]);
 
-async function updateAgent(agentId, body) {
+function parseSelfCheckMs(value) {
+  if (value === undefined || value === null) return undefined;
+  const ms = Number(value);
+  if (!Number.isFinite(ms) || ms < 0) {
+    throw Object.assign(new Error("bad selfCheckMs"), { status: 400 });
+  }
+  return ms === 0 ? 0 : Math.max(1000, ms);
+}
+
+async function updateAgent(agentId, body, actor = null) {
   const agent = store.agent(agentId);
   if (!agent || agent.status === "deleted")
     throw Object.assign(new Error("agent not found"), { status: 404 });
@@ -3007,6 +3466,16 @@ async function updateAgent(agentId, body) {
     if (!Number.isFinite(value) || value < 0)
       throw Object.assign(new Error("bad dailyBudgetUsd"), { status: 400 });
     patch.dailyBudgetUsd = value;
+  }
+  let parallelismChanged = false;
+  if (body.parallelism !== undefined) {
+    const next = coerceAgentParallelism(body.parallelism, {
+      runtime: agent.runtime,
+      config: parallelismConfig,
+      missingDefault: false,
+    });
+    parallelismChanged = next !== agent.parallelism;
+    patch.parallelism = next;
   }
   if (body.contextWindow !== undefined) {
     const value = Number(body.contextWindow);
@@ -3138,6 +3607,8 @@ async function updateAgent(agentId, body) {
       throw Object.assign(new Error("bad status"), { status: 400 });
     patch.status = body.status;
   }
+  if (body.selfCheck !== undefined) patch.selfCheck = Boolean(body.selfCheck);
+  if (body.selfCheckMs !== undefined) patch.selfCheckMs = parseSelfCheckMs(body.selfCheckMs);
   if (body.triage !== undefined) {
     patch.triage = { ...(agent.triage ?? {}), ...normalizeTriage(body.triage) };
   }
@@ -3156,6 +3627,8 @@ async function updateAgent(agentId, body) {
     if (patch.roles) engineAgent.roles = patch.roles;
     if (patch.wakePolicy) engineAgent.wakePolicy = patch.wakePolicy;
     if (patch.status) engineAgent.paused = patch.status === "paused";
+    if (patch.sessionScope) engineAgent.sessionScope = patch.sessionScope;
+    if (patch.parallelism !== undefined) engineAgent.parallelism = patch.parallelism;
     if (templateChanged) engineAgent.role = template.role;
     if (fullAccessChanged) engineAgent.toolGate = Boolean(agent.toolGate && !agent.fullAccess);
   }
@@ -3171,6 +3644,7 @@ async function updateAgent(agentId, body) {
     hostChanged
   )
     await host.updateAgent(agent);
+  if (parallelismChanged || hostChanged) auditParallelism(agent, actor?.id ?? "local");
   log(`[app] agent updated ${agent.id}`);
   refreshNodeDiscovery();
   return {
@@ -3189,12 +3663,16 @@ async function updateAgent(agentId, body) {
     toolsMode: agent.toolsMode,
     toolsEnabled: Boolean(agent.toolsEnabled),
     dailyBudgetUsd: Number(agent.dailyBudgetUsd ?? 0),
+    parallelism: Number(agent.parallelism),
     contextWindow: Number(agent.contextWindow ?? 0),
     toolGate: Boolean(agent.toolGate),
     fullAccess: Boolean(agent.fullAccess),
     workspaceOnly: Boolean(agent.workspaceOnly),
     autoHandoff: agent.autoHandoff !== false,
-    autoHandoffPercent: Number(agent.autoHandoffPercent ?? 0.9),
+    autoHandoffPercent: Number(agent.autoHandoffPercent ?? 0.75),
+    selfCheck: agent.selfCheck !== false,
+    selfCheckMs: agent.selfCheckMs ?? null,
+    ...parallelismForAgent(agent),
     triage: agent.triage ?? {},
     approvedTools: agent.approvedTools ?? [],
     wakePolicy: agent.wakePolicy,
@@ -3436,13 +3914,70 @@ function agentCard(agent) {
     communicationStyle: template.communicationStyle ?? [],
     tools: template.tools ?? null,
     toolsMode: agent.toolsMode,
+    parallelism: Number(agent.parallelism),
     knowledgePacks: template.knowledgePacks ?? [],
     handoff: template.handoff ?? [],
     successCriteria: template.successCriteria ?? [],
     status: host.agentStatus(agent.id),
     security: runtimeSecurity(agent.runtime, agent),
     capabilities: host.runtimes.get(agent.id)?.capabilities?.() ?? null,
+    ...parallelismForAgent(agent),
   };
+}
+
+function activeTurnsForAgent(agentId, limit = 16) {
+  return (host.turnStore?.turns ?? [])
+    .filter(
+      (turn) =>
+        turn.agentId === agentId && (turn.status === "running" || turn.status === "awaiting_approval"),
+    )
+    .sort((left, right) => String(right.updatedAt ?? "").localeCompare(String(left.updatedAt ?? "")))
+    .slice(0, Math.max(1, limit))
+    .map((turn) => ({
+      id: turn.id,
+      roomId: turn.roomId ?? null,
+      threadId: turn.threadId ?? null,
+      laneKey: turn.laneKey ?? null,
+      slotId: turn.slotId ?? null,
+      epoch: turn.epoch ?? null,
+      status: turn.status,
+      parallelism: Number(turn.parallelism) || 1,
+      usage: turn.usage ?? null,
+      costUsd: turn.costUsd ?? null,
+      createdAt: turn.createdAt ?? null,
+      updatedAt: turn.updatedAt ?? null,
+    }));
+}
+
+function gatewayParallelismGate() {
+  if (gatewayMode === "process") return parallelismGateSnapshot;
+  return host?.gateway?.parallelismGateState?.() ?? parallelismGateSnapshot;
+}
+
+async function refreshParallelismGateCache() {
+  const state = await host?.gateway?.parallelismGateState?.();
+  if (state && typeof state === "object") parallelismGateSnapshot = state;
+  return parallelismGateSnapshot;
+}
+
+function parallelismForAgent(agent, runtime = host.runtimes.get(agent.id), gate = gatewayParallelismGate()) {
+  const activeTurns = activeTurnsForAgent(agent.id, 100);
+  return {
+    ...parallelismState(agent, runtime, parallelismConfig, gate),
+    activeTurns: activeTurns.slice(0, 16),
+    activeTurnCount: activeTurns.length,
+  };
+}
+
+function auditParallelism(agent, by = "local") {
+  for (const entry of parallelismAuditEntries(
+    agent,
+    host.runtimes.get(agent.id),
+    parallelismConfig,
+    gatewayParallelismGate(),
+  )) {
+    writeAudit({ ...entry, by });
+  }
 }
 
 function directory(searchParams, user = null) {
@@ -3660,6 +4195,8 @@ async function auditEvents(searchParams, user = null) {
   const taskId = String(searchParams.get("taskId") ?? "").trim();
   const roomId = String(searchParams.get("roomId") ?? "").trim();
   const eventId = String(searchParams.get("eventId") ?? "").trim();
+  const ruleId = String(searchParams.get("ruleId") ?? "").trim();
+  const runId = String(searchParams.get("runId") ?? "").trim();
   const order = String(searchParams.get("order") ?? "")
     .trim()
     .toLowerCase();
@@ -3688,6 +4225,8 @@ async function auditEvents(searchParams, user = null) {
     if (taskId && entry.taskId !== taskId) continue;
     if (roomId && entry.roomId !== roomId) continue;
     if (eventId && entry.eventId !== eventId) continue;
+    if (ruleId && entry.ruleId !== ruleId) continue;
+    if (runId && entry.runId !== runId) continue;
     let detail = entry.text ?? entry.reason ?? entry.error ?? "";
     if (entry.input && typeof entry.input === "object") {
       detail = entry.input.command ?? entry.input.file_path ?? entry.input.pattern ?? detail;
@@ -3701,6 +4240,12 @@ async function auditEvents(searchParams, user = null) {
       taskId: entry.taskId ?? null,
       contextId: entry.contextId ?? null,
       eventId: entry.eventId ?? null,
+      ruleId: entry.ruleId ?? null,
+      runId: entry.runId ?? null,
+      actionIndex: Number.isInteger(entry.actionIndex) ? entry.actionIndex : null,
+      triggerType: entry.triggerType ?? null,
+      status: entry.status ?? null,
+      errorCode: entry.errorCode ?? null,
       type: entry.type ?? null,
       name: entry.name ?? null,
       detail: String(detail ?? "").slice(0, 500),
@@ -3717,6 +4262,7 @@ function taskView(task) {
   const owner = task.owner ? store.agent(task.owner) : null;
   const remoteOwner = !owner && task.owner ? orgDmTargets().agents.get(task.owner) : null;
   const room = task.roomId ? store.room(task.roomId) : null;
+  const goal = task.goalId ? goals.get(task.goalId) : null;
   const view = { ...task };
   // Internal idempotency bookkeeping; hidden child ids must not leak through a
   // visible parent's view.
@@ -3727,7 +4273,132 @@ function taskView(task) {
     roomName: room?.name ?? null,
     roomExists: Boolean(room),
     roomState: roomStateForTask(task, room),
+    goalTitle: goal?.title ?? null,
   };
+}
+
+function goalTenantId(goal) {
+  return String(goal?.tenantId ?? "default");
+}
+
+function goalTenantMatches(goal, user) {
+  return !authEnabled || !user || goalTenantId(goal) === String(user.tenantId ?? "default");
+}
+
+function goalVisible(goal, user = null) {
+  if (!goal || !goalTenantMatches(goal, user)) return false;
+  if (!authEnabled || !user) return true;
+  if (goal.roomId) {
+    const room = store.room(goal.roomId);
+    if (room && !canAccessRoom(user, room)) return false;
+  }
+  const ownerAgent = goal.ownerId ? store.agent(goal.ownerId) : null;
+  return !ownerAgent || canSeeAgent(user, ownerAgent);
+}
+
+function goalCanManage(goal, user) {
+  if (!authEnabled) return true;
+  if (!user || !goalTenantMatches(goal, user)) return false;
+  if (user.role === "admin") return true;
+  const userIds = new Set([user.id, user.matrixId].filter(Boolean));
+  if (userIds.has(goal.createdBy) || userIds.has(goal.ownerId)) return true;
+  const ownerAgent = goal.ownerId ? store.agent(goal.ownerId) : null;
+  return Boolean(ownerAgent?.ownerId && userIds.has(ownerAgent.ownerId));
+}
+
+function goalOwnerName(goal) {
+  const agent = goal?.ownerId ? store.agent(goal.ownerId) : null;
+  if (agent) return agent.displayName ?? agent.name ?? goal.ownerId;
+  const user = auth.listUsers().find((item) => item.id === goal?.ownerId || item.matrixId === goal?.ownerId);
+  if (user) return user.displayName || user.username || goal.ownerId;
+  if (goal?.ownerId === store.human.id || goal?.ownerId === store.human.matrixId) {
+    return store.human.displayName || store.human.name || goal.ownerId;
+  }
+  return goal?.ownerId ?? null;
+}
+
+function goalOwnerMentionId(goal) {
+  const agent = goal?.ownerId ? store.agent(goal.ownerId) : null;
+  if (agent) return agent.id;
+  const user = auth.listUsers().find((item) => item.id === goal?.ownerId || item.matrixId === goal?.ownerId);
+  if (user) return user.matrixId ?? user.id;
+  if (goal?.ownerId === store.human.id || goal?.ownerId === store.human.matrixId) {
+    return store.human.matrixId ?? store.human.id;
+  }
+  return goal?.ownerId ?? null;
+}
+
+function goalView(goal, user = null) {
+  const progress = goalProgress(goal, tasks.list());
+  return {
+    ...goal,
+    ownerName: goalOwnerName(goal),
+    progress,
+    taskCount: progress.total,
+    canManage: goalCanManage(goal, user),
+  };
+}
+
+function goalDetail(goal, user = null) {
+  return {
+    ...goalView(goal, user),
+    tasks: goalTasksFor(goal, tasks.list())
+      .filter((task) => !authEnabled || !user || taskVisible(user, task))
+      .map(taskView),
+  };
+}
+
+function validateGoalOwner(ownerId, tenantId, user = null) {
+  const id = String(ownerId ?? "").trim();
+  if (!id) throw Object.assign(new Error("goal ownerId required"), { status: 400 });
+  const agent = store.agent(id);
+  if (agent) {
+    if (agent.status === "deleted") throw Object.assign(new Error("goal owner not found"), { status: 404 });
+    if (agentTenantId(agent) !== tenantId) {
+      throw Object.assign(new Error("goal owner not found"), { status: 404 });
+    }
+    if (authEnabled && user && user.role !== "admin" && !canSeeAgent(user, agent)) {
+      throw Object.assign(new Error("goal owner not found"), { status: 404 });
+    }
+    return agent.id;
+  }
+  const targetUser = auth
+    .listUsers()
+    .find((item) => (item.id === id || item.matrixId === id) && item.status !== "deleted");
+  if (targetUser && String(targetUser.tenantId ?? "default") === tenantId) {
+    return targetUser.id;
+  }
+  if (
+    (id === store.human.id || id === store.human.matrixId) &&
+    String(store.human.tenantId ?? "default") === tenantId
+  ) {
+    return store.human.id;
+  }
+  throw Object.assign(new Error("goal owner not found"), { status: 404 });
+}
+
+function validateGoalRoom(roomId, tenantId, user = null) {
+  if (!roomId) return null;
+  const room = store.room(String(roomId));
+  if (!room || roomTenantId(room) !== tenantId) {
+    throw Object.assign(new Error("goal room not found"), { status: 404 });
+  }
+  if (authEnabled && user && !canAccessRoom(user, room)) {
+    throw Object.assign(new Error("goal room not found"), { status: 404 });
+  }
+  return room.id;
+}
+
+function validateGoalTaskIds(values, tenantId, user = null) {
+  if (!Array.isArray(values)) throw Object.assign(new Error("taskIds must be an array"), { status: 400 });
+  const ids = [...new Set(values.map((value) => String(value).trim()).filter(Boolean))];
+  for (const id of ids) {
+    const task = tasks.get(id);
+    if (!task || taskTenantOf(task) !== tenantId || (authEnabled && user && !taskVisible(user, task))) {
+      throw Object.assign(new Error(`goal task not found: ${id}`), { status: 404 });
+    }
+  }
+  return ids;
 }
 
 function taskAgent(agentId) {
@@ -3765,7 +4436,7 @@ function taskRoom(roomId) {
   return room;
 }
 
-async function roomRequestedByAgent({ agentId, roomKind, roomName, targets, requester, requesterKind }) {
+async function roomRequestedByAgent({ agentId, roomKind, roomName, targets, reason = "", requester }) {
   if (store.policy.agentRooms !== "open") return null;
   const requesterAgent = store.agent(agentId);
   if (!requesterAgent || requesterAgent.status === "deleted") return null;
@@ -3791,17 +4462,14 @@ async function roomRequestedByAgent({ agentId, roomKind, roomName, targets, requ
     const target = store.agent(targets[0]);
     if (target && target.allowPeerDm === false) return null;
   }
-  const requesterIsAgent =
-    requesterKind !== undefined ? requesterKind === "agent" : Boolean(store.agent(requester));
+  // REQUEST_ROOM is always emitted by the acting agent, so the agent joins as
+  // the room leader even when a human message triggered the turn. The human
+  // sender/owner remains the room creator and can see the room.
   const { ids: requestedIds, leaderId } = roomRequestMembers({
     agentId,
     targets: targets ?? [],
-    requesterKind: requesterIsAgent ? "agent" : "human",
   });
-  // A human asked through an agent (e.g. intake): the acting agent is only a
-  // tool and stays out unless it was explicitly targeted. An agent asking for
-  // itself keeps itself as leader.
-  const inviter = requesterIsAgent ? owner : initiator;
+  const inviter = owner;
   const ids = requestedIds.filter((id) => {
     const agent = store.agent(id);
     if (!agent || agent.status === "deleted") return false;
@@ -3835,10 +4503,19 @@ async function roomRequestedByAgent({ agentId, roomKind, roomName, targets, requ
     log(
       `[app] agent room request auto-created ${result.room.id} by ${agentId} requester=${initiator?.id ?? "local"} leader=${leader}`,
     );
-    // A created room starts empty; without a seed message the leader would
-    // only report "room created" in the old room and never start working in
-    // the new one. The requester's human seeds it, not the service account.
-    if (!result.existing && roomKind !== "dm") {
+    // DMs are seeded by the gateway (in the requesting agent's own client,
+    // after membership sync) so the target wakes instead of the seed being
+    // dropped as an own-agent echo. A repeated REQUEST_ROOM that resolves to
+    // an existing DM still sends the reason as a new message and wakes the
+    // target. Groups get a kickoff from the room creator on creation.
+    let seed = null;
+    if (roomKind === "dm") {
+      seed = {
+        text: dmSeedText({ targetName: targetNames[0] ?? names[0] ?? "", body: reason, targetNames }),
+        mentions: targets ?? [],
+        intent: "chat",
+      };
+    } else if (!result.existing) {
       const leaderName = store.agent(leader)?.displayName ?? leader;
       try {
         await sendAsRoom(
@@ -3856,7 +4533,7 @@ async function roomRequestedByAgent({ agentId, roomKind, roomName, targets, requ
         log(`[app] agent room seed failed ${result.room.id}: ${err.message}`);
       }
     }
-    return { room: result.room, existing: result.existing };
+    return { room: result.room, existing: result.existing, seed };
   } catch (err) {
     log(`[app] agent room request failed: ${err.message}`);
     return null;
@@ -4203,6 +4880,7 @@ async function taskCreatedByAgent({
   acceptance = null,
   kind = null,
   mode = null,
+  automation = null,
 }) {
   const agent = taskAgent(agentId);
   const room = taskRoom(roomId);
@@ -4280,11 +4958,13 @@ async function taskCreatedByAgent({
     dueAt: Number.isFinite(parsedDue) ? new Date(parsedDue).toISOString() : null,
     createdBy: agentId,
     parentId: parent?.id ?? null,
+    goalId: parent?.goalId ?? null,
     depth,
     acceptance,
     kind: normalizedKind,
     workspaceId: parentWorkspaceId,
     workspaceMode: inheritedWorkspaceMode,
+    origin: taskOriginFromAutomation(automation),
   });
   tasks.addCheckpoint(
     task.id,
@@ -4308,6 +4988,7 @@ async function taskAssignedByAgent({
   title,
   dueAt = null,
   dependsOn = [],
+  automation = null,
 }) {
   const assigner = taskAgent(agentId);
   const room = taskRoom(roomId);
@@ -4364,6 +5045,7 @@ async function taskAssignedByAgent({
       dueAt: effectiveDue,
       createdBy: agentId,
       dependsOn: dependencies,
+      origin: taskOriginFromAutomation(automation),
     });
     tasks.addCheckpoint(task.id, `assigned via ASSIGN by ${agentId}`, agentId);
     const nodeWorkspace = provisionNodeTaskWorkspace(task, {
@@ -4421,7 +5103,7 @@ async function notifyTaskAssigner(task, ownerId, summary, status = "done") {
   });
 }
 
-async function taskDoneByAgent({ taskId, agentId, summary, claimEpoch = null }) {
+async function taskDoneByAgent({ taskId, agentId, summary, claimEpoch = null, automation = null }) {
   const task = tasks.get(taskId);
   if (!task) return null;
   const stale = staleClaimSubmit(task, agentId, claimEpoch);
@@ -4440,8 +5122,13 @@ async function taskDoneByAgent({ taskId, agentId, summary, claimEpoch = null }) 
   const planned = planTaskDone({ task, children });
   let updated = task;
   const release = planTerminalClaimRelease(task);
-  if (planned.patch || task.claim) {
-    updated = tasks.update(task.id, { ...(planned.patch ?? {}), ...release });
+  const automationOrigin = taskOriginFromAutomation(automation);
+  if (planned.patch || task.claim || automationOrigin) {
+    updated = tasks.update(task.id, {
+      ...(planned.patch ?? {}),
+      ...release,
+      ...(automationOrigin ? { origin: automationOrigin } : {}),
+    });
   }
   writeAudit({
     kind: "task_done_transition",
@@ -4452,7 +5139,7 @@ async function taskDoneByAgent({ taskId, agentId, summary, claimEpoch = null }) 
     status: updated?.status ?? task.status,
   });
   // A child completion/block can change its ancestors; recompute bottom-up.
-  applyAncestorRollup(task.id);
+  applyAncestorRollup(task.id, { origin: automationOrigin });
   if (updated && planned.action === "done") {
     try {
       await notifyTaskAssigner(updated, agentId, summary);
@@ -4468,7 +5155,14 @@ async function taskDoneByAgent({ taskId, agentId, summary, claimEpoch = null }) 
   return updated ? taskView(updated) : null;
 }
 
-async function setTaskStatusByAgent({ taskId, agentId, summary, status, claimEpoch = null }) {
+async function setTaskStatusByAgent({
+  taskId,
+  agentId,
+  summary,
+  status,
+  claimEpoch = null,
+  automation = null,
+}) {
   const task = tasks.get(taskId);
   if (!task) return null;
   const stale = staleClaimSubmit(task, agentId, claimEpoch);
@@ -4480,9 +5174,15 @@ async function setTaskStatusByAgent({ taskId, agentId, summary, status, claimEpo
   if (task.status === "done" || task.status === "cancelled") return null;
   tasks.addCheckpoint(task.id, `agent ${status.toUpperCase()}: ${summary}`, agentId);
   const release = planTerminalClaimRelease(task);
-  const updated = tasks.update(task.id, { status, lastError: summary, ...release });
+  const automationOrigin = taskOriginFromAutomation(automation);
+  const updated = tasks.update(task.id, {
+    status,
+    lastError: summary,
+    ...release,
+    ...(automationOrigin ? { origin: automationOrigin } : {}),
+  });
   tasks.reconcileDependencies();
-  if (updated) applyAncestorRollup(task.id);
+  if (updated) applyAncestorRollup(task.id, { origin: automationOrigin });
   if (updated && status === "blocked") {
     await notifier
       .notify({
@@ -4533,7 +5233,7 @@ async function taskAwaitingByAgent({ taskId, agentId, summary }) {
   return taskView(tasks.get(task.id));
 }
 
-async function taskFailedByAgent({ taskId, agentId, summary, claimEpoch = null }) {
+async function taskFailedByAgent({ taskId, agentId, summary, claimEpoch = null, automation = null }) {
   const task = tasks.get(taskId);
   if (!task) return null;
   const stale = staleClaimSubmit(task, agentId, claimEpoch);
@@ -4544,11 +5244,13 @@ async function taskFailedByAgent({ taskId, agentId, summary, claimEpoch = null }
   }
   if (task.status === "done" || task.status === "cancelled") return null;
   tasks.addCheckpoint(task.id, `agent FAIL: ${summary}`, agentId);
+  const automationOrigin = taskOriginFromAutomation(automation);
+  if (automationOrigin) tasks.update(task.id, { origin: automationOrigin });
   let updated = tasks.scheduleRetry(task.id, summary);
   const release = planTerminalClaimRelease(task);
   if (Object.keys(release).length) updated = tasks.update(task.id, release) ?? updated;
   tasks.reconcileDependencies();
-  if (updated) applyAncestorRollup(task.id);
+  if (updated) applyAncestorRollup(task.id, { origin: automationOrigin });
   if (updated && (updated.needsAttention || ["blocked", "failed"].includes(updated.status))) {
     await notifier
       .notify({
@@ -4574,7 +5276,7 @@ async function taskFailedByAgent({ taskId, agentId, summary, claimEpoch = null }
   return updated ? taskView(updated) : null;
 }
 
-function applyAncestorRollup(childId, { includeSelf = false } = {}) {
+function applyAncestorRollup(childId, { includeSelf = false, origin = null } = {}) {
   const list = tasks.list();
   const child = tasks.get(childId);
   const patches = planAncestorRollup({
@@ -4585,7 +5287,10 @@ function applyAncestorRollup(childId, { includeSelf = false } = {}) {
     childTenant: taskTenantOf(child),
   });
   for (const item of patches) {
-    const updated = tasks.update(item.taskId, item.patch);
+    const updated = tasks.update(item.taskId, {
+      ...item.patch,
+      ...(origin ? { origin } : {}),
+    });
     if (!updated) continue;
     writeAudit({
       kind: "task_rollup",
@@ -4647,6 +5352,18 @@ async function createTask(body, user = null) {
   try {
     const parentId = String(body.parentId ?? "").trim();
     const parent = parentId ? tasks.get(parentId) : null;
+    const goalIdInput =
+      body.goalId !== undefined && body.goalId !== null && String(body.goalId).trim()
+        ? String(body.goalId).trim()
+        : null;
+    const goalId = body.goalId !== undefined ? goalIdInput : (parent?.goalId ?? null);
+    const goal = goalId ? goals.get(goalId) : null;
+    if (goalId && !goalVisible(goal, user)) {
+      throw Object.assign(new Error("goal not found"), { status: 404 });
+    }
+    if (goal && authEnabled && user && !goalCanManage(goal, user)) {
+      throw Object.assign(new Error("cannot add tasks to this goal"), { status: 403 });
+    }
     // A child inherits the parent room unless the caller supplies the same one.
     const room = body.roomId ? taskRoom(body.roomId) : parent?.roomId ? taskRoom(parent.roomId) : null;
     const owner = body.owner ? taskAgent(body.owner) : null;
@@ -4752,6 +5469,7 @@ async function createTask(body, user = null) {
       priority: body.priority,
       dependsOn,
       parentId: parent?.id ?? null,
+      goalId,
       depth,
       acceptance: body.acceptance ?? null,
       kind,
@@ -4905,6 +5623,19 @@ async function updateTask(taskId, body, user = null) {
       throw Object.assign(new Error("owner and room are in different tenants"), { status: 409 });
     }
     const patch = { ...patchPlan.patch };
+    const previousGoalId = current.goalId ?? null;
+    if (patch.goalId !== undefined) {
+      const nextGoalId =
+        patch.goalId === null || patch.goalId === "" ? null : String(patch.goalId).trim() || null;
+      const goal = nextGoalId ? goals.get(nextGoalId) : null;
+      if (nextGoalId && !goalVisible(goal, user)) {
+        throw Object.assign(new Error("goal not found"), { status: 404 });
+      }
+      if (goal && authEnabled && user && !goalCanManage(goal, user)) {
+        throw Object.assign(new Error("cannot assign this goal"), { status: 403 });
+      }
+      patch.goalId = nextGoalId;
+    }
     // Changing the owner must not leave the old owner's live claim/assignee
     // behind: it would block everybody else while the old claimant can no
     // longer DONE.
@@ -5046,6 +5777,10 @@ async function updateTask(taskId, body, user = null) {
     const parentBefore = current.parentId ?? null;
     const task = tasks.update(taskId, patch);
     if (!task) throw Object.assign(new Error("task not found"), { status: 404 });
+    if (previousGoalId !== (task.goalId ?? null)) {
+      if (previousGoalId) goals.noteTaskActivity(previousGoalId, tasks.list());
+      if (task.goalId) goals.noteTaskActivity(task.goalId, tasks.list());
+    }
     tasks.reconcileDependencies();
     if (patch.status !== undefined && task.status !== statusBefore) applyAncestorRollup(task.id);
     const parentAfter = task.parentId ?? null;
@@ -5142,8 +5877,8 @@ async function dispatchTask(task, by = "human") {
     }
   }
   if (!remoteOwner && owner?.status === "paused") {
-    blockTaskForOwner(task, "owner paused");
-    applyAncestorRollup(task.id);
+    // Keep recovered/pending work pending while its owner is paused so a
+    // temporary pause does not become a blocked task after a restart.
     throw Object.assign(new Error("owner 已暂停，先恢复再派发"), { status: 409 });
   }
   const runtimeStatus =
@@ -5213,9 +5948,14 @@ async function dispatchTask(task, by = "human") {
   }
   const mention = owner ? `@${owner.displayName} ` : "";
   const repeat = task.intervalMinutes > 0 || Boolean(task.cron);
-  const text = repeat
+  let text = repeat
     ? `任务到期：${task.title}\n${task.description || ""}\n${mention}这是重复任务，按内容汇报即可，不要 DONE。`
     : `任务到期：${task.title}\n${task.description || ""}\n${mention}请接手；完成后把任务标记为 done。`;
+  const linkedGoal = task.goalId ? goals.get(task.goalId) : null;
+  if (linkedGoal) {
+    text += `\n\n关联目标：${linkedGoal.title}（${linkedGoal.id}）`;
+    if (linkedGoal.acceptance) text += `\n目标验收标准：${linkedGoal.acceptance}`;
+  }
   tasks.dispatch(task.id, by);
   try {
     const payload = {
@@ -5590,9 +6330,10 @@ async function decomposeTaskById(taskId, body, user = null) {
   }
   let created;
   try {
-    created = tasks.createBatch(planned.children, {
-      decomposition: { parentId: parent.id, key },
-    });
+    created = tasks.createBatch(
+      planned.children.map((spec) => ({ ...spec, goalId: parent.goalId ?? null })),
+      { decomposition: { parentId: parent.id, key } },
+    );
   } catch (err) {
     if (err.code === "decomposition_key") {
       const replayAfterRace = replayDecomposition(tasks.get(taskId), key);
@@ -5901,6 +6642,67 @@ async function addTaskArtifacts(taskId, body, user = null) {
 }
 
 let taskTickRunning = false;
+function agentSelfCheckIntervalMs(agent, fallbackMs = agentSelfCheckMs) {
+  if (!agent || agent.status === "deleted" || agent.status === "paused") return 0;
+  // Script runtimes have no judgment: a self-check prompt would be relayed or
+  // echoed instead of answered, which can self-sustain across agents.
+  if (agent.runtime === "script") return 0;
+  if (agent.selfCheck === false) return 0;
+  if (agent.selfCheckMs !== undefined && agent.selfCheckMs !== null) {
+    const ms = Number(agent.selfCheckMs);
+    if (!Number.isFinite(ms)) return fallbackMs;
+    return ms === 0 ? 0 : Math.max(1000, ms);
+  }
+  return fallbackMs;
+}
+
+// Per-room read watermark: the latest turn START for this agent in each room.
+// A busy turn in room A must not mark messages that arrived meanwhile in room
+// B as read (messages created after a turn started are still unread).
+function lastAgentActivityByRoom(agentId) {
+  const byRoom = new Map();
+  for (const turn of host.turnStore?.turns ?? []) {
+    if (turn.agentId !== agentId || !turn.roomId) continue;
+    const at = Date.parse(turn.createdAt ?? turn.updatedAt ?? "");
+    if (!Number.isFinite(at)) continue;
+    if (at > (byRoom.get(turn.roomId) ?? 0)) byRoom.set(turn.roomId, at);
+  }
+  return byRoom;
+}
+
+const goalStallMs = Math.max(60_000, Number(process.env.AGENT_IM_GOAL_STALL_MS) || 24 * 60 * 60_000);
+
+async function checkGoalAttention() {
+  for (const goal of goals.list({ status: "active" })) {
+    const reason = goalAttentionReason(goal, Date.now(), goalStallMs);
+    if (!reason) continue;
+    const message =
+      reason === "due"
+        ? `目标「${goal.title}」已到期，请检查任务和验收标准。`
+        : `目标「${goal.title}」超过 ${Math.round(goalStallMs / 3_600_000)} 小时没有活动，请检查是否停滞。`;
+    goals.noteTaskActivity(goal.id, tasks.list(), { needsAttention: true });
+    goals.addCheckpoint(goal.id, message, "scheduler");
+    writeAuditBestEffort({
+      kind: "goal_attention",
+      goalId: goal.id,
+      tenantId: goalTenantId(goal),
+      reason,
+      by: "scheduler",
+    });
+    if (goal.roomId && store.room(goal.roomId)) {
+      const mentionId = goalOwnerMentionId(goal);
+      void sendAsRoom(goal.roomId, {
+        text: `目标提醒：${message}`,
+        mentions: mentionId ? [mentionId] : [],
+        intent: "chat",
+      }).catch((err) => log(`[app] goal room reminder failed ${goal.id}: ${err.message}`));
+    }
+    void notifier
+      .notify({ title: "Goal 需要关注", text: message, severity: "high" })
+      .catch((err) => log(`[app] goal operator reminder failed ${goal.id}: ${err.message}`));
+  }
+}
+
 async function tickTasks() {
   if (taskTickRunning) return;
   taskTickRunning = true;
@@ -5909,12 +6711,16 @@ async function tickTasks() {
     if (reconciled) log(`[app] task dependencies reconciled: ${reconciled}`);
     const expired = expireTaskLeases();
     if (expired) log(`[app] expired workspace leases: ${expired}`);
+    await checkGoalAttention();
+    automationEngine.synchronizeOwners();
+    automationEngine.tickSchedule(Date.now());
     // The ledger remains the dispatcher: due() owns dueAt/recurrence and
     // dispatchTask persists state. Eligibility comes only from claimBlockers
     // (taskEligibility): group/verify tasks, unfinished children, unmet
     // dependencies, missing rooms, and active claims are skipped. A parent is
     // never dispatched as a work item while children are open.
     const graph = buildTaskGraph(tasks.list());
+    const dispatchedOwners = new Set();
     for (const task of tasks.due()) {
       // The graph is a snapshot; re-read status/claim before each await.
       const current = tasks.get(task.id);
@@ -5922,8 +6728,164 @@ async function tickTasks() {
       if (claimBlockers(current, graph).length) continue;
       try {
         await dispatchTask(current, "scheduler");
+        if (current.owner) dispatchedOwners.add(current.owner);
       } catch (err) {
         log(`[app] task dispatch ${task.id} failed: ${err.message}`);
+      }
+    }
+    if (taskHeartbeatMs > 0) {
+      const idleAgentIds = store.agents
+        .filter(
+          (agent) =>
+            agent.status !== "deleted" &&
+            agent.status !== "paused" &&
+            !dispatchedOwners.has(agent.id) &&
+            host.agentStatus?.(agent.id) === "idle",
+        )
+        .map((agent) => agent.id);
+      const heartbeatGraph = buildTaskGraph(tasks.list());
+      for (const task of planIdleTaskHeartbeat({
+        tasks: tasks.list(),
+        idleAgentIds,
+        lastHeartbeatAt: taskHeartbeatAt,
+        now: Date.now(),
+        cooldownMs: taskHeartbeatMs,
+      })) {
+        const current = tasks.get(task.id);
+        if (!current || current.status !== "pending" || current.claim || current.needsAttention) continue;
+        if (claimBlockers(current, heartbeatGraph).length) continue;
+        taskHeartbeatAt.set(current.owner, Date.now());
+        try {
+          await dispatchTask(current, "idle_heartbeat");
+          dispatchedOwners.add(current.owner);
+          agentSelfCheckAt.set(current.owner, Date.now());
+          log(`[app] idle heartbeat dispatched ${current.id} to ${current.owner}`);
+        } catch (err) {
+          log(`[app] idle heartbeat dispatch ${current.id} failed: ${err.message}`);
+        }
+      }
+    }
+    // Agent self-check fallback (quiet-room, one-shot per message watermark):
+    // only when the agent is idle, an actionable signal exists (mention /
+    // request / direct DM / ready task), the room has been quiet for the
+    // configured interval (no new message and no agent activity), and this
+    // signal watermark has not been checked yet. No repeated polling without
+    // new signals.
+    if (
+      agentSelfCheckMs > 0 ||
+      store.agents.some((agent) => agent.selfCheck !== undefined || agent.selfCheckMs !== undefined)
+    ) {
+      const now = Date.now();
+      const graph = buildTaskGraph(tasks.list());
+      const idleAgents = store.agents.filter(
+        (agent) =>
+          agent.status !== "deleted" &&
+          agent.status !== "paused" &&
+          !dispatchedOwners.has(agent.id) &&
+          host.agentStatus?.(agent.id) === "idle",
+      );
+      for (const agent of idleAgents) {
+        const intervalMs = agentSelfCheckIntervalMs(agent);
+        if (!(intervalMs > 0)) continue;
+        if (now - (agentSelfCheckAt.get(agent.id) ?? 0) < intervalMs) continue;
+        const readyTasks = tasks
+          .list()
+          .filter(
+            (task) =>
+              task.status === "pending" &&
+              task.owner === agent.id &&
+              !task.claim &&
+              !task.needsAttention &&
+              (!task.dueAt || Date.parse(task.dueAt) <= now),
+          )
+          .filter((task) => claimBlockers(task, graph).length === 0)
+          .sort(
+            (left, right) =>
+              Number(right.priority ?? 0) - Number(left.priority ?? 0) ||
+              String(left.createdAt ?? "").localeCompare(String(right.createdAt ?? "")) ||
+              String(left.id).localeCompare(String(right.id)),
+          );
+        const lastActivity = lastAgentActivityByRoom(agent.id);
+        const unread =
+          typeof host.gateway?.selfCheckSignals === "function"
+            ? host.gateway.selfCheckSignals(agent.id, {
+                sinceByRoom: lastActivity,
+              })
+            : { count: 0, mentions: 0, rooms: [], actionableCount: 0, roomDetails: [] };
+        const quietRooms = (unread.roomDetails ?? [])
+          .filter((detail) => detail.actionable > 0)
+          .filter((detail) => {
+            const room = store.room(detail.roomId);
+            return room && !room.paused;
+          })
+          .filter((detail) => {
+            const key = `${agent.id}|${detail.roomId}`;
+            const checked = selfCheckWatermarks.get(key);
+            if (!checked) return true;
+            return !(
+              Number(checked.latestActionableAt ?? 0) >= Number(detail.latestActionableAt ?? 0) &&
+              checked.latestActionableId === detail.latestActionableId
+            );
+          })
+          .filter((detail) => {
+            const lastRoomMessage = Number(detail.lastMessageAt) || 0;
+            const lastAgentTurn = Number(lastActivity.get(detail.roomId)) || 0;
+            return now - Math.max(lastRoomMessage, lastAgentTurn) >= intervalMs;
+          })
+          .sort(
+            (left, right) => Number(right.latestActionableAt ?? 0) - Number(left.latestActionableAt ?? 0),
+          );
+        if (!readyTasks.length && !quietRooms.length) continue;
+        agentSelfCheckAt.set(agent.id, now);
+        if (readyTasks.length) {
+          const task = readyTasks[0];
+          try {
+            await dispatchTask(task, "self_check");
+            agentSelfCheckAt.set(agent.id, Date.now());
+            writeAudit({
+              kind: "self_check_wake",
+              agentId: agent.id,
+              reason: "ready_task",
+              taskId: task.id,
+              roomId: task.roomId ?? null,
+            });
+            log(`[app] self-check dispatched ${task.id} to ${agent.id}`);
+          } catch (err) {
+            log(`[app] self-check dispatch ${task.id} failed: ${err.message}`);
+          }
+          continue;
+        }
+        const target = quietRooms[0];
+        const roomId = target.roomId;
+        if (!roomId) continue;
+        const wmKey = `${agent.id}|${roomId}`;
+        selfCheckWatermarks.set(wmKey, {
+          latestActionableAt: target.latestActionableAt,
+          latestActionableId: target.latestActionableId,
+          checkedAt: now,
+        });
+        const quietMinutes = Math.max(1, Math.round(intervalMs / 60000));
+        const prompt =
+          `[自检] 仅你可见的内部提示（sender=system 不是房间成员，不要 @system）。` +
+          `房间已安静约 ${quietMinutes} 分钟，存在 ${target.actionable} 条需要你处理的信号` +
+          `（其中 @你 ${target.mentions} 条）。请查看最近消息并自行判断是否需要行动；没有需要处理的事项请回复 PASS。`;
+        try {
+          const woke = await host.gateway.selfCheck(agent.id, {
+            roomId,
+            reason: "unread_messages",
+            prompt,
+          });
+          if (woke?.woken) {
+            log(`[app] self-check woke ${agent.id} room=${roomId} actionable=${target.actionable}`);
+          } else if (woke?.reason && woke.reason !== "duplicate") {
+            // Busy/race prevented the wake (e.g. a turn just started); keep the
+            // same watermark eligible for a later attempt after cooldown.
+            selfCheckWatermarks.delete(wmKey);
+          }
+        } catch (err) {
+          selfCheckWatermarks.delete(wmKey);
+          log(`[app] self-check wake ${agent.id} failed: ${err.message}`);
+        }
       }
     }
   } finally {
@@ -6460,7 +7422,11 @@ async function createGroup(body, user = null) {
       throw Object.assign(new Error(`cannot get Matrix token for ${humanUser.username}`), { status: 502 });
     await admin.join(token, roomId);
   }
-  const speakingMode = ["all", "mentions", "lead"].includes(body.speakingMode) ? body.speakingMode : "all";
+  // Default to "lead": an @/reply/task wakes only the addressed agents, while
+  // an unaddressed human message goes to one leader instead of nobody (pure
+  // "mentions" leaves a room silent) or everyone ("all"). Rooms can still opt
+  // into "mentions" or "all" explicitly.
+  const speakingMode = ["all", "mentions", "lead"].includes(body.speakingMode) ? body.speakingMode : "lead";
   const leaderId = body.leaderId && memberIds.includes(String(body.leaderId)) ? String(body.leaderId) : null;
   const room = store.addRoom({
     id: roomId,
@@ -7175,6 +8141,10 @@ function taskTenantOf(task) {
     const agent = store.agent(task.owner);
     if (agent) return agentTenantId(agent);
   }
+  if (task.goalId) {
+    const goal = goals.get(task.goalId);
+    if (goal) return goalTenantId(goal);
+  }
   return null;
 }
 
@@ -7231,6 +8201,10 @@ function auditTenantFor(entry = {}) {
   if (entry.turnId) {
     const tenantId = turnTenantOf(host.turnStore.get(entry.turnId));
     if (tenantId) return tenantId;
+  }
+  if (entry.goalId) {
+    const goal = goals.get(String(entry.goalId));
+    if (goal) return goalTenantId(goal);
   }
   return store.human?.tenantId ?? "default";
 }
@@ -7362,6 +8336,783 @@ function requireAdmin(user) {
 function requireAdminOrLocal(user) {
   if (!authEnabled) return;
   if (!user || user.role !== "admin") throw Object.assign(new Error("admin only"), { status: 403 });
+}
+
+// Host-level control plane: only admins of the bound host tenant may read or
+// change it (another tenant's admin is not the host master).
+function requireHostTenantAdmin(user) {
+  requireAdminOrLocal(user);
+  if (authEnabled && (!user || !sameTenant(store.human, user))) {
+    throw Object.assign(new Error("host tenant admin required"), { status: 403 });
+  }
+}
+
+function requireAutomationAdmin(user) {
+  if (authEnabled && user?.role === "admin" && !sameTenant(store.human, user)) {
+    throw Object.assign(new Error("automation not found"), {
+      status: 404,
+      code: "automation_not_found",
+    });
+  }
+  try {
+    requireHostTenantAdmin(user);
+  } catch (error) {
+    if (error.status === 403) error.code = "automation_admin_required";
+    throw error;
+  }
+}
+
+function automationTenantId() {
+  return String(store.human.tenantId ?? "default");
+}
+
+function validateAutomationOwner(value, user) {
+  const raw = String(value ?? (!authEnabled ? store.human.id : (user?.id ?? ""))).trim();
+  if (!raw) {
+    throw Object.assign(new Error("automation ownerId required"), {
+      status: 400,
+      code: "invalid_automation_owner",
+    });
+  }
+  if (!authEnabled) {
+    if (![store.human.id, store.human.matrixId].filter(Boolean).includes(raw)) {
+      throw Object.assign(new Error("automation owner must be the local host admin"), {
+        status: 400,
+        code: "invalid_automation_owner",
+      });
+    }
+    return store.human.id;
+  }
+  const target = auth
+    .listUsers()
+    .find(
+      (item) =>
+        (item.status ?? "active") === "active" &&
+        item.role === "admin" &&
+        sameTenant(store.human, item) &&
+        (item.id === raw || item.matrixId === raw),
+    );
+  if (!target) {
+    throw Object.assign(new Error("automation owner must be an active host-tenant admin"), {
+      status: 400,
+      code: "invalid_automation_owner",
+    });
+  }
+  return target.id;
+}
+
+function automationOwnerName(rule) {
+  const owner = auth.listUsers().find((item) => item.id === rule.ownerId || item.matrixId === rule.ownerId);
+  return owner?.displayName || owner?.username || rule.ownerId;
+}
+
+function automationOwnerIsValid(rule) {
+  if (!authEnabled) return true;
+  return auth
+    .listUsers()
+    .some(
+      (item) =>
+        (item.status ?? "active") === "active" &&
+        item.role === "admin" &&
+        sameTenant(store.human, item) &&
+        item.id === rule.ownerId,
+    );
+}
+
+function automationOwnerUser(rule) {
+  return authEnabled
+    ? auth
+        .listUsers()
+        .find(
+          (item) =>
+            (item.status ?? "active") === "active" &&
+            item.role === "admin" &&
+            sameTenant(store.human, item) &&
+            item.id === rule.ownerId,
+        )
+    : store.human;
+}
+
+function resolveAutomationRoom(rule, roomId) {
+  const room = roomId ? store.room(String(roomId)) : null;
+  if (!room || roomTenantId(room) !== rule.tenantId) return null;
+  if (!authEnabled) return room;
+  const owner = automationOwnerUser(rule);
+  return owner && canAccessRoom(owner, room) ? room : null;
+}
+
+function taskOriginFromAutomation(automation) {
+  if (!automation || typeof automation !== "object") return null;
+  const ruleId = String(automation.ruleId ?? automation.id ?? "").trim();
+  const runId = String(automation.runId ?? "").trim();
+  if (!ruleId || !runId) return null;
+  return {
+    kind: "automation",
+    ruleId: ruleId.slice(0, 200),
+    runId: runId.slice(0, 200),
+    rootRunId: String(automation.rootRunId ?? runId).slice(0, 200),
+    actionIndex:
+      automation.actionIndex === null || automation.actionIndex === undefined
+        ? null
+        : Math.max(0, Math.trunc(Number(automation.actionIndex) || 0)),
+    chainDepth: Math.max(0, Math.trunc(Number(automation.chainDepth) || 0)),
+    createdAt: new Date().toISOString(),
+  };
+}
+
+function notifyAutomationTaskChange(task, action, meta = {}) {
+  if (!automationEngine || !task) return;
+  let type = null;
+  const previousStatus = meta?.previousStatus ?? null;
+  if (action === "create") type = "task.created";
+  else if (previousStatus !== task.status && task.status === "done") type = "task.done";
+  else if (previousStatus !== task.status && task.status === "blocked") type = "task.blocked";
+  if (!type) return;
+  const originMeta =
+    task.origin && typeof task.origin === "object" && task.origin.kind === "automation" ? task.origin : null;
+  const chainDepth = Math.max(0, Math.trunc(Number(originMeta?.chainDepth) || 0));
+  const event = {
+    id: `task:${task.id}:${task.revision ?? meta?.revision ?? 0}`,
+    type,
+    tenantId: taskTenantOf(task),
+    occurredAt: new Date().toISOString(),
+    roomId: task.roomId ?? null,
+    taskId: task.id,
+    origin: {
+      source: originMeta ? "automation_effect" : "live",
+      ruleId: originMeta?.ruleId ?? null,
+      runId: originMeta?.runId ?? null,
+      rootRunId: originMeta?.rootRunId ?? originMeta?.runId ?? null,
+      chainDepth,
+    },
+    data: {
+      task: {
+        id: task.id,
+        title: task.title,
+        status: task.status,
+        previousStatus,
+        roomId: task.roomId ?? null,
+        goalId: task.goalId ?? null,
+        owner: task.owner ?? null,
+        assignee: task.assignee ?? null,
+        priority: task.priority ?? 0,
+        kind: task.kind ?? "task",
+        needsAttention: Boolean(task.needsAttention),
+        revision: task.revision ?? 0,
+        updatedAt: task.updatedAt ?? null,
+      },
+    },
+  };
+  void automationEngine
+    .handleEvent(event)
+    .catch((error) => log(`[automation] task event ${event.id} failed: ${error.message}`));
+}
+
+function automationActionError(code, message) {
+  throw Object.assign(new Error(message), { code });
+}
+
+async function automationCreateTask(rule, run, step, input) {
+  const prior = tasks
+    .list()
+    .find(
+      (task) =>
+        task.origin?.kind === "automation" &&
+        task.origin.ruleId === rule.id &&
+        task.origin.runId === run.id &&
+        task.origin.actionIndex === step.index,
+    );
+  if (prior) {
+    if (input.dispatchNow && prior.status === "pending") {
+      try {
+        await dispatchTask(prior, `automation:${rule.id}`);
+      } catch (error) {
+        error.code ??= "task_dispatch_failed";
+        throw error;
+      }
+    }
+    if (input.dispatchNow && !["active", "awaiting", "done", "cancelled"].includes(prior.status)) {
+      automationActionError("task_dispatch_failed", `task is ${prior.status}`);
+    }
+    return { taskId: prior.id };
+  }
+  const ownerUser = automationOwnerUser(rule);
+  const room = input.roomId ? resolveAutomationRoom(rule, input.roomId) : null;
+  if (input.roomId && !room) {
+    automationActionError("target_not_found", "task.create room not found");
+  }
+  let owner = null;
+  if (input.owner) {
+    owner = store.agent(input.owner);
+    if (
+      !owner ||
+      owner.status !== "active" ||
+      agentTenantId(owner) !== rule.tenantId ||
+      (room && !room.memberIds?.includes(owner.id))
+    ) {
+      automationActionError("target_not_found", "task.create owner not found");
+    }
+  }
+  let goal = null;
+  if (input.goalId) {
+    goal = goals.get(input.goalId);
+    if (!goal || !goalVisible(goal, ownerUser)) {
+      automationActionError("target_not_found", "task.create goal not found");
+    }
+  }
+  let task;
+  try {
+    task = tasks.create({
+      title: input.title,
+      description: input.description,
+      acceptance: input.acceptance || null,
+      owner: owner?.id ?? null,
+      roomId: room?.id ?? null,
+      goalId: goal?.id ?? null,
+      priority: input.priority,
+      dueAt: input.dueAt,
+      createdBy: rule.ownerId,
+      origin: taskOriginFromAutomation(input.automation),
+    });
+  } catch (error) {
+    automationActionError("task_create_failed", error.message);
+  }
+  if (input.dispatchNow) {
+    if (!task.owner) automationActionError("owner_required", "task.create dispatchNow requires owner");
+    try {
+      await dispatchTask(task, `automation:${rule.id}`);
+    } catch (error) {
+      error.code ??= "task_dispatch_failed";
+      throw error;
+    }
+  }
+  return { taskId: task.id };
+}
+
+async function automationDispatchTask(rule, run, step, input) {
+  const ownerUser = automationOwnerUser(rule);
+  const task = tasks.get(String(input.taskId ?? ""));
+  if (!task || taskTenantOf(task) !== rule.tenantId || (authEnabled && !taskVisible(ownerUser, task))) {
+    automationActionError("target_not_found", "task.dispatch task not found");
+  }
+  if (["active", "awaiting", "done", "cancelled"].includes(task.status)) {
+    return { status: task.status };
+  }
+  if (task.status !== "pending") {
+    automationActionError("task_not_dispatchable", `task is ${task.status}`);
+  }
+  const room = task.roomId ? store.room(task.roomId) : null;
+  let current;
+  if (input.agentId) {
+    const agent = store.agent(input.agentId);
+    if (
+      !agent ||
+      agent.status !== "active" ||
+      agentTenantId(agent) !== rule.tenantId ||
+      (room && !room.memberIds?.includes(agent.id))
+    ) {
+      automationActionError("target_not_found", "task.dispatch agent not found");
+    }
+    const ownerChange = planTaskOwnerChange({
+      task,
+      ownerId: agent.id,
+      now: Date.now(),
+    });
+    if (ownerChange.error) {
+      automationActionError("task_dispatch_failed", ownerChange.error.message);
+    }
+    current = tasks.update(task.id, {
+      owner: agent.id,
+      ...ownerChange.patch,
+      origin: taskOriginFromAutomation(input.automation),
+    });
+  } else {
+    if (!task.owner) {
+      automationActionError("owner_required", "task.dispatch requires a task owner");
+    }
+    current = tasks.update(task.id, { origin: taskOriginFromAutomation(input.automation) });
+  }
+  try {
+    await dispatchTask(current, `automation:${rule.id}`);
+  } catch (error) {
+    error.code ??= "task_dispatch_failed";
+    throw error;
+  }
+  return { status: tasks.get(task.id)?.status ?? "active" };
+}
+
+async function automationWakeAgent(rule, run, step, input) {
+  const agent = store.agent(input.agentId);
+  if (!agent || agent.status !== "active" || agentTenantId(agent) !== rule.tenantId) {
+    automationActionError("target_not_found", "agent.wake agent not found");
+  }
+  const room = resolveAutomationRoom(rule, input.roomId);
+  if (!room || !room.memberIds?.includes(agent.id)) {
+    automationActionError("target_not_found", "agent.wake room not found");
+  }
+  if (room.paused) automationActionError("target_paused", "agent.wake room is paused");
+  if (typeof host.gateway?.selfCheck !== "function") {
+    automationActionError("wake_unavailable", "gateway selfCheck unavailable");
+  }
+  const result = await host.gateway.selfCheck(agent.id, {
+    roomId: room.id,
+    threadId: String(input.threadId ?? "main"),
+    reason: "automation",
+    prompt: input.prompt,
+    intent: "automation",
+    wakeKey: `${run.id}:${step.index}`,
+    automation: {
+      ...input.automation,
+      runId: run.id,
+      actionIndex: step.index,
+    },
+  });
+  if (!result?.woken && result?.reason !== "duplicate") {
+    const code =
+      result?.reason === "room_paused"
+        ? "target_paused"
+        : result?.reason === "no_runtime" || result?.reason === "not_running"
+          ? "agent_unavailable"
+          : "wake_failed";
+    automationActionError(code, `agent.wake failed: ${result?.reason ?? "unknown"}`);
+  }
+  writeAudit({
+    kind: "automation_wake",
+    ruleId: rule.id,
+    runId: run.id,
+    actionIndex: step.index,
+    wakeKey: `${run.id}:${step.index}`,
+    agentId: agent.id,
+    roomId: room.id,
+    tenantId: rule.tenantId,
+  });
+}
+
+function automationWebhookAllowlist() {
+  return String(process.env.AGENT_IM_AUTOMATION_WEBHOOK_ALLOWLIST ?? "")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+async function automationPostWebhook(rule, run, step, input) {
+  const result = await safeOutboundWebhookFetch(input.url, {
+    body: input.body,
+    headers: { "Idempotency-Key": `${run.id}:${step.index}` },
+    timeoutMs: 5_000,
+    maxResponseBytes: 65_536,
+    allowHosts: automationWebhookAllowlist(),
+  });
+  let host = null;
+  try {
+    host = new URL(input.url).host;
+  } catch {
+    // safeOutboundWebhookFetch already rejected an invalid URL.
+  }
+  writeAudit({
+    kind: "automation_webhook_result",
+    ruleId: rule.id,
+    runId: run.id,
+    actionIndex: step.index,
+    tenantId: rule.tenantId,
+    host,
+    status: result.status,
+    truncated: result.truncated,
+  });
+  return {
+    ok: result.ok,
+    status: result.status,
+    targetSummary: host ?? "webhook",
+  };
+}
+
+function automationWebhookSourceIp(req) {
+  return String(req.socket?.remoteAddress ?? "unknown");
+}
+
+function automationWebhookHeader(req, name) {
+  const raw = req.headers[name];
+  if (Array.isArray(raw)) return raw[0] ?? null;
+  return raw === undefined ? null : String(raw);
+}
+
+function automationWebhookContentLength(req) {
+  const raw = automationWebhookHeader(req, "content-length");
+  if (raw === null || raw === "") return null;
+  const text = raw.trim();
+  if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text))) {
+    throw Object.assign(new Error("invalid content-length"), {
+      status: 400,
+      code: "invalid_content_length",
+    });
+  }
+  return Number(text);
+}
+
+async function handleAutomationWebhookRequest(req, res, publicId) {
+  const sourceIp = automationWebhookSourceIp(req);
+  const initialRule =
+    automations.list({ triggerType: "webhook" }).find((rule) => rule.trigger.config.publicId === publicId) ??
+    null;
+  let tenantId = initialRule?.tenantId ?? automationTenantId();
+  let ruleId = initialRule?.id ?? null;
+
+  const auditRejected = (reason, status) => {
+    writeAudit({
+      kind: "automation_webhook_rejected",
+      tenantId,
+      ruleId,
+      type: "webhook",
+      errorCode: reason,
+      status,
+    });
+  };
+  const rejectUniform = () => json(res, 401, { error: "webhook_rejected" });
+
+  const limited = automationWebhookLimiter.check(publicId, sourceIp);
+  if (!limited.allowed) {
+    res.setHeader("Retry-After", String(Math.max(1, Math.ceil(limited.retryAfterMs / 1000))));
+    auditRejected(limited.reason ?? "rate_limited", 429);
+    return json(res, 429, { error: "rate_limited" });
+  }
+
+  let declaredLength;
+  try {
+    declaredLength = automationWebhookContentLength(req);
+  } catch (error) {
+    auditRejected(error.code ?? "invalid_content_length", 400);
+    return json(res, 400, { error: error.message, code: error.code });
+  }
+  if (declaredLength !== null && declaredLength > AUTOMATION_WEBHOOK_MAX_BYTES) {
+    auditRejected("body_too_large", 413);
+    return json(res, 413, { error: "webhook body too large", code: "body_too_large" });
+  }
+
+  if (!initialRule) {
+    let raw;
+    try {
+      raw = await readRawBody(req, AUTOMATION_WEBHOOK_MAX_BYTES);
+    } catch (error) {
+      if (error.status === 413) {
+        auditRejected("body_too_large", 413);
+        return json(res, 413, { error: "webhook body too large", code: "body_too_large" });
+      }
+      throw error;
+    }
+    // Keep unknown-ID verification computationally comparable to a real rule.
+    automationWebhookDummySignature({
+      timestamp: automationWebhookHeader(req, "x-agentim-timestamp"),
+      signature: automationWebhookHeader(req, "x-agentim-signature"),
+      rawBody: raw,
+    });
+    automationWebhookLimiter.recordVerificationFailure(publicId, sourceIp);
+    auditRejected("unknown_public_id", 401);
+    return rejectUniform();
+  }
+
+  let raw;
+  try {
+    raw = await readRawBody(req, AUTOMATION_WEBHOOK_MAX_BYTES);
+  } catch (error) {
+    if (error.status === 413) {
+      auditRejected("body_too_large", 413);
+      return json(res, 413, { error: "webhook body too large", code: "body_too_large" });
+    }
+    throw error;
+  }
+
+  // Re-fetch after the body read so a concurrent secret rotation immediately
+  // invalidates the old generation for this request as well.
+  const current = automations.get(initialRule.id, { tenantId: initialRule.tenantId });
+  if (!current || current.trigger.type !== "webhook" || current.trigger.config.publicId !== publicId) {
+    automationWebhookDummySignature({
+      timestamp: automationWebhookHeader(req, "x-agentim-timestamp"),
+      signature: automationWebhookHeader(req, "x-agentim-signature"),
+      rawBody: raw,
+    });
+    automationWebhookLimiter.recordVerificationFailure(publicId, sourceIp);
+    auditRejected("unknown_public_id", 401);
+    return rejectUniform();
+  }
+  tenantId = current.tenantId;
+  ruleId = current.id;
+
+  const timestamp = automationWebhookHeader(req, "x-agentim-timestamp");
+  const signature = automationWebhookHeader(req, "x-agentim-signature");
+  let secret;
+  try {
+    secret = secretStore?.get?.(current.trigger.config.secretRef) ?? null;
+  } catch {
+    secret = null;
+  }
+  const verified = secret
+    ? verifyAutomationWebhookSignature({ secret, timestamp, signature, rawBody: raw })
+    : automationWebhookDummySignature({ timestamp, signature, rawBody: raw });
+  if (!secret) {
+    automationWebhookLimiter.recordVerificationFailure(publicId, sourceIp);
+    auditRejected("secret_unavailable", 401);
+    return rejectUniform();
+  }
+  if (!verified) {
+    automationWebhookLimiter.recordVerificationFailure(publicId, sourceIp);
+    auditRejected("invalid_signature", 401);
+    return rejectUniform();
+  }
+  const parsedTimestamp = parseAutomationWebhookTimestamp(timestamp, { now: Date.now() });
+  if (!parsedTimestamp.ok) {
+    automationWebhookLimiter.recordVerificationFailure(publicId, sourceIp);
+    auditRejected(parsedTimestamp.reason, 401);
+    return rejectUniform();
+  }
+  if (raw.length > current.trigger.config.maxBytes) {
+    auditRejected("body_too_large", 413);
+    return json(res, 413, { error: "webhook body too large", code: "body_too_large" });
+  }
+  const contentType = String(automationWebhookHeader(req, "content-type") ?? "").trim();
+  if (!/^application\/json(?:\s*;|$)/i.test(contentType)) {
+    auditRejected("invalid_content_type", 415);
+    return json(res, 415, {
+      error: "webhook requires Content-Type application/json",
+      code: "invalid_content_type",
+    });
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(raw.toString("utf8"));
+  } catch {
+    auditRejected("invalid_json", 400);
+    return json(res, 400, { error: "webhook body must be valid JSON", code: "invalid_json" });
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    auditRejected("invalid_json_root", 400);
+    return json(res, 400, {
+      error: "webhook body must be a JSON object",
+      code: "invalid_json_root",
+    });
+  }
+  if (!automationWebhookJsonDepthWithin(payload, 8)) {
+    auditRejected("json_depth_exceeded", 400);
+    return json(res, 400, { error: "webhook JSON is too deeply nested", code: "json_depth_exceeded" });
+  }
+
+  let eventId;
+  try {
+    eventId = normalizeAutomationWebhookEventId(automationWebhookHeader(req, "x-agentim-event-id"));
+  } catch (error) {
+    auditRejected(error.code ?? "invalid_webhook_event_id", 400);
+    return json(res, 400, { error: error.message, code: error.code });
+  }
+  const explicitEventId = eventId !== null;
+  const bodyHash = automationWebhookBodyHash(payload);
+  const eventIdentity = explicitEventId ? eventId : `sha256:${bodyHash}`;
+  const dedupeKey = `${current.id}:webhook:${eventIdentity}`;
+  const event = {
+    id: `webhook:${eventIdentity}`,
+    type: "webhook.received",
+    tenantId: current.tenantId,
+    occurredAt: new Date(parsedTimestamp.ms).toISOString(),
+    summary: explicitEventId ? "signed webhook event" : "signed webhook payload",
+    origin: { source: "live", chainDepth: 0 },
+    data: { webhook: { publicId, eventId, payload } },
+  };
+  const outcome = automationEngine.handleWebhook(current, event, dedupeKey, {
+    dedupeWindowMs: explicitEventId ? null : 10 * 60_000,
+  });
+
+  if (outcome.outcome === "duplicate") {
+    writeAudit({
+      kind: "automation_webhook_duplicate",
+      tenantId,
+      ruleId,
+      runId: outcome.run?.id ?? null,
+      type: event.type,
+      status: outcome.outcome,
+    });
+    return json(res, 200, {
+      ok: true,
+      duplicate: true,
+      matched: true,
+      runId: outcome.run?.id ?? null,
+    });
+  }
+  if (outcome.outcome === "triggered") {
+    writeAudit({
+      kind: "automation_webhook_accepted",
+      tenantId,
+      ruleId,
+      runId: outcome.run?.id ?? null,
+      type: event.type,
+      status: outcome.outcome,
+    });
+    return json(res, 200, {
+      ok: true,
+      duplicate: false,
+      matched: true,
+      runId: outcome.run?.id ?? null,
+    });
+  }
+  writeAudit({
+    kind: "automation_webhook_ignored",
+    tenantId,
+    ruleId,
+    type: event.type,
+    status: outcome.outcome,
+    errorCode: outcome.reason ?? null,
+  });
+  return json(res, 200, { ok: true, duplicate: false, matched: false, runId: null });
+}
+
+function synchronizeAutomationOwners() {
+  if (!authEnabled) return;
+  for (const rule of automations.list({
+    tenantId: automationTenantId(),
+    enabled: true,
+  })) {
+    if (automationOwnerIsValid(rule)) continue;
+    automations.update(rule.id, { enabled: false }, { tenantId: rule.tenantId });
+    writeAudit({
+      kind: "automation_owner_invalid",
+      ruleId: rule.id,
+      tenantId: rule.tenantId,
+      by: "system",
+    });
+  }
+}
+
+function automationView(rule) {
+  return { ...rule, ownerName: automationOwnerName(rule) };
+}
+
+function automationRunView(run) {
+  const trigger = { ...(run.trigger ?? {}) };
+  delete trigger.data;
+  return { ...run, trigger };
+}
+
+function automationTargetError(message) {
+  throw Object.assign(new Error(message), {
+    status: 400,
+    code: "invalid_automation_target",
+  });
+}
+
+function validateAutomationRuleTargets(rule, previous = null) {
+  if (
+    previous &&
+    previous.ownerId === rule.ownerId &&
+    JSON.stringify(previous.trigger) === JSON.stringify(rule.trigger) &&
+    JSON.stringify(previous.actions) === JSON.stringify(rule.actions)
+  ) {
+    return;
+  }
+  const tenantId = rule.tenantId;
+  const ownerUser = authEnabled
+    ? auth
+        .listUsers()
+        .find(
+          (item) =>
+            (item.status ?? "active") === "active" &&
+            item.role === "admin" &&
+            sameTenant(store.human, item) &&
+            item.id === rule.ownerId,
+        )
+    : store.human;
+  if (!ownerUser) automationTargetError("automation owner is not an active host admin");
+
+  const accessibleRoom = (roomId, label) => {
+    const room = roomId ? store.room(String(roomId)) : null;
+    if (!room || roomTenantId(room) !== tenantId) {
+      automationTargetError(`${label} not found`);
+    }
+    if (authEnabled && !canAccessRoom(ownerUser, room)) {
+      automationTargetError(`${label} is not accessible to the automation owner`);
+    }
+    return room;
+  };
+  const visibleGoal = (goalId, label) => {
+    const goal = goalId ? goals.get(String(goalId)) : null;
+    if (!goal || !goalVisible(goal, ownerUser)) automationTargetError(`${label} not found`);
+  };
+  const activeAgent = (agentId, room, label) => {
+    const agent = agentId ? store.agent(String(agentId)) : null;
+    if (!agent || agent.status !== "active" || agentTenantId(agent) !== tenantId) {
+      automationTargetError(`${label} not found`);
+    }
+    if (room && !room.memberIds?.includes(agent.id)) {
+      automationTargetError(`${label} is not a member of the target room`);
+    }
+    return agent;
+  };
+  const taskOwner = (ownerId, room) => {
+    const id = String(ownerId);
+    const agent = store.agent(id);
+    if (agent) {
+      return activeAgent(id, room, "task.create ownerId");
+    }
+    if (!authEnabled) automationTargetError("task.create ownerId not found");
+    const user = auth
+      .listUsers()
+      .find(
+        (item) =>
+          (item.status ?? "active") === "active" &&
+          sameTenant(store.human, item) &&
+          (item.id === id || item.matrixId === id),
+      );
+    const identity = user?.matrixId ?? user?.id;
+    if (!user || (room && !room.memberIds?.includes(identity))) {
+      automationTargetError("task.create ownerId not found");
+    }
+  };
+
+  if (rule.trigger.config.roomIds) {
+    for (const roomId of rule.trigger.config.roomIds) accessibleRoom(roomId, "trigger roomId");
+  }
+  if (rule.trigger.config.goalIds) {
+    for (const goalId of rule.trigger.config.goalIds) visibleGoal(goalId, "trigger goalId");
+  }
+
+  for (const action of rule.actions) {
+    const config = action.config;
+    if (action.type === "room.message") {
+      const room = accessibleRoom(config.roomId, "room.message roomId");
+      for (const mentionId of config.mentions) {
+        if (!room.memberIds?.includes(mentionId)) {
+          automationTargetError(`room.message mention is not a room member: ${mentionId}`);
+        }
+      }
+      continue;
+    }
+    if (action.type === "task.create") {
+      const room = config.roomId ? accessibleRoom(config.roomId, "task.create roomId") : null;
+      if (config.goalId) visibleGoal(config.goalId, "task.create goalId");
+      if (config.ownerId) taskOwner(config.ownerId, room);
+      continue;
+    }
+    if (action.type === "task.dispatch") {
+      let room = null;
+      if (config.taskId) {
+        const task = tasks.get(config.taskId);
+        if (!task || taskTenantOf(task) !== tenantId || !taskVisible(ownerUser, task)) {
+          automationTargetError("task.dispatch taskId not found");
+        }
+        room = task.roomId ? store.room(task.roomId) : null;
+      }
+      if (config.agentId) activeAgent(config.agentId, room, "task.dispatch agentId");
+      continue;
+    }
+    if (action.type === "agent.wake") {
+      const room = accessibleRoom(config.roomId, "agent.wake roomId");
+      activeAgent(config.agentId, room, "agent.wake agentId");
+    }
+  }
+}
+
+function automationError(res, error) {
+  return json(res, error.status ?? 400, {
+    error: error.message,
+    code: error.code ?? "automation_request_failed",
+  });
 }
 
 /**
@@ -7615,13 +9366,111 @@ async function handleApi(req, res, url) {
     return await proxyOrgRequest(req, res, url);
   }
 
+  if (req.method === "POST") {
+    const hook = /^\/api\/automation-hooks\/([A-Za-z0-9_-]{1,120})$/.exec(url.pathname);
+    if (hook) return await handleAutomationWebhookRequest(req, res, hook[1]);
+  }
+
   if (authEnabled && !authUser && !isPublicApi(req.method, url.pathname)) {
     if (sessionToken) auditDeny(req, "unauthorized");
     return json(res, 401, { error: "unauthorized" });
   }
 
+  if (req.method === "GET" && parts[1] === "avatars" && parts.length === 3) {
+    const requested = decodeURIComponent(parts[2]);
+    const target = resolveLocalAvatarUser(requested);
+    if (!target) return json(res, 404, { error: "avatar not found" });
+    if (
+      authEnabled &&
+      (target.tenantId ?? "default") !== (authUser?.tenantId ?? store.human.tenantId ?? "default")
+    ) {
+      return json(res, 404, { error: "avatar not found" });
+    }
+    const got = avatarStore.read(target.userId);
+    if (!got) return json(res, 404, { error: "avatar not found" });
+    const etag = `"${got.record.sha256}"`;
+    const requestedVersion = String(url.searchParams.get("v") ?? "");
+    if (requestedVersion && requestedVersion !== got.record.version) {
+      return json(res, 404, { error: "avatar version not found" });
+    }
+    res.setHeader("ETag", etag);
+    res.setHeader("Vary", "Authorization, Cookie");
+    res.setHeader(
+      "Cache-Control",
+      requestedVersion && requestedVersion === got.record.version
+        ? "private, max-age=31536000, immutable"
+        : "private, max-age=300",
+    );
+    const noneMatch = String(req.headers["if-none-match"] ?? "");
+    if (noneMatch.split(",").some((value) => value.trim() === etag || value.trim() === "*")) {
+      res.writeHead(304);
+      return res.end();
+    }
+    res.writeHead(200, {
+      "Content-Type": got.record.contentType,
+      "Content-Length": got.bytes.length,
+      "Content-Disposition": `inline; filename="avatar.${got.record.fileName.split(".").pop()}"`,
+      "X-Content-Type-Options": "nosniff",
+      "Cross-Origin-Resource-Policy": "same-origin",
+    });
+    return res.end(got.bytes);
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/me/avatar") {
+    const actor = authEnabled ? authUser : store.human;
+    if (!actor) return json(res, 401, { error: "unauthorized" });
+    const declared = Number(req.headers["content-length"] ?? 0);
+    if (Number.isFinite(declared) && declared > AVATAR_MAX_BYTES) {
+      return json(res, 413, { error: "avatar must be at most 1MB" });
+    }
+    const contentType = normalizeAvatarContentType(req.headers["content-type"]);
+    if (!contentType) {
+      return json(res, 415, { error: "avatar must be image/png, image/jpeg or image/webp" });
+    }
+    const bytes = await readRawBody(req, AVATAR_MAX_BYTES);
+    const avatar = avatarStore.put({
+      userId: actor.id,
+      matrixId: actor.matrixId ?? null,
+      contentType,
+      bytes,
+    });
+    writeAudit({
+      kind: "user_avatar_updated",
+      userId: actor.id,
+      contentType: avatar.contentType,
+      size: avatar.size,
+    });
+    return json(res, 200, {
+      ok: true,
+      avatarUrl: avatar.avatarUrl,
+      avatar: {
+        contentType: avatar.contentType,
+        size: avatar.size,
+        updatedAt: avatar.updatedAt,
+      },
+      user: withAvatar(actor),
+    });
+  }
+
+  if (req.method === "DELETE" && url.pathname === "/api/me/avatar") {
+    const actor = authEnabled ? authUser : store.human;
+    if (!actor) return json(res, 401, { error: "unauthorized" });
+    const removed = avatarStore.remove(actor.id);
+    writeAudit({
+      kind: "user_avatar_removed",
+      userId: actor.id,
+      removed,
+    });
+    return json(res, 200, {
+      ok: true,
+      removed,
+      avatarUrl: null,
+      user: withAvatar(actor),
+    });
+  }
+
   if (req.method === "GET" && url.pathname === "/api/auth/me") {
-    return json(res, 200, { enabled: authEnabled, user: authUser ?? null });
+    return json(res, 200, { enabled: authEnabled, user: withAvatar(authUser) });
   }
 
   if (req.method === "PATCH" && url.pathname === "/api/auth/me") {
@@ -7649,7 +9498,7 @@ async function handleApi(req, res, url) {
       await admin.setDisplayName(token, authUser.matrixId, displayName).catch(() => {});
     }
     return json(res, 200, {
-      user: { ...authUser, displayName },
+      user: withAvatar({ ...authUser, displayName }),
     });
   }
 
@@ -7689,7 +9538,7 @@ async function handleApi(req, res, url) {
         secure: secureCookies,
       }),
     );
-    return json(res, 200, session);
+    return json(res, 200, { ...session, user: withAvatar(session.user) });
   }
 
   if (req.method === "POST" && url.pathname === "/api/auth/register") {
@@ -7743,7 +9592,7 @@ async function handleApi(req, res, url) {
         secure: secureCookies,
       }),
     );
-    return json(res, 200, session);
+    return json(res, 200, { ...session, user: withAvatar(session.user) });
   }
 
   if (req.method === "POST" && url.pathname === "/api/agent-tools/gate") {
@@ -7759,14 +9608,71 @@ async function handleApi(req, res, url) {
     const agent = store.agent(String(body?.agentId ?? ""));
     if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
     const template = getTemplate(agent.templateId) ?? getTemplate(agent.role) ?? getTemplate("generic");
-    const active = host.turnStore.turns
-      .filter(
+    const identity = await host.gateway.resolveToolGateTurn?.({
+      agentId: agent.id,
+      laneKey: body?.laneKey ?? null,
+      slotId: body?.slotId ?? null,
+    });
+    let active = null;
+    if (identity?.laneScoped) {
+      if (!identity.ok) {
+        const stale = approvals.markStale({
+          agentId: agent.id,
+          laneKey: body?.laneKey ?? null,
+          slotId: body?.slotId ?? null,
+          reason: identity.code,
+        });
+        for (const approval of stale) {
+          writeAudit({
+            kind: "approval_stale",
+            approvalId: approval.id,
+            agentId: approval.agentId,
+            roomId: approval.roomId ?? null,
+            laneKey: approval.laneKey ?? null,
+            slotId: approval.slotId ?? null,
+            turnId: approval.turnId ?? null,
+            epoch: approval.epoch ?? null,
+            reason: identity.code,
+          });
+        }
+        writeAudit({
+          kind: identity.code ?? "tool_gate_lane_blocked",
+          agentId: agent.id,
+          laneKey: body?.laneKey ?? null,
+          slotId: body?.slotId ?? null,
+          reason: identity.message ?? identity.code,
+        });
+        return json(res, identity.status ?? 409, {
+          error: identity.message ?? "tool gate lane resolution failed",
+          code: identity.code ?? "tool_gate_lane_blocked",
+        });
+      }
+      active = host.turnStore.get(identity.turnId) ?? {
+        id: identity.turnId,
+        roomId: identity.roomId,
+        threadId: identity.threadId,
+      };
+    } else {
+      const activeTurns = host.turnStore.turns.filter(
         (turn) =>
           turn.agentId === agent.id && (turn.status === "running" || turn.status === "awaiting_approval"),
-      )
-      .sort((a, b) =>
-        String(b.updatedAt ?? b.createdAt ?? "").localeCompare(String(a.updatedAt ?? a.createdAt ?? "")),
-      )[0];
+      );
+      if (activeTurns.length !== 1) {
+        const code = activeTurns.length ? "tool_gate_turn_ambiguous" : "tool_gate_turn_stale";
+        writeAudit({
+          kind: code,
+          agentId: agent.id,
+          activeTurns: activeTurns.length,
+        });
+        return json(res, 409, {
+          error: activeTurns.length
+            ? "multiple active turns match this agent; lane identity is required"
+            : "no active turn matches this tool call",
+          code,
+        });
+      }
+      active = activeTurns[0];
+    }
     const activeClaim = tasks
       .list()
       .find(
@@ -7786,10 +9692,16 @@ async function handleApi(req, res, url) {
       toolInput: body?.input ?? null,
       roomId: active?.roomId ?? null,
       turnId: active?.id ?? null,
+      laneKey: identity?.laneKey ?? null,
+      slotId: identity?.slotId ?? null,
+      epoch: identity?.epoch ?? null,
+      approvalId: body?.approvalId ?? null,
+      waitForApproval: body?.waitForApproval === true,
       approvals,
       forceGate: Boolean(template.readOnly),
       mode: policy.mode ?? "high_risk",
       timeoutAction: normalizeTimeoutAction(policy.timeoutAction),
+      timeoutMs: policy.timeoutMs,
       executionRoot,
       requireExecutionRoot: Boolean(activeClaim),
     });
@@ -7801,6 +9713,11 @@ async function handleApi(req, res, url) {
       reason: decision.reason,
       approvalId: decision.approvalId ?? null,
       roomId: active?.roomId ?? null,
+      threadId: active?.threadId ?? null,
+      turnId: active?.id ?? null,
+      laneKey: identity?.laneKey ?? null,
+      slotId: identity?.slotId ?? null,
+      epoch: identity?.epoch ?? null,
       workspaceId: activeClaim?.workspaceId ?? null,
       executionRoot,
     });
@@ -7808,7 +9725,14 @@ async function handleApi(req, res, url) {
       allow: decision.allow,
       reason: decision.reason,
       approvalId: decision.approvalId ?? null,
+      wait: Boolean(decision.wait),
       message: decision.message ?? null,
+      turnId: active?.id ?? null,
+      laneKey: identity?.laneKey ?? null,
+      slotId: identity?.slotId ?? null,
+      epoch: identity?.epoch ?? null,
+      expiresAt: decision.expiresAt ?? null,
+      final: Boolean(decision.final),
     });
   }
 
@@ -7865,7 +9789,9 @@ async function handleApi(req, res, url) {
 
   if (req.method === "GET" && url.pathname === "/api/users") {
     requireAdmin(authUser);
-    return json(res, 200, { users: scopeToTenant(auth.listUsers(), authUser) });
+    return json(res, 200, {
+      users: scopeToTenant(auth.listUsers(), authUser).map(withAvatar),
+    });
   }
 
   if (req.method === "POST" && url.pathname === "/api/users") {
@@ -8658,6 +10584,9 @@ async function handleApi(req, res, url) {
         roomId: room?.id ?? null,
         threadId: body?.threadId,
         turnId: body?.turnId,
+        laneKey: body?.laneKey ?? null,
+        slotId: body?.slotId ?? null,
+        epoch: body?.epoch ?? null,
         tool: body?.tool,
         input: body?.input ?? null,
         risk: body?.risk,
@@ -8671,6 +10600,11 @@ async function handleApi(req, res, url) {
         approvalId: approval.id,
         agentId: approval.agentId,
         roomId: approval.roomId,
+        threadId: approval.threadId ?? null,
+        turnId: approval.turnId ?? null,
+        laneKey: approval.laneKey ?? null,
+        slotId: approval.slotId ?? null,
+        epoch: approval.epoch ?? null,
         tool: approval.tool,
         risk: approval.risk,
         by: authUser?.id ?? "local",
@@ -8696,6 +10630,48 @@ async function handleApi(req, res, url) {
       });
     }
     const body = await readBody(req);
+    if (approval.status === "stale") {
+      return json(res, 409, {
+        error: "approval is stale; the target turn or lane is no longer active",
+        code: "approval_stale",
+        approvalId: approval.id,
+      });
+    }
+    if (approval.laneKey) {
+      const identity = await host.gateway.resolveToolGateTurn?.({
+        agentId: approval.agentId,
+        laneKey: approval.laneKey,
+        slotId: approval.slotId,
+      });
+      if (!identity?.ok || !identity.laneScoped || (approval.epoch && identity.epoch !== approval.epoch)) {
+        const stale = approvals.markStale({
+          agentId: approval.agentId,
+          laneKey: approval.laneKey,
+          slotId: approval.slotId,
+          turnId: approval.turnId,
+          epoch: approval.epoch ?? null,
+          reason: identity?.code ?? "approval_stale",
+        });
+        for (const item of stale) {
+          writeAudit({
+            kind: "approval_stale",
+            approvalId: item.id,
+            agentId: item.agentId,
+            roomId: item.roomId ?? null,
+            laneKey: item.laneKey ?? null,
+            slotId: item.slotId ?? null,
+            turnId: item.turnId ?? null,
+            epoch: item.epoch ?? null,
+            reason: identity?.code ?? "approval_stale",
+          });
+        }
+        return json(res, 409, {
+          error: "approval is stale; the target turn or lane is no longer active",
+          code: "approval_stale",
+          approvalId: approval.id,
+        });
+      }
+    }
     const isHostApproval = isHostApprovalRecord(approval);
     if (isHostApproval && body?.alwaysAllow) {
       // always-allow creates a control-plane grant that only local tool gates
@@ -8712,11 +10688,23 @@ async function handleApi(req, res, url) {
         alwaysAllow: Boolean(body?.alwaysAllow),
         grantTtlMs: store.policy.approval?.alwaysAllowTtlMs,
       });
+      if (decided.status === "stale") {
+        return json(res, 409, {
+          error: "approval is stale; the target turn or lane is no longer active",
+          code: "approval_stale",
+          approvalId: decided.id,
+        });
+      }
       writeAudit({
         kind: "approval_decision",
         approvalId: decided.id,
         agentId: decided.agentId,
         roomId: decided.roomId ?? null,
+        threadId: decided.threadId ?? null,
+        turnId: decided.turnId ?? null,
+        laneKey: decided.laneKey ?? null,
+        slotId: decided.slotId ?? null,
+        epoch: decided.epoch ?? null,
         action: body?.action,
         by: authUser?.id ?? "local",
         alwaysAllow: Boolean(body?.alwaysAllow),
@@ -8729,7 +10717,8 @@ async function handleApi(req, res, url) {
         decided.roomId &&
         decided.agentId &&
         decided.tool &&
-        !isHostApproval
+        !isHostApproval &&
+        !decided.waitForApproval
       ) {
         await human
           .send(decided.roomId, {
@@ -8842,11 +10831,54 @@ async function handleApi(req, res, url) {
       rooms,
       uptimeSec: Math.round(process.uptime()),
       rssMb: Math.round((process.memoryUsage().rss / 1024 / 1024) * 10) / 10,
+      parallelism: globalParallelismState(parallelismConfig, gatewayParallelismGate()),
+      laneScheduler: health.laneScheduler ?? {
+        configuredMode: "off",
+        effectiveMode: "off",
+        effectiveParallelism: 1,
+        blockedReason: null,
+      },
+    });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/admin/parallelism/rollback") {
+    requireHostTenantAdmin(authUser);
+    const gate = (await host.gateway.parallelismGateState?.()) ?? parallelismGateSnapshot;
+    if (!gate || (gate.effectiveMode !== "production" && !gate.fallbackDraining)) {
+      return json(res, 409, { error: "production parallelism is not active" });
+    }
+    const body = await readBody(req, 16 * 1024);
+    const requestedReason = String(body.reason ?? "").trim();
+    const reason = /^[a-z0-9_.:-]{1,64}$/i.test(requestedReason) ? requestedReason : "admin_rollback";
+    const requestedTimeout = Number(body.timeoutMs);
+    const timeoutMs = Number.isFinite(requestedTimeout)
+      ? Math.max(0, Math.min(60_000, Math.trunc(requestedTimeout)))
+      : undefined;
+    const result = await host.gateway.drainForFallback({
+      reason,
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    });
+    await refreshParallelismGateCache();
+    writeAudit({
+      kind: "parallelism_admin_rollback_requested",
+      by: authUser?.id ?? "local",
+      reason,
+      featureState: result.featureState,
+      effectiveParallelism: 1,
+      cancelled: result.cancelled,
+      waiting: result.waiting,
+      coalesced: result.coalesced,
+      pendingInbox: result.pendingInbox,
+    });
+    return json(res, 200, {
+      ...result,
+      restartRequired: true,
+      nextLaneSchedulerMode: "rollback",
     });
   }
 
   if (req.method === "GET" && url.pathname === "/api/logs/summary") {
-    requireAdminOrLocal(authUser);
+    requireHostTenantAdmin(authUser);
     return json(res, 200, await logsSummary());
   }
 
@@ -8859,6 +10891,10 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === "GET" && url.pathname === "/api/directory") {
+    return json(res, 200, { agents: directory(url.searchParams, authUser) });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/agents") {
     return json(res, 200, { agents: directory(url.searchParams, authUser) });
   }
 
@@ -8894,7 +10930,7 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === "PATCH" && url.pathname === "/api/settings") {
-    requireAdminOrLocal(authUser);
+    requireHostTenantAdmin(authUser);
     const body = await readBody(req);
     const patch = {};
     for (const key of ["agentRooms", "agentContact"]) {
@@ -8910,12 +10946,21 @@ async function handleApi(req, res, url) {
         return json(res, 400, { error: "bad policy.operator" });
       }
       const next = { ...(store.policy.operator ?? {}) };
-      for (const key of ["roomId", "webhookUrl", "email", "weeklyDigest"]) {
+      for (const key of ["roomId", "email", "weeklyDigest"]) {
         if (input[key] === undefined) continue;
         next[key] =
           String(input[key] ?? "")
             .trim()
             .slice(0, 500) || null;
+      }
+      if (input.webhookUrl !== undefined) {
+        const checked = validateOutboundWebhookUrl(input.webhookUrl);
+        if (!checked.ok) {
+          return json(res, 400, {
+            error: `bad policy.operator.webhookUrl (${checked.error})`,
+          });
+        }
+        next.webhookUrl = checked.url;
       }
       if (input.webhookType !== undefined) {
         const type = String(input.webhookType ?? "")
@@ -9073,7 +11118,7 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === "GET" && url.pathname === "/api/org/host-exec") {
-    requireAdmin(authUser);
+    requireHostTenantAdmin(authUser);
     const status = orgRemoteExecStatus();
     return json(res, 200, {
       ...status,
@@ -9087,7 +11132,7 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === "PATCH" && url.pathname === "/api/org/host-exec") {
-    requireAdmin(authUser);
+    requireHostTenantAdmin(authUser);
     const body = await readBody(req);
     const next = {
       enabled: body?.enabled === undefined ? orgRemoteExecPolicy.enabled : Boolean(body.enabled),
@@ -9507,43 +11552,43 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === "POST" && url.pathname === "/api/admin/pause-all") {
-    requireAdminOrLocal(authUser);
+    requireHostTenantAdmin(authUser);
     const body = await readBody(req);
     return json(res, 200, await setAllPaused(Boolean(body.paused), authUser));
   }
 
   if (req.method === "POST" && url.pathname === "/api/admin/tools-mode") {
-    requireAdminOrLocal(authUser);
+    requireHostTenantAdmin(authUser);
     const body = await readBody(req);
     return json(res, 200, await setAllToolsMode(String(body.mode ?? "")));
   }
 
   if (req.method === "POST" && url.pathname === "/api/admin/agents-visibility") {
-    requireAdminOrLocal(authUser);
+    requireHostTenantAdmin(authUser);
     const body = await readBody(req);
     return json(res, 200, await setAllAgentsVisibility(String(body.visibility ?? "")));
   }
 
   if (req.method === "POST" && url.pathname === "/api/admin/dm-privacy-migration") {
-    requireAdminOrLocal(authUser);
+    requireHostTenantAdmin(authUser);
     return json(res, 200, await migrateDmPrivacy());
   }
 
   if (req.method === "POST" && url.pathname === "/api/admin/kill") {
-    requireAdminOrLocal(authUser);
+    requireHostTenantAdmin(authUser);
     const body = await readBody(req);
     return json(res, 200, await setKilled(Boolean(body.kill)));
   }
 
   if (req.method === "GET" && url.pathname === "/api/admin/backups") {
-    requireAdminOrLocal(authUser);
+    requireHostTenantAdmin(authUser);
     return json(res, 200, {
       backups: backups.list().map(({ path: _path, ...rest }) => rest),
     });
   }
 
   if (req.method === "POST" && url.pathname === "/api/admin/backup") {
-    requireAdminOrLocal(authUser);
+    requireHostTenantAdmin(authUser);
     try {
       const result = backups.create();
       writeAudit({
@@ -9630,6 +11675,541 @@ async function handleApi(req, res, url) {
       by: authUser?.id ?? "local",
     });
     return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/automations") {
+    try {
+      requireAutomationAdmin(authUser);
+      synchronizeAutomationOwners();
+    } catch (error) {
+      return automationError(res, error);
+    }
+    const enabledParam = String(url.searchParams.get("enabled") ?? "")
+      .trim()
+      .toLowerCase();
+    if (enabledParam && !["true", "false", "1", "0"].includes(enabledParam)) {
+      return json(res, 400, { error: "bad enabled filter", code: "invalid_automation_query" });
+    }
+    const triggerType = String(url.searchParams.get("trigger") ?? "").trim();
+    if (triggerType && !AUTOMATION_TRIGGER_TYPES.includes(triggerType)) {
+      return json(res, 400, { error: "bad trigger filter", code: "invalid_automation_query" });
+    }
+    const enabled = enabledParam ? ["true", "1"].includes(enabledParam) : null;
+    return json(res, 200, {
+      automations: automations
+        .list({
+          tenantId: automationTenantId(),
+          enabled,
+          triggerType: triggerType || null,
+        })
+        .map(automationView),
+    });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/automations") {
+    try {
+      requireAutomationAdmin(authUser);
+      synchronizeAutomationOwners();
+    } catch (error) {
+      return automationError(res, error);
+    }
+    try {
+      const body = await readBody(req);
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json(res, 400, { error: "automation body must be an object", code: "invalid_automation" });
+      }
+      const allowed = new Set([
+        "name",
+        "description",
+        "enabled",
+        "trigger",
+        "conditions",
+        "actions",
+        "ownerId",
+      ]);
+      const unknown = Object.keys(body).filter((key) => !allowed.has(key));
+      if (unknown.length) {
+        return json(res, 400, {
+          error: `automation has unknown field(s): ${unknown.join(", ")}`,
+          code: "invalid_automation",
+        });
+      }
+      const ownerId = validateAutomationOwner(
+        body.ownerId ?? (authEnabled ? authUser?.id : store.human.id),
+        authUser,
+      );
+      if (body.trigger?.type === "webhook" && !secretStore) {
+        return json(res, 503, {
+          error: "secret store unavailable for webhook triggers",
+          code: "webhook_secret_store_unavailable",
+        });
+      }
+      const rule = automations.create({
+        name: body.name,
+        description: body.description,
+        enabled: body.enabled,
+        trigger: body.trigger,
+        conditions: body.conditions,
+        actions: body.actions,
+        ownerId,
+        tenantId: automationTenantId(),
+        createdBy: authUser?.id ?? store.human.id,
+      });
+      let webhookSecret = null;
+      if (rule.trigger.type === "webhook") {
+        webhookSecret = randomBytes(32).toString("base64url");
+        try {
+          secretStore.set(rule.trigger.config.secretRef, webhookSecret);
+        } catch (error) {
+          automations.remove(rule.id, { tenantId: rule.tenantId });
+          throw Object.assign(new Error("failed to persist webhook secret"), {
+            status: 500,
+            code: "webhook_secret_store_failed",
+            cause: error,
+          });
+        }
+      }
+      writeAudit({
+        kind: "automation_created",
+        ruleId: rule.id,
+        tenantId: rule.tenantId,
+        by: authUser?.id ?? "local",
+        triggerType: rule.trigger.type,
+        actionCount: rule.actions.length,
+        enabled: rule.enabled,
+      });
+      return json(res, 200, {
+        automation: automationView(rule),
+        ...(webhookSecret ? { webhookSecret, webhookPublicId: rule.trigger.config.publicId } : {}),
+      });
+    } catch (error) {
+      return automationError(res, error);
+    }
+  }
+
+  const automationRotateRoute =
+    parts[1] === "automations" &&
+    parts.length === 4 &&
+    parts[3] === "rotate-webhook-secret" &&
+    req.method === "POST"
+      ? decodeURIComponent(parts[2])
+      : null;
+  if (automationRotateRoute) {
+    try {
+      requireAutomationAdmin(authUser);
+      synchronizeAutomationOwners();
+      const rule = automations.get(automationRotateRoute, { tenantId: automationTenantId() });
+      if (!rule) {
+        throw Object.assign(new Error("automation not found"), {
+          status: 404,
+          code: "automation_not_found",
+        });
+      }
+      if (rule.trigger.type !== "webhook") {
+        throw Object.assign(new Error("automation does not have a webhook trigger"), {
+          status: 400,
+          code: "webhook_unavailable",
+        });
+      }
+      if (!secretStore) {
+        throw Object.assign(new Error("secret store unavailable for webhook triggers"), {
+          status: 503,
+          code: "webhook_secret_store_unavailable",
+        });
+      }
+      const oldRef = rule.trigger.config.secretRef;
+      const nextGeneration = rule.trigger.config.secretGeneration + 1;
+      const nextRef = automationWebhookSecretRef(rule.id, rule.trigger.config.publicId, nextGeneration);
+      const webhookSecret = randomBytes(32).toString("base64url");
+      secretStore.set(nextRef, webhookSecret);
+      let rotated;
+      try {
+        rotated = automations.rotateWebhookSecret(rule.id, { tenantId: rule.tenantId });
+      } catch (error) {
+        secretStore.delete(nextRef);
+        throw error;
+      }
+      if (oldRef && oldRef !== rotated.trigger.config.secretRef) secretStore.delete(oldRef);
+      writeAudit({
+        kind: "automation_webhook_secret_rotated",
+        ruleId: rotated.id,
+        tenantId: rotated.tenantId,
+        by: authUser?.id ?? "local",
+        publicId: rotated.trigger.config.publicId,
+        secretGeneration: rotated.trigger.config.secretGeneration,
+      });
+      return json(res, 200, {
+        automation: automationView(rotated),
+        webhookSecret,
+        webhookPublicId: rotated.trigger.config.publicId,
+      });
+    } catch (error) {
+      return automationError(res, error);
+    }
+  }
+
+  const automationRunsRoute =
+    parts[1] === "automations" && parts.length === 4 && parts[3] === "runs" && req.method === "GET"
+      ? decodeURIComponent(parts[2])
+      : null;
+  if (automationRunsRoute) {
+    try {
+      requireAutomationAdmin(authUser);
+      synchronizeAutomationOwners();
+      const tenantId = automationTenantId();
+      const rule = automations.get(automationRunsRoute, { tenantId: automationTenantId() });
+      if (!rule && automationRuns.list({ tenantId, ruleId: automationRunsRoute, limit: 1 }).length === 0) {
+        throw Object.assign(new Error("automation not found"), {
+          status: 404,
+          code: "automation_not_found",
+        });
+      }
+      const rawLimit = String(url.searchParams.get("limit") ?? "").trim();
+      const limit = rawLimit ? Number(rawLimit) : 50;
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+        return json(res, 400, { error: "bad run limit", code: "invalid_automation_query" });
+      }
+      const status = String(url.searchParams.get("status") ?? "").trim();
+      if (status && !AUTOMATION_RUN_STATUSES.includes(status)) {
+        return json(res, 400, { error: "bad run status", code: "invalid_automation_query" });
+      }
+      const cursor = String(url.searchParams.get("cursor") ?? "").trim() || null;
+      const page = automationRuns.listPage({
+        tenantId: rule?.tenantId ?? tenantId,
+        ruleId: automationRunsRoute,
+        status: status || null,
+        limit,
+        cursor,
+      });
+      return json(res, 200, {
+        runs: page.runs.map(automationRunView),
+        hasMore: page.hasMore,
+        nextCursor: page.nextCursor,
+      });
+    } catch (error) {
+      return automationError(res, error);
+    }
+  }
+
+  const automationRunRoute =
+    parts[1] === "automation-runs" && parts.length === 3 && req.method === "GET"
+      ? decodeURIComponent(parts[2])
+      : null;
+  if (automationRunRoute) {
+    try {
+      requireAutomationAdmin(authUser);
+      const run = automationRuns.get(automationRunRoute, { tenantId: automationTenantId() });
+      if (!run) {
+        throw Object.assign(new Error("automation run not found"), {
+          status: 404,
+          code: "automation_run_not_found",
+        });
+      }
+      return json(res, 200, { run: automationRunView(run) });
+    } catch (error) {
+      return automationError(res, error);
+    }
+  }
+
+  const automationRoute =
+    parts[1] === "automations" && parts.length === 3 ? decodeURIComponent(parts[2]) : null;
+  if (automationRoute && req.method === "GET") {
+    try {
+      requireAutomationAdmin(authUser);
+      synchronizeAutomationOwners();
+      const rule = automations.get(automationRoute, { tenantId: automationTenantId() });
+      if (!rule) {
+        throw Object.assign(new Error("automation not found"), {
+          status: 404,
+          code: "automation_not_found",
+        });
+      }
+      return json(res, 200, { automation: automationView(rule) });
+    } catch (error) {
+      return automationError(res, error);
+    }
+  }
+
+  if (automationRoute && req.method === "PATCH") {
+    try {
+      requireAutomationAdmin(authUser);
+      synchronizeAutomationOwners();
+      const current = automations.get(automationRoute, { tenantId: automationTenantId() });
+      if (!current) {
+        throw Object.assign(new Error("automation not found"), {
+          status: 404,
+          code: "automation_not_found",
+        });
+      }
+      const body = await readBody(req);
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json(res, 400, { error: "automation patch must be an object", code: "invalid_automation" });
+      }
+      const allowed = new Set([
+        "name",
+        "description",
+        "enabled",
+        "trigger",
+        "conditions",
+        "actions",
+        "ownerId",
+      ]);
+      const unknown = Object.keys(body).filter((key) => !allowed.has(key));
+      if (unknown.length) {
+        return json(res, 400, {
+          error: `automation patch has unknown field(s): ${unknown.join(", ")}`,
+          code: "invalid_automation",
+        });
+      }
+      if (!Object.keys(body).length) {
+        return json(res, 400, { error: "automation patch required", code: "invalid_automation" });
+      }
+      const patch = { ...body };
+      if (patch.ownerId !== undefined) {
+        patch.ownerId = validateAutomationOwner(patch.ownerId, authUser);
+      }
+      const currentWasWebhook = current.trigger.type === "webhook";
+      const willBeWebhook =
+        patch.trigger === undefined ? currentWasWebhook : patch.trigger?.type === "webhook";
+      if (!currentWasWebhook && willBeWebhook && !secretStore) {
+        return json(res, 503, {
+          error: "secret store unavailable for webhook triggers",
+          code: "webhook_secret_store_unavailable",
+        });
+      }
+      const updated = automations.update(current.id, patch, { tenantId: automationTenantId() });
+      let webhookSecret = null;
+      if (!currentWasWebhook && updated.trigger.type === "webhook") {
+        webhookSecret = randomBytes(32).toString("base64url");
+        try {
+          secretStore.set(updated.trigger.config.secretRef, webhookSecret);
+        } catch (error) {
+          automations.update(updated.id, { trigger: current.trigger }, { tenantId: updated.tenantId });
+          throw Object.assign(new Error("failed to persist webhook secret"), {
+            status: 500,
+            code: "webhook_secret_store_failed",
+            cause: error,
+          });
+        }
+      } else if (currentWasWebhook && updated.trigger.type !== "webhook") {
+        secretStore?.delete(current.trigger.config.secretRef);
+      }
+      if (patch.enabled !== undefined && patch.enabled !== current.enabled) {
+        writeAudit({
+          kind: updated.enabled ? "automation_enabled" : "automation_disabled",
+          ruleId: updated.id,
+          tenantId: updated.tenantId,
+          by: authUser?.id ?? "local",
+        });
+      }
+      const changed = Object.keys(patch).filter((key) => key !== "enabled");
+      if (changed.length) {
+        writeAudit({
+          kind: "automation_updated",
+          ruleId: updated.id,
+          tenantId: updated.tenantId,
+          by: authUser?.id ?? "local",
+          fields: changed.slice(0, 20),
+        });
+      }
+      return json(res, 200, {
+        automation: automationView(updated),
+        ...(webhookSecret ? { webhookSecret, webhookPublicId: updated.trigger.config.publicId } : {}),
+      });
+    } catch (error) {
+      return automationError(res, error);
+    }
+  }
+
+  if (automationRoute && req.method === "DELETE") {
+    try {
+      requireAutomationAdmin(authUser);
+      synchronizeAutomationOwners();
+      const current = automations.get(automationRoute, { tenantId: automationTenantId() });
+      if (!current) {
+        throw Object.assign(new Error("automation not found"), {
+          status: 404,
+          code: "automation_not_found",
+        });
+      }
+      automations.remove(current.id, { tenantId: automationTenantId() });
+      if (current.trigger.type === "webhook") {
+        secretStore?.delete(current.trigger.config.secretRef);
+      }
+      writeAudit({
+        kind: "automation_deleted",
+        ruleId: current.id,
+        tenantId: current.tenantId,
+        by: authUser?.id ?? "local",
+      });
+      return json(res, 200, { deleted: true });
+    } catch (error) {
+      return automationError(res, error);
+    }
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/goals") {
+    const status = String(url.searchParams.get("status") ?? "").trim();
+    if (status && !GOAL_STATUSES.includes(status)) {
+      return json(res, 400, { error: "bad goal status" });
+    }
+    const ownerId = String(url.searchParams.get("ownerId") ?? "").trim();
+    const tenantId = authUser?.tenantId ?? store.human.tenantId ?? "default";
+    return json(res, 200, {
+      goals: goals
+        .list({
+          tenantId,
+          status: status || null,
+          ownerId: ownerId || null,
+          shouldInclude: (goal) => goalVisible(goal, authUser),
+        })
+        .map((goal) => goalView(goal, authUser)),
+    });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/goals") {
+    const body = await readBody(req);
+    try {
+      const tenantId = authUser?.tenantId ?? store.human.tenantId ?? "default";
+      if (body.status !== undefined && !GOAL_STATUSES.includes(body.status)) {
+        throw Object.assign(new Error("bad goal status"), { status: 400 });
+      }
+      const ownerId = validateGoalOwner(body.ownerId ?? authUser?.id ?? store.human.id, tenantId, authUser);
+      const roomId = validateGoalRoom(body.roomId ?? null, tenantId, authUser);
+      const taskIds = validateGoalTaskIds(body.taskIds ?? [], tenantId, authUser);
+      const goal = goals.create({
+        tenantId,
+        title: body.title,
+        description: body.description ?? "",
+        acceptance: body.acceptance ?? "",
+        ownerId,
+        status: body.status ?? "active",
+        roomId,
+        priority: body.priority ?? 0,
+        dueAt: body.dueAt ?? null,
+        taskIds,
+        createdBy: authUser?.id ?? store.human.id,
+      });
+      writeAudit({
+        kind: "goal_created",
+        goalId: goal.id,
+        tenantId,
+        by: authUser?.id ?? "local",
+      });
+      return json(res, 200, { goal: goalView(goal, authUser) });
+    } catch (err) {
+      return json(res, err.status ?? 400, { error: err.message });
+    }
+  }
+
+  const goalRoute = parts[1] === "goals" && parts.length >= 3 ? parts.slice(2) : null;
+  if (goalRoute && goalRoute.length === 1 && req.method === "GET") {
+    const goal = goals.get(decodeURIComponent(goalRoute[0]));
+    if (!goalVisible(goal, authUser)) {
+      return json(res, 404, { error: "goal not found" });
+    }
+    return json(res, 200, { goal: goalDetail(goal, authUser) });
+  }
+
+  if (goalRoute && goalRoute.length === 1 && req.method === "PATCH") {
+    const goal = goals.get(decodeURIComponent(goalRoute[0]));
+    if (!goalVisible(goal, authUser)) {
+      return json(res, 404, { error: "goal not found" });
+    }
+    if (!goalCanManage(goal, authUser)) {
+      return json(res, 403, { error: "only the goal owner, creator or host admin can edit this goal" });
+    }
+    const body = await readBody(req);
+    const allowed = new Set([
+      "title",
+      "description",
+      "acceptance",
+      "ownerId",
+      "status",
+      "roomId",
+      "priority",
+      "dueAt",
+      "taskIds",
+      "needsAttention",
+    ]);
+    const unknown = Object.keys(body ?? {}).filter((key) => !allowed.has(key));
+    if (unknown.length) {
+      return json(res, 400, { error: `goal field(s) cannot be patched: ${unknown.join(", ")}` });
+    }
+    try {
+      const tenantId = goalTenantId(goal);
+      const patch = { ...body };
+      if (patch.ownerId !== undefined) {
+        patch.ownerId = validateGoalOwner(patch.ownerId, tenantId, authUser);
+      }
+      if (patch.roomId !== undefined) {
+        patch.roomId = validateGoalRoom(patch.roomId, tenantId, authUser);
+      }
+      if (patch.taskIds !== undefined) {
+        patch.taskIds = validateGoalTaskIds(patch.taskIds, tenantId, authUser);
+      }
+      const updated = goals.update(goal.id, patch);
+      writeAudit({
+        kind: "goal_updated",
+        goalId: goal.id,
+        tenantId,
+        fields: Object.keys(patch).slice(0, 20),
+        by: authUser?.id ?? "local",
+      });
+      return json(res, 200, { goal: goalView(updated, authUser) });
+    } catch (err) {
+      return json(res, err.status ?? 400, { error: err.message });
+    }
+  }
+
+  if (goalRoute && goalRoute.length === 1 && req.method === "DELETE") {
+    const goal = goals.get(decodeURIComponent(goalRoute[0]));
+    if (!goalVisible(goal, authUser)) {
+      return json(res, 404, { error: "goal not found" });
+    }
+    if (!goalCanManage(goal, authUser)) {
+      return json(res, 403, { error: "only the goal owner, creator or host admin can delete this goal" });
+    }
+    const open = goalTasksFor(goal, tasks.list()).filter(
+      (task) => !["done", "cancelled"].includes(task.status),
+    );
+    if (open.length) {
+      return json(res, 409, {
+        error: "goal still has non-terminal tasks; mark it abandoned or finish/cancel the tasks first",
+      });
+    }
+    const tenantId = goalTenantId(goal);
+    goals.remove(goal.id);
+    writeAudit({
+      kind: "goal_deleted",
+      goalId: goal.id,
+      tenantId,
+      by: authUser?.id ?? "local",
+    });
+    return json(res, 200, { deleted: true });
+  }
+
+  if (goalRoute && goalRoute[1] === "checkpoint" && goalRoute.length === 2 && req.method === "POST") {
+    const goal = goals.get(decodeURIComponent(goalRoute[0]));
+    if (!goalVisible(goal, authUser)) {
+      return json(res, 404, { error: "goal not found" });
+    }
+    if (!goalCanManage(goal, authUser)) {
+      return json(res, 403, { error: "only the goal owner, creator or host admin can checkpoint this goal" });
+    }
+    const body = await readBody(req);
+    try {
+      const updated = goals.addCheckpoint(goal.id, body.text, authUser?.id ?? store.human.id);
+      writeAudit({
+        kind: "goal_checkpoint",
+        goalId: goal.id,
+        tenantId: goalTenantId(goal),
+        by: authUser?.id ?? "local",
+      });
+      return json(res, 200, { goal: goalDetail(updated, authUser) });
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
   }
 
   if (req.method === "GET" && url.pathname === "/api/tasks") {
@@ -9725,13 +12305,9 @@ async function handleApi(req, res, url) {
         }
       }
     }
-    const blockers = [];
-    for (const id of subtree) {
-      const row = tasks.get(id);
-      if (!row) continue;
-      if (row.claim) blockers.push(`${row.id} is claimed; release or cancel it first`);
-      if (["active", "awaiting"].includes(row.status)) blockers.push(`${row.id} is active; cancel it first`);
-    }
+    const blockers = planTaskDeleteBlockers({
+      rows: [...subtree].map((id) => tasks.get(id)).filter(Boolean),
+    });
     if (!cascade) {
       const children = all.filter((row) => row.parentId === task.id);
       if (children.length) {
@@ -10223,60 +12799,188 @@ async function handleApi(req, res, url) {
 
   if (req.method === "POST" && parts[1] === "rooms" && parts[3] === "upload" && parts.length === 4) {
     const roomId = decodeURIComponent(parts[2]);
-    if (!store.room(roomId)) return json(res, 404, { error: "room not found" });
-    const body = await readBody(req, 16 * 1024 * 1024);
-    const filename = String(body.filename ?? "file").slice(0, 200);
-    const contentType = String(body.contentType ?? "application/octet-stream");
+    const room = store.room(roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    const body = await readBody(req, uploadBodyLimit);
+    const filename = String(body.filename ?? "file").slice(0, 200) || "file";
+    const contentType = String(body.contentType ?? "application/octet-stream").slice(0, 120);
     const caption = String(body.text ?? "")
       .trim()
       .slice(0, 4000);
     const bytes = Buffer.from(String(body.data ?? ""), "base64");
     if (!bytes.length) return json(res, 400, { error: "文件为空" });
-    if (bytes.length > 8 * 1024 * 1024) return json(res, 400, { error: "文件不能超过 8MB" });
+    if (bytes.length > uploadMaxBytes) {
+      return json(res, 400, { error: `文件不能超过 ${uploadMaxMb}MB` });
+    }
     const sender = await senderContext(authUser);
-    const msgtype = contentType.startsWith("image/") ? "m.image" : "m.file";
-    const info = { mimetype: contentType, size: bytes.length, name: filename };
-    let mxc;
-    let sent;
     try {
-      mxc = await sender.client.uploadMedia(bytes, { contentType, filename });
-      mediaIndex.add(mxc, roomId);
-      sent = await sender.client.send(roomId, {
-        threadId: "main",
-        msgtype,
-        text: caption || filename,
-        url: mxc,
-        info,
+      const result = await uploadAttachmentMessage(roomId, room, sender, {
+        filename,
+        contentType,
+        caption,
+        bytes,
       });
+      return json(res, 200, result);
     } catch (err) {
-      if (isMembershipLeftError(err)) {
-        const dropped = await dropStaleRoomMember(roomId, sender.id);
-        return json(res, 403, {
-          error: dropped.deleted
-            ? "你已不在这个房间，会话已移除"
-            : "你已不在这个房间（可能已退出或被移除），已刷新会话",
-          code: "left_room",
-        });
-      }
+      if (err.leftRoom) return leftRoomErrorResponse(res, err.leftRoom);
       throw err;
     }
-    store.markRead(roomId, Date.now(), sender.id);
-    return json(res, 200, {
-      eventId: sent.eventId,
-      message: {
-        id: sent.eventId,
-        sender: sender.id,
-        senderName: sender.name,
-        displayName: sender.displayName,
-        kind: "human",
-        msgtype,
-        text: caption || filename,
-        url: mxc,
-        fileInfo: info,
-        mentions: [],
-        createdAt: Date.now(),
-      },
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "rooms" &&
+    parts[3] === "upload" &&
+    parts.length === 5 &&
+    parts[4] === "init"
+  ) {
+    const roomId = decodeURIComponent(parts[2]);
+    const room = store.room(roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    const body = await readBody(req);
+    const filename = String(body.filename ?? "file").slice(0, 200) || "file";
+    const contentType = String(body.contentType ?? "application/octet-stream").slice(0, 120);
+    const caption = String(body.text ?? "")
+      .trim()
+      .slice(0, 4000);
+    let declaredSize = null;
+    if (body.size !== undefined && body.size !== null) {
+      declaredSize = Number(body.size);
+      if (!Number.isFinite(declaredSize) || declaredSize < 0) {
+        return json(res, 400, { error: "invalid upload size" });
+      }
+      if (declaredSize === 0) return json(res, 400, { error: "文件为空" });
+      if (declaredSize > uploadMaxBytes) {
+        return json(res, 400, { error: `文件不能超过 ${uploadMaxMb}MB` });
+      }
+    }
+    const sender = await senderContext(authUser);
+    const uploadId = randomBytes(18).toString("base64url");
+    const created = uploadSessions.create({
+      id: uploadId,
+      roomId,
+      senderId: sender.id,
+      filename,
+      contentType,
+      caption,
+      declaredSize,
     });
+    if (!created.ok) {
+      return json(res, created.status, { error: created.error });
+    }
+    return json(res, 200, {
+      uploadId,
+      chunkBytes: uploadChunkBytes,
+      maxBytes: uploadMaxBytes,
+      maxMb: uploadMaxMb,
+    });
+  }
+
+  if (req.method === "PUT" && parts[1] === "rooms" && parts[3] === "upload" && parts.length === 5) {
+    const roomId = decodeURIComponent(parts[2]);
+    if (!store.room(roomId)) return json(res, 404, { error: "room not found" });
+    const uploadId = decodeURIComponent(parts[4]);
+    const session = uploadSessions.get(uploadId);
+    if (!session || session.roomId !== roomId) {
+      return json(res, 404, { error: "upload session not found" });
+    }
+    const sender = await senderContext(authUser);
+    if (session.senderId !== sender.id) {
+      return json(res, 403, { error: "upload session belongs to another user" });
+    }
+    const offsetParam = url.searchParams.get("offset");
+    if (offsetParam === null || offsetParam.trim() === "") {
+      return json(res, 400, { error: "offset is required" });
+    }
+    const offset = Number(offsetParam);
+    if (!Number.isFinite(offset) || offset < 0) {
+      return json(res, 400, { error: "invalid upload offset" });
+    }
+    if (offset !== session.received) {
+      return json(res, 409, { error: "upload offset mismatch", received: session.received });
+    }
+    const chunk = await readRawBody(req, uploadChunkBytes);
+    if (!chunk.length) return json(res, 400, { error: "chunk is empty" });
+    if (session.received + chunk.length > uploadMaxBytes) {
+      uploadSessions.delete(uploadId);
+      return json(res, 400, { error: `文件不能超过 ${uploadMaxMb}MB` });
+    }
+    if (session.declaredSize !== null && session.received + chunk.length > session.declaredSize) {
+      uploadSessions.delete(uploadId);
+      return json(res, 400, { error: "上传大小超过声明大小" });
+    }
+    session.chunks.push(chunk);
+    session.received += chunk.length;
+    session.updatedAt = Date.now();
+    return json(res, 200, {
+      uploadId,
+      received: session.received,
+      chunkBytes: uploadChunkBytes,
+      maxBytes: uploadMaxBytes,
+    });
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "rooms" &&
+    parts[3] === "upload" &&
+    parts.length === 6 &&
+    parts[5] === "complete"
+  ) {
+    const roomId = decodeURIComponent(parts[2]);
+    const room = store.room(roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    const uploadId = decodeURIComponent(parts[4]);
+    const session = uploadSessions.get(uploadId);
+    if (!session || session.roomId !== roomId) {
+      return json(res, 404, { error: "upload session not found" });
+    }
+    const sender = await senderContext(authUser);
+    if (session.senderId !== sender.id) {
+      return json(res, 403, { error: "upload session belongs to another user" });
+    }
+    const body = await readBody(req);
+    const caption = String(body.text ?? session.caption ?? "")
+      .trim()
+      .slice(0, 4000);
+    if (!session.received) return json(res, 400, { error: "文件为空" });
+    if (session.declaredSize !== null && session.received !== session.declaredSize) {
+      return json(res, 400, {
+        error: "上传未完成",
+        received: session.received,
+        expected: session.declaredSize,
+      });
+    }
+    uploadSessions.delete(uploadId);
+    const bytes = Buffer.concat(session.chunks);
+    try {
+      const result = await uploadAttachmentMessage(roomId, room, sender, {
+        filename: session.filename,
+        contentType: session.contentType,
+        caption,
+        bytes,
+      });
+      return json(res, 200, result);
+    } catch (err) {
+      if (err.leftRoom) return leftRoomErrorResponse(res, err.leftRoom);
+      throw err;
+    }
+  }
+
+  if (req.method === "DELETE" && parts[1] === "rooms" && parts[3] === "upload" && parts.length === 5) {
+    const roomId = decodeURIComponent(parts[2]);
+    if (!store.room(roomId)) return json(res, 404, { error: "room not found" });
+    const uploadId = decodeURIComponent(parts[4]);
+    const session = uploadSessions.get(uploadId);
+    if (!session || session.roomId !== roomId) {
+      return json(res, 404, { error: "upload session not found" });
+    }
+    const sender = await senderContext(authUser);
+    if (session.senderId !== sender.id) {
+      return json(res, 403, { error: "upload session belongs to another user" });
+    }
+    uploadSessions.delete(uploadId);
+    return json(res, 200, { ok: true });
   }
 
   if (req.method === "GET" && url.pathname === "/api/media") {
@@ -10295,13 +12999,48 @@ async function handleApi(req, res, url) {
       }
     }
     const media = await human.downloadMedia(match[1], match[2]);
-    res.writeHead(200, {
+    const total = media.body.length;
+    const headers = {
       "Content-Type": media.contentType,
-      "Content-Length": media.body.length,
       "Cache-Control": "private, max-age=3600",
       "X-Content-Type-Options": "nosniff",
-    });
-    return res.end(media.body);
+      "Accept-Ranges": "bytes",
+      // Uploaded files are served from the app origin: sandbox them so an
+      // uploaded HTML/SVG attachment opened directly cannot run script with
+      // the app's session.
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+    };
+    let body = media.body;
+    let status = 200;
+    const rangeHeader = req.headers.range;
+    if (rangeHeader) {
+      const matchRange = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader).trim());
+      let start = NaN;
+      let end = NaN;
+      if (matchRange && !(matchRange[1] === "" && matchRange[2] === "")) {
+        if (matchRange[1] === "") {
+          const suffix = Number(matchRange[2]);
+          if (Number.isFinite(suffix) && suffix > 0) {
+            start = Math.max(0, total - suffix);
+            end = total - 1;
+          }
+        } else {
+          start = Number(matchRange[1]);
+          end = matchRange[2] === "" ? total - 1 : Number(matchRange[2]);
+          if (Number.isFinite(start) && Number.isFinite(end)) end = Math.min(end, total - 1);
+        }
+      }
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || end < start) {
+        res.writeHead(416, { ...headers, "Content-Range": `bytes */${total}` });
+        return res.end();
+      }
+      body = media.body.subarray(start, end + 1);
+      status = 206;
+      headers["Content-Range"] = `bytes ${start}-${end}/${total}`;
+    }
+    headers["Content-Length"] = body.length;
+    res.writeHead(status, headers);
+    return res.end(body);
   }
 
   if (req.method === "POST" && parts[1] === "rooms" && parts[3] === "read" && parts.length === 4) {
@@ -10360,9 +13099,23 @@ async function handleApi(req, res, url) {
     const body = await readBody(req);
     const threadId = String(body?.threadId ?? "main");
     const agentId = body?.agentId ? String(body.agentId) : null;
+    const turnId = body?.turnId ? String(body.turnId) : null;
+    const scope = body?.scope === "agent" ? "agent" : "lane";
+    const reason = String(body?.reason ?? "interrupted by human").slice(0, 500);
+    if (scope === "agent" && !agentId) {
+      return json(res, 400, { error: "agentId is required when scope=agent" });
+    }
     const by = authUser?.matrixId ?? authUser?.id ?? store.human.id;
     try {
-      const result = await host.interruptTurn({ roomId, threadId, agentId, by });
+      const result = await host.interruptTurn({
+        scope,
+        roomId,
+        threadId,
+        agentId,
+        turnId,
+        reason,
+        by,
+      });
       return json(res, 200, result);
     } catch (err) {
       return json(res, 400, { error: err.message });
@@ -10458,7 +13211,7 @@ async function handleApi(req, res, url) {
   if (req.method === "PATCH" && parts[1] === "agents" && parts.length === 3) {
     const agentId = decodeURIComponent(parts[2]);
     const body = await readBody(req);
-    return json(res, 200, await updateAgent(agentId, body));
+    return json(res, 200, await updateAgent(agentId, body, authUser));
   }
 
   if (req.method === "DELETE" && parts[1] === "agents" && parts.length === 3) {
@@ -10514,6 +13267,54 @@ async function handleApi(req, res, url) {
     const agentId = decodeURIComponent(parts[2]);
     const body = await readBody(req);
     return json(res, 200, await approveTool(agentId, body));
+  }
+
+  if (req.method === "GET" && parts[1] === "agents" && parts[3] === "knowledge" && parts.length === 4) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    if (authEnabled && authUser && !canManageAgent(authUser, agent)) {
+      return json(res, 403, { error: "only the owner, an admin or an admin grant can view agent knowledge" });
+    }
+    return json(res, 200, knowledgeSnapshot(agent));
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "agents" &&
+    parts[3] === "knowledge" &&
+    parts[4] === "reload" &&
+    parts.length === 5
+  ) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    await host.updateAgent(agent);
+    writeAudit({ kind: "knowledge_reloaded", agentId: agent.id, by: authUser?.id ?? "local" });
+    return json(res, 200, { ok: true, reloaded: true });
+  }
+
+  if (req.method === "PUT" && parts[1] === "agents" && parts[3] === "knowledge" && parts.length === 5) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    const name = safeKnowledgeName(decodeURIComponent(parts[4]));
+    const body = await readBody(req, 128 * 1024);
+    const content = String(body?.content ?? "");
+    if (content.length > 64_000) return json(res, 413, { error: "knowledge file too large (max 64k chars)" });
+    const dir = join(agentHomeDir(agent), "knowledge");
+    mkdirSync(dir, { recursive: true });
+    writeFileAtomic(join(dir, name), content);
+    writeAudit({ kind: "knowledge_updated", agentId: agent.id, name, by: authUser?.id ?? "local" });
+    return json(res, 200, { ok: true, file: { name, chars: content.length } });
+  }
+
+  if (req.method === "DELETE" && parts[1] === "agents" && parts[3] === "knowledge" && parts.length === 5) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    const name = safeKnowledgeName(decodeURIComponent(parts[4]));
+    const path = join(agentHomeDir(agent), "knowledge", name);
+    if (!existsSync(path)) return json(res, 404, { error: "knowledge file not found" });
+    unlinkSync(path);
+    writeAudit({ kind: "knowledge_deleted", agentId: agent.id, name, by: authUser?.id ?? "local" });
+    return json(res, 200, { ok: true });
   }
 
   if (
@@ -10663,11 +13464,14 @@ const requestHandler = async (req, res) => {
     const machineEndpoint =
       url.pathname === "/api/agent-tools/gate" ||
       /^\/api\/hosts\/[^/]+\/(heartbeat|turns\/[^/]+\/events)$/.test(url.pathname);
+    const automationHookEndpoint =
+      req.method === "POST" && /^\/api\/automation-hooks\/[A-Za-z0-9_-]{1,120}$/.test(url.pathname);
     if (
       url.pathname.startsWith("/api/") &&
       ["POST", "PATCH", "DELETE"].includes(req.method) &&
       authEnabled &&
-      !machineEndpoint
+      !machineEndpoint &&
+      !automationHookEndpoint
     ) {
       const gate = writeLimiter.check(req.socket.remoteAddress ?? "local");
       if (!gate.allowed) {
@@ -11401,6 +14205,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     try {
       if (peerPingTimer) clearInterval(peerPingTimer);
       peerPingTimer = null;
+      clearInterval(orgExecRuntimeTimer);
       nodeDiscovery?.stop();
     } catch {
       // best effort
@@ -11413,6 +14218,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
       }
     }
     peerRuntimes.clear();
+    await orgExecRuntimes.closeAll();
     server.close();
     await host.stop().catch(() => {});
     if (typeof host.close === "function") await host.close().catch(() => {});

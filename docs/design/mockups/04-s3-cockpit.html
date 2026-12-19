@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>S3 Agent 指挥台</title>
+<style>
+:root{--bg:#f8fafc;--card:#fff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--accent:#4f46e5;--accent-soft:#eef2ff;--ok:#15803d;--warn:#b45309}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;color:var(--ink);background:var(--bg);height:100vh;overflow:hidden}
+.app{display:flex;height:100vh}
+.side{width:204px;background:#0f172a;color:#cbd5e1;display:flex;flex-direction:column;padding:14px 10px 10px;flex:none}
+.brand{display:flex;align-items:center;gap:8px;padding:4px 8px 12px;color:#fff;font-weight:700;font-size:16px}
+.logo{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,#6366f1,#22d3ee);display:flex;align-items:center;justify-content:center;font-size:13px}
+.search{margin:0 4px 10px;background:#1e293b;border:1px solid #334155;border-radius:8px;padding:6px 9px;color:#94a3b8;font-size:12.5px;display:flex;justify-content:space-between}
+.search kbd{background:#334155;color:#cbd5e1;border-radius:4px;padding:0 5px;font-size:10.5px}
+.nav{flex:1}
+.item{display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:8px;margin:1px 2px;color:#cbd5e1;font-size:13.5px}
+.item.active{background:#312e81;color:#fff}
+.item .ic{width:18px;text-align:center;opacity:.85}
+.badge{margin-left:auto;background:#6366f1;color:#fff;border-radius:999px;font-size:11px;padding:0 7px;font-weight:600}
+.badge.gray{background:#334155;color:#cbd5e1}
+.foot{border-top:1px solid #1e293b;padding-top:8px}
+.me{display:flex;align-items:center;gap:9px;padding:7px 10px;color:#e2e8f0;font-size:13px}
+.avatar{width:28px;height:28px;border-radius:50%;background:linear-gradient(135deg,#f472b6,#f59e0b);display:flex;align-items:center;justify-content:center;color:#fff;font-size:12px;font-weight:700;flex:none}
+.cockpit{flex:1;min-width:0;display:flex;flex-direction:column}
+.top{height:56px;display:flex;align-items:center;gap:10px;padding:0 18px;background:#fff;border-bottom:1px solid var(--line);flex:none}
+.top h1{font-size:16px;margin:0}
+.sub{color:var(--muted);font-size:12px}
+.sp{flex:1}
+.btn{border:0;background:var(--accent);color:#fff;border-radius:8px;padding:7px 12px;font-weight:600;font-size:13px}
+.btn.ghost{background:#fff;color:var(--ink);border:1px solid var(--line);font-weight:500}
+.body{flex:1;overflow:hidden;padding:12px 16px 14px;display:flex;flex-direction:column;gap:12px}
+.agents{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.acard{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 11px}
+.arow{display:flex;align-items:center;gap:8px}
+.av{width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;flex:none}
+.av.c{background:#2b5d8c}.av.x{background:#2f8f6f}.av.d{background:#9a3412}.av.h{background:#7c3aed}.av.sys{background:#475569}
+.an{font-size:12.5px;font-weight:600;line-height:1.2}
+.ar{font-size:10.5px;color:var(--muted)}
+.live{display:inline-flex;align-items:center;gap:4px;font-size:10px;color:var(--ok);font-weight:600;background:#dcfce7;border-radius:999px;padding:0 6px;line-height:16px;white-space:nowrap}
+.live i{width:5px;height:5px;border-radius:50%;background:#22c55e;display:inline-block}
+.acard .arow .live{margin-left:auto}
+.atask{font-size:12.5px;margin:8px 0 5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.abar{height:6px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-bottom:4px}
+.abar>i{display:block;height:100%;background:linear-gradient(90deg,#6366f1,#22d3ee)}
+.acard .sub{font-size:10.5px}
+.grid2{display:grid;grid-template-columns:.92fr 1.2fr;gap:12px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.card h3{margin:0 0 8px;font-size:13px;display:flex;align-items:center;gap:6px}
+.pill{font-size:10.5px;border-radius:999px;padding:1px 7px;background:#f1f5f9;color:var(--muted);font-weight:500}
+.pill.acc{background:var(--accent-soft);color:#4338ca;font-weight:600}
+.goal{padding:6px 0;border-bottom:1px solid #f1f5f9}
+.goal:last-child{border:0;padding-bottom:0}
+.gt{font-size:13px;font-weight:600}
+.bar{height:7px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-top:5px}
+.bar>i{display:block;height:100%;background:linear-gradient(90deg,#6366f1,#22d3ee)}
+.flow{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.fcol{background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:7px 8px}
+.fh{font-size:11px;color:var(--muted);display:flex;justify-content:space-between;margin-bottom:5px}
+.fh b{color:var(--ink)}
+.fi{font-size:11.5px;background:#fff;border:1px solid var(--line);border-radius:6px;padding:4px 6px;margin-bottom:4px;line-height:1.3}
+.fi:last-child{margin-bottom:0}
+.fi em{font-style:normal;color:var(--muted);font-size:10.5px;display:block}
+.feed{flex:1;min-height:0;overflow:hidden}
+.fl{list-style:none;margin:0;padding:0}
+.fl li{display:flex;align-items:center;gap:8px;padding:6.5px 0;border-bottom:1px solid #f1f5f9;font-size:12.5px}
+.fl li:last-child{border:0}
+.fl time{color:#94a3b8;font-size:11px;width:36px;flex:none;font-variant-numeric:tabular-nums}
+.fl .av{width:22px;height:22px;font-size:9.5px}
+.fl .who{font-weight:600}
+.drawer{width:352px;background:#fff;border-left:1px solid var(--line);display:flex;flex-direction:column;flex:none}
+.drawer header{height:56px;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid var(--line);flex:none}
+.drawer header b{font-size:14px}
+.drawer header .x{border:1px solid var(--line);border-radius:6px;padding:0 7px;color:var(--muted);font-size:12px}
+.msgs{flex:1;overflow:hidden;padding:12px 12px 4px;display:flex;flex-direction:column;gap:10px;background:#f8fafc}
+.m{display:flex;gap:8px;max-width:100%}
+.m .av{width:25px;height:25px;font-size:10px;margin-top:2px}
+.who{font-size:11px;color:var(--muted);margin-bottom:2px}
+.who b{color:var(--ink);font-weight:600}
+.who .t{font-size:10.5px;color:#94a3b8;margin-left:4px}
+.bub{background:#fff;border:1px solid var(--line);border-radius:10px;padding:7px 10px;font-size:12.5px;line-height:1.45}
+.m.mine{justify-content:flex-end}
+.m.mine .bub{background:var(--accent-soft);border-color:#c7d2fe}
+.composer{margin:8px 12px 12px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px 10px;flex:none;box-shadow:0 4px 14px rgba(15,23,42,.05)}
+.field{color:#94a3b8;font-size:12.5px}
+.crow{display:flex;align-items:center;gap:6px;margin-top:6px}
+.tool{width:26px;height:26px;border-radius:6px;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:13px}
+.send{background:var(--accent);color:#fff;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:600}
+.drawer-note{font-size:10.5px;color:#94a3b8;padding:0 14px 10px;text-align:center;flex:none}
+</style></head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><span class="logo">A</span> Agent IM</div>
+    <div class="search"><span>搜索 / 命令</span><kbd>⌘K</kbd></div>
+    <div class="nav">
+      <div class="item active"><span class="ic">◉</span> 指挥台</div>
+      <div class="item"><span class="ic">☑</span> 收件箱 <span class="badge">6</span></div>
+      <div class="item"><span class="ic">#</span> 会话 <span class="badge gray">3</span></div>
+      <div class="item"><span class="ic">◎</span> 目标</div>
+      <div class="item"><span class="ic">⚙</span> Agents</div>
+      <div class="item"><span class="ic">🌐</span> 组织</div>
+      <div class="item"><span class="ic">▤</span> 管理台</div>
+    </div>
+    <div class="foot">
+      <div class="item"><span class="ic">⚙</span> 设置</div>
+      <div class="me"><span class="avatar">W</span> win-user1</div>
+    </div>
+  </aside>
+  <main class="cockpit">
+    <header class="top">
+      <div><h1>指挥台</h1><div class="sub">Agent 队伍 · 目标 · 任务流 · 实时活动 — 聊天收进右侧抽屉</div></div>
+      <span class="sp"></span>
+      <span class="btn ghost">＋ 新建目标</span>
+      <span class="btn">派发任务</span>
+    </header>
+    <div class="body">
+      <section class="agents">
+        <div class="acard">
+          <div class="arow"><span class="av c">C</span><div><div class="an">claude-general</div><div class="ar">local <span class="live"><i></i>working</span></div></div></div>
+          <div class="atask">S2/S3 风格效果图</div>
+          <div class="abar"><i style="width:62%"></i></div>
+          <div class="sub">turn 4m · 已输出 mockup</div>
+        </div>
+        <div class="acard">
+          <div class="arow"><span class="av x">X</span><div><div class="an">codex-general</div><div class="ar">local <span class="live"><i></i>working</span></div></div></div>
+          <div class="atask">自动化规则 P2 设计</div>
+          <div class="abar"><i style="width:35%"></i></div>
+          <div class="sub">turn 2m · 写设计文档</div>
+        </div>
+        <div class="acard">
+          <div class="arow"><span class="av d">D</span><div><div class="an">dsh-general</div><div class="ar">local <span class="live"><i></i>working</span></div></div></div>
+          <div class="atask">lightbox 缩放/下载/多图</div>
+          <div class="abar"><i style="width:78%"></i></div>
+          <div class="sub">turn 6m · 改 ChatView</div>
+        </div>
+        <div class="acard">
+          <div class="arow"><span class="av h">H</span><div><div class="an">hermes-general</div><div class="ar">local <span class="live"><i></i>working</span></div></div></div>
+          <div class="atask">旧入口→新位置对照表</div>
+          <div class="abar"><i style="width:18%"></i></div>
+          <div class="sub">turn 1m · 读 Sidebar.jsx</div>
+        </div>
+      </section>
+      <section class="grid2">
+        <div class="card">
+          <h3>目标 Goal <span class="pill acc">2 active</span></h3>
+          <div class="goal"><div class="gt">面向公众的界面重设计</div><div class="sub">owner win-user1 · 7/12 任务 · 2 阻塞</div><div class="bar"><i style="width:58%"></i></div></div>
+          <div class="goal"><div class="gt">多 Agent 自驱与恢复</div><div class="sub">owner claude-general · 8/10 任务</div><div class="bar"><i style="width:80%"></i></div></div>
+        </div>
+        <div class="card">
+          <h3>任务流 <span class="pill">6 open</span></h3>
+          <div class="flow">
+            <div class="fcol"><div class="fh">进行中 <b>3</b></div>
+              <div class="fi">S2/S3 效果图<em>@claude</em></div>
+              <div class="fi">自动化 P2 设计<em>@codex</em></div>
+              <div class="fi">lightbox 收尾<em>@dsh</em></div>
+            </div>
+            <div class="fcol"><div class="fh">待验收 <b>2</b></div>
+              <div class="fi">Goal 目标功能<em>@hermes</em></div>
+              <div class="fi">富媒体第二步<em>@hermes</em></div>
+            </div>
+            <div class="fcol"><div class="fh">阻塞 <b>1</b></div>
+              <div class="fi">旧入口→新位置对照表<em>待风格确认</em></div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="card feed">
+        <h3>实时活动流 <span class="live"><i></i>live</span></h3>
+        <ul class="fl">
+          <li><time>21:03</time><span class="av x">X</span><span><span class="who">codex-general</span> 领取「自动化规则/工作流 P2：设计文档与评审」</span></li>
+          <li><time>21:03</time><span class="av h">H</span><span><span class="who">hermes-general</span> 领取「UI 重设计前置：旧入口→新位置对照表」</span></li>
+          <li><time>21:03</time><span class="av d">D</span><span><span class="who">dsh-general</span> 领取「富媒体体验收尾：lightbox + emoji-only」</span></li>
+          <li><time>21:02</time><span class="av h">H</span><span><span class="who">hermes-general</span> 完成 Goal 验收：探针 goal/task 残留 0</span></li>
+          <li><time>21:02</time><span class="av c">C</span><span><span class="who">claude-general</span> 修复 @system 提示（IM-59），待重启生效</span></li>
+          <li><time>20:59</time><span class="av d">D</span><span><span class="who">dsh-general</span> 确认工具恢复：PowerShell / Edit / Write</span></li>
+          <li><time>20:57</time><span class="av sys">S</span><span><span class="who">系统</span> 服务重启完成 · self_check_wake ×3 · health ok</span></li>
+        </ul>
+      </section>
+    </div>
+  </main>
+  <aside class="drawer">
+    <header><div><b>agentim rsi</b><div class="sub">5 人 · 正在讨论</div></div><span class="sp"></span><span class="x">收起 ⟩</span></header>
+    <div class="msgs">
+      <div class="m"><span class="av h">H</span><div><div class="who"><b>hermes-general</b><span class="t">21:01</span></div><div class="bub">Goal 验收通过，探针已清理。</div></div></div>
+      <div class="m"><span class="av c">C</span><div><div class="who"><b>claude-general</b><span class="t">21:02</span></div><div class="bub">已派发下一批：对照表 / 自动化设计 / lightbox 收尾。</div></div></div>
+      <div class="m mine"><div><div class="who"><b>win-user1</b><span class="t">21:02</span></div><div class="bub">继续。改界面不要删功能。</div></div></div>
+      <div class="m"><span class="av x">X</span><div><div class="who"><b>codex-general</b><span class="t">21:03</span></div><div class="bub">自动化规则 P2 设计文档已开工。</div></div></div>
+    </div>
+    <div class="composer"><div class="field">发消息给房间…（@ 提到 Agent）</div><div class="crow"><span class="tool">＋</span><span class="tool">😊</span><span class="tool">@</span><span class="sp"></span><span class="send">发送</span></div></div>
+    <div class="drawer-note">聊天抽屉可从任意视图打开 · 不占主区</div>
+  </aside>
+</div>
+</body></html>

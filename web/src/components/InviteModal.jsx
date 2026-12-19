@@ -146,7 +146,12 @@ export default function InviteModal({
                     checked={selectedUsers.has(user.id)}
                     onChange={() => toggleUser(user.id)}
                   />
-                  <Avatar name={user.displayName || user.username || user.name} size={30} />
+                  <Avatar
+                    name={user.displayName || user.username || user.name}
+                    src={user.avatarUrl ?? null}
+                    alt={user.displayName || user.username || user.name}
+                    size={30}
+                  />
                   <span className="check-name">{user.displayName || user.username || user.name}</span>
                   <span className="check-sub">
                     @{user.username || user.name} · {user.role}

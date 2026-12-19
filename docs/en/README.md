@@ -25,6 +25,11 @@ Public documentation for users, operators, and contributors. **Every change/fix/
 | [workbench.md](workbench.md)                       | Workbench: work graph, task lifecycle, workspaces/leases, artifacts/acceptance/verification                                                                                       |
 | [roles-and-teams.md](roles-and-teams.md)           | 21 role templates, knowledge packs, tool modes, 5 team templates                                                                                                                  |
 | [knowledge-management.md](knowledge-management.md) | **Knowledge base management**: role packs, private knowledge, identity/rule files, handoff snapshot, assembly order, budgets, reload, backup & roadmap                            |
+| [agent-concurrency-design.md](agent-concurrency-design.md) | **Cross-conversation parallel execution + shared memory for one Agent**: lanes, concurrency, memory, lifecycle, migration, and tests (v0.4 design gate passed) |
+| [p0-impl-notes.md](../p0-impl-notes.md)            | **Read-only P0 implementation research** (Chinese): current code contract, file/function changes, slot/session lifecycle, risks, and migration |
+| [agent-concurrency-review-checklist.md](../agent-concurrency-review-checklist.md) | **Bilingual v0.4 review gate**: M1–M8 blockers, S01–S10 scenarios, evidence mapping, and pass verdict |
+| [agent-concurrency-impl-plan.md](../agent-concurrency-impl-plan.md) | **v0.4 implementation split** (Chinese + English summary): P0–P4 tasks, owners, dependencies, acceptance, feature gates, rollback, and restart relations |
+| [app-packaging-design.md](app-packaging-design.md) | **Desktop App packaging readiness**: single-node install, local discovery, authentication, native capabilities, update security, and Web coexistence |
 
 ## Deployment, Network & Versions
 

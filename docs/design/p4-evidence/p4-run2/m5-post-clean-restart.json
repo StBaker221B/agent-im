@@ -1,0 +1,233 @@
+{
+  "at": "2026-12-19T01:53:14.645Z",
+  "instance": {
+    "pid": 77408,
+    "startedAt": "2026-12-19T01:49:24.6232657Z",
+    "status": "running",
+    "serverPidFile": "77408"
+  },
+  "health": {
+    "ok": true,
+    "running": true,
+    "uptimeSec": 232,
+    "featureState": "p3_production",
+    "effectiveParallelism": 2,
+    "laneScheduler": {
+      "configuredMode": "production",
+      "effectiveMode": "production",
+      "requestedFeatureState": "p3_production",
+      "featureState": "p3_production",
+      "effectiveParallelism": 2,
+      "nodeParallelism": 2,
+      "blockedReason": null,
+      "missing": [],
+      "memoryBrokerClosed": false,
+      "memoryGateReason": null,
+      "fallbackDraining": false,
+      "protection": {
+        "nodeCap": true,
+        "laneDepth": 32,
+        "queueDepth": 1000,
+        "costGuard": true
+      },
+      "activeTurns": 0,
+      "activeLanes": 0,
+      "activeByAgent": {},
+      "waiting": 0,
+      "coalesced": 0,
+      "nodeActive": 0,
+      "legacyBusAgents": 0,
+      "drainingAgents": 0
+    }
+  },
+  "agent": {
+    "activeTurnCount": 0,
+    "activeTurns": [],
+    "effectiveParallelism": 2
+  },
+  "postScriptSummary": {
+    "pass": 19,
+    "fail": 0,
+    "skip": 0,
+    "manual": 8
+  },
+  "turns": {
+    "total": 35,
+    "preTotal": 30,
+    "newCount": 5,
+    "newTurns": [
+      {
+        "id": "turn-y2e13m",
+        "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+        "status": "sent",
+        "errorCode": null,
+        "createdAt": "2026-12-18T18:24:54.106Z",
+        "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main"
+      },
+      {
+        "id": "turn-105p6hh",
+        "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+        "status": "sent",
+        "errorCode": null,
+        "createdAt": "2026-12-18T18:24:54.133Z",
+        "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main"
+      },
+      {
+        "id": "turn-hq08gw",
+        "roomId": "!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ",
+        "status": "sent",
+        "errorCode": null,
+        "createdAt": "2026-12-18T18:25:56.261Z",
+        "laneKey": "@p4-agent-a:localhost|!e8txeWkX77cmRnEyw9kVy2PHyGCXsbFno8OnWQirnqQ|main"
+      },
+      {
+        "id": "turn-1ryx8v3",
+        "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+        "status": "sent",
+        "errorCode": null,
+        "createdAt": "2026-12-18T18:25:57.316Z",
+        "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main"
+      },
+      {
+        "id": "turn-lw0f37",
+        "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+        "status": "sent",
+        "errorCode": null,
+        "createdAt": "2026-12-18T18:26:16.716Z",
+        "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main"
+      }
+    ],
+    "running": 0,
+    "uniqueIds": true,
+    "preIdsPreserved": true
+  },
+  "memory": {
+    "preEntries": 25,
+    "postEntries": 30,
+    "preMaxSeq": 25,
+    "postMaxSeq": 30,
+    "contiguous": true,
+    "preCommits": 25,
+    "postCommits": 30,
+    "noDecrease": true
+  },
+  "tags": {
+    "A": {
+      "M5-A1-": {
+        "count": 1,
+        "ids": [
+          "$4Wbr1y46UQCbnAXVeKa7BIR56I5lKnq9NU4LmuEUsJo"
+        ],
+        "turns": [
+          "turn-y2e13m"
+        ],
+        "chars": [
+          10989
+        ]
+      },
+      "M5-A2-": {
+        "count": 1,
+        "ids": [
+          "$dRfQBMkTWk-wzxRGNNC5AOK3YBtDETBiP9z609wAnjc"
+        ],
+        "turns": [
+          "turn-1ryx8v3"
+        ],
+        "chars": [
+          11174
+        ]
+      },
+      "M3A-A-": {
+        "count": 1,
+        "ids": [
+          "$rbDKts2gG-ZEG-ou1OltvvVnwd2eeowV8A8WVJ8hVHc"
+        ],
+        "turns": [
+          "turn-14kbbqp"
+        ],
+        "chars": [
+          6077
+        ]
+      }
+    },
+    "B": {
+      "M5-B1-": {
+        "count": 1,
+        "ids": [
+          "$TlwjBeTyBh-EkyX59n0gDwETf6uNBg60V7BKLtPqj6U"
+        ],
+        "turns": [
+          "turn-105p6hh"
+        ],
+        "chars": [
+          15520
+        ]
+      },
+      "M5-B2-": {
+        "count": 1,
+        "ids": [
+          "$4p2gUKafga4Q1W854RnnW0Z6ixn94Ko1O5wXeSxWKLc"
+        ],
+        "turns": [
+          "turn-lw0f37"
+        ],
+        "chars": [
+          15568
+        ]
+      },
+      "M3A-B-": {
+        "count": 1,
+        "ids": [
+          "$1Jz-hwwRA4s_h9KBH88v0kLXv7B83Y-nsBor4qFOVyw"
+        ],
+        "turns": [
+          "turn-kcykai"
+        ],
+        "chars": [
+          10831
+        ]
+      }
+    },
+    "C": {
+      "M5-C-": {
+        "count": 1,
+        "ids": [
+          "$OM9VOPV_WCFlBvMHuga-AfQ0SF9RVzMNDnAKXPmduCY"
+        ],
+        "turns": [
+          "turn-hq08gw"
+        ],
+        "chars": [
+          24
+        ]
+      }
+    }
+  },
+  "auditSinceRestart": {
+    "count": 6,
+    "kinds": {
+      "quiescent": 6
+    },
+    "recoveryAudit": []
+  },
+  "nativeSessions": {
+    "mapEntries": 3,
+    "uniqueValues": 3,
+    "values": 3
+  },
+  "sessions": {
+    "preRunning": [],
+    "nowActive": 0
+  },
+  "verdict": {
+    "healthOk": true,
+    "noOldRunning": true,
+    "noDuplicateTurnIds": true,
+    "preIdsPreserved": true,
+    "memoryNoDecrease": true,
+    "memoryContiguous": true,
+    "pendingReplayedAtMostOnce": true,
+    "noDuplicateNativeSessions": true,
+    "oldPidDifferent": true
+  }
+}

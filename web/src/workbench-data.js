@@ -108,6 +108,7 @@ export function needsMeItems(alerts = {}) {
       taskId: approval.taskId ?? null,
       roomId: approval.roomId ?? null,
       approvalId: approval.id,
+      timestamp: approval.createdAt ?? approval.updatedAt ?? 0,
     });
   }
 
@@ -120,6 +121,7 @@ export function needsMeItems(alerts = {}) {
       detail: String(message.text ?? "").slice(0, 160),
       taskId: message.taskId ?? null,
       roomId: request.room?.id ?? message.roomId ?? null,
+      timestamp: message.createdAt ?? 0,
     });
   }
 
@@ -131,6 +133,7 @@ export function needsMeItems(alerts = {}) {
       detail: issue.status ?? "",
       taskId: issue.taskId ?? null,
       roomId: issue.roomId ?? null,
+      timestamp: issue.createdAt ?? issue.updatedAt ?? 0,
     });
   }
 
@@ -147,6 +150,7 @@ export function needsMeItems(alerts = {}) {
           detail: task.title ?? task.id,
           taskId: task.id,
           roomId: task.roomId ?? null,
+          timestamp: question.createdAt ?? task.updatedAt ?? task.createdAt ?? 0,
         });
       }
       continue;
@@ -158,6 +162,7 @@ export function needsMeItems(alerts = {}) {
       detail: task.blockedReason ?? task.status ?? "",
       taskId: task.id,
       roomId: task.roomId ?? null,
+      timestamp: task.updatedAt ?? task.createdAt ?? 0,
     });
   }
 
@@ -169,6 +174,7 @@ export function needsMeItems(alerts = {}) {
       detail: turn.agentName ?? turn.agentId ?? "",
       taskId: turn.taskId ?? null,
       roomId: turn.roomId ?? null,
+      timestamp: turn.updatedAt ?? turn.createdAt ?? 0,
     });
   }
 

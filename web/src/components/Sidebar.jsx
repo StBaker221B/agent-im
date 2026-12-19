@@ -1,14 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Avatar from "./Avatar";
 import BrandMark from "./BrandMark";
 import Icon from "./Icon";
 import { listTime, preview } from "../format";
-
-function roomTitle(room) {
-  if (room.kind !== "dm") return room.name;
-  const peer = room.members?.find((m) => m.kind === "agent");
-  return peer?.displayName || room.name;
-}
+import { filterRooms, roomTitle } from "../room-filter.mjs";
+import { sidebarGroups } from "../sidebar-nav.mjs";
+import { commandShortcutLabel } from "../platform.mjs";
 
 export default function Sidebar({
   data,
@@ -23,11 +20,14 @@ export default function Sidebar({
   onSettings,
   onAdmin,
   onOrg,
+  onActivity,
   onTasks,
   onAlerts,
   alertCount = 0,
   onMentions,
   mentionCount = 0,
+  onOpenPalette,
+  isAdmin = false,
   onSearch,
   onProfile,
   onDeleteRoom,
@@ -35,45 +35,125 @@ export default function Sidebar({
   onHideRoom,
   onClearRoom,
   onUpdateRoomUi,
+  onRemoveRecord,
+  removedRoomIds,
+  drawerOpen = false,
+  onOpenDrawer,
+  onCloseDrawer,
 }) {
   const [query, setQuery] = useState("");
+  const [showHidden, setShowHidden] = useState(() => {
+    try {
+      return localStorage.getItem("agentim.showHiddenRooms") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [menu, setMenu] = useState(null);
+  const menuRef = useRef(null);
+  const menuTriggerRef = useRef(null);
   const agents = data?.agents ?? [];
+  const shortcutLabel = commandShortcutLabel();
+  const visibleRooms = useMemo(
+    () => (data?.rooms ?? []).filter((room) => !removedRoomIds?.has?.(room.id)),
+    [data, removedRoomIds],
+  );
+  const hiddenCount = visibleRooms.filter((room) => room.hidden).length;
+  const groups = useMemo(
+    () =>
+      sidebarGroups({
+        isAdmin,
+        canOrg: Boolean(onOrg),
+        agentCount: agents.length,
+        alertCount,
+        mentionCount,
+      }),
+    [isAdmin, onOrg, agents.length, alertCount, mentionCount],
+  );
+  const navActions = {
+    workbench: onWorkbench,
+    tasks: onTasks,
+    alerts: onAlerts,
+    mentions: onMentions,
+    agents: onAgents,
+    contacts: onContacts,
+    org: onOrg,
+    "admin-rooms": onAdmin,
+    activity: onActivity,
+  };
+  const navActive = {
+    workbench: view === "workbench",
+    tasks: view === "tasks",
+    alerts: view === "alerts",
+    mentions: view === "mentions",
+    agents: view === "agents",
+    contacts: view === "contacts",
+    org: view === "org",
+    "admin-rooms": view === "admin-rooms",
+    activity: view === "activity",
+  };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("agentim.showHiddenRooms", showHidden ? "1" : "0");
+    } catch {
+      // localStorage may be unavailable; the toggle still works this session.
+    }
+  }, [showHidden]);
   const canManageRoom = (room) =>
     !data?.human?.role || data.human.role === "admin" || room.ownerId === data.human.id;
 
+  function closeMenu(restoreFocus = true) {
+    const trigger = menuTriggerRef.current;
+    setMenu(null);
+    if (restoreFocus && trigger && document.contains(trigger)) trigger.focus();
+  }
+
   useEffect(() => {
-    if (!menu) return;
+    if (!menu) return undefined;
+    const focusTimer = requestAnimationFrame(() => {
+      menuRef.current?.querySelector('[role="menuitem"]:not([disabled])')?.focus();
+    });
     const close = () => setMenu(null);
     const onKey = (e) => {
-      if (e.key === "Escape") setMenu(null);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeMenu();
+        return;
+      }
+      if (e.key === "Tab") {
+        setMenu(null);
+        return;
+      }
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+      const menuEl = menuRef.current;
+      if (!menuEl || !menuEl.contains(document.activeElement)) return;
+      const items = [...menuEl.querySelectorAll('[role="menuitem"]:not([disabled])')];
+      if (!items.length) return;
+      e.preventDefault();
+      const current = items.indexOf(document.activeElement);
+      let next;
+      if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = items.length - 1;
+      else if (e.key === "ArrowDown") next = current < 0 ? 0 : (current + 1) % items.length;
+      else next = current <= 0 ? items.length - 1 : current - 1;
+      items[next]?.focus();
     };
     window.addEventListener("click", close);
     window.addEventListener("scroll", close, true);
     window.addEventListener("keydown", onKey);
     return () => {
+      cancelAnimationFrame(focusTimer);
       window.removeEventListener("click", close);
       window.removeEventListener("scroll", close, true);
       window.removeEventListener("keydown", onKey);
     };
   }, [menu]);
 
-  const filtered = useMemo(() => {
-    const all = (data?.rooms ?? []).filter((room) => query.trim() || !room.hidden);
-    const needle = query.trim().toLowerCase();
-    if (!needle) return all;
-    return all.filter((room) =>
-      [
-        roomTitle(room),
-        room.lastMessage?.text ?? "",
-        room.lastMessage?.displayName ?? "",
-        ...(room.members ?? []).flatMap((member) => [member.name, member.displayName]),
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(needle),
-    );
-  }, [data, query]);
+  const filtered = useMemo(
+    () => filterRooms(visibleRooms, query, { showHidden }),
+    [visibleRooms, query, showHidden],
+  );
 
   const sections = useMemo(() => {
     const pinned = filtered
@@ -114,13 +194,11 @@ export default function Sidebar({
           type="button"
           className={`room${active ? " active" : ""}`}
           onClick={() => onSelectRoom(room.id)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            openMenu(room, e.clientX, e.clientY);
-          }}
         >
           <Avatar
             name={peer?.name ?? room.name}
+            src={room.kind === "dm" ? (peer?.avatarUrl ?? room.avatarUrl ?? null) : null}
+            alt={room.kind === "dm" ? peer?.displayName || room.name : room.name}
             group={room.kind !== "dm"}
             square={room.kind !== "dm"}
             size={40}
@@ -143,9 +221,13 @@ export default function Sidebar({
                   ? `${room.kind === "group" ? `${last.displayName || last.senderName}：` : ""}${preview(
                       last.msgtype === "m.image"
                         ? `[图片] ${last.text}`
-                        : last.msgtype === "m.file"
-                          ? `[文件] ${last.text}`
-                          : last.text,
+                        : last.msgtype === "m.audio"
+                          ? `[音频] ${last.text}`
+                          : last.msgtype === "m.video"
+                            ? `[视频] ${last.text}`
+                            : last.msgtype === "m.file"
+                              ? `[文件] ${last.text}`
+                              : last.text,
                     )}`
                   : "还没有消息"}
               </span>
@@ -165,6 +247,7 @@ export default function Sidebar({
           aria-label={`${roomTitle(room)} 的菜单`}
           onClick={(e) => {
             e.stopPropagation();
+            menuTriggerRef.current = e.currentTarget;
             const rect = e.currentTarget.getBoundingClientRect();
             openMenu(room, rect.right - 170, rect.bottom + 4);
           }}
@@ -176,133 +259,165 @@ export default function Sidebar({
   }
 
   return (
-    <aside className="sidebar">
+    <aside
+      className="sidebar"
+      role={drawerOpen ? "dialog" : undefined}
+      aria-modal={drawerOpen ? "true" : undefined}
+      aria-label={drawerOpen ? "导航抽屉" : undefined}
+    >
       <header className="side-head">
+        <button
+          type="button"
+          className="icon-btn only-mobile sidebar-drawer-toggle"
+          onClick={(event) => (drawerOpen ? onCloseDrawer?.() : onOpenDrawer?.(event))}
+          aria-label={drawerOpen ? "关闭抽屉菜单" : "打开抽屉菜单"}
+          aria-expanded={drawerOpen}
+          title={drawerOpen ? "关闭菜单" : "打开菜单"}
+        >
+          <span aria-hidden="true">{drawerOpen ? "×" : "☰"}</span>
+        </button>
         <div className="brand">
           <BrandMark />
           <div>
             <h1>Agent IM</h1>
             <p>
               <span className={`conn-dot ${connected ? "ok" : "bad"}`} aria-hidden="true" />
-              {connected ? "本地已连接" : "连接中断"}
+              <span role="status" aria-label={connected ? "本地已连接" : "连接中断"}>
+                {connected ? "本地已连接" : "连接中断"}
+              </span>
             </p>
           </div>
         </div>
-        <button type="button" className="icon-btn" onClick={onNew} title="新建会话" aria-label="新建会话">
-          <Icon name="plus" />
+        <button
+          type="button"
+          className="command-trigger"
+          onClick={onOpenPalette}
+          title={`命令栏（${shortcutLabel}）`}
+          aria-label="打开命令栏"
+        >
+          <span>{shortcutLabel}</span>
         </button>
       </header>
 
-      <div className="search">
-        <Icon name="search" size={16} />
-        <input
-          name="room-search"
-          autoComplete="off"
-          spellCheck={false}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && query.trim()) {
-              e.preventDefault();
-              onSearch(query.trim());
-            }
-          }}
-          placeholder="搜索会话，回车搜消息"
-          aria-label="搜索会话或消息"
-        />
-      </div>
-
-      {query.trim() ? (
-        <button type="button" className="side-search-message" onClick={() => onSearch(query.trim())}>
-          <Icon name="search" size={16} />
-          <span>搜索消息「{query.trim()}」</span>
-        </button>
-      ) : null}
-
-      <button
-        type="button"
-        className={`mentions-entry${view === "mentions" ? " active" : ""}`}
-        onClick={onMentions}
-      >
-        <Icon name="at" size={17} />
-        <span>提到我</span>
-        {mentionCount > 0 && (
-          <span className="foot-count alert-count">{mentionCount > 99 ? "99+" : mentionCount}</span>
-        )}
-      </button>
-
-      <div className="room-list" role="list">
-        {sections.map((section) => (
-          <div className="room-group" key={section.key}>
-            {section.label && <div className="room-group-head">{section.label}</div>}
-            {section.rooms.map(renderRoom)}
+      <div className="side-scroll">
+        <section className="side-group" data-group="session" aria-label="会话">
+          <div className="side-group-head">
+            <span>会话</span>
+            <button
+              type="button"
+              className="icon-btn side-add"
+              onClick={onNew}
+              title="新建会话"
+              aria-label="新建会话"
+            >
+              <Icon name="plus" size={16} />
+            </button>
           </div>
-        ))}
+          <div className="search">
+            <Icon name="search" size={16} />
+            <input
+              name="room-search"
+              autoComplete="off"
+              spellCheck={false}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && query.trim()) {
+                  e.preventDefault();
+                  onSearch(query.trim());
+                }
+              }}
+              placeholder="过滤会话，回车搜消息"
+              aria-label="搜索会话或消息"
+            />
+          </div>
 
-        {!filtered.length && (
-          <div className="side-empty">
-            {query ? "没有匹配的会话" : "还没有会话"}
-            {!query && (
-              <button type="button" onClick={onNew}>
-                新建一个
-              </button>
+          {query.trim() ? (
+            <button type="button" className="side-search-message" onClick={() => onSearch(query.trim())}>
+              <Icon name="search" size={16} />
+              <span>搜索消息「{query.trim()}」</span>
+            </button>
+          ) : null}
+
+          <div className="room-list" role="list">
+            {sections.map((section) => (
+              <div className="room-group" key={section.key}>
+                {section.label && <div className="room-group-head">{section.label}</div>}
+                {section.rooms.map(renderRoom)}
+              </div>
+            ))}
+
+            {!filtered.length && (
+              <div className="side-empty empty-state compact" role="status">
+                <strong className="empty-state-title">{query ? "没有匹配的会话" : "还没有会话"}</strong>
+                <p className="empty-state-desc">
+                  {query
+                    ? `没有找到与「${query.trim()}」匹配的会话，试试其他关键词。`
+                    : showHidden
+                      ? "新建一个会话开始聊天，或等待其他成员发来消息。"
+                      : "还没有会话；可开启下方「显示已隐藏会话」或新建一个会话。"}
+                </p>
+                {query ? (
+                  <button type="button" className="ghost small" onClick={() => setQuery("")}>
+                    清空过滤
+                  </button>
+                ) : (
+                  <button type="button" className="primary small" onClick={onNew}>
+                    新建会话
+                  </button>
+                )}
+              </div>
             )}
           </div>
-        )}
+          <label className="side-hidden-toggle">
+            <input
+              type="checkbox"
+              name="show-hidden"
+              checked={showHidden}
+              onChange={(event) => setShowHidden(event.target.checked)}
+            />
+            <span>显示已隐藏会话</span>
+            {hiddenCount > 0 ? <span className="foot-count">{hiddenCount}</span> : null}
+          </label>
+        </section>
+
+        <nav className="side-nav" aria-label="工作、协作与管理">
+          {groups.map((group) => (
+            <section className="side-group" data-group={group.id} aria-label={group.label} key={group.id}>
+              <div className="side-group-head">
+                <span>{group.label}</span>
+              </div>
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-nav-id={item.id}
+                  className={`foot-item nav-item${navActive[item.id] ? " active" : ""}`}
+                  aria-current={navActive[item.id] ? "page" : undefined}
+                  onClick={() => navActions[item.id]?.()}
+                >
+                  <Icon name={item.icon} size={17} />
+                  <span>{item.label}</span>
+                  {item.id === "agents" ? (
+                    <span className="foot-count">{item.count}</span>
+                  ) : item.count > 0 ? (
+                    <span
+                      className={`foot-count${item.id === "alerts" || item.id === "mentions" ? " alert-count" : ""}`}
+                    >
+                      {item.count > 99 ? "99+" : item.count}
+                    </span>
+                  ) : null}
+                </button>
+              ))}
+            </section>
+          ))}
+        </nav>
       </div>
 
       <footer className="side-foot">
         <button
           type="button"
-          className={`foot-item${view === "workbench" ? " active" : ""}`}
-          onClick={onWorkbench}
-        >
-          <Icon name="tasks" size={17} />
-          <span>工作台</span>
-        </button>
-        <button type="button" className={`foot-item${view === "agents" ? " active" : ""}`} onClick={onAgents}>
-          <Icon name="agent" size={17} />
-          <span>Agents</span>
-          <span className="foot-count">{agents.length}</span>
-        </button>
-        <button
-          type="button"
-          className={`foot-item${view === "contacts" ? " active" : ""}`}
-          onClick={onContacts}
-        >
-          <Icon name="users" size={17} />
-          <span>通讯录</span>
-        </button>
-        <button type="button" className={`foot-item${view === "tasks" ? " active" : ""}`} onClick={onTasks}>
-          <Icon name="tasks" size={17} />
-          <span>任务</span>
-        </button>
-        <button type="button" className={`foot-item${view === "alerts" ? " active" : ""}`} onClick={onAlerts}>
-          <Icon name="alert" size={17} />
-          <span>待办</span>
-          {alertCount > 0 && (
-            <span className="foot-count alert-count">{alertCount > 99 ? "99+" : alertCount}</span>
-          )}
-        </button>
-        {onAdmin && (
-          <button
-            type="button"
-            className={`foot-item${view === "admin-rooms" ? " active" : ""}`}
-            onClick={onAdmin}
-          >
-            <Icon name="users" size={17} />
-            <span>管理台</span>
-          </button>
-        )}
-        {onOrg && (
-          <button type="button" className={`foot-item${view === "org" ? " active" : ""}`} onClick={onOrg}>
-            <Icon name="org" size={17} />
-            <span>组织网络</span>
-          </button>
-        )}
-        <button
-          type="button"
-          className={`foot-item${view === "settings" || view === "activity" ? " active" : ""}`}
+          className={`foot-item${view === "settings" ? " active" : ""}`}
           onClick={onSettings}
         >
           <Icon name="settings" size={17} />
@@ -316,12 +431,19 @@ export default function Sidebar({
               id: data?.human?.id,
               name: data?.human?.name,
               displayName: data?.human?.displayName,
+              avatarUrl: data?.human?.avatarUrl ?? null,
               kind: "human",
             })
           }
           title="我的资料"
+          aria-label="我的资料"
         >
-          <Avatar name={data?.human?.displayName ?? "你"} size={30} />
+          <Avatar
+            name={data?.human?.displayName ?? "你"}
+            src={data?.human?.avatarUrl ?? null}
+            alt={data?.human?.displayName ?? "你"}
+            size={30}
+          />
           <span className="me-name">{data?.human?.displayName ?? "…"}</span>
           <span className="me-tag">你</span>
         </button>
@@ -330,16 +452,18 @@ export default function Sidebar({
       {menu && (
         <div
           className="ctx-menu"
+          ref={menuRef}
           style={{ left: menu.x, top: menu.y }}
           onClick={(e) => e.stopPropagation()}
           role="menu"
+          aria-label={`${roomTitle(menu.room)} 的菜单`}
         >
           <button
             type="button"
             role="menuitem"
             onClick={() => {
               const room = menu.room;
-              setMenu(null);
+              closeMenu();
               onUpdateRoomUi?.(room.id, { pinned: !room.pinned });
             }}
           >
@@ -350,7 +474,7 @@ export default function Sidebar({
             role="menuitem"
             onClick={() => {
               const room = menu.room;
-              setMenu(null);
+              closeMenu();
               const value = window.prompt("分组名称（留空 = 未分组）", room.folder || "");
               if (value !== null) onUpdateRoomUi?.(room.id, { folder: value });
             }}
@@ -363,7 +487,7 @@ export default function Sidebar({
             role="menuitem"
             onClick={() => {
               const room = menu.room;
-              setMenu(null);
+              closeMenu();
               onUpdateRoomUi(room.id, { muted: !room.muted });
             }}
           >
@@ -374,7 +498,7 @@ export default function Sidebar({
             role="menuitem"
             onClick={() => {
               const room = menu.room;
-              setMenu(null);
+              closeMenu();
               onHideRoom(room);
             }}
           >
@@ -385,19 +509,33 @@ export default function Sidebar({
             role="menuitem"
             onClick={() => {
               const room = menu.room;
-              setMenu(null);
+              closeMenu();
               onClearRoom(room);
             }}
           >
             清空聊天记录
           </button>
+          {(menu.room.kind === "dm" || !menu.room.isMember || menu.room.hidden) && (
+            <button
+              type="button"
+              className="danger"
+              role="menuitem"
+              onClick={() => {
+                const room = menu.room;
+                closeMenu();
+                onRemoveRecord?.(room);
+              }}
+            >
+              删除会话记录
+            </button>
+          )}
           {menu.room.kind !== "dm" && menu.room.isMember && (
             <button
               type="button"
               role="menuitem"
               onClick={() => {
                 const room = menu.room;
-                setMenu(null);
+                closeMenu();
                 onLeaveRoom(room);
               }}
             >
@@ -411,7 +549,7 @@ export default function Sidebar({
               role="menuitem"
               onClick={() => {
                 const room = menu.room;
-                setMenu(null);
+                closeMenu();
                 onDeleteRoom(room);
               }}
             >

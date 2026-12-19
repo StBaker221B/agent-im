@@ -22,6 +22,11 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+function bumpRevision(task) {
+  task.revision = Math.max(0, Math.trunc(Number(task.revision) || 0)) + 1;
+  return task.revision;
+}
+
 function normalizeDueAt(value) {
   if (value === null || value === undefined || value === "") return null;
   const time = typeof value === "number" ? value : Date.parse(String(value));
@@ -106,6 +111,38 @@ function normalizeParentId(value) {
   if (typeof value !== "string") throw new Error("parentId must be a string or null");
   const id = value.trim();
   return id ? id.slice(0, 200) : null;
+}
+
+function normalizeGoalId(value) {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value !== "string") throw new Error("goalId must be a string or null");
+  const id = value.trim();
+  return id ? id.slice(0, 200) : null;
+}
+
+function normalizeTaskOrigin(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "object" || Array.isArray(value) || value.kind !== "automation") {
+    throw new Error("bad task origin");
+  }
+  const clean = (entry, max = 200) => {
+    const text = String(entry ?? "").trim();
+    return text ? text.slice(0, max) : null;
+  };
+  const chainDepth = Math.max(0, Math.trunc(Number(value.chainDepth) || 0));
+  const actionIndex =
+    value.actionIndex === null || value.actionIndex === undefined
+      ? null
+      : Math.max(0, Math.trunc(Number(value.actionIndex) || 0));
+  return {
+    kind: "automation",
+    ruleId: clean(value.ruleId),
+    runId: clean(value.runId),
+    rootRunId: clean(value.rootRunId ?? value.runId),
+    actionIndex,
+    chainDepth,
+    createdAt: normalizeIso(value.createdAt, "origin.createdAt") ?? nowIso(),
+  };
 }
 
 function normalizeDepth(value) {
@@ -431,9 +468,10 @@ function normalizeCron(value, timeZone = null) {
 }
 
 export class TaskStore {
-  constructor(path, { maxTerminalTasks = 5000 } = {}) {
+  constructor(path, { maxTerminalTasks = 5000, onChange = null } = {}) {
     this.path = path;
     this.maxTerminalTasks = Math.max(0, Number(maxTerminalTasks) || 0);
+    this.onChange = typeof onChange === "function" ? onChange : null;
     this.tasks = [];
     mkdirSync(dirname(path), { recursive: true });
     let raw;
@@ -490,6 +528,14 @@ export class TaskStore {
         task.workspaceId = null;
         migrated = true;
       }
+      if (!Number.isInteger(task.revision) || task.revision < 0) {
+        task.revision = 0;
+        migrated = true;
+      }
+      if (task.origin === undefined) {
+        task.origin = null;
+        migrated = true;
+      }
       if (task.workspaceMode === undefined) {
         task.workspaceMode = "rw";
         migrated = true;
@@ -514,6 +560,10 @@ export class TaskStore {
       }
       if (task.parentId === undefined) {
         task.parentId = null;
+        migrated = true;
+      }
+      if (task.goalId === undefined) {
+        task.goalId = null;
         migrated = true;
       }
       if (task.depth === undefined) {
@@ -653,6 +703,7 @@ export class TaskStore {
     assignee = null,
     claim = null,
     parentId = null,
+    goalId = null,
     depth = null,
     acceptance = null,
     artifactIds = [],
@@ -666,6 +717,7 @@ export class TaskStore {
     verificationFailures = 0,
     verificationHistory = [],
     verificationFailed = false,
+    origin = null,
   }) {
     const cleanTitle = String(title ?? "").trim();
     if (!cleanTitle) throw new Error("title required");
@@ -708,6 +760,7 @@ export class TaskStore {
       assignee: normalizeAssignee(assignee),
       claim: normalizeClaim(claim),
       parentId: normalizedParentId,
+      goalId: normalizeGoalId(goalId),
       depth: normalizedDepth,
       acceptance: normalizeAcceptance(acceptance),
       artifactIds: normalizeArtifactIds(artifactIds),
@@ -728,6 +781,8 @@ export class TaskStore {
       lastError: null,
       checkpoints: [],
       createdBy,
+      origin: normalizeTaskOrigin(origin),
+      revision: 1,
     };
     return { task, parent };
   }
@@ -757,7 +812,9 @@ export class TaskStore {
       parent.updatedAt = nowIso();
     }
     this.tasks.push(task);
+    if (parent) bumpRevision(parent);
     this.save();
+    this.onChange?.(task, "create");
     return task;
   }
 
@@ -812,6 +869,7 @@ export class TaskStore {
       needsAttention: parent.needsAttention,
       lastError: parent.lastError,
       verificationFailed: parent.verificationFailed,
+      revision: parent.revision,
     }));
     const startLength = this.tasks.length;
     try {
@@ -854,6 +912,7 @@ export class TaskStore {
         decompositionParent.updatedAt = nowIso();
       }
       this.tasks.push(...built.map((entry) => entry.task));
+      for (const parent of parentRefs) bumpRevision(parent);
       this.save();
     } catch (err) {
       this.tasks.length = startLength;
@@ -865,9 +924,11 @@ export class TaskStore {
         snap.parent.needsAttention = snap.needsAttention;
         snap.parent.lastError = snap.lastError;
         snap.parent.verificationFailed = snap.verificationFailed;
+        snap.parent.revision = snap.revision;
       }
       throw err;
     }
+    for (const entry of built) this.onChange?.(entry.task, "create");
     return built.map((entry) => entry.task);
   }
 
@@ -875,14 +936,18 @@ export class TaskStore {
     const key = String(id ?? "").trim();
     const index = this.tasks.findIndex((task) => task.id === key);
     if (index < 0) return false;
-    this.tasks.splice(index, 1);
+    const [removed] = this.tasks.splice(index, 1);
+    bumpRevision(removed);
     this.save();
+    this.onChange?.(removed, "remove");
     return true;
   }
 
   update(id, patch = {}) {
     const task = this.get(id);
     if (!task) return null;
+    const statusBefore = task.status;
+    const attentionBefore = task.needsAttention;
     let parentForPromotion = null;
     if (patch.title !== undefined) {
       const title = String(patch.title).trim();
@@ -976,6 +1041,8 @@ export class TaskStore {
     if (patch.verificationFailed !== undefined) {
       task.verificationFailed = patch.verificationFailed === true;
     }
+    if (patch.goalId !== undefined) task.goalId = normalizeGoalId(patch.goalId);
+    if (patch.origin !== undefined) task.origin = normalizeTaskOrigin(patch.origin);
     if (patch.archivedAt !== undefined) task.archivedAt = normalizeIso(patch.archivedAt, "archivedAt");
     if (patch.roomProvisioned !== undefined) {
       task.roomProvisioned = normalizeRoomProvisioned(patch.roomProvisioned);
@@ -1001,7 +1068,15 @@ export class TaskStore {
       parentForPromotion.updatedAt = nowIso();
     }
     task.updatedAt = nowIso();
+    const revision = bumpRevision(task);
     this.save();
+    if (task.status !== statusBefore || task.needsAttention !== attentionBefore) {
+      this.onChange?.(task, "update", {
+        revision,
+        previousStatus: statusBefore,
+        previousNeedsAttention: attentionBefore,
+      });
+    }
     return task;
   }
 
@@ -1012,6 +1087,7 @@ export class TaskStore {
     if (!clean) throw new Error("checkpoint text required");
     task.checkpoints.push({ ts: nowIso(), by, text: clean.slice(0, 4000) });
     task.updatedAt = nowIso();
+    bumpRevision(task);
     this.save();
     return task;
   }
@@ -1019,6 +1095,8 @@ export class TaskStore {
   dispatch(id, by = "scheduler") {
     const task = this.get(id);
     if (!task) return null;
+    const statusBefore = task.status;
+    const attentionBefore = task.needsAttention;
     const now = nowIso();
     task.lastDispatchedAt = now;
     task.lastError = null;
@@ -1040,7 +1118,13 @@ export class TaskStore {
       task.checkpoints.push({ ts: now, by, text: `dispatched at ${now}` });
     }
     task.updatedAt = now;
+    const revision = bumpRevision(task);
     this.save();
+    this.onChange?.(task, "dispatch", {
+      revision,
+      previousStatus: statusBefore,
+      previousNeedsAttention: attentionBefore,
+    });
     return task;
   }
 
@@ -1048,6 +1132,8 @@ export class TaskStore {
   scheduleRetry(id, reason, now = Date.now()) {
     const task = this.get(id);
     if (!task) return null;
+    const statusBefore = task.status;
+    const attentionBefore = task.needsAttention;
     task.lastError = String(reason ?? "").slice(0, 2000);
     const max = Number(task.maxRetries) || 0;
     const count = Number(task.retryCount) || 0;
@@ -1061,7 +1147,13 @@ export class TaskStore {
         text: `retry exhausted (${count}/${max}); needs attention`,
       });
       task.updatedAt = nowIso();
+      const revision = bumpRevision(task);
       this.save();
+      this.onChange?.(task, "retry", {
+        revision,
+        previousStatus: statusBefore,
+        previousNeedsAttention: attentionBefore,
+      });
       return task;
     }
     const nextCount = count + 1;
@@ -1078,7 +1170,13 @@ export class TaskStore {
       text: `retry ${nextCount}/${max} scheduled at ${task.dueAt}`,
     });
     task.updatedAt = nowIso();
+    const revision = bumpRevision(task);
     this.save();
+    this.onChange?.(task, "retry", {
+      revision,
+      previousStatus: statusBefore,
+      previousNeedsAttention: attentionBefore,
+    });
     return task;
   }
 
@@ -1096,10 +1194,73 @@ export class TaskStore {
         text: "active task may have been interrupted; needs attention",
       });
       task.updatedAt = nowIso();
+      bumpRevision(task);
       count += 1;
     }
     if (count) this.save();
     return count;
+  }
+
+  /**
+   * Requeue active tasks whose local turn was lost with the previous process.
+   * Remote-host tasks are filtered by the caller because their runtime may
+   * survive a control-plane restart. Reuse the normal retry budget so a task
+   * that repeatedly crashes the process eventually stops and asks for help.
+   */
+  recoverInterruptedActive({ now = Date.now(), shouldRecover = () => true } = {}) {
+    const recovered = [];
+    const failed = [];
+    const dueAt = new Date(now).toISOString();
+    for (const task of this.tasks) {
+      if (task.status !== "active" || !shouldRecover(task)) continue;
+      const count = Math.max(0, Number(task.retryCount) || 0);
+      const max = Math.max(0, Number(task.maxRetries) || 0);
+      task.claim = null;
+      task.blockedReason = null;
+      task.needsAttention = false;
+      if (count >= max) {
+        task.status = "failed";
+        task.needsAttention = true;
+        task.lastError = "retry exhausted after restart";
+        task.checkpoints.push({
+          ts: new Date(now).toISOString(),
+          by: "startup",
+          text: "active task interrupted by restart; retry exhausted",
+        });
+        failed.push(task.id);
+      } else {
+        task.status = "pending";
+        task.retryCount = count + 1;
+        task.dueAt = dueAt;
+        task.lastError = null;
+        task.checkpoints.push({
+          ts: new Date(now).toISOString(),
+          by: "startup",
+          text: `active task interrupted by restart; recovery ${count + 1}/${max}`,
+        });
+        recovered.push(task.id);
+      }
+      task.updatedAt = new Date(now).toISOString();
+      bumpRevision(task);
+    }
+    if (recovered.length || failed.length) this.save();
+    for (const id of recovered) {
+      const task = this.get(id);
+      this.onChange?.(task, "recover", {
+        revision: task.revision,
+        previousStatus: "active",
+        previousNeedsAttention: false,
+      });
+    }
+    for (const id of failed) {
+      const task = this.get(id);
+      this.onChange?.(task, "recover", {
+        revision: task.revision,
+        previousStatus: "active",
+        previousNeedsAttention: false,
+      });
+    }
+    return { recovered, failed };
   }
 
   /**
@@ -1111,6 +1272,7 @@ export class TaskStore {
    */
   reconcileDependencies() {
     let changed = 0;
+    const changedTasks = [];
     for (const task of this.tasks) {
       if (!Array.isArray(task.dependsOn) || task.dependsOn.length === 0) continue;
       const dependencyBlocked = task.status === "blocked" && task.blockedReason === "dependency";
@@ -1128,15 +1290,21 @@ export class TaskStore {
           : null;
       if (reason) {
         if (task.status !== "blocked" || task.blockedReason !== "dependency" || task.lastError !== reason) {
+          const previousStatus = task.status;
+          const previousNeedsAttention = task.needsAttention;
           task.status = "blocked";
           task.blockedReason = "dependency";
           task.lastError = reason;
           task.needsAttention = true;
           task.checkpoints.push({ ts: nowIso(), by: "scheduler", text: reason.slice(0, 4000) });
           task.updatedAt = nowIso();
+          const revision = bumpRevision(task);
+          changedTasks.push({ task, revision, previousStatus, previousNeedsAttention });
           changed += 1;
         }
       } else if (dependencyBlocked && waiting.length === 0) {
+        const previousStatus = task.status;
+        const previousNeedsAttention = task.needsAttention;
         task.status = "pending";
         task.blockedReason = null;
         task.needsAttention = false;
@@ -1147,10 +1315,19 @@ export class TaskStore {
           text: "dependencies done; unblocked",
         });
         task.updatedAt = nowIso();
+        const revision = bumpRevision(task);
+        changedTasks.push({ task, revision, previousStatus, previousNeedsAttention });
         changed += 1;
       }
     }
     if (changed) this.save();
+    for (const entry of changedTasks) {
+      this.onChange?.(entry.task, "update", {
+        revision: entry.revision,
+        previousStatus: entry.previousStatus,
+        previousNeedsAttention: entry.previousNeedsAttention,
+      });
+    }
     return changed;
   }
 

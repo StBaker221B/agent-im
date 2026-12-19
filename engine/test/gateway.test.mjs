@@ -87,6 +87,8 @@ async function setup(
     onTaskRelease = null,
     onTaskBlocked = null,
     onArtifact = null,
+    onRoomRequest = null,
+    onRoomInvite = null,
     onEvent = null,
     roomMetaProvider = null,
     usage = null,
@@ -137,6 +139,8 @@ async function setup(
     onTaskRelease,
     onTaskBlocked,
     onArtifact,
+    onRoomRequest,
+    onRoomInvite,
     onEvent,
     roomMetaProvider,
     busMode,
@@ -919,6 +923,21 @@ test("startup marks a stale running receipt unknown", async () => {
   }
 });
 
+test("startup marks a fresh running receipt unknown before syncing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-turn-"));
+  try {
+    const store = new TurnStore(join(dir, "turns.json"));
+    const turn = store.create({ roomId: GROUP, triggerEventId: "$fresh", agentId: CLAUDE });
+    store.update(turn.id, { status: "running" });
+    const { gateway } = await setup(dir, { turnStore: new TurnStore(join(dir, "turns.json")) });
+    await gateway.start();
+    assert.equal(gateway.turnStore.get(turn.id).status, "unknown");
+    await gateway.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("an agent attached after startup is not woken by a pre-join event", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-join-"));
   const room = "!late:fake";
@@ -1027,6 +1046,38 @@ test("a DM wakes its agent peer without an explicit mention", async () => {
   }
 });
 
+test("mentions speaking mode silences unaddressed group messages but keeps DM peer wake", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-mentions-"));
+  try {
+    const { users, rooms } = makeUsersRooms();
+    rooms.find((room) => room.id === DM).members = [HUMAN, CLAUDE];
+    const bus = new FakeBus({ users, rooms });
+    const mock = new MockRuntime({ agentId: CLAUDE, reply: () => "reply" });
+    const config = makeConfig(dir);
+    config.agents = [{ ...config.agents[0], wakePolicy: "human_all" }];
+    const built = await createGatewayFromConfig(config, {
+      bus,
+      runtimes: new Map([[CLAUDE, mock]]),
+      busMode: true,
+      roomMetaProvider: (roomId) =>
+        roomId === DM
+          ? { kind: "dm", speakingMode: "mentions" }
+          : { kind: "group", speakingMode: "mentions" },
+    });
+    await built.gateway.start();
+    await bus.clientFor(HUMAN).send(GROUP, { text: "unaddressed group message" });
+    await sleep(150);
+    assert.equal(mock.calls.length, 0, "mentions mode ignores unaddressed group messages");
+    await bus.clientFor(HUMAN).send(GROUP, { text: "@claude-dev please answer", mentions: [CLAUDE] });
+    await waitFor(() => mock.calls.length === 1, "explicit mention wake");
+    await bus.clientFor(HUMAN).send(DM, { text: "ping without mention" });
+    await waitFor(() => mock.calls.length === 2, "DM peer wake under mentions mode");
+    await built.gateway.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("unaddressed human messages stay silent in multi-human rooms", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-multihuman-"));
   const HUMAN2 = "@guest:fake";
@@ -1054,6 +1105,38 @@ test("unaddressed human messages stay silent in multi-human rooms", async () => 
     });
     await waitFor(() => mock.calls.length === 1, "explicit mention reply");
     await built.gateway.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a room first seen with two members upgrades to group after joins", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-kind-"));
+  try {
+    const { users, rooms } = makeUsersRooms();
+    rooms.find((r) => r.id === GROUP).members = [HUMAN, CLAUDE];
+    const bus = new FakeBus({ users, rooms });
+    const mock = new MockRuntime({ agentId: CLAUDE, reply: () => "reply" });
+    const config = makeConfig(dir);
+    config.agents = [{ ...config.agents[0], wakePolicy: "human_all" }];
+    const built = await createGatewayFromConfig(config, {
+      bus,
+      runtimes: new Map([[CLAUDE, mock]]),
+      busMode: true,
+      roomMetaProvider: () => ({ kind: "group", speakingMode: "mentions" }),
+    });
+    await built.gateway.start();
+    await waitFor(() => built.engine.rooms.has(GROUP), "room ensured");
+    const room = built.engine.rooms.get(GROUP);
+    assert.equal(room.kind, "dm", "a room discovered with two members starts as a DM");
+    bus.rooms.get(GROUP).members.push(PEER);
+    await built.gateway.syncRoom(GROUP);
+    assert.equal(room.kind, "group", "growing past two members upgrades the room kind");
+    await bus.clientFor(HUMAN).send(GROUP, { text: "unaddressed message" });
+    await sleep(150);
+    assert.equal(mock.calls.length, 0, "the upgraded room no longer treats every agent as mentioned");
+    await built.gateway.stop();
+    await bus.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1958,6 +2041,106 @@ test("messages arriving while a turn runs coalesce to the latest trigger", async
   }
 });
 
+test("human direct @ mentions survive coalescing and are listed for per-item replies", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-direct-mention-coalesce-"));
+  let built = null;
+  let release = null;
+  try {
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const envelopes = [];
+    built = await setup(dir, {
+      busMode: true,
+      beforeReply: () => gate,
+      mockReply: (envelope) => {
+        envelopes.push(envelope);
+        return "收到";
+      },
+    });
+    await built.gateway.start();
+    await waitFor(() => built.engine.rooms.has(GROUP), "room ensured");
+
+    const first = await built.bus.send(HUMAN, GROUP, {
+      text: "@claude-dev first question",
+      mentions: [CLAUDE],
+    });
+    await waitFor(() => built.mock.calls.length === 1, "first turn started");
+    const second = await built.bus.send(HUMAN, GROUP, {
+      text: "@claude-dev second question",
+      mentions: [CLAUDE],
+    });
+    const third = await built.bus.send(HUMAN, GROUP, {
+      text: "@claude-dev third question",
+      mentions: [CLAUDE],
+    });
+    await waitFor(
+      () =>
+        built.gateway
+          .inboxList({ agentId: CLAUDE })
+          .some((item) => item.eventId === second.eventId && item.status === "pending"),
+      "second protected pending",
+    );
+    const inboxMid = built.gateway.inboxList({ agentId: CLAUDE });
+    assert.equal(
+      inboxMid.find((item) => item.eventId === second.eventId)?.reason,
+      "coalesced",
+      "human direct mention stays pending instead of skipped",
+    );
+    assert.equal(
+      inboxMid.find((item) => item.eventId === third.eventId)?.reason,
+      "coalesced",
+      "third direct mention stays pending",
+    );
+    let coalescedEvent = null;
+    await waitFor(() => {
+      try {
+        const rows = readFileSync(join(dir, "audit.jsonl"), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        coalescedEvent = rows.find(
+          (event) => event.kind === "turn_coalesced" && event.eventId === third.eventId,
+        );
+        return Boolean(coalescedEvent);
+      } catch {
+        return false;
+      }
+    }, "turn_coalesced audit recorded");
+    assert.equal(coalescedEvent.protectedMentions, 2);
+    assert.deepEqual(coalescedEvent.protectedEventIds, [second.eventId, third.eventId]);
+
+    release();
+    await waitFor(() => built.mock.calls.length === 2, "one coalesced follow-up turn");
+    await waitFor(
+      () =>
+        built.gateway
+          .inboxList({ agentId: CLAUDE })
+          .filter((item) => [second.eventId, third.eventId].includes(item.eventId))
+          .every((item) => item.status === "processed"),
+      "follow-up processed",
+    );
+    const followUp = envelopes[1];
+    assert.equal(followUp.message.id, third.eventId, "latest direct mention is the trigger");
+    assert.deepEqual(
+      (followUp.pendingDirectMentions ?? []).map((item) => item.id),
+      [second.eventId, third.eventId],
+      "unanswered human direct mentions are captured for the follow-up",
+    );
+    const processed = built.gateway.inboxList({ agentId: CLAUDE });
+    for (const eventId of [first.eventId, second.eventId, third.eventId]) {
+      assert.equal(processed.find((item) => item.eventId === eventId)?.status, "processed");
+    }
+  } finally {
+    release?.();
+    if (built) {
+      await built.gateway.stop().catch(() => {});
+      await built.bus.close().catch(() => {});
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("turn execution is passed to the runtime and recorded in the trace", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-exec-"));
   try {
@@ -2265,5 +2448,508 @@ test("a synchronous failed lease renewal fails the turn", async () => {
     } catch {
       // Windows may hold the child's cwd briefly.
     }
+  }
+});
+
+test("room_ready audit keeps its own kind instead of the room kind", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-room-ready-"));
+  try {
+    const events = [];
+    const { gateway } = await setup(dir, {
+      audit: { write: (event) => events.push(event) },
+    });
+    await gateway.start();
+    await waitFor(() => events.some((event) => event.kind === "room_ready"), "room_ready audit");
+    const ready = events.filter((event) => event.kind === "room_ready");
+    assert.ok(ready.some((event) => event.roomId === GROUP && event.roomKind === "group"));
+    assert.ok(ready.some((event) => event.roomId === DM && event.roomKind === "dm"));
+    assert.equal(
+      events.some((event) => event.kind === "dm" || event.kind === "group"),
+      false,
+      "room kind must not shadow the audit event kind",
+    );
+    await gateway.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("agent DM room seed is sent by the gateway, syncs membership and wakes the mentioned target", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-room-seed-"));
+  const NEW_ROOM = "!agent-dm:fake";
+  let busRef = null;
+  let racePrepared = false;
+  try {
+    const { gateway, bus, engine } = await setup(dir, {
+      busMode: true,
+      // Simulate the creation race: the gateway discovers the room while only
+      // the creator and requester are joined, then the target joins later.
+      beforeReply: async (envelope) => {
+        if (envelope.message.roomId !== GROUP || racePrepared) return;
+        racePrepared = true;
+        busRef.rooms.set(NEW_ROOM, {
+          id: NEW_ROOM,
+          kind: "dm",
+          name: "私聊-script-peer",
+          members: [HUMAN, CLAUDE],
+        });
+        busRef.append({ roomId: NEW_ROOM, sender: HUMAN, text: "early-room-discovery" });
+        const deadline = Date.now() + 2000;
+        while (!(engine.rooms.has(NEW_ROOM) && engine.rooms.get(NEW_ROOM).members.length === 2)) {
+          if (Date.now() > deadline) throw new Error("gateway did not discover the partial room");
+          await sleep(10);
+        }
+        busRef.rooms.get(NEW_ROOM).members.push(PEER);
+      },
+      mockReply: (envelope) =>
+        envelope.message.roomId === GROUP ? "REQUEST_ROOM: dm @script-peer hello peer" : "PASS",
+      roomMetaProvider: (roomId) =>
+        roomId === NEW_ROOM
+          ? {
+              kind: engine.rooms.get(NEW_ROOM)?.kind === "dm" ? "dm" : "group",
+              speakingMode: "lead",
+              leaderId: CLAUDE,
+            }
+          : null,
+      onRoomRequest: async () => ({
+        room: { id: NEW_ROOM, name: "私聊-script-peer" },
+        existing: false,
+        seed: { text: "hello peer", mentions: [PEER], intent: "chat" },
+      }),
+    });
+    busRef = bus;
+    await gateway.start();
+    await bus.clientFor(HUMAN).send(GROUP, { text: "@claude-dev open a DM", mentions: [CLAUDE] });
+    await waitFor(
+      () =>
+        bus.events.some((ev) => ev.roomId === NEW_ROOM && ev.sender === CLAUDE && ev.text === "hello peer"),
+      "agent seed message sent through the gateway",
+    );
+    await waitFor(
+      () => bus.events.some((ev) => ev.roomId === NEW_ROOM && ev.sender === PEER),
+      "mentioned target woken by the seed",
+    );
+    const seed = bus.events.find(
+      (ev) => ev.roomId === NEW_ROOM && ev.sender === CLAUDE && ev.text === "hello peer",
+    );
+    assert.deepEqual(seed.mentions, [PEER]);
+    // The engine transcript contains both the seed and the target's reply.
+    const thread = engine.getThread(NEW_ROOM, "main");
+    assert.ok(thread.messages.some((msg) => msg.sender === CLAUDE && msg.text === "hello peer"));
+    assert.ok(thread.messages.some((msg) => msg.sender === PEER));
+    assert.equal(
+      bus.events.filter((ev) => ev.roomId === NEW_ROOM && ev.sender === CLAUDE && ev.text === "hello peer")
+        .length,
+      1,
+      "seed must not be duplicated by the agent echo skip",
+    );
+    await gateway.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("repeated REQUEST_ROOM into an existing DM sends the reason and wakes the target again", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-room-seed-existing-"));
+  const NEW_ROOM = "!agent-dm-existing:fake";
+  let busRef = null;
+  let created = false;
+  let requests = 0;
+  try {
+    const { gateway, bus, engine } = await setup(dir, {
+      busMode: true,
+      mockReply: (envelope) => {
+        if (envelope.message.roomId !== GROUP) return "PASS";
+        requests += 1;
+        return requests === 1
+          ? "REQUEST_ROOM: dm @script-peer hello peer"
+          : "REQUEST_ROOM: dm @script-peer follow up";
+      },
+      roomMetaProvider: (roomId) =>
+        roomId === NEW_ROOM ? { kind: "group", speakingMode: "lead", leaderId: CLAUDE } : null,
+      onRoomRequest: async () => {
+        if (!created) {
+          created = true;
+          busRef.rooms.set(NEW_ROOM, {
+            id: NEW_ROOM,
+            kind: "group",
+            name: "私聊-script-peer",
+            members: [HUMAN, CLAUDE, PEER],
+          });
+        }
+        return {
+          room: { id: NEW_ROOM, name: "私聊-script-peer" },
+          existing: requests > 1,
+          seed: {
+            text: requests === 1 ? "hello peer" : "follow up",
+            mentions: [PEER],
+            intent: "chat",
+          },
+        };
+      },
+    });
+    busRef = bus;
+    await gateway.start();
+    await bus.clientFor(HUMAN).send(GROUP, { text: "@claude-dev open a DM", mentions: [CLAUDE] });
+    await waitFor(
+      () =>
+        bus.events.some((ev) => ev.roomId === NEW_ROOM && ev.sender === CLAUDE && ev.text === "hello peer"),
+      "first seed sent",
+    );
+    await waitFor(
+      () => bus.events.some((ev) => ev.roomId === NEW_ROOM && ev.sender === PEER),
+      "first target wake",
+    );
+    const peerRepliesBefore = bus.events.filter((ev) => ev.roomId === NEW_ROOM && ev.sender === PEER).length;
+    await bus.clientFor(HUMAN).send(GROUP, { text: "@claude-dev follow up in the DM", mentions: [CLAUDE] });
+    await waitFor(
+      () =>
+        bus.events.some((ev) => ev.roomId === NEW_ROOM && ev.sender === CLAUDE && ev.text === "follow up"),
+      "second seed sent to existing room",
+    );
+    await waitFor(
+      () =>
+        bus.events.filter((ev) => ev.roomId === NEW_ROOM && ev.sender === PEER).length > peerRepliesBefore,
+      "target woken again by the repeated REQUEST_ROOM",
+    );
+    const claudeSeeds = bus.events.filter((ev) => ev.roomId === NEW_ROOM && ev.sender === CLAUDE);
+    assert.deepEqual(
+      claudeSeeds.map((ev) => ev.text),
+      ["hello peer", "follow up"],
+    );
+    assert.deepEqual(
+      claudeSeeds.map((ev) => ev.mentions),
+      [[PEER], [PEER]],
+    );
+    assert.equal(engine.rooms.has(NEW_ROOM), true);
+    await gateway.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("human text @ fallback resolves room members when m.mentions is empty and does not guess ambiguous aliases", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-mention-fallback-"));
+  try {
+    const { gateway, bus, engine, mock } = await setup(dir, { mockReply: () => "收到" });
+    engine.agents.get(CLAUDE).displayName = "Claude Dev";
+    engine.agents.get(CLAUDE).role = "coder";
+    engine.agents.get(CLAUDE).roles = ["coder"];
+    engine.agents.get(PEER).displayName = "Peer Reviewer";
+    engine.agents.get(PEER).role = "reviewer";
+    engine.agents.get(PEER).roles = ["reviewer"];
+    await gateway.start();
+    // Display-name alias resolves when unique.
+    await bus.clientFor(HUMAN).send(GROUP, { text: "@Claude Dev please check" });
+    await waitFor(() => mock.calls.length > 0, "display-name mention wakes claude");
+    // Role alias resolves when unique.
+    const afterDisplay = mock.calls.length;
+    await bus.clientFor(HUMAN).send(GROUP, { text: "@coder take a look" });
+    await waitFor(() => mock.calls.length > afterDisplay, "role alias wakes claude");
+    // Duplicate display name and duplicate role alias are ambiguous: no guess.
+    engine.agents.get(CLAUDE).displayName = "Pilot";
+    engine.agents.get(PEER).displayName = "Pilot";
+    engine.agents.get(PEER).role = "coder";
+    engine.agents.get(PEER).roles = ["coder", "reviewer"];
+    const callsBefore = mock.calls.length;
+    await bus.clientFor(HUMAN).send(GROUP, { text: "@Pilot ping" });
+    await bus.clientFor(HUMAN).send(GROUP, { text: "@coder ping" });
+    await sleep(150);
+    assert.equal(mock.calls.length, callsBefore, "ambiguous aliases must not wake anyone");
+    assert.equal(
+      bus.events.some((ev) => ev.sender === PEER),
+      false,
+      "ambiguous aliases must not wake the other agent either",
+    );
+    // Unique Matrix localpart still resolves even with duplicate display names.
+    await bus.clientFor(HUMAN).send(GROUP, { text: "@claude-dev localpart ping" });
+    await waitFor(() => mock.calls.length > callsBefore, "unique localpart still resolves");
+    await gateway.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a DM trigger coalesced while the agent is busy in another room still runs once idle", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-cross-room-coalesce-"));
+  const AGENT_DM = "!agent-dm-claude:fake";
+  const auditEvents = [];
+  let releaseGroup;
+  const groupGate = new Promise((resolve) => {
+    releaseGroup = resolve;
+  });
+  let groupStarted = false;
+  try {
+    const { gateway, bus } = await setup(dir, {
+      busMode: true,
+      audit: { write: (event) => auditEvents.push(event) },
+      beforeReply: async (envelope) => {
+        if (envelope.message.roomId === GROUP && !groupStarted) {
+          groupStarted = true;
+          await groupGate;
+        }
+      },
+      mockReply: (envelope) =>
+        envelope.message.roomId === GROUP
+          ? "group done"
+          : envelope.message.roomId === AGENT_DM
+            ? "dm reply"
+            : "PASS",
+    });
+    bus.rooms.set(AGENT_DM, { id: AGENT_DM, kind: "dm", name: "claude dm", members: [HUMAN, CLAUDE] });
+    await gateway.start();
+    await bus.clientFor(HUMAN).send(GROUP, { text: "@claude-dev slow task", mentions: [CLAUDE] });
+    await waitFor(() => groupStarted, "group turn started");
+    // While CLAUDE is busy in GROUP, a DM message wakes CLAUDE in another room.
+    await bus.clientFor(HUMAN).send(AGENT_DM, { text: "hello in dm", mentions: [] });
+    await waitFor(
+      () =>
+        auditEvents.some(
+          (ev) => ev.kind === "turn_coalesced" && ev.roomId === AGENT_DM && ev.agentId === CLAUDE,
+        ),
+      "DM trigger coalesced while busy",
+    );
+    releaseGroup();
+    await waitFor(
+      () =>
+        bus.events.some(
+          (ev) =>
+            ev.roomId === AGENT_DM && ev.sender === CLAUDE && String(ev.text ?? "").includes("dm reply"),
+        ),
+      "coalesced DM turn runs after the busy room turn",
+      5000,
+    );
+    await waitFor(
+      () =>
+        bus.events.some(
+          (ev) => ev.roomId === GROUP && ev.sender === CLAUDE && String(ev.text ?? "").includes("group done"),
+        ),
+      "group turn completed",
+    );
+    await gateway.stop();
+  } finally {
+    releaseGroup();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("self-check reports unread signals and wakes only the target with an internal prompt", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-self-check-"));
+  const auditEvents = [];
+  let selfCheckEnvelope = null;
+  try {
+    const { gateway, bus, mock } = await setup(dir, {
+      busMode: true,
+      audit: { write: (event) => auditEvents.push(event) },
+      mockReply: (envelope) => {
+        if (envelope.message.intent === "self_check") {
+          selfCheckEnvelope = envelope;
+          return "PASS";
+        }
+        return "收到";
+      },
+    });
+    await gateway.start();
+    assert.equal(gateway.selfCheckSignals(CLAUDE, { since: 0 }).count, 0, "no signals initially");
+    const scriptWoke = await gateway.selfCheck(PEER, { roomId: GROUP });
+    assert.equal(scriptWoke.woken, false);
+    assert.equal(scriptWoke.reason, "script_runtime");
+    await bus.clientFor(HUMAN).send(GROUP, { text: "ambient status update", mentions: [] });
+    await waitFor(
+      () => gateway.selfCheckSignals(CLAUDE, { since: 0 }).count === 1,
+      "unread message recorded as a signal",
+    );
+    const signals = gateway.selfCheckSignals(CLAUDE, { since: 0 });
+    assert.equal(signals.count, 1);
+    assert.equal(signals.mentions, 0);
+    assert.equal(signals.actionableCount, 0);
+    assert.equal(signals.roomDetails[0].actionable, 0);
+    assert.equal(signals.roomDetails[0].lastMessageAt > 0, true);
+    assert.deepEqual(signals.rooms, [GROUP]);
+    assert.equal(signals.latest.text, "ambient status update");
+    assert.equal(gateway.selfCheckSignals(CLAUDE, { since: signals.latest.createdAt }).count, 0);
+    assert.equal(mock.calls.length, 0, "silent message did not wake the agent normally");
+    assert.equal(
+      bus.events.some((ev) => ev.sender === CLAUDE || ev.sender === PEER),
+      false,
+      "no agent replied to the silent message",
+    );
+
+    const woke = await gateway.selfCheck(CLAUDE, {
+      roomId: GROUP,
+      reason: "unread_messages",
+    });
+    assert.equal(woke.woken, true);
+    await waitFor(() => mock.calls.length === 1, "self-check turn ran for the target");
+    assert.ok(selfCheckEnvelope, "self-check envelope captured");
+    assert.equal(selfCheckEnvelope.message.intent, "self_check");
+    assert.match(selfCheckEnvelope.message.text, /\[自检\]/);
+    assert.match(
+      selfCheckEnvelope.message.text,
+      /不要 @system/,
+      "default self-check prompt tells the agent that system is not a room member",
+    );
+    assert.equal(
+      selfCheckEnvelope.recentMessages.some((m) => m.text === "ambient status update"),
+      true,
+      "self-check turn sees the unread message in recentMessages",
+    );
+    assert.equal(
+      auditEvents.some((ev) => ev.kind === "self_check_wake" && ev.agentId === CLAUDE),
+      true,
+      "self-check wake audited",
+    );
+    // PASS does not post anything to Matrix, and the other agent was not woken.
+    assert.equal(
+      bus.events.some((ev) => ev.sender === CLAUDE),
+      false,
+    );
+    assert.equal(
+      bus.events.some((ev) => ev.sender === PEER),
+      false,
+    );
+    // Other agents' envelopes must not see the internal self-check prompt.
+    const thread = gateway.engine.getThread(GROUP, "main");
+    const ambient = thread.messages.find((m) => m.text === "ambient status update");
+    const peerEnvelope = gateway.engine.envelopeFor(GROUP, "main", PEER, ambient);
+    assert.equal(
+      peerEnvelope.recentMessages.some((m) => m.intent === "self_check"),
+      false,
+      "internal self-check prompt is hidden from other agents",
+    );
+    await gateway.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("automation wake stays internal and propagates causation to the agent reply", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-automation-wake-"));
+  let automationEnvelope = null;
+  let gatewayRef = null;
+  try {
+    const { gateway, bus, mock } = await setup(dir, {
+      busMode: true,
+      mockReply: (envelope) => {
+        if (envelope.message.intent === "automation") {
+          automationEnvelope = envelope;
+          return "已完成自动化处理";
+        }
+        return "收到";
+      },
+    });
+    gatewayRef = gateway;
+    await gateway.start();
+    const causation = {
+      id: "auto-1",
+      ruleId: "auto-1",
+      runId: "arun-1",
+      rootRunId: "arun-1",
+      chainDepth: 0,
+    };
+    const woke = await gateway.selfCheck(CLAUDE, {
+      roomId: GROUP,
+      reason: "automation",
+      prompt: "仅你可见的内部提示，处理规则 auto-1；不要 @system。",
+      intent: "automation",
+      wakeKey: "arun-1:0",
+      automation: causation,
+    });
+    assert.equal(woke.woken, true);
+    await waitFor(() => mock.calls.length === 1, "automation wake ran");
+    assert.ok(automationEnvelope);
+    assert.equal(automationEnvelope.message.intent, "automation");
+    assert.deepEqual(automationEnvelope.message.automation, causation);
+    await waitFor(
+      () => bus.events.some((event) => event.sender === CLAUDE && event.text.includes("已完成自动化处理")),
+      "agent automation reply",
+    );
+    const reply = bus.events.find(
+      (event) => event.sender === CLAUDE && event.text.includes("已完成自动化处理"),
+    );
+    assert.deepEqual(reply.automation, {
+      ...causation,
+      parentRunId: "arun-1",
+      chainDepth: 1,
+    });
+    const thread = gateway.engine.getThread(GROUP, "main");
+    const ambient = thread.messages.find((message) => message.intent !== "automation");
+    const peerEnvelope = gateway.engine.envelopeFor(GROUP, "main", PEER, ambient);
+    assert.equal(
+      peerEnvelope.recentMessages.some((message) => message.intent === "automation"),
+      false,
+    );
+    assert.equal(
+      bus.events.some((event) => event.sender === PEER),
+      false,
+    );
+  } finally {
+    await gatewayRef?.stop().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("self-check uses per-room read watermarks and skips paused rooms", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-self-check-rooms-"));
+  const OTHER = "!other-room:fake";
+  const auditEvents = [];
+  let lastEnvelope = null;
+  try {
+    const { gateway, bus, mock } = await setup(dir, {
+      busMode: true,
+      audit: { write: (event) => auditEvents.push(event) },
+      mockReply: (envelope) => {
+        lastEnvelope = envelope;
+        return "PASS";
+      },
+    });
+    bus.rooms.set(OTHER, {
+      id: OTHER,
+      kind: "group",
+      name: "other",
+      members: [HUMAN, CLAUDE, PEER],
+    });
+    await gateway.start();
+    await gateway.addRoom(OTHER);
+    await bus.clientFor(HUMAN).send(GROUP, { text: "A room update", mentions: [] });
+    await bus.clientFor(HUMAN).send(OTHER, { text: "B room update", mentions: [] });
+    await waitFor(() => gateway.selfCheckSignals(CLAUDE, { since: 0 }).count === 2, "both rooms unread");
+    const future = Date.now() + 60_000;
+    // A turn in GROUP started after the GROUP message must not hide OTHER's
+    // unread message (watermarks are per room, not one global timestamp).
+    const perRoom = gateway.selfCheckSignals(CLAUDE, {
+      sinceByRoom: new Map([[GROUP, future]]),
+    });
+    assert.equal(perRoom.count, 1);
+    assert.deepEqual(perRoom.rooms, [OTHER]);
+    assert.equal(perRoom.latest.text, "B room update");
+
+    // A paused room with unread messages must not block another room's signal.
+    await gateway.setRoomPaused({ roomId: OTHER, paused: true, by: HUMAN });
+    const activeSignals = gateway.selfCheckSignals(CLAUDE, { since: 0 });
+    assert.equal(activeSignals.count, 1);
+    assert.deepEqual(activeSignals.rooms, [GROUP]);
+    const pausedOnly = gateway.selfCheckSignals(CLAUDE, {
+      sinceByRoom: new Map([[GROUP, future]]),
+    });
+    assert.equal(pausedOnly.count, 0);
+    assert.deepEqual(pausedOnly.rooms, []);
+
+    const woke = await gateway.selfCheck(CLAUDE, {
+      roomId: activeSignals.rooms[0],
+      reason: "unread_messages",
+      prompt: "[自检] GROUP unread",
+    });
+    assert.equal(woke.woken, true);
+    assert.equal(woke.roomId, GROUP);
+    await waitFor(() => mock.calls.length === 1, "self-check wakes in the non-paused room");
+    assert.equal(lastEnvelope?.message?.roomId, GROUP);
+    assert.equal(
+      auditEvents.some((ev) => ev.kind === "self_check_wake" && ev.roomId === GROUP),
+      true,
+    );
+    await gateway.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

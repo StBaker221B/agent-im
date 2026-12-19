@@ -532,6 +532,34 @@ export class Engine {
     return { duplicate: false, id, message, deliveredTo, wake, wakeSkips, floor: thread.floor, granted };
   }
 
+  /**
+   * Append an internal system message (e.g. an idle self-check prompt) to a
+   * thread without wake/floor side effects. It is only visible in the envelope
+   * of the turn it triggers (see #envelope).
+   */
+  appendSystemMessage(input) {
+    const threadId = input.threadId ?? "main";
+    const thread = this.getThread(input.roomId, threadId);
+    if (!thread) throw new Error(`unknown thread ${input.roomId}/${threadId}`);
+    const id = input.id ?? nextId("selfcheck");
+    if (this.processedMessageIds.has(id)) return { duplicate: true, id };
+    this.processedMessageIds.add(id);
+    const message = {
+      id,
+      roomId: input.roomId,
+      threadId,
+      sender: input.sender ?? "system",
+      senderKind: input.senderKind ?? "system",
+      text: input.text ?? "",
+      intent: input.intent ?? "self_check",
+      mentions: input.mentions ?? [],
+      createdAt: input.createdAt ?? this.now,
+      automation: input.automation ?? null,
+    };
+    thread.messages.push(message);
+    return { duplicate: false, id, message };
+  }
+
   requestFloor(roomId, threadId, agentId, opts = {}) {
     const thread = this.getThread(roomId, threadId);
     const agent = this.agents.get(agentId);
@@ -1167,8 +1195,13 @@ export class Engine {
     const agent = this.agents.get(agentId);
     const room = this.rooms.get(thread.roomId);
     const joinedAt = room?.joinedAt?.get(agentId) ?? 0;
-    // Do not backfill room history from before this agent joined.
-    const visible = thread.messages.filter((m) => (m.createdAt ?? 0) >= joinedAt);
+    // Do not backfill room history from before this agent joined. Internal
+    // self-check prompts are only visible to their target during that turn.
+    const visible = thread.messages.filter(
+      (m) =>
+        (m.createdAt ?? 0) >= joinedAt &&
+        (!["self_check", "automation"].includes(m.intent) || m.id === trigger?.id),
+    );
     const recent = selectRecentMessages(visible, { maxCount: 30, maxChars: 8000 });
     const olderSummary = summarizeOlderMessages(
       visible.slice(0, Math.max(0, visible.length - recent.length)),

@@ -624,7 +624,9 @@ export async function handleProductApi(host, req, res, url) {
       userId: body.userId,
       publicKey: body.publicKey,
       displayName: body.displayName ?? "",
-      scope: body.scope ?? {},
+      // Legacy clients may still send `scope`; a non-empty value is rejected by
+      // grantGuest because guest scope is not enforced anywhere.
+      scope: body.scope,
       expiresAt: body.expiresAt ?? null,
     });
     send(res, 200, { guest: grant });

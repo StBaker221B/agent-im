@@ -111,7 +111,14 @@ npm --prefix web run build
 | `AGENT_IM_WEB_DIST`                                                                                                 | `web/dist`                                   | 静态 Web 构建目录                                                                                                                                                                                                        |
 | `AGENT_IM_DATA_DIR`                                                                                                 | `app/data`                                   | 数据目录（state/secrets/tokens 等）                                                                                                                                                                                      |
 | `AGENT_IM_WORKSPACE_ROOT`                                                                                           | —（不设则沿用原有 agentHome/workspace 行为） | 节点级 workspace 根目录（配置 `paths.workspaceRoot`）：agent 默认目录 `<root>/agents/<name>/`，非重复任务自动创建 `<root>/tasks/<taskId>/`；远端 runtime host 同样生效                                                   |
-| `AGENT_IM_BUS`                                                                                                      | `0`（启动脚本设为 `1`）                      | `1` 启用 bus 模式（mention-only、per-agent 并行）                                                                                                                                                                        |
+| `AGENT_IM_BUS`                                                                                                      | `0`（启动脚本设为 `1`）                      | `1` 启用 bus 模式；默认串行。生产并行需同时通过 P3-T4 gate                                                                                                  |
+| `AGENT_IM_AGENT_PARALLELISM`                                                                                        | `2`                                          | 新 agent 的 `configuredParallelism` 默认值（1–64）；script 强制 1；实际 `effectiveParallelism` 由 gate/节点 cap 决定                                                                    |
+| `AGENT_IM_AGENT_PARALLELISM_MAX`                                                                                    | `4`                                          | agent 级 `parallelism` 的默认上限；可调高，保护上限 64；须 ≥ 默认值；非法环境值启动失败                                                                                                                                |
+| `AGENT_IM_NODE_PARALLELISM`                                                                                         | `4`                                          | 节点总并发保护阈值（1–1024）；生产 gate 打开时由 LaneScheduler 强制执行                                                                                                                    |
+| `AGENT_IM_LANE_SCHEDULER`                                                                                           | `off`                                        | host env 仅接受 `off / production / rollback`；`mock` 仅供直接构造 Gateway 的内部测试，经 host env 设置会被强制 off/effective=1 并记 `mock_mode_internal_only`。`production` 仅在 P3-T4 全部门禁满足时放开；默认/不满足时保持 `effectiveParallelism=1`；`rollback` 明确强制串行 |
+| `AGENT_IM_SHARED_MEMORY`                                                                                            | `0`（关闭）                                  | `1` 启用每 agent 共享记忆 broker（`<agentHome>/memory/memory.log.jsonl`、`profile.json`、`memory.commits.json`、`memory.snapshot.json`）；也是生产并行的必要门禁；关闭时不创建/写入记忆，不删除已有日志 |
+| `AGENT_IM_REQUIRE_TOOL_GATE`                                                                                        | `0`                                          | `1` 强制受 tool 保护；P3-T4 生产并行与 `turnStore`/lane 身份解析同时作为身份门禁，缺失时保持串行                                              |
+| `AGENT_IM_RUNTIME_DRAIN_TIMEOUT_MS`                                                                                 | `5000`                                       | runtime 替换/rollback drain 的最长等待（毫秒）；超时后只中断活跃 slot，等待队列/coalesced/inbox 继续保留                                                      |
 | `AGENT_IM_AUTH`                                                                                                     | 启用                                         | `disabled`/`0` 关闭认证（仅本地单用户）                                                                                                                                                                                  |
 | `AGENT_IM_SECRETS`                                                                                                  | 启用                                         | `disabled` 关闭文件 secret store                                                                                                                                                                                         |
 | `AGENT_IM_ADMIN_USER`                                                                                               | —（必填，或 init-instance 创建）             | auth 启用且无用户时首次建 admin 的用户名                                                                                                                                                                                 |
@@ -141,10 +148,82 @@ npm --prefix web run build
 | `AGENT_IM_DISCOVERY_INTERVAL_MS`                                                                                    | `5000`                                       | 广播间隔                                                                                                                                                                                                                 |
 | `AGENT_IM_DISCOVERY_TTL_MS`                                                                                         | `15000`                                      | 无心跳视为离线的时间                                                                                                                                                                                                     |
 | `AGENT_IM_PEER_PING_MS`                                                                                             | `15000`                                      | 已配对节点健康检查间隔（`0`/`disabled` 关闭）；失败会标记 peer `offline`，有来话或 ping 成功恢复 `active`                                                                                                                |
+| `AGENT_IM_TASK_HEARTBEAT_MS`                                                                                        | `300000`                                     | 空闲 Agent 待办心跳冷却（毫秒；`0` 关闭）；每轮调度最多给每个 idle owner 补发一个无 dueAt 的 pending 任务，实际精度受 30s 调度周期限制                                                                                   |
+| `AGENT_IM_GOAL_STALL_MS`                                                                                            | `86400000`                                   | active Goal 无任务活动多久后触发停滞提醒（毫秒，最小 60s）；只通知并置 needsAttention，不改 Goal 状态                                                                                                                       |
+| `AGENT_IM_AGENT_SELF_CHECK_MS`                                                                                      | `300000`                                     | Agent 空闲自检冷却（毫秒；最小 30s；`0` 关闭；实际精度受 30s 调度周期限制）；空闲且存在未读消息/@ 或 ready 任务信号时唤醒一次，无信号不唤醒；可用 agent 字段 `selfCheck`/`selfCheckMs` 覆盖                                 |
+| `AGENT_IM_AUTOMATION_MAX_RUNS`                                                                                      | `5000`                                       | `automation-runs.json` 最大历史条数（至少 100；活动 run 不淘汰）                                                                                                                            |
+| `AGENT_IM_AUTOMATION_RUN_RETENTION_MS`                                                                              | `2592000000`                                 | 已结束自动化 run 的保留时间（毫秒，默认 30 天）                                                                                                                                             |
+| `AGENT_IM_AUTOMATION_WEBHOOK_ALLOWLIST`                                                                             | —                                            | 可选逗号分隔精确 `host:port` 列表，显式允许受管 LAN 私网 Webhook 目标；loopback/link-local/metadata 等仍始终拒绝                                                                              |
+| `AGENT_IM_UPLOAD_MAX_MB`                                                                                            | `25`                                         | 单个附件上限（MB，1–200）；音视频/图片/文件共用，超过该值返回 400；分片上传的总大小同样受此限制                                                                                      |
+| `AGENT_IM_UPLOAD_TTL_MS`                                                                                            | `900000`                                     | 未完成分片上传会话的过期时间（毫秒，最小 60s）；过期会话及内存缓冲由定时清扫自动清理                                                                                                  |
+| `AGENT_IM_UPLOAD_SWEEP_MS`                                                                                          | `30000`                                      | 分片上传会话定时清扫间隔（毫秒，1s–60s）；按 TTL 清理过期会话                                                                                                                        |
+| `AGENT_IM_UPLOAD_MAX_SESSIONS`                                                                                      | `20`                                         | 全局同时存在的分片上传会话总量上限；满额时新 init 返回 429，不淘汰他人会话                                                                                                          |
+| `AGENT_IM_UPLOAD_MAX_SESSIONS_PER_USER`                                                                             | `4`                                          | 单个用户同时存在的分片上传会话上限；满额时新 init 返回 429，不影响其他用户                                                                                                          |
 | `AGENT_IM_ORG_REMOTE_EXEC`                                                                                          | 未设置（默认关闭）                           | 组织节点远程执行环境覆盖：未设置时使用本机持久策略（默认关闭，需在「组织网络 → 本机作为执行节点」开启并勾选允许的发起 host）；`1`/`true`/`on` 临时允许所有同组织活跃 host（仅测试/受信环境）；`0`/`false`/`off` 强制关闭 |
 | `AGENT_IM_ORG_EXEC_MAX_CONCURRENT`                                                                                  | `4`                                          | 每个发起 host 在本机同时执行的远程 turn 上限，超出返回 429                                                                                                                                                               |
+| `AGENT_IM_ORG_EXEC_RUNTIME_TTL_MS`                                                                                  | `1800000`                                    | 组织远程执行 runtime 空闲回收 TTL（最小 60s）；只清理无活跃租约实例，服务关闭时全部回收                                                                                                                                  |
 
 完整列表可在代码中搜索 `AGENT_IM_`。
+
+**并行状态与生产启用说明**：默认 `laneSchedulerMode=off`、`featureState=p0_config_only`、
+`effectiveParallelism=1`；`configuredParallelism` 只是配置，不代表正在并行。
+生产并行只允许由 admin 批准后在隔离/目标实例显式设置
+`AGENT_IM_BUS=1`、`AGENT_IM_LANE_SCHEDULER=production`、`AGENT_IM_SHARED_MEMORY=1`、
+`AGENT_IM_REQUIRE_TOOL_GATE=1` 并重启加载。Gateway 还会校验
+`featureState=p3_production`、共享记忆 `snapshot+ingestTurn`、TurnStore、
+成本预算检查和节点/队列保护；任一项缺失即保持 `effectiveParallelism=1`，并在
+`/api/health.laneScheduler` 返回 `missing`/`blockedReason`。只有支持 `multi_session &&
+interrupt` 的本地 runtime 实际获得并行度；script、remote/peer/org 能力不足仍自动降级。
+`/api/agents` 与 `/api/health` 分开展示 `configuredParallelism/effectiveParallelism/featureState`。
+`AGENT_IM_*PARALLELISM*` 配置非法时服务拒绝启动；agent API 非法值返回 400。
+
+**紧急回滚**：不要把生产实例直接改成并行。先在隔离实例演练。生产活跃时，admin 先调用
+`POST /api/admin/parallelism/rollback`（可选 `{reason,timeoutMs}`）：Gateway 停止新 slot，
+等待/超时中断 active，保留 waiting/coalesced/pending inbox 和 `agentHome/memory/`；响应
+`restartRequired:true` 后，将 `AGENT_IM_LANE_SCHEDULER` 改为 `rollback`（或 `off`）并重启。
+以 `rollback` 启动时 `featureState=rollback`、`effectiveMode=off`、`effectiveParallelism=1`；
+不删除记忆、队列或历史 turn；启动时会以串行模式恢复 `pending` inbox（含 drain 保留的
+protected/coalesced 触发）各执行一次，不依赖人工重放，随后新串行消息继续按队列处理。
+生产启用与重启后的回滚模式都必须重启加载。
+
+**共享记忆（Slice D）说明**：每轮开始快照的 `memoryVersion` 捕获为 turn 的 `baseVersion`，
+并从 `MemoryBroker.ingestTurn` 这一唯一写入入口提交；日志/提交/审计记录 `baseVersion`，
+若提交时记忆已前进则仍按序追加并标记 `baseVersionStale`，同 key 后到者写 `supersedes`。
+`sharedMemory=null`（`AGENT_IM_SHARED_MEMORY` 关闭）、`enabled:false`、broker 缺少
+`snapshot/ingestTurn` 或 `MemoryBroker.close()` 都必须视为记忆门禁失败：Gateway 在 mock 与
+production 模式都把 `effectiveParallelism` 强制为 1，并在 `/api/health.laneScheduler` 的
+`missing` 报 `shared_memory`、`blockedReason` 报 `shared_memory_disabled` /
+`shared_memory_unavailable` / `memory_broker_closed`、`memoryGateReason` 报对应原因，
+同时写一次性 `parallel_degraded` 审计；关闭后的 broker 拒绝新提交
+（`status=skipped, reason=broker_closed` 与
+`memory_commit_failed{error=memory_broker_closed}`），已有日志不删除、不继续追加。
+需要并行的 mock 测试必须显式注入可用 broker。
+
+**Slice C（P2a）说明**：lane session registry 与能力门禁已合入；`mock` 仅用于
+内部/MockRuntime，`production` 必须通过 P3-T4 gate；未通过时走旧串行路径并保持
+`effectiveParallelism=1`。
+只有同时支持 `multi_session && interrupt` 的 runtime 可通过并行门禁；script
+以及缺少任一能力的 remote/peer/org runtime 自动降级为 1 并写审计。
+Claude/CLI 持久进程只注入稳定的 `AGENT_IM_AGENT_ID`、`AGENT_IM_LANE_KEY`、
+`AGENT_IM_SLOT_ID`，不注入 `AGENT_IM_TURN_ID`；中断后按原 lane 的 native
+session id resume。代码合入需重启加载；生产是否并行由 P3-T4 gate 决定。
+
+**Slice E（P2c）说明**：ToolGate hook 只向控制面发送稳定的
+`agentId`、`laneKey`、`slotId`，不透传或信任子进程 `turnId`。mock lane
+路径由 Gateway 的 `activeTurnByLane` 按 `agentId+laneKey` 解析唯一
+`turnId/epoch` 并校验 slot↔lane 与 lease；缺 lane、槽位不匹配、歧义或
+回合已取消时会 fail-closed，旧 pending/approved 审批转为 `stale` 并写
+`approval_stale` 审计。默认 `off`/被门禁拒绝的串行路径保留旧的 agent-only 查询；
+production gate 打开后按 lane 解析。代码合入需重启加载，默认仍 `effectiveParallelism=1`。
+
+**Slice F（P3-T1/T2/T3）说明**：selfCheck 只有在 agent 所有 lane 空闲时才追加内部提示；
+automation `agent.wake` 按 room/thread 进入目标 lane，`runId:actionIndex` 幂等且保留
+内部可见性与 causation/防环。取消支持精确 `turnId` 或 `scope=agent`，room pause
+覆盖全部 thread；runtime 替换先停止新派发并 drain 活跃 lane，超时才中断，随后关闭
+旧 runtime 并回放 pending。TurnStore 新增 `parallelism/errorCode/usage/costUsd`，
+审计新增 `turn_started/turn_finished/turn_interrupted`，`/api/agents` 暴露
+`activeTurns/activeTurnCount`，`/api/health.laneScheduler` 暴露活跃/等待/合并与
+node cap 指标。P3-T4 门禁默认关闭，默认仍 `effectiveParallelism=1`；代码合入需重启加载。
 
 ## 7. 认证、账号与 Secrets
 
@@ -158,7 +237,7 @@ npm --prefix web run build
 
 - 启动时若最近备份超过 24 小时，自动备份到 `app/data/backups/agentim-<timestamp>/`，保留最近 7 份。
 - 手动备份：设置页“备份 → 立即备份”或 `POST /api/admin/backup`（admin）。
-- 备份包含 state/tasks/turns/approvals/auth/secrets/gateway-state/node/peers/peer-events；不含 audit（用 `GET /api/audit/export` 导出）。
+- 备份包含 state/tasks/goals/automations/automation-runs/turns/approvals/auth/secrets/gateway-state/node/peers/peer-events；不含 audit（用 `GET /api/audit/export` 导出）。
 - 可选加密：设置 `AGENT_IM_BACKUP_KEY` 后备份为 `.enc`（AES-256-GCM，key 不在备份内）。解密：`AGENT_IM_BACKUP_KEY=... npm run restore:decrypt -- <backup-dir> <out-dir>`。
 - 恢复：停 app → 备份当前 `app/data` → 把目标备份文件复制回 `app/data`（保留对应的 secrets）→ 启动 → 跑健康检查与 `npm run smoke`。
 

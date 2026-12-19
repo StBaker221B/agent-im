@@ -1,0 +1,58 @@
+{
+  "runId": "p4run2b",
+  "pair": {
+    "pa": {
+      "id": "apr_a36b634d6e127bb0",
+      "roomId": "!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA",
+      "laneKey": "@p4-agent-a:localhost|!cUyHXiE0xwh8mWCKTJoA79KxYQI6DsmuvVHJeoWHcuA|main",
+      "slotId": "lane-session-7",
+      "turnId": "turn-1k8fx6y",
+      "epoch": "1:28",
+      "createdAt": "2026-12-18T18:18:50.977Z",
+      "tool": "Write"
+    },
+    "pb": {
+      "id": "apr_90b35191efbcc522",
+      "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+      "laneKey": "@p4-agent-a:localhost|!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog|main",
+      "slotId": "lane-session-6",
+      "turnId": "turn-ooeqjs",
+      "epoch": "1:29",
+      "createdAt": "2026-12-18T18:18:50.764Z",
+      "tool": "Write"
+    },
+    "foundAt": 1797617931033
+  },
+  "decA": {
+    "status": 200,
+    "approvalStatus": "approved",
+    "approvedAt": 1797617931039,
+    "latencyMs": 6
+  },
+  "afterA": {
+    "replyA": "Write 工具调用被审批拦截（apr_a36b634d6e127bb0，已加入待办），文件 p4-m6b-a.txt 尚未写入。\n审批拦截由系统钩子触发；在无人批准前，重复调用 Write 不会生效，只会不断生成新的待办审批，所以我没有执行最多 50 次的重试循环。\n请 @p4-human 批准该 Write 请求（",
+    "fileA": null,
+    "bStillPending": true,
+    "pendingIds": [
+      {
+        "id": "apr_90b35191efbcc522",
+        "roomId": "!i81_uKSJGarQbCZ-an9hfsipSbEB_8hUoBHbPutCUog",
+        "status": "pending"
+      }
+    ]
+  },
+  "afterB": {
+    "decB": {
+      "status": 200,
+      "approvalStatus": "approved"
+    },
+    "replyB": "@p4-human DONE-M6B-B-p4run2b",
+    "fileB": "M6B-B-p4run2b"
+  },
+  "verdict": {
+    "dualDistinct": true,
+    "aContinuedAndWrote": false,
+    "bStillPendingAfterA": true,
+    "bContinuedAndWrote": true
+  }
+}

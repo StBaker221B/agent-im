@@ -50,6 +50,10 @@ Matrix homeserver（默认 127.0.0.1:8008，如 Tuwunel）
 | `app/role-templates.mjs`                                                    | 21 个内置角色模板与知识包渲染                                                                                                                         |
 | `app/team-templates.mjs`                                                    | 5 个团队模板                                                                                                                                          |
 | `app/tasks.mjs` / `app/task-graph.mjs` / `app/task-wiring.mjs`              | 持久任务台账、任务图投影、任务与房间/工作区接线                                                                                                       |
+| `app/goals.mjs`                                                             | 持久 Goal 台账、状态/检查点、关联任务进度与到期/停滞判定                                                                                              |
+| `app/automations.mjs`                                                       | 自动化规则台账与严格校验、Webhook publicId/secretRef、HMAC 验签、防重放、body hash 与有界入站限流                                                     |
+| `app/automation-runner.mjs`                                                 | 自动化运行历史、schedule/task/webhook 匹配、条件/模板、五类动作、去重/限流/防环与 effect causation                                                    |
+| `app/outbound-url.mjs`                                                      | 出站 Webhook 公共校验、DNS 全量解析/固定 IP、私网与元数据地址拦截、禁重定向、响应体上限                                                               |
 | `app/turns.mjs`                                                             | 持久 turn receipt（`turns.json`、状态机、`markStale`）                                                                                                |
 | `app/workspaces.mjs` / `app/worktrees.mjs` / `app/orca-workspaces.mjs`      | 工作区、git worktree、Orca worktree provider                                                                                                          |
 | `app/approvals.mjs` / `app/tool-gate.mjs`                                   | 审批状态机与执行前工具门禁                                                                                                                            |
@@ -69,25 +73,28 @@ Matrix homeserver（默认 127.0.0.1:8008，如 Tuwunel）
 
 数据目录默认 `app/data/`（可用 `AGENT_IM_DATA_DIR` 覆盖；gitignored，含敏感信息）：
 
-| 文件/目录            | 内容                                                             |
-| -------------------- | ---------------------------------------------------------------- |
-| `state.json`         | 人类与 agent 身份（token 只存引用）、房间、策略、工作区、团队    |
-| `secrets.json`       | 文件 secret store：Matrix token、密码等明文值（权限 0600）       |
-| `auth.json`          | 应用用户（用户名/密码哈希/角色/租户）与 session 哈希             |
-| `tasks.json`         | 持久任务台账（任务、依赖、checkpoint、验证、租约）               |
-| `turns.json`         | turn receipt：状态、trace、工具调用、context 元数据              |
-| `approvals.json`     | 执行前审批状态机持久化                                           |
-| `gateway-state.json` | 每 agent 的 Matrix sync since、已处理 event、lastTs              |
-| `audit.jsonl`        | 审计事件追加日志：inbound/outbound/usage/tool/turn/task/admin 等 |
-| `agents/<name>/`     | agent home：workspace、sessions、knowledge、产物                 |
-| `media/`             | 房间图片/文件缓存                                                |
-| `backups/`           | 备份归档                                                         |
+| 文件/目录              | 内容                                                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `state.json`           | 人类与 agent 身份（token 只存引用）、房间、策略、工作区、团队                                                 |
+| `secrets.json`         | 文件 secret store：Matrix token、密码等明文值（权限 0600）                                                    |
+| `auth.json`            | 应用用户（用户名/密码哈希/角色/租户）与 session 哈希                                                          |
+| `tasks.json`           | 持久任务台账（任务、依赖、checkpoint、验证、租约）                                                            |
+| `goals.json`           | 持久 Goal 台账（状态、负责人、验收、checkpoints；任务进度动态计算）                                           |
+| `automations.json`     | 自动化规则定义（触发器、条件、动作、启停、owner、revision；Webhook 仅存 publicId/secretRef，不存明文 secret） |
+| `automation-runs.json` | 有界自动化运行历史（规则 revision 快照、触发器摘要、去重键、步骤结果；默认 30 天/5000 条，支持 cursor 分页）  |
+| `turns.json`           | turn receipt：状态、trace、工具调用、context 元数据                                                           |
+| `approvals.json`       | 执行前审批状态机持久化                                                                                        |
+| `gateway-state.json`   | 每 agent 的 Matrix sync since、已处理 event、lastTs                                                           |
+| `audit.jsonl`          | 审计事件追加日志：inbound/outbound/usage/tool/turn/task/admin 等                                              |
+| `agents/<name>/`       | agent home：workspace、sessions、knowledge、产物                                                              |
+| `media/`               | 房间图片/文件缓存                                                                                             |
+| `backups/`             | 备份归档                                                                                                      |
 
 `state.json` 的关键实体：
 
 - **human**：服务人类 / 管理员账号对应的 Matrix 身份（默认种子 `admin`，可用 `AGENT_IM_ADMIN_USER` 覆盖）。多人类模式下，每个登录用户有独立的 Matrix 身份（MXID），其 token 存 secrets。
 - **agent**：永久 Matrix 身份、runtime、角色模板、systemPrompt、wakePolicy、toolsMode、model、预算、contextWindow、sessionScope、fullAccess、workspaceOnly、hostId 等。
-- **room**：`kind: dm | group`，成员（人类 + agent）、owner、leader、visibility、invitePolicy、speakingMode、paused、dailyBudgetUsd、tenantId 等。
+- **room**：`kind: dm | group`，成员（人类 + agent）、owner、leader、visibility、invitePolicy、speakingMode（默认 `lead`，可选 `mentions`/`all`，控制唤醒）、mode（`brief|discussion` 房间元数据，仅 owner/admin 经管理台房间详情或 `PATCH /api/rooms/:id` 修改，普通房间设置不暴露）、paused、dailyBudgetUsd、tenantId 等。
 - **policy**：agent 建房/联系策略、审批策略、自动重放/重试等。
 
 ## 4. 消息与 agent 流程
@@ -127,6 +134,7 @@ Matrix homeserver（默认 127.0.0.1:8008，如 Tuwunel）
 
 - 默认首页 `#/workbench`：工作图、工作项驾驶舱、"需要我"、Agents/租约视图；`#/chat` 保留完整 IM。
 - 工作项是 `tasks.json` 中的 Task；工作区是 `state.json.workspaces`（provider：`local | git | folder | orca`）；认领/派发产生租约（rw 独占、ro 共享），DONE/BLOCK/FAIL/cancel/中断/暂停释放租约。
+- Goal 是 `goals.json` 中的长期结果；Task 通过独立 `goalId` 关联，Goal progress 由关联任务（含兼容 `taskIds` 根任务的后代）动态 rollup；Goal 状态由 owner/creator/host admin 显式修改。
 - 支持父子任务/依赖、任务专属房间、验收标准、独立 `verify` 任务、产物与快照、人工验证。
 - 详见 [workbench.md](workbench.md)。
 
@@ -142,7 +150,7 @@ Matrix homeserver（默认 127.0.0.1:8008，如 Tuwunel）
 Agent IM 支持多种部署形态，详细对照见 [matrix-vs-lite.md](matrix-vs-lite.md)：
 
 - **Matrix 模式**：`app/server.mjs` 控制面 + gateway + React UI（`web/src`），以 Matrix/Tuwunel 为聊天历史/身份真相来源；可内嵌 `DecentralizedHost` 作为组织账本/局域网邀请/目录来源，并通过 Tuwunel 进行多主机 Matrix 联邦。
-- **standalone 去中心化 / Lite 模式**：`scripts/decentralized-node.mjs` 启动单个 `DecentralizedHost`（无 Matrix/Tuwunel），提供 `/api/dec/*` 产品 API、签名事件日志（org/room/task DAG）、LAN 发现/同步与 `web/decentralized` UI（lite 分支为便携 React UI + 打包器）。
+- **standalone 去中心化 / Lite 模式**：`scripts/decentralized-node.mjs` 启动单个 `DecentralizedHost`（无 Matrix/Tuwunel），提供 `/api/dec/*` 产品 API、签名事件日志（org/room/task DAG）、LAN 发现/同步与 `web/decentralized` UI（lite 分支为便携 React UI + 打包器）。主机间同步为按对端确认事件 ID 的增量 delta（`peerSync` 游标持久化），发送端按 `syncChunkBytes`（默认 3MiB）分片以避开 4MiB 请求体上限，超限原始请求返回 413。
 - **远程 Runtime Host**：外部进程通过 `POST /api/hosts` 注册，轮询 host/turn 协议执行 agent，不接触 Matrix token。
 - **Peer 节点**：另一台安装实例通过 `/api/peer/turn` 执行 `hostId=peer:<nodeId>` 的 agent；Matrix 身份/房间/任务仍在控制面。
 - **组织节点（org host）**：同一联邦组织内活跃主机可作为执行位置 `hostId=org:<hostId>`：控制面把 turn 通过签名 `/api/net/exec/turn` 发到目标组织节点，在其本地 `createLocalRuntime` 执行并创建 workspace（`org-exec-hosts/<发起节点>/` 或 `WORKSPACE_ROOT/org-hosts/<发起节点>/`），审计 `org_host_exec_turn`；可用 `AGENT_IM_ORG_REMOTE_EXEC=0` 关闭；toolGate 暂不支持。通信（组织账本/Matrix）与执行解耦，不集中执行。
@@ -165,3 +173,11 @@ Agent IM 支持多种部署形态，详细对照见 [matrix-vs-lite.md](matrix-v
 - **Matrix package**：`scripts/package-matrix.mjs` 打包 Node runtime + server bundle + web/dist + Tuwunel WSL2 rootfs + 启动/WSL 辅助脚本；`package-matrix-installer.ps1` 用 Inno Setup 生成 `agent-im-matrix-setup.exe`。
 - **Lite/decentralized package**：lite 分支 `package-decentralized.mjs` + `package-decentralized-installer.ps1`；matrix 分支提供 `scripts/decentralized-node.mjs` 与 `decentralized-restore.mjs` 作为 standalone 启动/恢复入口。
 - 所有路径/端口/环境变量配置见 [deployment.md](deployment.md)；问题与修复历史见 [issue-log.md](issue-log.md)。
+
+## 13. 自动化规则
+
+- `app/automations.mjs` 持久化规则并对 trigger（`schedule`/`task`/`message`/`attachment`/`webhook`）、条件路径、动作（`room.message`/`task.create`/`task.dispatch`/`agent.wake`/`webhook.post`）、目标和 owner 做严格校验；管理 API 仅 host admin 可用并按租户隔离。
+- `app/automation-runner.mjs` 在控制面进程内运行单进程有界队列：定时 tick、任务状态事件与入站 Webhook 生成 run；条件/模板求值后串行执行动作，持久化 run/step 结果，并实现幂等去重、每规则/租户限流、同规则重叠跳过和 causation 防环。
+- `room.message` 使用确定性 Matrix transaction id 与自动化 metadata；`task.create`/`task.dispatch` 复用 TaskStore 并记录 automation origin；`agent.wake` 只向目标 Agent 注入内部提示，不写 Matrix；`webhook.post` 经 `app/outbound-url.mjs` 的 DNS 钉定与 SSRF 防护发出。
+- `POST /api/automation-hooks/:publicId` 是唯一公开自动化入口：HMAC-SHA256、±300 秒时间戳、规范化 body hash 10 分钟去重、64 KiB/深度 8 限制、每 publicId/IP 限流与失败退避；未知或验签失败的响应统一为 401，不泄露具体原因，审计不记录 body/签名/secret/IP。
+- 运行历史与审计通过 `GET /api/automations/:id/runs`（status/limit/cursor，删除规则后仍可按快照读取）、`GET /api/automation-runs/:runId` 与 `GET /api/audit?ruleId&runId` 查询；规则定义不参与联邦同步。

@@ -180,6 +180,9 @@ test("isPublicApi allows health, auth entrypoints and host protocol only", () =>
   assert.equal(isPublicApi("POST", "/api/auth/login"), true);
   assert.equal(isPublicApi("POST", "/api/auth/register"), true);
   assert.equal(isPublicApi("POST", "/api/feedback"), true);
+  assert.equal(isPublicApi("POST", "/api/automation-hooks/awh_abcdefghijklmnop"), true);
+  assert.equal(isPublicApi("GET", "/api/automation-hooks/awh_abcdefghijklmnop"), false);
+  assert.equal(isPublicApi("POST", "/api/automation-hooks/awh_bad/path"), false);
   assert.equal(isPublicApi("POST", "/api/agent-tools/gate"), true);
   assert.equal(isPublicApi("POST", "/api/hosts/host_1/heartbeat"), true);
   assert.equal(isPublicApi("GET", "/api/hosts/host_1/turns/next"), true);

@@ -1,0 +1,67 @@
+{
+  "at": "2026-12-19T01:53:34.099Z",
+  "backup": {
+    "dir": "C:\\Users\\user\\AppData\\Local\\Temp\\agent-im-p4-p4-run2\\backups\\m5-pre2",
+    "fileCount": 41
+  },
+  "health": {
+    "ok": true,
+    "running": true,
+    "uptimeSec": 251,
+    "laneScheduler": {
+      "configuredMode": "production",
+      "effectiveMode": "production",
+      "requestedFeatureState": "p3_production",
+      "featureState": "p3_production",
+      "effectiveParallelism": 2,
+      "nodeParallelism": 2,
+      "blockedReason": null,
+      "missing": [],
+      "memoryBrokerClosed": false,
+      "memoryGateReason": null,
+      "fallbackDraining": false,
+      "protection": {
+        "nodeCap": true,
+        "laneDepth": 32,
+        "queueDepth": 1000,
+        "costGuard": true
+      },
+      "activeTurns": 0,
+      "activeLanes": 0,
+      "activeByAgent": {},
+      "waiting": 0,
+      "coalesced": 0,
+      "nodeActive": 0,
+      "legacyBusAgents": 0,
+      "drainingAgents": 0
+    },
+    "parallelism": {
+      "featureState": "p3_production",
+      "configuredDefault": 2,
+      "configuredMax": 4,
+      "protectionMax": 64,
+      "nodeParallelism": 2,
+      "nodeProtectionMax": 1024,
+      "effectiveParallelism": 2,
+      "rollback": {
+        "available": true,
+        "strategy": "drain_to_serial",
+        "effectiveParallelism": 1
+      }
+    }
+  },
+  "agent": {
+    "activeTurnCount": 0,
+    "activeTurns": []
+  },
+  "memory": {
+    "entries": 30,
+    "maxSeq": 30,
+    "commits": 30
+  },
+  "turns": {
+    "count": 35,
+    "uniqueIds": true
+  },
+  "auditLines": 547
+}

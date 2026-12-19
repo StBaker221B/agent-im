@@ -16,6 +16,9 @@ $zip = Join-Path $OutDir "agent-im-data-$stamp.zip"
 $items = @(
   "state.json",
   "tasks.json",
+  "goals.json",
+  "automations.json",
+  "automation-runs.json",
   "turns.json",
   "approvals.json",
   "host-approvals.json",

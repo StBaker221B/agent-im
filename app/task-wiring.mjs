@@ -618,6 +618,7 @@ export const TASK_PATCH_FIELDS = Object.freeze([
   "needsAttention",
   "status",
   "parentId",
+  "goalId",
   "workspaceId",
   "workspaceMode",
 ]);
@@ -644,6 +645,24 @@ export function planTaskPatch({ body = {}, task = null } = {}) {
     if (input[key] !== undefined) patch[key] = input[key];
   }
   return { patch };
+}
+
+/**
+ * Human-facing delete blockers for a task subtree. Awaiting work must be
+ * verified or cancelled explicitly; only active work is described as active.
+ */
+export function planTaskDeleteBlockers({ rows = [] } = {}) {
+  const blockers = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row) continue;
+    if (row.claim) blockers.push(`${row.id} is claimed; release or cancel it first`);
+    if (row.status === "awaiting") {
+      blockers.push(`${row.id} is awaiting verification; verify it or cancel it first`);
+    } else if (row.status === "active") {
+      blockers.push(`${row.id} is active; cancel it first`);
+    }
+  }
+  return blockers;
 }
 
 /** Caller tenant must match every referenced room/agent/task tenant. */
@@ -986,4 +1005,43 @@ export function planAncestorRollup({
  */
 export function assignedTaskDueAt(now = Date.now()) {
   return new Date(now).toISOString();
+}
+
+/**
+ * Pick at most one unscheduled pending task for each currently idle agent.
+ * Scheduler-owned dueAt/retry windows remain authoritative; this heartbeat only
+ * recovers work that otherwise has no future trigger.
+ */
+export function planIdleTaskHeartbeat({
+  tasks = [],
+  idleAgentIds = [],
+  lastHeartbeatAt = new Map(),
+  now = Date.now(),
+  cooldownMs = 5 * 60_000,
+} = {}) {
+  const idle = new Set(idleAgentIds.map(String));
+  const last = lastHeartbeatAt instanceof Map ? lastHeartbeatAt : new Map(Object.entries(lastHeartbeatAt));
+  const cooldown = Math.max(0, Number(cooldownMs) || 0);
+  const byOwner = new Map();
+  const candidates = (Array.isArray(tasks) ? tasks : [])
+    .filter(
+      (task) =>
+        task?.status === "pending" &&
+        task.owner &&
+        !task.dueAt &&
+        !task.claim &&
+        !task.needsAttention &&
+        idle.has(String(task.owner)),
+    )
+    .filter((task) => now - Number(last.get(task.owner) ?? 0) >= cooldown)
+    .sort(
+      (left, right) =>
+        Number(right.priority ?? 0) - Number(left.priority ?? 0) ||
+        String(left.createdAt ?? "").localeCompare(String(right.createdAt ?? "")) ||
+        String(left.id).localeCompare(String(right.id)),
+    );
+  for (const task of candidates) {
+    if (!byOwner.has(task.owner)) byOwner.set(task.owner, task);
+  }
+  return [...byOwner.values()];
 }

@@ -22,6 +22,9 @@
 | POST   | `/api/auth/password`     | `{currentPassword,newPassword}`；保留当前 session，撤销其他                                                                                     |
 | POST   | `/api/auth/logout-all`   | 撤销当前用户全部 session                                                                                                                        |
 | DELETE | `/api/auth/sessions/:id` | 撤销指定 session                                                                                                                                |
+| GET    | `/api/avatars/:userId`   | 读取头像原始字节；需登录且同 tenant；支持 `?v=<version>` 私有不可变缓存与 ETag/304，缺失、旧版本或跨 tenant 返回 404                     |
+| POST   | `/api/me/avatar`         | 原始图片 body，`Content-Type: image/png\|image/jpeg\|image/webp`，≤1MB；上传/更换当前用户头像，返回 `{ok,avatarUrl,avatar,user}`；格式错误 415，超限 413 |
+| DELETE | `/api/me/avatar`         | 移除当前用户头像，返回 `{ok,removed,avatarUrl:null,user}`                                                                                       |
 
 ### 用户管理（admin）
 
@@ -40,6 +43,7 @@
 | GET      | `/api/bootstrap`                 | rooms（按 membership）、agents（按 visibility）、presence、policy、unread               |
 | GET/POST | `/api/presence`                  | 同 tenant humans（online/away/offline）与 agents 状态；心跳 `{status:"online"\|"away"}` |
 | GET      | `/api/directory?q=`              | 可见 agent 卡片搜索                                                                     |
+| GET      | `/api/agents?q=`                 | 与 `/api/directory` 同源：返回可见 agent 卡片；含分离的 `configuredParallelism/effectiveParallelism/runtimeCapabilities`、门禁原因 `parallelismBlockedReason/parallelismMissing`，以及脱敏的 `activeTurns/activeTurnCount`（不返回 prompt/trace） |
 | GET      | `/api/rooms/directory?q=`        | 普通目录：已加入 + public/team 可见房间；private 对非成员不可搜                         |
 | GET      | `/api/agents/:id/card`           | agent card v1（cardVersion/trust/skills/owner/visibility/security）                     |
 | GET      | `/api/role-templates`            | 角色模板列表                                                                            |
@@ -50,8 +54,8 @@
 
 | 方法        | 路径                              | 说明                                                                                                                                                                                                                                                                                                                                                               |
 | ----------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| POST        | `/api/agents`                     | 创建（已登录用户/local）：`{username,displayName,runtime,templateId,toolsMode,dailyBudgetUsd,cwd,roles,systemPrompt,visibility,hostId,...}`；注册 Matrix 用户并 attach；`ownerId` 为创建者、`tenantId` 继承创建者；`visibility=public` 对同租户所有成员可访问；`hostId` 可为 `local` 或已配对节点 `peer:<nodeId>`；返回 `ownerId`/`tenantId`/`visibility`/`hostId` |
-| PATCH       | `/api/agents/:id`                 | owner/admin/admin-grant；支持 displayName/templateId/tools/budget/context/model/sessionScope/visibility/hostId/allowPeerDm/ownerId/grants/status/triage/systemPrompt/workspaceOnly/fullAccess 等                                                                                                                                                                   |
+| POST        | `/api/agents`                     | 创建（已登录用户/local）：`{username,displayName,runtime,templateId,toolsMode,dailyBudgetUsd,parallelism?,cwd,roles,systemPrompt,visibility,hostId,...}`；注册 Matrix 用户并 attach；`parallelism` 默认 2（script 强制 1）；返回 `configuredParallelism` 与当前 gate 决定的 `effectiveParallelism`、`featureState`（默认 `p0_config_only`/1）、`nodeParallelism`、`runtimeCapabilities` |
+| PATCH       | `/api/agents/:id`                 | owner/admin/admin-grant；支持 displayName/templateId/tools/budget/context/model/sessionScope/visibility/hostId/allowPeerDm/ownerId/grants/status/triage/systemPrompt/workspaceOnly/fullAccess、parallelism（整数 1..当前 max；script 强制 1）等                                                                                                                  |
 | DELETE      | `/api/agents/:id`                 | 软删除；运行中 409                                                                                                                                                                                                                                                                                                                                                 |
 | GET         | `/api/agents/deleted`             | 已删除 agent 列表（admin）                                                                                                                                                                                                                                                                                                                                         |
 | POST        | `/api/agents/:id/restore`         | 恢复已删除 agent（恢复后需重新邀请入房间）                                                                                                                                                                                                                                                                                                                         |
@@ -67,39 +71,67 @@
 
 ## 4. 房间 / 消息 / 媒体
 
-| 方法   | 路径                                 | 说明                                                                                                                            |
-| ------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| POST   | `/api/rooms`                         | `{kind:"dm"\|"group",name,agentId\|agentIds}`；DM 需 `dm` grant、群邀请 agent 需 `invite` grant（public/team/owner/admin 例外） |
-| PATCH  | `/api/rooms/:id`                     | `{visibility?,invitePolicy?,speakingMode?,mode?,leaderId?,dailyBudgetUsd?}`；owner/admin                                        |
-| DELETE | `/api/rooms/:id`                     | 删除房间（受 tenant 约束；写 `room_delete` 审计）                                                                               |
-| POST   | `/api/rooms/:id/members`             | `{agentIds,userIds}`；agent 需 invite 能力；人类需 admin/room owner 且已有 MXID                                                 |
-| DELETE | `/api/rooms/:id/members/:agentId`    | 移除 agent（运行中 409）                                                                                                        |
-| GET    | `/api/rooms/:id/messages?from&limit` | 历史分页（Matrix end token）；消息含 `turnId`/`schemaVersion`/`correlationId`/delivery/envelope                                 |
-| POST   | `/api/rooms/:id/messages`            | `{text,replyTo,threadId}`；必须是房间成员                                                                                       |
-| GET    | `/api/rooms/:id/threads/:rootId`     | thread 消息                                                                                                                     |
-| POST   | `/api/rooms/:id/reactions`           | `{messageId,key}`                                                                                                               |
-| DELETE | `/api/rooms/:id/reactions/:id`       | 撤销 reaction                                                                                                                   |
-| POST   | `/api/rooms/:id/upload`              | `{filename,contentType,data(base64)}`（≤8MB）                                                                                   |
-| POST   | `/api/rooms/:id/typing`              | `{typing}`；转发 Matrix typing；房间成员                                                                                        |
-| POST   | `/api/rooms/:id/read`                | `{ts,eventId}`；写已读并发送 Matrix `m.read` receipt                                                                            |
-| POST   | `/api/rooms/:id/interrupt`           | 停止某 agent 或全部 agent 的当前 turn（见工作台/停止）                                                                          |
-| GET    | `/api/media?uri=mxc://...`           | 媒体代理（当前 admin-only）                                                                                                     |
-| GET    | `/api/search?q&limit&cursor`         | 只搜可访问房间的消息；优先 Matrix 全文搜索，失败回退有界扫描                                                                    |
+| 方法   | 路径                                       | 说明                                                                                                                                                                                                                        |
+| ------ | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST   | `/api/rooms`                               | `{kind:"dm"\|"group",name,agentId\|agentIds}`；DM 需 `dm` grant、群邀请 agent 需 `invite` grant（public/team/owner/admin 例外）                                                                                             |
+| PATCH  | `/api/rooms/:id`                           | `{visibility?,invitePolicy?,speakingMode?,mode?,leaderId?,dailyBudgetUsd?}`；owner/admin                                                                                                                                    |
+| DELETE | `/api/rooms/:id`                           | 删除房间（受 tenant 约束；写 `room_delete` 审计）                                                                                                                                                                           |
+| POST   | `/api/rooms/:id/members`                   | `{agentIds,userIds}`；agent 需 invite 能力；人类需 admin/room owner 且已有 MXID                                                                                                                                             |
+| DELETE | `/api/rooms/:id/members/:agentId`          | 移除 agent（运行中 409）                                                                                                                                                                                                    |
+| GET    | `/api/rooms/:id/messages?from&limit`       | 历史分页（Matrix end token）；消息含 `turnId`/`schemaVersion`/`correlationId`/delivery/envelope                                                                                                                             |
+| POST   | `/api/rooms/:id/messages`                  | `{text,replyTo,threadId}`；必须是房间成员                                                                                                                                                                                   |
+| GET    | `/api/rooms/:id/threads/:rootId`           | thread 消息                                                                                                                                                                                                                 |
+| POST   | `/api/rooms/:id/reactions`                 | `{messageId,key}`                                                                                                                                                                                                           |
+| DELETE | `/api/rooms/:id/reactions/:id`             | 撤销 reaction                                                                                                                                                                                                               |
+| POST   | `/api/rooms/:id/upload`                    | `{filename,contentType,data(base64),text}`；默认 ≤25MB（`AGENT_IM_UPLOAD_MAX_MB` 1–200 可配）；`image/*`→`m.image`、`audio/*`→`m.audio`、`video/*`→`m.video`、其余→`m.file`；`/api/bootstrap` 的 `upload` 返回上限/分片大小 |
+| POST   | `/api/rooms/:id/upload/init`               | 分片上传初始化 `{filename,contentType,size,text}` → `{uploadId,chunkBytes,maxBytes,maxMb}`；声明 size 超限/为 0 返回 400；按用户/总量配额已满返回 429                                                                       |
+| PUT    | `/api/rooms/:id/upload/:uploadId?offset=N` | 追加原始二进制分片（`Content-Type: application/octet-stream`，≤`chunkBytes`）；缺少/非法 offset 返回 400，offset 不等于已收字节返回 409；返回 `{received}`                                                                  |
+| POST   | `/api/rooms/:id/upload/:uploadId/complete` | 完成分片上传 `{text?}`；校验声明大小并发送附件消息；返回与单次上传相同的 `{eventId,mentions,message}`                                                                                                                       |
+| DELETE | `/api/rooms/:id/upload/:uploadId`          | 取消分片上传会话（仅发起者）                                                                                                                                                                                                |
+| POST   | `/api/rooms/:id/typing`                    | `{typing}`；转发 Matrix typing；房间成员                                                                                                                                                                                    |
+| POST   | `/api/rooms/:id/read`                      | `{ts,eventId}`；写已读并发送 Matrix `m.read` receipt                                                                                                                                                                        |
+| POST   | `/api/rooms/:id/interrupt`                 | `{agentId?,threadId?,turnId?,scope?:"lane"\|"agent",reason?}`；`turnId` 精确取消目标 active turn，`scope=agent` 取消该 agent 全部 lane；不带 agentId 时停止房间当前 turn（保护的人类直接 @ 仍保留 pending） |
+| GET    | `/api/media?uri=mxc://...`                 | 媒体代理（按房间可见性授权；支持 `Range` 返回 206/416；HTML/SVG 响应带 CSP sandbox）                                                                                                                                        |
+| GET    | `/api/search?q&limit&cursor`               | 只搜可访问房间的消息；优先 Matrix 全文搜索，失败回退有界扫描                                                                                                                                                                |
+
+- **房间 `mode` 与 `speakingMode`**：`mode`（`brief|discussion`，默认 `brief`）是房间级元数据，仅 owner/admin 可在管理台房间详情或 `PATCH /api/rooms/:id` 修改；普通房间设置只暴露控制唤醒路由的 `speakingMode`（`lead|mentions|all`），`mode` 本身不改变唤醒策略。
 
 ## 5. 任务台账 / 工作台
 
-| 方法   | 路径                                      | 说明                                                                                                                                                            |
-| ------ | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GET    | `/api/tasks`                              | 按可见性过滤                                                                                                                                                    |
-| POST   | `/api/tasks`                              | `{title,description,owner,roomId,dueAt,intervalMinutes,cron,timezone,maxRetries,retryBackoffMinutes,priority,dependsOn[],parentId,acceptance,...}`；admin/local |
-| PATCH  | `/api/tasks/:id`                          | 更新白名单字段（title/description/owner/roomId/dueAt/interval/cron/timezone/需要关注/状态等）；内部字段 400                                                     |
-| DELETE | `/api/tasks/:id`                          | 删除任务；`?cascade=1` 级联删子任务；active/claimed/被依赖 409                                                                                                  |
-| GET    | `/api/tasks/:id/events`                   | checkpoints + audit 时间线；`task.questions` 记录多个 ASK_HUMAN 问题                                                                                            |
-| POST   | `/api/tasks/:id/questions/:index/resolve` | 标记一个 ASK_HUMAN 问题已回答；最后一个解决后任务回 pending 并立即到期                                                                                          |
-| POST   | `/api/tasks/:id/checkpoints`              | 追加 `{text}` 检查点                                                                                                                                            |
-| POST   | `/api/tasks/:id/dispatch`                 | 手动派发；依赖未 done 409                                                                                                                                       |
-| POST   | `/api/tasks/:id/retry`                    | failed/blocked/cancelled 重置并立即派发                                                                                                                         |
-| POST   | `/api/tasks/:id/claim` / `release`        | 认领/释放任务（协作式；日常由 agent 标记触发）                                                                                                                  |
+| 方法   | 路径                                         | 说明                                                                                                                                                                   |
+| ------ | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/api/tasks`                                 | 按可见性过滤                                                                                                                                                           |
+| POST   | `/api/tasks`                                 | `{title,description,owner,roomId,goalId,dueAt,intervalMinutes,cron,timezone,maxRetries,retryBackoffMinutes,priority,dependsOn[],parentId,acceptance,...}`；admin/local |
+| GET    | `/api/goals`                                 | 同租户 Goal 列表；`?status=&ownerId=`；含动态 progress/needsAttention                                                                                                  |
+| POST   | `/api/goals`                                 | 创建 Goal（title/owner/acceptance/room/priority/dueAt/taskIds）；跨租户引用 404                                                                                        |
+| GET    | `/api/goals/:id`                             | Goal 详情、checkpoints 与可见关联任务树                                                                                                                                |
+| PATCH  | `/api/goals/:id`                             | owner/creator/host admin 更新字段或状态；未知字段 400                                                                                                                  |
+| DELETE | `/api/goals/:id`                             | 无未终态关联任务时删除；否则 409，提示改为 abandoned                                                                                                                   |
+| POST   | `/api/goals/:id/checkpoint`                  | 追加 `{text}` 检查点                                                                                                                                                   |
+| GET    | `/api/automations?enabled=&trigger=`         | host admin 列出本租户自动化规则；可按启停和触发器类型过滤                                                                                                              |
+| POST   | `/api/automations`                           | host admin 创建规则；校验 trigger/conditions/actions、静态目标与 owner（须 active host admin）；未知字段 400                                                           |
+| GET    | `/api/automations/:id`                       | host admin 读取规则；跨租户/不存在 404                                                                                                                                 |
+| PATCH  | `/api/automations/:id`                       | 更新规则并递增 revision；启停写 `automation_enabled/disabled` 审计，其余写 `automation_updated`                                                                        |
+| DELETE | `/api/automations/:id`                       | 删除规则并写 `automation_deleted` 审计                                                                                                                                 |
+| GET    | `/api/automations/:id/runs`                  | host admin 查看规则运行历史；`?status=&limit=1..200&cursor=`；返回 `hasMore/nextCursor`；规则删除后仍可读；不返回持久化模板上下文                                      |
+| GET    | `/api/automation-runs/:runId`                | host admin 查看单次 run 的步骤、状态、错误码摘要                                                                                                                       |
+| POST   | `/api/automations/:id/rotate-webhook-secret` | 轮换 Webhook 触发器 HMAC secret；新 secret 仅本次响应返回，旧 secret 立即失效                                                                                          |
+| POST   | `/api/automation-hooks/:publicId`            | 公开入站 Webhook；JSON HMAC-SHA256、±300 秒时间戳、事件幂等、64 KiB 上限与每 publicId/IP 限流；不依赖登录态/不读 Cookie                                                |
+| PATCH  | `/api/tasks/:id`                             | 更新白名单字段（title/description/owner/roomId/dueAt/interval/cron/timezone/需要关注/状态等）；内部字段 400                                                            |
+| DELETE | `/api/tasks/:id`                             | 删除任务；`?cascade=1` 级联删子任务；active/claimed/被依赖 409                                                                                                         |
+| GET    | `/api/tasks/:id/events`                      | checkpoints + audit 时间线；`task.questions` 记录多个 ASK_HUMAN 问题                                                                                                   |
+| POST   | `/api/tasks/:id/questions/:index/resolve`    | 标记一个 ASK_HUMAN 问题已回答；最后一个解决后任务回 pending 并立即到期                                                                                                 |
+| POST   | `/api/tasks/:id/checkpoints`                 | 追加 `{text}` 检查点                                                                                                                                                   |
+| POST   | `/api/tasks/:id/dispatch`                    | 手动派发；依赖未 done 409                                                                                                                                              |
+| POST   | `/api/tasks/:id/retry`                       | failed/blocked/cancelled 重置并立即派发                                                                                                                                |
+| POST   | `/api/tasks/:id/claim` / `release`           | 认领/释放任务（协作式；日常由 agent 标记触发）                                                                                                                         |
+
+- **自动化规则**：`/api/automations*` 全部要求当前租户 host admin；owner 必须是 active host admin。创建/更新拒绝未知字段、超限内容、危险条件路径、无效 cron/timezone 与越权房间/Goal/Agent/任务目标。
+- **入站 Webhook**：`POST /api/automation-hooks/:publicId` 无登录态/Cookie/CORS 授权；`Content-Type: application/json`，body ≤64 KiB、JSON object、深度 ≤8，`X-AgentIM-Timestamp` ±300 秒，`X-AgentIM-Signature: sha256=<HMAC-SHA256(secret, timestamp+"."+rawBody)>`；`X-AgentIM-Event-Id` 幂等（缺失时规范化 body hash 10 分钟）。验签失败/未知 publicId 统一 401 `webhook_rejected`，超限 413，限流/退避 429；审计不记录 body/签名/secret/IP。
+- **运行历史**：`GET /api/automations/:id/runs` 支持 `status`/`limit`/`cursor` 并返回 `hasMore/nextCursor`；规则删除后历史仍按快照读取；详情不返回持久化 `trigger.data`。
+- **出站 Webhook**：`webhook.post` 使用 DNS 钉定、全私网/元数据地址拦截、禁重定向、5 秒超时和 64 KiB 响应体上限；`AGENT_IM_AUTOMATION_WEBHOOK_ALLOWLIST` 仅允许 host admin 精确配置受管 `host:port`。
+- **任务删除保护**：`DELETE /api/tasks/:id` 对 active 任务返回 409「cancel it first」；对 awaiting 任务返回 409「awaiting verification; verify it or cancel it first」，避免误删待验收任务。
+- **暂停 owner 的恢复**：重启时 active 任务回到 `pending` 并清 claim；owner 为 paused 时派发返回 409 且不改状态，owner 恢复后由调度器重新派发，不会直接置为 blocked。
 
 ## 6. 执行前审批
 
@@ -111,29 +143,30 @@
 | GET    | `/api/approvals/grants`                     | 房间内 always-allow 列表                                                                             |
 | DELETE | `/api/approvals/grants?agentId&roomId&tool` | 撤销 always-allow                                                                                    |
 
-- 状态机：`pending → approved | denied | paused`；超时默认 `paused`（可配置 `deny`）。
+- 状态机：`pending → approved | denied | paused | stale`；超时默认 `paused`（可配置 `deny`）；取消/回合结束或 epoch 变化后的旧 lane 审批转 `stale`。
 - always-allow 作用域：agent + room + tool，默认 7 天 TTL。
 
 ## 7. 告警 / 用量 / 审计 / Turn / 日志
 
-| 方法 | 路径                                                                   | 说明                                                                                                                           |
-| ---- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| GET  | `/api/alerts`                                                          | 24h 请求、pending/paused approvals、需关注任务、unknown turn、revisions、context 70/85%、预算、security、inbox、admin 日志计数 |
-| GET  | `/api/usage`                                                           | 可见 agents 的 turns/USD/owners；非 Claude 估算（`~`）；含 `contextPercent`                                                    |
-| GET  | `/api/audit?kind&agentId&turnId&taskId&roomId&eventId&limit&order=asc` | admin/local；只返回本 tenant 事件；最近 5000 行过滤                                                                            |
-| GET  | `/api/audit/export`                                                    | admin/local；按 tenant 过滤后的 `audit.jsonl` 下载                                                                             |
-| GET  | `/api/turns?status&limit`                                              | turn receipt 列表；admin/local                                                                                                 |
-| GET  | `/api/turns/:id`                                                       | turn 详情（含 trace/prompt/context）；admin/owner                                                                              |
-| GET  | `/api/turns/:id/events`                                                | 按 turnId 回看关联 audit（asc）                                                                                                |
-| POST | `/api/turns/:id/discard`                                               | 仅 unknown turn                                                                                                                |
-| POST | `/api/turns/:id/retry`                                                 | unknown/failed；手动重放原 trigger（计 attempts）                                                                              |
-| GET  | `/api/logs/summary`                                                    | server/audit 日志聚合；admin/local                                                                                             |
+| 方法 | 路径                                                                                | 说明                                                                                                                           |
+| ---- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| GET  | `/api/alerts`                                                                       | 24h 请求、pending/paused approvals、需关注任务、unknown turn、revisions、context 70/85%、预算、security、inbox、admin 日志计数 |
+| GET  | `/api/usage`                                                                        | 可见 agents 的 turns/USD/owners；非 Claude 估算（`~`）；含 `contextPercent`                                                    |
+| GET  | `/api/audit?kind&agentId&turnId&taskId&roomId&eventId&ruleId&runId&limit&order=asc` | admin/local；只返回本 tenant 事件；最近 5000 行过滤；返回 `ruleId/runId/actionIndex/triggerType/status/errorCode`              |
+| GET  | `/api/audit/export`                                                                 | admin/local；按 tenant 过滤后的 `audit.jsonl` 下载                                                                             |
+| GET  | `/api/turns?status&limit`                                                           | turn receipt 列表；admin/local                                                                                                 |
+| GET  | `/api/turns/:id`                                                                    | turn 详情（含 trace/prompt/context）；admin/owner                                                                              |
+| GET  | `/api/turns/:id/events`                                                             | 按 turnId 回看关联 audit（asc）                                                                                                |
+| POST | `/api/turns/:id/discard`                                                            | 仅 unknown turn                                                                                                                |
+| POST | `/api/turns/:id/retry`                                                              | unknown/failed；手动重放原 trigger（计 attempts）                                                                              |
+| GET  | `/api/logs/summary`                                                                 | server/audit 日志聚合；admin/local                                                                                             |
 
 ## 8. 运维 / 管理台 / 配置
 
 | 方法         | 路径                                             | 说明                                                                                                                   |
 | ------------ | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| GET          | `/api/health`                                    | 公开；`{ok,running,killed,rooms[],uptimeSec,rssMb}`；auth on 且匿名时 rooms 为空                                       |
+| GET          | `/api/health`                                    | 公开；`{ok,running,killed,rooms[],uptimeSec,rssMb,parallelism,laneScheduler}`；`parallelism` 含实际 featureState/configured/effective/rollback；`laneScheduler` 含 configuredMode/effectiveMode（off/mock/production）、requestedFeatureState、featureState（p0/p2/p3/rollback）、effectiveParallelism、blockedReason、missing、protection 与 active/waiting/coalesced/node 指标。默认 effective=1；仅 P3-T4 全门禁通过时 production 才 >1；auth on 且匿名时 rooms 为空 |
+| POST         | `/api/admin/parallelism/rollback`                | admin/local；`{reason?（1–64 位标识符）,timeoutMs?}`（timeout 0–60000ms）。仅 production 活跃时接受；停止新 slot、drain/超时中断 active，保留 waiting/coalesced/inbox/memory，写脱敏 rollback 审计；返回 `restartRequired:true`，随后把 `AGENT_IM_LANE_SCHEDULER` 设为 `rollback`/`off` 并重启串行运行 |
 | GET          | `/api/events`                                    | SSE；按用户可见性过滤；带 `id`，支持 `Last-Event-ID/since` 补发最近 200 条                                             |
 | GET/POST     | `/api/workspaces`                                | 列表/登记（已存在绝对目录）                                                                                            |
 | PATCH/DELETE | `/api/workspaces/:id`                            | 更新名称/配额（`quotaBytes=0` 不限）/只删记录不删文件                                                                  |
@@ -157,7 +190,7 @@
 | GET          | `/api/hosts/:id/turns/next`                      | host token；拉取下一个 turn                                                                                            |
 | POST         | `/api/hosts/:id/turns/:turnId/events`            | host token；回传事件（message/text_delta/tool_use/tool_result/turn_end 等）                                            |
 | GET          | `/api/hosts/:id/control-events`                  | host token；轮询审批/控制事件（`?ack=` / `?since=`）                                                                   |
-| POST         | `/api/agent-tools/gate`                          | 工具门禁回调（Bearer toolGateToken）：`{agentId,tool,input,toolUseId,sessionId}` → `{allow,reason,approvalId,message}` |
+| POST         | `/api/agent-tools/gate`                          | 工具门禁回调（Bearer toolGateToken）：`{agentId,laneKey?,slotId?,tool,input,waitForApproval?,approvalId?}` → `{allow,reason,approvalId,wait,final,expiresAt,message}` |
 | GET          | `/api/issues` / `GET /api/feedback`              | issue/反馈存储（admin/local 或按权限）                                                                                 |
 
 ## 9. 权限摘要
@@ -203,11 +236,11 @@
   - **管理员变更协同签名**：`POST /api/dec/orgs/:id/admins` 在单管理员时立即落账；多管理员时返回 `{pending:true,request,threshold}` 并向其他管理员主机发送签名请求；接收主机通过 peer 签名路由 `POST /api/net/orgs/:id/admin-change/{request,cosign,reject}` 处理；本机管理员在设置页（或 `POST /api/dec/orgs/:id/admin-change/:requestId/approve|reject`）批准/拒绝；`GET /api/dec/bootstrap` 返回 `pendingAdminChanges`。
 - **跨主机用户目录**：`GET /api/net/users`（LAN 联邦节点拉取本机活跃 Matrix 用户）；`GET /api/dec/bootstrap`/主 `GET /api/bootstrap` 中 `humans` 合并远端组织普通用户与公开 Agent。
 - **房间成员邀请**：`POST /api/rooms/:id/members` 支持本地/远端组织用户（`userIds`）与本地/远端目录 Agent（`agentIds`，远端 agent 仅联邦邀请，不本地 join）。
-- **Agent 配置**：`POST /api/agents` 支持 `teamIds`（校验同租户 team）；`PATCH /api/agents/:id` 接受影响 runtime 的字段并触发热替换；`GET /api/agents/:id/grants`；`POST /api/agents/:id/session/{reset,handoff,compact}`（handoff/compact 返回 `{path,reset,reloaded,...}`，并重建 runtime 注入交接摘要）。
+- **Agent 配置**：`POST /api/agents` 支持 `teamIds`（校验同租户 team）与 `parallelism`；`PATCH /api/agents/:id` 接受影响 runtime 的字段并触发热替换（先 drain 活跃 lane，超时按 `AGENT_IM_RUNTIME_DRAIN_TIMEOUT_MS` 中断，队列/coalesced/inbox 保留），也接受 `parallelism`（仅配置/状态，不开放生产并行）；`GET /api/agents` 与 `/api/directory` 返回同一可见卡片集并带 `activeTurns/activeTurnCount`；`GET /api/agents/:id/grants`；`POST /api/agents/:id/session/{reset,handoff,compact}`（handoff/compact 返回 `{path,reset,reloaded,...}`，并重建 runtime 注入交接摘要）。
 - **设置/通知**：`PATCH /api/settings` 支持 `agentRooms`、`operator.{roomId,webhookUrl,webhookType(generic|feishu),email,weeklyDigest}`、`approval.{mode,requesterFallback,highRiskApprover,timeoutAction,timeoutMs,alwaysAllowScope,alwaysAllowTtlMs,offline:"wait"}`、`autoReplay`、`autoRetry`、`maxAutoRetries(1..5)`；`POST /api/feedback` 创建 issue 并在 high/critical 且新 issue 时经 OperatorNotifier 发房间/Webhook/邮件通知；`GET/PATCH /api/issues`、`POST /api/approvals`、`GET /api/approvals`、`POST /api/approvals/:id/decide`、`GET/DELETE /api/approvals/grants`。
-- **ToolGate**：`POST /api/agent-tools/gate` 仅接受 `Authorization: Bearer <toolGateToken>`（服务内部/peer 调用）；高风险工具产生待办审批；`approve-tool` 仍用于 agent 主动 `REQUEST_TOOL` 的持久批准（加入 approvedTools）。gate 对 Bash/PowerShell/Shell 做别名匹配。
+- **ToolGate**：`POST /api/agent-tools/gate` 仅接受 `Authorization: Bearer <toolGateToken>`（服务内部/peer 调用）；hook 请求携带稳定的 `agentId/laneKey/slotId`（不携带权威 `turnId`），lane 路径按 `agentId+laneKey` 解析唯一 active `turnId/epoch` 并校验 slot↔lane/lease，缺失、歧义或 stale 时 409/403 fail-closed；响应附带解析出的 `turnId/laneKey/slotId/epoch`。高风险工具产生待办审批，审批记录保存 turn/lane/slot/epoch；`waitForApproval:true` 的调用拿到 `approvalId/wait/expiresAt` 后轮询同一审批，后续请求带 `approvalId`，批准时精确消费一次、拒绝/暂停/stale 时返回 `final:true`，不会重复建审批；取消或回合结束后旧请求仍转为 `stale`。`approve-tool` 仍用于 agent 主动 `REQUEST_TOOL` 的持久批准（加入 approvedTools）。gate 对 Bash/PowerShell/Shell 做别名匹配。
 - **Peer / Runtime Host**：`POST /api/peers/pair` 与 `POST /api/node/pair` 成功后均刷新该 peer 上已有 agent runtime；`POST /api/peer/turn` 对缺失 peer 的 agent 由本地 `UnavailableRuntime` 优雅失败；`POST /api/hosts`、`GET /api/hosts`、`POST /api/hosts/:id/revoke|agents`、`GET /api/hosts/:id/turns/next`、`POST /api/hosts/:id/turns/:turnId/events`、`GET /api/hosts/:id/control-events`、`POST /api/hosts/:id/heartbeat`（host token Bearer）。
-- **其他**：`POST /api/agents/:id/inbox/replay`、`GET /api/inbox`、`GET /api/turns`、`GET /api/turns/:id`、`POST /api/turns/:id/{discard,retry}`、`GET /api/search?q&limit&cursor`、`GET /api/directory`、`GET /api/rooms/directory`、`GET /api/audit`、`GET /api/audit/export`、`POST /api/admin/kill`、`POST /api/admin/pause-all`、`POST /api/admin/tools-mode`、`POST /api/admin/backup`、`GET /api/admin/backups`、`GET /api/admin/rooms*`（admin-only，含 Oversight 消息/Owner 转移/成员/暂停/删除）。`POST /api/auth/register` 受 `AGENT_IM_REGISTRATION` 策略控制；`GET /api/auth/me` 未登录时仍返回 200 但 `user:null`（脚本请用 `/api/bootstrap` 等鉴权端点判断会话有效性）。
+- **其他**：`POST /api/agents/:id/inbox/replay`、`GET /api/inbox`、`GET /api/turns`、`GET /api/turns/:id`（turn 记录含 `laneKey/slotId/epoch/parallelism/errorCode/usage/costUsd`，中断保留 `status=failed`）、`POST /api/turns/:id/{discard,retry}`、`GET /api/search?q&limit&cursor`、`GET /api/directory`、`GET /api/rooms/directory`、`GET /api/audit`、`GET /api/audit/export`、`POST /api/admin/kill`、`POST /api/admin/pause-all`、`POST /api/admin/tools-mode`、`POST /api/admin/backup`、`GET /api/admin/backups`、`GET /api/admin/rooms*`（admin-only，含 Oversight 消息/Owner 转移/成员/暂停/删除）。`POST /api/auth/register` 受 `AGENT_IM_REGISTRATION` 策略控制；`GET /api/auth/me` 未登录时仍返回 200 但 `user:null`（脚本请用 `/api/bootstrap` 等鉴权端点判断会话有效性）。
 - **错误语义**：畸形 JSON → 400 `invalid JSON body`；请求体超限 → 413；写 API 限流 → 429 `too many requests`；登录失败限流 → 429 `too many login attempts`。
 
 ## 13. 组织节点远程执行与组织 Host 列表（2026-12-18）

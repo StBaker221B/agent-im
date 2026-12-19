@@ -737,7 +737,7 @@ export async function handleLegacyApi(host, req, res, url) {
       send(res, 200, {
         node: host.publicInfo(),
         peers: [],
-        discovered: [...host.discoveredPeers.values()],
+        discovered: host.discoveredHosts(),
         discoveryEnabled: Boolean(host.discovery),
         decentralized: { orgs: host.listOrgs(), endpoints: host.endpoints },
       });

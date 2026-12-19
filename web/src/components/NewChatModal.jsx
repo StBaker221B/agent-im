@@ -83,7 +83,12 @@ export default function NewChatModal({
                   disabled={busy}
                   onClick={() => onCreateDm({ kind: "human", id: human.id })}
                 >
-                  <Avatar name={human.displayName || human.name} size={40} />
+                  <Avatar
+                    name={human.displayName || human.name}
+                    src={human.avatarUrl ?? null}
+                    alt={human.displayName || human.name}
+                    size={40}
+                  />
                   <span className="dm-name">
                     <strong>{human.displayName || human.name}</strong>
                     <span>@{human.name} · 成员</span>
@@ -161,7 +166,12 @@ export default function NewChatModal({
                         checked={selected.has(human.id)}
                         onChange={() => toggle(human.id)}
                       />
-                      <Avatar name={human.displayName || human.name} size={28} />
+                      <Avatar
+                        name={human.displayName || human.name}
+                        src={human.avatarUrl ?? null}
+                        alt={human.displayName || human.name}
+                        size={28}
+                      />
                       <span className="check-name">{human.displayName || human.name}</span>
                       <span className="check-sub">@{human.name} · 人类</span>
                     </label>

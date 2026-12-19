@@ -29,7 +29,8 @@
     "federation:setup-legacy": "node scripts/setup-node-federation.mjs",
     "package:matrix": "node scripts/package-matrix.mjs --out dist/matrix-node --rootfs dist/matrix-build/tuwunel-rootfs.tar.gz",
     "package:matrix-installer": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-matrix-installer.ps1 -ServerDir dist/matrix-node -OutDir dist",
-    "decentralized:node": "node scripts/decentralized-node.mjs"
+    "decentralized:node": "node scripts/decentralized-node.mjs",
+    "migrate:agent-config": "node scripts/migrate-agent-config.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

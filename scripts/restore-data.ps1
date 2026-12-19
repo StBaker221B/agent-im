@@ -31,7 +31,7 @@ if ($confirm -ne "RESTORE") { throw "cancelled" }
 # Safety snapshot before replacing.
 & (Join-Path $PSScriptRoot "backup-data.ps1")
 Get-ChildItem -Path $data -Force | Where-Object {
-  $_.Name -in @("state.json", "tasks.json", "gateway-state.json", "audit.jsonl", "agents", "media")
+  $_.Name -in @("state.json", "tasks.json", "goals.json", "automations.json", "automation-runs.json", "gateway-state.json", "audit.jsonl", "agents", "media")
 } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
 Expand-Archive -Path $zipPath -DestinationPath $data -Force

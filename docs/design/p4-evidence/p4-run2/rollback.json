@@ -1,0 +1,131 @@
+{
+  "schema": "agentim/p4-verify/1",
+  "createdAt": "2026-12-19T02:03:23.729Z",
+  "phase": "rollback",
+  "base": "http://127.0.0.1:18991",
+  "dryRun": false,
+  "expectFeature": "p3_production",
+  "checks": [
+    {
+      "name": "auth login",
+      "status": "PASS",
+      "detail": "session cookie acquired from env credentials"
+    },
+    {
+      "name": "health reachable",
+      "status": "PASS",
+      "detail": "ok=true running=true"
+    },
+    {
+      "name": "rollback feature state",
+      "status": "PASS",
+      "detail": "expectedFeatureState=rollback {\"parallelismFeatureState\":\"rollback\",\"laneSchedulerFeatureState\":\"rollback\",\"effectiveMode\":\"off\",\"parallelismEffective\":1,\"laneSchedulerEffective\":1} (all conditions required)"
+    },
+    {
+      "name": "rollback blocked/audit visibility",
+      "status": "PASS",
+      "detail": "blockedReason=rollback_requested rollback={\"available\":true,\"strategy\":\"drain_to_serial\",\"effectiveParallelism\":1}"
+    },
+    {
+      "name": "per-lane active<=1",
+      "status": "PASS",
+      "detail": "checked 2 agents"
+    },
+    {
+      "name": "memory p4-agent-a",
+      "status": "PASS",
+      "detail": "entries=34 maxSeq=34 commits=34 contiguous=true profileValid=true corrupt=0 pending=0"
+    },
+    {
+      "name": "memory p4-agent-b",
+      "status": "PASS",
+      "detail": "entries=2 maxSeq=2 commits=4 contiguous=true profileValid=true corrupt=0 pending=0"
+    },
+    {
+      "name": "turn store",
+      "status": "PASS",
+      "detail": "turns=42 running=0 uniqueIds=true"
+    },
+    {
+      "name": "audit lane-scoped tool_gate evidence",
+      "status": "PASS",
+      "detail": "toolGateLaneEvents=19 failClosed=0 approvalStale=11 memoryCommitted=38"
+    },
+    {
+      "name": "audit memory commit evidence",
+      "status": "PASS",
+      "detail": "memoryCommitted=38"
+    },
+    {
+      "name": "audit rollback/degrade evidence",
+      "status": "PASS",
+      "detail": "events=3"
+    },
+    {
+      "name": "raw sentinel isolation",
+      "status": "PASS",
+      "detail": "no raw sentinel in memory files (8 files, 2 sentinels)"
+    },
+    {
+      "name": "compare memory preservation",
+      "status": "PASS",
+      "detail": "agents=2 maxSeq/entries/commits non-decreasing"
+    }
+  ],
+  "manualItems": [
+    "P4-T1.1 two rooms overlap in real CLI timeline with no duplicated or lost replies",
+    "P4-T1.2 shared memory info1+info2 mutual knowledge while raw transcripts stay isolated",
+    "P4-T1.3 single-lane cancel leaves the other lane running; scope=agent cancels all",
+    "P4-T1.4 per-agent/node cap queues or denies overflow and recovers after release",
+    "P4-T1.5 restart restores pending/lease/memory with no stale PIDs",
+    "P4-T1.6 ToolGate two lanes same tool + persistent session two turns ownership",
+    "P4-T1.7 npm run verify + browser-functional baseline + parallelism=1 regression",
+    "P4-T2 rollback drains and preserves queue/coalesced/inbox/memory; IM-87 tool/PowerShell check after restart"
+  ],
+  "dataSummary": {
+    "exists": true,
+    "memories": {
+      "p4-agent-a": {
+        "dir": "C:\\Users\\user\\AppData\\Local\\Temp\\agent-im-p4-p4-run2\\data\\agents\\p4-agent-a\\memory",
+        "exists": true,
+        "entries": 34,
+        "maxSeq": 34,
+        "seqContiguous": true,
+        "commits": 34,
+        "commitsValid": true,
+        "profileValid": true,
+        "pendingLines": 0,
+        "corruptFiles": 0
+      },
+      "p4-agent-b": {
+        "dir": "C:\\Users\\user\\AppData\\Local\\Temp\\agent-im-p4-p4-run2\\data\\agents\\p4-agent-b\\memory",
+        "exists": true,
+        "entries": 2,
+        "maxSeq": 2,
+        "seqContiguous": true,
+        "commits": 4,
+        "commitsValid": true,
+        "profileValid": true,
+        "pendingLines": 0,
+        "corruptFiles": 0
+      }
+    },
+    "turnCount": 42,
+    "turnIdsUnique": true,
+    "runningTurns": 0,
+    "audit": {
+      "exists": true,
+      "toolGateLaneEvents": 19,
+      "toolGateFailClosed": 0,
+      "approvalStale": 11,
+      "memoryCommitted": 38,
+      "rollbackEvents": 3
+    }
+  },
+  "summary": {
+    "pass": 13,
+    "fail": 0,
+    "skip": 0,
+    "manual": 8
+  }
+}

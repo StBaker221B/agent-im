@@ -4,9 +4,40 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import dgram from "node:dgram";
-import { DecentralizedHost } from "../decentralized/host.mjs";
+import net from "node:net";
+import { DecentralizedHost, isDiscoverableHostPeer } from "../decentralized/host.mjs";
 import { createIdentity, publicIdentity } from "../../engine/src/decentralized/crypto.mjs";
 import { DEFAULT_DISCOVERY_ADDRESS } from "../../engine/src/node-discovery.mjs";
+import { lanInterfaces } from "../node-identity.mjs";
+
+function lanIPv4() {
+  return (
+    lanInterfaces()
+      .map((item) => item.address)
+      .find(
+        (addr) =>
+          /^\d+\.\d+\.\d+\.\d+$/.test(addr) && !addr.startsWith("127.") && !addr.startsWith("169.254."),
+      ) ?? null
+  );
+}
+
+async function freeTcpPort() {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+async function startLanHost({ name, master }) {
+  const lanIp = lanIPv4();
+  if (!lanIp) throw new Error("no non-loopback IPv4 interface for LAN test");
+  const port = await freeTcpPort();
+  const advertisedEndpoint = `http://${lanIp}:${port}`;
+  return startHost({ name, master, bind: "0.0.0.0", port, advertisedEndpoint });
+}
 
 function humanDescriptor(identity) {
   return { ...publicIdentity(identity), kind: "human" };
@@ -17,11 +48,13 @@ async function startHost({
   master = null,
   dataDir = null,
   bind = "127.0.0.1",
+  port = 0,
+  advertisedEndpoint = null,
   workspaceRoot = null,
 } = {}) {
   const dir = dataDir ?? mkdtempSync(join(tmpdir(), "agent-im-decentralized-"));
   const host = new DecentralizedHost({ dataDir: dir, name, master, workspaceRoot });
-  const endpoint = await host.listen({ port: 0, bind });
+  const endpoint = await host.listen({ port, bind, advertisedEndpoint });
   return { host, dir, endpoint, ownedDir: !dataDir };
 }
 
@@ -398,7 +431,8 @@ test("decentralized hosts auto-sync org peers and discover each other on the LAN
     { label: "reply auto sync" },
   );
 
-  // LAN discovery: both hosts hear each other's UDP multicast beacons.
+  // LAN discovery: beacons with loopback-only endpoints are ignored; hosts
+  // advertising a LAN endpoint are kept and listed by discoveredHosts().
   const udpPort = await freeUdpPort();
   const discoveryOpts = {
     port: udpPort,
@@ -408,11 +442,27 @@ test("decentralized hosts auto-sync org peers and discover each other on the LAN
   };
   a.host.enableDiscovery(discoveryOpts);
   b.host.enableDiscovery(discoveryOpts);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(a.host.discoveredHosts().length, 0, "loopback-only peers must not be listed");
+  assert.equal(b.host.discoveredHosts().length, 0, "loopback-only peers must not be listed");
+  a.host.stopDiscovery();
+  b.host.stopDiscovery();
+  const lanA = await startLanHost({ name: "LAN A", master: createIdentity("user", { name: "LAN A" }) });
+  const lanB = await startLanHost({ name: "LAN B", master: createIdentity("user", { name: "LAN B" }) });
+  t.after(async () => {
+    await Promise.all([cleanupHost(lanA), cleanupHost(lanB)]);
+  });
+  lanA.host.enableDiscovery(discoveryOpts);
+  lanB.host.enableDiscovery(discoveryOpts);
   await waitFor(
-    () => a.host.discoveredPeers.has(b.host.hostId) && b.host.discoveredPeers.has(a.host.hostId),
+    () =>
+      lanA.host.discoveredHosts().some((item) => item.hostId === lanB.host.hostId) &&
+      lanB.host.discoveredHosts().some((item) => item.hostId === lanA.host.hostId),
     { timeoutMs: 5000, label: "LAN discovery" },
   );
-  assert.equal(a.host.discoveredPeers.get(b.host.hostId).endpoint, b.endpoint);
+  const discoveredB = lanA.host.discoveredHosts().find((item) => item.hostId === lanB.host.hostId);
+  assert.equal(discoveredB.endpoint, lanB.endpoint);
+  assert.ok(!/127\.0\.0\.1|localhost|::1/.test(discoveredB.endpoint));
 });
 
 test("decentralized agent worker: public agent handles cross-host messages and tasks", async (t) => {
@@ -555,7 +605,7 @@ test("LAN invitation flow: org creator invites a discovered host, invitee accept
   const alice = createIdentity("user", { name: "Invite Alice" });
   const bob = createIdentity("user", { name: "Invite Bob" });
   const a = await startHost({ name: "Invite Host A", master: alice });
-  const b = await startHost({ name: "Invite Host B", master: bob });
+  const b = await startLanHost({ name: "Invite Host B", master: bob });
   t.after(async () => {
     await Promise.all([cleanupHost(a), cleanupHost(b)]);
   });
@@ -591,4 +641,70 @@ test("LAN invitation flow: org creator invites a discovered host, invitee accept
   assert.equal(stateA.admins[alice.id] ? true : false, true);
   // Duplicate invite to an existing member is rejected with a clear status.
   await assert.rejects(() => a.host.inviteDiscoveredHost(orgId, b.host.hostId), /已是|已经.*组织成员|409/);
+});
+
+test("discoveredHosts filters loopback/node_/self peers and prunes expired entries", async (t) => {
+  const a = await startHost({ name: "Filter Host", master: createIdentity("user", { name: "Filter" }) });
+  t.after(() => cleanupHost(a));
+  const now = a.host.now();
+  assert.equal(
+    isDiscoverableHostPeer({ nodeId: "host_x", endpoint: "http://127.0.0.1:9999" }, a.host.hostId),
+    false,
+  );
+  assert.equal(
+    isDiscoverableHostPeer({ nodeId: "host_x", endpoint: "http://[::1]:9999" }, a.host.hostId),
+    false,
+  );
+  assert.equal(
+    isDiscoverableHostPeer({ nodeId: "host_x", endpoint: "http://localhost:9999" }, a.host.hostId),
+    false,
+  );
+  assert.equal(
+    isDiscoverableHostPeer({ nodeId: "host_x", endpoint: "http://192.168.1.50:9999" }, a.host.hostId),
+    true,
+  );
+  assert.equal(
+    isDiscoverableHostPeer({ nodeId: "node_legacy", endpoint: "http://192.168.1.50:9999" }, a.host.hostId),
+    false,
+  );
+  assert.equal(
+    isDiscoverableHostPeer({ nodeId: a.host.hostId, endpoint: "http://192.168.1.50:9999" }, a.host.hostId),
+    false,
+  );
+  a.host.discoveredPeers.set("host_loop", {
+    nodeId: "host_loop",
+    endpoint: "http://127.0.0.1:61757",
+    endpoints: ["http://127.0.0.1:61757", "http://localhost:61757"],
+    lastSeen: now,
+  });
+  a.host.discoveredPeers.set("node_legacy", {
+    nodeId: "node_legacy",
+    endpoint: "http://192.168.1.7:8790",
+    lastSeen: now,
+  });
+  a.host.discoveredPeers.set(a.host.hostId, {
+    nodeId: a.host.hostId,
+    endpoint: "http://192.168.1.8:8790",
+    lastSeen: now,
+  });
+  a.host.discoveredPeers.set("host_stale", {
+    nodeId: "host_stale",
+    endpoint: "http://192.168.1.9:8790",
+    lastSeen: now - 16_000,
+  });
+  a.host.discoveredPeers.set("host_good", {
+    nodeId: "host_good",
+    name: "Good Host",
+    endpoint: "http://192.168.1.10:8790",
+    endpoints: ["http://127.0.0.1:8790", "http://192.168.1.10:8790"],
+    lastSeen: now - 1000,
+  });
+  const listed = a.host.discoveredHosts();
+  assert.deepEqual(
+    listed.map((item) => item.hostId),
+    ["host_good"],
+  );
+  assert.equal(listed[0].endpoint, "http://192.168.1.10:8790");
+  assert.deepEqual(listed[0].endpoints, ["http://192.168.1.10:8790"]);
+  assert.deepEqual([...a.host.discoveredPeers.keys()], ["host_good"]);
 });

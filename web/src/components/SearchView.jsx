@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import Avatar from "./Avatar";
 import Icon from "./Icon";
+import EmptyState from "./EmptyState";
+import LoadingState from "./LoadingState";
 import { timeShort } from "../format";
 
 function highlight(text, query) {
@@ -36,6 +38,7 @@ export default function SearchView({ query, onSearch, onOpenResult, onOpenRoom, 
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [rooms, setRooms] = useState([]);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     setValue(query);
@@ -76,7 +79,7 @@ export default function SearchView({ query, onSearch, onOpenResult, onOpenRoom, 
     return () => {
       alive = false;
     };
-  }, [query, deep]);
+  }, [query, deep, reloadKey]);
 
   async function loadMore() {
     if (!query || !hasMore || loadingMore) return;
@@ -143,7 +146,15 @@ export default function SearchView({ query, onSearch, onOpenResult, onOpenRoom, 
         {query && ` 服务端命中 ${total} 条，已显示 ${results.length} 条。`}
       </p>
 
-      {error && <p className="form-error">{error}</p>}
+      {error ? (
+        <div className="inline-error" role="alert">
+          <span className="inline-error-title">搜索失败</span>
+          <span className="form-error">{error}</span>
+          <button type="button" className="ghost small" onClick={() => setReloadKey((value) => value + 1)}>
+            重试
+          </button>
+        </div>
+      ) : null}
       {rooms.length ? (
         <div className="settings-section room-directory">
           <h3>房间</h3>
@@ -172,10 +183,19 @@ export default function SearchView({ query, onSearch, onOpenResult, onOpenRoom, 
         </div>
       ) : null}
 
-      {loading && <p className="muted search-state">搜索中…</p>}
-      {!loading && query && !results.length && !error && (
-        <p className="muted search-state">没有找到包含「{query}」的消息。</p>
-      )}
+      {loading ? <LoadingState label="搜索中…" rows={3} cards /> : null}
+      {!loading && query && !results.length && !error ? (
+        <EmptyState
+          icon="search"
+          title={`没有找到包含「${query}」的消息`}
+          description="试试更短的关键词、勾选深搜历史，或清空搜索返回。"
+          actionLabel="清空搜索"
+          onAction={() => {
+            setValue("");
+            onSearch("");
+          }}
+        />
+      ) : null}
 
       <div className="search-results">
         {results.map((result) => (
@@ -185,7 +205,12 @@ export default function SearchView({ query, onSearch, onOpenResult, onOpenRoom, 
             key={`${result.room.id}-${result.message.id}`}
             onClick={() => onOpenResult(result.room.id, result.message.id)}
           >
-            <Avatar name={result.message.senderName} size={34} />
+            <Avatar
+              name={result.message.senderName}
+              src={result.message.avatarUrl ?? null}
+              alt={result.message.displayName || result.message.senderName || "发送者"}
+              size={34}
+            />
             <span className="search-body">
               <span className="search-meta">
                 <strong>{result.room.name}</strong>

@@ -6,6 +6,8 @@ import {
   resolveRoomInitiator,
   roomAfterHumanLeave,
   roomRequestMembers,
+  roomRequestReason,
+  dmSeedText,
 } from "../room-lifecycle.mjs";
 
 const users = [
@@ -48,25 +50,67 @@ test("owner transfer picks an active human member, not a disabled one", () => {
   );
 });
 
-test("human-requested room excludes the acting agent unless targeted", () => {
+test("agent-requested room always includes the acting agent as leader", () => {
+  // Even when a human message triggered the turn, REQUEST_ROOM is the agent's
+  // own action: the agent must be in the room it asks for.
   assert.deepEqual(
     roomRequestMembers({
-      agentId: "@intake:localhost",
-      targets: ["@eng:localhost"],
-      requesterKind: "human",
+      agentId: "@hermes:localhost",
+      targets: ["@codex:localhost"],
     }),
-    { ids: ["@eng:localhost"], leaderId: "@eng:localhost" },
+    { ids: ["@hermes:localhost", "@codex:localhost"], leaderId: "@hermes:localhost" },
   );
 });
 
-test("agent-requested room includes the acting agent as leader", () => {
+test("room request members dedupe targets and tolerate no targets", () => {
   assert.deepEqual(
     roomRequestMembers({
-      agentId: "@intake:localhost",
-      targets: ["@eng:localhost"],
-      requesterKind: "agent",
+      agentId: "@hermes:localhost",
+      targets: ["@codex:localhost", "@hermes:localhost", "@codex:localhost"],
     }),
-    { ids: ["@intake:localhost", "@eng:localhost"], leaderId: "@intake:localhost" },
+    { ids: ["@hermes:localhost", "@codex:localhost"], leaderId: "@hermes:localhost" },
+  );
+  assert.deepEqual(roomRequestMembers({ agentId: "@hermes:localhost" }), {
+    ids: ["@hermes:localhost"],
+    leaderId: "@hermes:localhost",
+  });
+});
+
+test("DM seed text starts with a visible @target and keeps the reason", () => {
+  const text = dmSeedText({
+    targetName: "codex-general",
+    body: "dm @codex-general 验证已有私聊的唤醒",
+    targetNames: ["codex-general"],
+  });
+  assert.ok(text.startsWith("@codex-general "), `seed should start with @target: ${text}`);
+  assert.equal(text, "@codex-general 验证已有私聊的唤醒");
+  const fallback = dmSeedText({
+    targetName: "codex-general",
+    body: "dm @codex-general",
+    targetNames: ["codex-general"],
+  });
+  assert.equal(fallback, "@codex-general 想和你私下讨论一下（codex-general）。");
+});
+test("room request reason strips marker keywords, group names and mentions", () => {
+  assert.equal(
+    roomRequestReason({
+      body: "dm @codex-general:wdpc00066.agentim.lan 一起核对一下 DM 通路",
+      kind: "dm",
+      targetNames: ["codex-general"],
+    }),
+    "一起核对一下 DM 通路",
+  );
+  assert.equal(
+    roomRequestReason({
+      body: 'group "sync room" @helper @helper2 discuss plan',
+      kind: "group",
+      targetNames: ["helper", "helper2"],
+    }),
+    "discuss plan",
+  );
+  assert.equal(
+    roomRequestReason({ body: "dm @codex-general", kind: "dm", targetNames: ["codex-general"] }),
+    "想和你私下讨论一下（codex-general）。",
   );
 });
 

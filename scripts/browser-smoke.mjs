@@ -6,8 +6,9 @@
 //   AGENT_IM_BASE_URL=http://127.0.0.1:8790 node scripts/browser-smoke.mjs
 //   AGENT_IM_BROWSER_PATH="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" node scripts/browser-smoke.mjs
 //
-// Scope: login/logout only. The script does not create or delete rooms, agents,
-// users, tasks, or messages. It types the admin credentials, verifies the
+// Scope: login/workbench/logout. By default it does not create or delete domain
+// records; AGENT_IM_SMOKE_GOALS=1 opts into one temporary Goal lifecycle.
+// It types the admin credentials, verifies the
 // sidebar/bootstrap rendered, opens search and submits a query, then logs out.
 // Passwords, cookies, tokens are never printed. Screenshots go to a temp dir;
 // the temporary browser profile is removed afterwards.
@@ -15,6 +16,7 @@
 // Env:
 //   AGENT_IM_ADMIN_USER, AGENT_IM_ADMIN_PASSWORD  admin credentials (required)
 //   AGENT_IM_SMOKE_SEARCH                         search term (default: smoke)
+//   AGENT_IM_SMOKE_GOALS=1                        opt in to create/checkpoint/delete a temporary Goal
 
 import "../engine/src/config.mjs";
 import { spawn } from "node:child_process";
@@ -31,6 +33,7 @@ if (!adminUser || !adminPassword) {
   process.exit(2);
 }
 const searchTerm = process.env.AGENT_IM_SMOKE_SEARCH ?? "smoke";
+const smokeGoals = process.env.AGENT_IM_SMOKE_GOALS === "1";
 const startupTimeoutMs = 30_000;
 const stepTimeoutMs = 15_000;
 
@@ -311,6 +314,12 @@ async function pressEnter(conn) {
     text: "\r",
     unmodifiedText: "\r",
   });
+  await conn.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+}
+
+async function pressEscape(conn) {
+  const key = { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 };
+  await conn.send("Input.dispatchKeyEvent", { type: "keyDown", ...key });
   await conn.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
 }
 
@@ -599,6 +608,51 @@ try {
   await clickSelector(conn, '.modal-head button[aria-label="关闭"]', "close work item modal");
   await waitFor(conn, "!document.querySelector('.modal')", "modal closed");
 
+  if (smokeGoals) {
+    const goalTitle = `Goal browser smoke ${Date.now()}`;
+    await clickSelector(conn, ".workbench-tabs button:nth-child(2)", "goals tab");
+    await waitFor(conn, "Boolean(document.querySelector('.goals-view'))", "goals view");
+    await clickText(conn, ".goals-list-head button", "新建目标", "new goal");
+    await waitFor(conn, "Boolean(document.querySelector('.goal-create-form'))", "goal form");
+    await clickSelector(conn, 'input[name="goalTitle"]', "goal title");
+    await typeText(conn, goalTitle);
+    await clickSelector(conn, 'textarea[name="goalAcceptance"]', "goal acceptance");
+    await typeText(conn, "Verified in the browser");
+    await clickText(conn, ".goal-create-form button", "创建目标", "create goal");
+    await waitFor(
+      conn,
+      `document.querySelector('.goal-list-item')?.textContent.includes(${JSON.stringify(goalTitle)}) ?? false`,
+      "goal created",
+    );
+    check("goal created in workbench", true);
+    await clickSelector(conn, ".goal-checkpoint-form input", "goal checkpoint");
+    await typeText(conn, "browser checkpoint");
+    await clickText(conn, ".goal-checkpoint-form button", "添加", "add goal checkpoint");
+    await waitFor(
+      conn,
+      "document.querySelector('.goal-timeline')?.textContent.includes('browser checkpoint') ?? false",
+      "goal checkpoint rendered",
+    );
+    check("goal checkpoint rendered", true);
+    await clickText(conn, ".goal-detail-head button", "新建关联任务", "goal task");
+    await waitFor(conn, "Boolean(document.querySelector('.modal'))", "goal task modal");
+    const selectedGoal = await evaluate(
+      conn,
+      `document.querySelector('select[name="goalId"]')?.selectedOptions?.[0]?.textContent ?? ''`,
+    );
+    check("task modal preselects goal", selectedGoal.includes(goalTitle), selectedGoal);
+    await clickSelector(conn, '.modal-head button[aria-label="关闭"]', "close goal task modal");
+    await waitFor(conn, "!document.querySelector('.modal')", "goal task modal closed");
+    await evaluate(conn, "window.confirm = () => true");
+    await clickText(conn, ".goal-actions button", "删除", "delete goal");
+    await waitFor(
+      conn,
+      `!(document.querySelector('.goals-list')?.textContent.includes(${JSON.stringify(goalTitle)}) ?? false)`,
+      "goal deleted",
+    );
+    check("goal deleted from workbench", true);
+  }
+
   await evaluate(conn, "location.hash = '#/chat'");
   await waitFor(conn, "location.hash === '#/chat' && !document.querySelector('.workbench')", "chat route");
   check("chat route leaves the workbench", true);
@@ -621,6 +675,90 @@ try {
     await waitFor(conn, "document.querySelectorAll('.bubble').length > 0", "room messages");
     const taskCards = await evaluate(conn, "document.querySelectorAll('.chat-task-card').length");
     check("chat task card rendered", taskCards > 0, `${taskCards} cards`);
+    const imageCount = await evaluate(conn, "document.querySelectorAll('.media-open').length");
+    if (imageCount > 0) {
+      await clickSelector(conn, ".media-open", "image thumbnail");
+      await waitFor(conn, "Boolean(document.querySelector('.image-lightbox img'))", "image lightbox");
+      check("image lightbox opened", true, `${imageCount} image message(s)`);
+      await pressEscape(conn);
+      await waitFor(conn, "!document.querySelector('.image-lightbox')", "image lightbox closed");
+      check("image lightbox closes with Escape", true);
+    }
+    const reactionPickerAvailable = await evaluate(
+      conn,
+      `(() => {
+        const rows = [...document.querySelectorAll('.msg-row')].filter((row) =>
+          row.querySelector('.msg-meta .emoji-picker-anchor .reply-action')
+        );
+        if (!rows.length) return false;
+        rows.sort((a, b) => {
+          const aLength = a.querySelector('.bubble')?.textContent.trim().length ?? Number.MAX_SAFE_INTEGER;
+          const bLength = b.querySelector('.bubble')?.textContent.trim().length ?? Number.MAX_SAFE_INTEGER;
+          return aLength - bLength;
+        });
+        for (const row of document.querySelectorAll('[data-smoke-reaction-row]')) {
+          row.removeAttribute('data-smoke-reaction-row');
+        }
+        rows[0].setAttribute('data-smoke-reaction-row', 'short');
+        return true;
+      })()`,
+    );
+    if (reactionPickerAvailable) {
+      await clickSelector(
+        conn,
+        '[data-smoke-reaction-row="short"] .msg-meta .emoji-picker-anchor .reply-action',
+        "short message reaction picker",
+      );
+      await waitFor(conn, "Boolean(document.querySelector('.reaction-emoji-picker'))", "reaction picker");
+      check("message reaction picker opened", true);
+      const reactionPickerVisibility = await evaluate(
+        conn,
+        `(() => {
+          const buttons = [...document.querySelectorAll('.reaction-emoji-picker .emoji-grid button')];
+          const failures = [];
+          for (const button of buttons) {
+            const rect = button.getBoundingClientRect();
+            const x = rect.left + rect.width / 2;
+            const y = rect.top + rect.height / 2;
+            const hit = document.elementFromPoint(x, y);
+            const inViewport =
+              rect.width > 0 &&
+              rect.height > 0 &&
+              rect.left >= 0 &&
+              rect.top >= 0 &&
+              rect.right <= window.innerWidth &&
+              rect.bottom <= window.innerHeight;
+            const clickable = hit === button || button.contains(hit);
+            if (!inViewport || !clickable) {
+              failures.push({
+                label: button.getAttribute('aria-label'),
+                inViewport,
+                clickable,
+                hit: hit?.tagName ?? null,
+              });
+            }
+          }
+          return { count: buttons.length, failures };
+        })()`,
+      );
+      check(
+        "all 24 reaction emojis are visible and clickable",
+        reactionPickerVisibility.count === 24 && reactionPickerVisibility.failures.length === 0,
+        `${reactionPickerVisibility.count} buttons; ${JSON.stringify(reactionPickerVisibility.failures)}`,
+      );
+      await pressEscape(conn);
+      await waitFor(conn, "!document.querySelector('.reaction-emoji-picker')", "reaction picker closed");
+    }
+    await clickSelector(conn, ".input-emoji-anchor .attach", "input emoji picker");
+    await waitFor(conn, "Boolean(document.querySelector('.input-emoji-picker'))", "input emoji picker");
+    check("input emoji picker opened", true);
+    await clickSelector(conn, '[aria-label="插入表情 👍"]', "input emoji choice");
+    await waitFor(
+      conn,
+      "document.querySelector('textarea[name=\"message\"]')?.value.includes('👍') ?? false",
+      "emoji inserted into draft",
+    );
+    check("input emoji inserted without sending", true);
     await evaluate(conn, "location.hash = '#/workbench'");
     await waitFor(conn, "Boolean(document.querySelector('.workbench'))", "workbench after chat");
   }
@@ -710,7 +848,10 @@ try {
     "account security section",
   );
   check("settings account security rendered", true);
-  await clickText(conn, ".settings-actions button", "退出登录", "logout button");
+  // Logout moved from Settings to the signed-in profile modal (OPS-13).
+  await clickSelector(conn, ".side-foot .me", "profile button");
+  await waitFor(conn, `Boolean(document.querySelector('.modal .profile-actions'))`, "profile modal actions");
+  await clickText(conn, ".profile-actions button", "退出登录", "logout button");
   await waitFor(conn, "Boolean(document.querySelector('form.login-card'))", "login page after logout");
   check("logout returned to login", true);
   const logoutResponse = await waitForResponse("/api/auth/logout");

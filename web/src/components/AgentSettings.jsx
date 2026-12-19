@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
+import KnowledgeManager from "./KnowledgeManager.jsx";
 import Avatar from "./Avatar";
 import { api } from "../api";
 import { runtimeLabel } from "../runtime";
+import {
+  initialToolsMode,
+  toolGateRuntimeSupported,
+  toolsModeRuntimeSupported,
+} from "../agent-settings-model.mjs";
 
 const WAKE_OPTIONS = [
   { value: "human_all", label: "人类消息全部判断（默认）" },
@@ -22,8 +28,8 @@ const HELP = {
   cooldown: "ambient 自动唤醒的冷却时间；直接 @ 和回复不受影响。",
   maxTurns: "ambient 自动唤醒的每小时上限；直接 @ 和回复不受影响。0 = 不限。",
   toolsMode:
-    "工具由角色决定：coder/lead 可写，reviewer/verifier/committer 只读；Claude 使用角色的工具列表，Codex/DSH 映射为 sandbox/permission mode。开启「完全权限」会忽略角色工具/沙箱限制。",
-  toolGate: "Claude CLI 的执行前门禁；高危工具需要人类批准。开启完全权限时门禁不生效。",
+    "工具由角色决定：coder/lead 可写，reviewer/verifier/committer 只读；Claude 使用角色的工具列表，Codex/DSH 映射为 sandbox/permission mode。旧值 full 为兼容保留；开启「完全权限」会忽略角色工具/沙箱限制。",
+  toolGate: "Claude/Codex CLI 的执行前门禁；高危工具需要人类批准。开启完全权限时门禁不生效。",
   fullAccess:
     "完全权限（danger）：不设 Codex/DSH 沙箱，可读写任意文件、联网、运行任意命令；reviewer 的只读角色和 ro 租约不再强制。只给可信 agent 开。",
   workspaceOnly:
@@ -58,7 +64,7 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
   const [templateId, setTemplateId] = useState(agent.templateId ?? "generic");
   const [roles, setRoles] = useState((agent.roles ?? []).filter((r) => r !== agent.templateId).join(", "));
   const [wakePolicy, setWakePolicy] = useState(agent.wakePolicy ?? "human_all");
-  const [toolsMode, setToolsMode] = useState(agent.toolsMode === "off" ? "off" : "template");
+  const [toolsMode, setToolsMode] = useState(() => initialToolsMode(agent));
   const [toolGate, setToolGate] = useState(Boolean(agent.toolGate));
   const [fullAccess, setFullAccess] = useState(Boolean(agent.fullAccess));
   const [workspaceOnly, setWorkspaceOnly] = useState(Boolean(agent.workspaceOnly));
@@ -67,6 +73,10 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
   const [autoHandoff, setAutoHandoff] = useState(agent.autoHandoff !== false);
   const [autoHandoffPercent, setAutoHandoffPercent] = useState(
     Math.round(Number(agent.autoHandoffPercent ?? 0.9) * 100),
+  );
+  const [selfCheck, setSelfCheck] = useState(agent.selfCheck !== false);
+  const [selfCheckMinutes, setSelfCheckMinutes] = useState(
+    agent.selfCheckMs ? String(Math.round((Number(agent.selfCheckMs) / 60000) * 10) / 10) : "",
   );
   const [model, setModel] = useState(agent.model ?? "");
   const [dshProfile, setDshProfile] = useState(agent.dshProfile ?? "");
@@ -116,7 +126,7 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
     setTemplateId(agent.templateId ?? "generic");
     setRoles((agent.roles ?? []).filter((r) => r !== agent.templateId).join(", "));
     setWakePolicy(agent.wakePolicy ?? "human_all");
-    setToolsMode(agent.toolsMode === "off" ? "off" : "template");
+    setToolsMode(initialToolsMode(agent));
     setToolGate(Boolean(agent.toolGate));
     setFullAccess(Boolean(agent.fullAccess));
     setWorkspaceOnly(Boolean(agent.workspaceOnly));
@@ -124,6 +134,10 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
     setContextWindow(Number(agent.contextWindow ?? 0));
     setAutoHandoff(agent.autoHandoff !== false);
     setAutoHandoffPercent(Math.round(Number(agent.autoHandoffPercent ?? 0.9) * 100));
+    setSelfCheck(agent.selfCheck !== false);
+    setSelfCheckMinutes(
+      agent.selfCheckMs ? String(Math.round((Number(agent.selfCheckMs) / 60000) * 10) / 10) : "",
+    );
     setModel(agent.model ?? "");
     setDshProfile(agent.dshProfile ?? "");
     setHermesProfile(agent.hermesProfile ?? "");
@@ -165,6 +179,11 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
         contextWindow,
         autoHandoff,
         autoHandoffPercent: Math.min(1, Math.max(0.5, Number(autoHandoffPercent) / 100)),
+        selfCheck,
+        selfCheckMs:
+          String(selfCheckMinutes).trim() === ""
+            ? null
+            : Math.max(1000, Math.round(Number(selfCheckMinutes) * 60000) || 600000),
         model,
         dshProfile: dshProfile || null,
         hermesProfile: hermesProfile.trim().toLowerCase() || null,
@@ -341,10 +360,11 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
           <select
             name="toolsMode"
             value={toolsMode}
-            disabled={agent.runtime !== "claude" || fullAccess}
+            disabled={!toolsModeRuntimeSupported(agent.runtime) || fullAccess}
             onChange={(e) => setToolsMode(e.target.value)}
           >
             <option value="template">按角色（推荐）</option>
+            <option value="full">完整工具（兼容保留）</option>
             <option value="off">关闭工具（例外）</option>
           </select>
           <Hint>
@@ -360,10 +380,10 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
           <input
             type="checkbox"
             checked={toolGate}
-            disabled={agent.runtime !== "claude" || fullAccess}
+            disabled={!toolGateRuntimeSupported(agent.runtime) || fullAccess}
             onChange={(e) => setToolGate(e.target.checked)}
           />
-          <span>PreToolUse 预执行门禁（Claude；高危工具需人类批准；完全权限开启时不生效）</span>
+          <span>PreToolUse 预执行门禁（Claude/Codex；高危工具需人类批准；完全权限开启时不生效）</span>
         </label>
         <label className="check-inline" title={HELP.workspaceOnly}>
           <input
@@ -415,6 +435,29 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
             onChange={(e) => setAutoHandoffPercent(e.target.value)}
             disabled={!autoHandoff}
           />
+        </label>
+      </div>
+
+      <div className="field-row">
+        <label
+          className="check-inline"
+          title="仅作漏消息兜底：Agent 完全空闲、房间（含 DM）安静达到阈值、且存在 @/reply/请求/人类 DM/ready task 等可行动信号时，按消息水位最多检查一次；没有新消息不重复检查。关闭可避免额外 LLM 请求。"
+        >
+          <input type="checkbox" checked={selfCheck} onChange={(e) => setSelfCheck(e.target.checked)} />
+          <span>空闲自检（兜底）</span>
+        </label>
+        <label className="field">
+          <span title="房间安静阈值；留空使用全局默认（10 分钟）">安静阈值（分钟）</span>
+          <input
+            type="number"
+            min="0.5"
+            step="0.5"
+            placeholder="默认 10"
+            value={selfCheckMinutes}
+            onChange={(e) => setSelfCheckMinutes(e.target.value)}
+            disabled={!selfCheck}
+          />
+          <Hint>房间内无新消息且 Agent 无活动达到该时长才考虑自检。</Hint>
         </label>
         <label className="field">
           <span title={HELP.model}>模型（留空用默认）</span>
@@ -705,6 +748,8 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
           ))}
         </div>
       )}
+
+      <KnowledgeManager agentId={agent.id} />
 
       <p className="form-note">
         私有知识：<code>app/data/agents/{agent.name}/knowledge/*.md</code>；角色知识包在

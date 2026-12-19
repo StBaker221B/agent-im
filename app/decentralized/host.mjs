@@ -204,12 +204,18 @@ function errorResponse(res, status, message) {
   res.end(JSON.stringify({ error: String(message ?? "error") }));
 }
 
+function directorySnapshotId(snapshot) {
+  return `dir:${snapshot?.orgId ?? ""}:${snapshot?.hostId ?? ""}:${sha256Hex(canonicalJson(snapshot ?? null))}`;
+}
+
 async function readRawBody(req) {
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > MAX_BODY_BYTES) throw Object.assign(new Error("request body too large"), { status: 413 });
+    if (total > MAX_BODY_BYTES) {
+      throw Object.assign(new Error(`request body too large (max ${MAX_BODY_BYTES} bytes)`), { status: 413 });
+    }
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString("utf8");
@@ -235,6 +241,34 @@ function eventsArray(map) {
   return [...(map?.values?.() ?? [])];
 }
 
+const DISCOVERED_HOST_TTL_MS = 15_000;
+
+function isLoopbackEndpoint(endpoint) {
+  const raw = String(endpoint ?? "").trim();
+  if (!raw) return true;
+  try {
+    const host = new URL(raw).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    if (!host) return true;
+    if (host === "localhost" || host.endsWith(".localhost")) return true;
+    if (host === "::1" || host === "0.0.0.0" || host === "::") return true;
+    if (host.startsWith("127.")) return true;
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function isDiscoverableHostPeer(peer, selfHostId = null) {
+  if (!peer || typeof peer !== "object") return false;
+  const nodeId = String(peer.nodeId ?? "").trim();
+  if (!nodeId.startsWith("host_")) return false;
+  if (selfHostId && nodeId === selfHostId) return false;
+  const endpoints = [...new Set([...(Array.isArray(peer.endpoints) ? peer.endpoints : []), peer.endpoint])]
+    .map((item) => String(item ?? "").trim())
+    .filter(Boolean);
+  return endpoints.some((endpoint) => !isLoopbackEndpoint(endpoint));
+}
+
 export class DecentralizedHost {
   constructor({
     dataDir = null,
@@ -252,6 +286,7 @@ export class DecentralizedHost {
     apiToken = null,
     now = Date.now,
     fetchImpl = globalThis.fetch,
+    syncChunkBytes = null,
   } = {}) {
     this.dataDir = dataDir;
     this.dir = dataDir ? join(dataDir, "decentralized") : null;
@@ -283,6 +318,18 @@ export class DecentralizedHost {
     this.apiToken = String(apiToken ?? "").trim() || null;
     this.now = now;
     this.fetchImpl = fetchImpl;
+    // Incremental peer sync: per-peer acknowledged event IDs (own events the
+    // peer has) and peer events received but not yet acknowledged to the peer.
+    const configuredChunk = Number(syncChunkBytes ?? process.env.AGENT_IM_SYNC_CHUNK_BYTES);
+    this.syncChunkBytes = Math.max(
+      1024,
+      Math.min(
+        Number.isFinite(configuredChunk) && configuredChunk > 0 ? configuredChunk : 3 * 1024 * 1024,
+        MAX_BODY_BYTES - 64 * 1024,
+      ),
+    );
+    this.syncAcks = new Map();
+    this.syncPendingAck = new Map();
     this.server = null;
     this.discovery = null;
     this.syncTimer = null;
@@ -305,6 +352,7 @@ export class DecentralizedHost {
     this.pendingAdminChanges = new Map();
     this.rateEvents = new Map();
     this.requestNonces = new Map();
+    this.#loadRequestNonces();
     this.blobs = new Map();
     this.auditLog = [];
 
@@ -569,13 +617,23 @@ export class DecentralizedHost {
       if (approval?.id) this.approvals.set(approval.id, approval);
     }
     for (const grant of data.guestGrants ?? []) {
-      if (grant?.userId) this.guestGrants.set(grant.userId, grant);
+      if (!grant?.userId) continue;
+      // Guest scope is not enforced by any API; drop legacy fields so nothing
+      // reads them as an access boundary.
+      delete grant.scope;
+      this.guestGrants.set(grant.userId, grant);
     }
     for (const invitation of data.invitations ?? []) {
       if (invitation?.id) this.incomingInvitations.set(invitation.id, invitation);
     }
     for (const pending of data.pendingAdminChanges ?? []) {
       if (pending?.requestId) this.pendingAdminChanges.set(pending.requestId, pending);
+    }
+    for (const [hostId, ids] of Object.entries(data.peerSync?.acks ?? {})) {
+      if (Array.isArray(ids) && ids.length) this.syncAcks.set(hostId, new Set(ids.map(String)));
+    }
+    for (const [hostId, ids] of Object.entries(data.peerSync?.pendingAck ?? {})) {
+      if (Array.isArray(ids) && ids.length) this.syncPendingAck.set(hostId, new Set(ids.map(String)));
     }
     this.auditLog = Array.isArray(data.auditLog) ? data.auditLog.slice(-2000) : [];
   }
@@ -606,6 +664,10 @@ export class DecentralizedHost {
       guestGrants: [...this.guestGrants.values()],
       invitations: [...this.incomingInvitations.values()],
       pendingAdminChanges: [...this.pendingAdminChanges.values()],
+      peerSync: {
+        acks: Object.fromEntries([...this.syncAcks.entries()].map(([id, set]) => [id, [...set]])),
+        pendingAck: Object.fromEntries([...this.syncPendingAck.entries()].map(([id, set]) => [id, [...set]])),
+      },
       auditLog: this.auditLog.slice(-2000),
       profile: this.profile,
       workspaceRoot: this.workspaceRootSetting,
@@ -1973,7 +2035,10 @@ export class DecentralizedHost {
     const includedRoomIds = new Set();
     for (const [roomId, events] of Object.entries(snapshot.rooms ?? {})) {
       const list = Array.isArray(events) ? events : [];
-      const tenantId = roomTenantId(list);
+      // Incremental deltas may omit the room genesis (already acknowledged);
+      // fall back to the locally known room genesis for the tenant check.
+      const localRoom = this.roomEvents.get(roomId);
+      const tenantId = roomTenantId(list) ?? (localRoom ? roomTenantId(eventsArray(localRoom)) : null);
       if (!tenantId || !sharedOrgs.has(tenantId)) continue;
       let outgoing = list;
       if (forHostId) {
@@ -2019,7 +2084,8 @@ export class DecentralizedHost {
     }
     const tasks = {};
     for (const [roomId, events] of Object.entries(snapshot.tasks ?? {})) {
-      if (includedRoomIds.has(roomId)) tasks[roomId] = events;
+      // Task deltas can arrive after the room itself was acknowledged.
+      if (includedRoomIds.has(roomId) || this.roomEvents.has(roomId)) tasks[roomId] = events;
     }
     const directory = (snapshot.directory ?? []).filter(
       (item) => sharedOrgs.has(item?.orgId) && (!forHostId || item?.hostId !== forHostId),
@@ -2027,7 +2093,18 @@ export class DecentralizedHost {
     return { orgs, rooms, tasks, directory };
   }
 
-  exportSnapshot({ forHostId = null } = {}) {
+  #hostInfo() {
+    return {
+      host: {
+        ...publicIdentity(this.host),
+        name: this.name,
+        endpoint: this.endpoint,
+        masterId: this.master.id,
+      },
+    };
+  }
+
+  exportSnapshot({ forHostId = null, excludeIds = null } = {}) {
     const full = {
       orgs: Object.fromEntries([...this.orgEvents.entries()].map(([id, map]) => [id, eventsArray(map)])),
       rooms: Object.fromEntries([...this.roomEvents.entries()].map(([id, map]) => [id, eventsArray(map)])),
@@ -2042,18 +2119,27 @@ export class DecentralizedHost {
         if (masterId) targetMasterIds.add(masterId);
       }
     }
-    const scoped = forHostId
-      ? this.#filterSnapshotForOrgs(full, sharedOrgs, forHostId, targetMasterIds)
-      : full;
-    return {
-      host: {
-        ...publicIdentity(this.host),
-        name: this.name,
-        endpoint: this.endpoint,
-        masterId: this.master.id,
-      },
-      ...scoped,
-    };
+    let scoped = forHostId ? this.#filterSnapshotForOrgs(full, sharedOrgs, forHostId, targetMasterIds) : full;
+    if (excludeIds && excludeIds.size) {
+      const orgs = {};
+      for (const [key, list] of Object.entries(scoped.orgs ?? {})) {
+        const remaining = (list ?? []).filter((event) => !excludeIds.has(event?.id));
+        if (remaining.length) orgs[key] = remaining;
+      }
+      const rooms = {};
+      for (const [key, list] of Object.entries(scoped.rooms ?? {})) {
+        const remaining = (list ?? []).filter((event) => !excludeIds.has(event?.id));
+        if (remaining.length) rooms[key] = remaining;
+      }
+      const tasks = {};
+      for (const [key, list] of Object.entries(scoped.tasks ?? {})) {
+        const remaining = (list ?? []).filter((event) => !excludeIds.has(event?.id));
+        if (remaining.length) tasks[key] = remaining;
+      }
+      const directory = (scoped.directory ?? []).filter((item) => !excludeIds.has(directorySnapshotId(item)));
+      scoped = { orgs, rooms, tasks, directory };
+    }
+    return { ...this.#hostInfo(), ...scoped };
   }
 
   importSnapshot(snapshot = {}, { fromHostId = null } = {}) {
@@ -2116,6 +2202,47 @@ export class DecentralizedHost {
       directory: directoryResults,
       missingBlobs: [...missingBlobs],
     };
+  }
+
+  #requestNoncesPath() {
+    return this.dir ? join(this.dir, "request-nonces.json") : null;
+  }
+
+  #loadRequestNonces() {
+    const path = this.#requestNoncesPath();
+    if (!path || !existsSync(path)) return;
+    let data;
+    try {
+      const text = readFileSync(path, "utf8");
+      if (!text.trim()) throw new Error("empty request nonce cache");
+      data = JSON.parse(text);
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        throw new Error("request nonce cache root must be an object");
+      }
+    } catch (err) {
+      const backup = `${path}.corrupt-${Date.now()}`;
+      try {
+        renameSync(path, backup);
+      } catch {
+        // Keep the original path in the error message even if preservation fails.
+      }
+      throw new Error(`corrupted request nonce cache ${path}; preserved at ${backup}`, { cause: err });
+    }
+    const now = this.now();
+    for (const [key, expiresAt] of Object.entries(data)) {
+      const ts = Number(expiresAt);
+      if (Number.isFinite(ts) && ts > now) this.requestNonces.set(key, ts);
+    }
+  }
+
+  #saveRequestNonces() {
+    const path = this.#requestNoncesPath();
+    if (!path || this.closed) return;
+    const now = this.now();
+    for (const [key, expiresAt] of this.requestNonces) {
+      if (expiresAt <= now) this.requestNonces.delete(key);
+    }
+    writeFileAtomic(path, JSON.stringify(Object.fromEntries(this.requestNonces), null, 2) + "\n");
   }
 
   #requestSignature(method, path, bodyText, ts, nonce = "") {
@@ -2183,6 +2310,9 @@ export class DecentralizedHost {
       throw Object.assign(new Error("replayed host request"), { status: 401 });
     }
     this.requestNonces.set(replayKey, now + 11 * 60 * 1000);
+    // Persist synchronously so a captured request cannot be replayed after a
+    // host restart within the 10-minute signature window.
+    this.#saveRequestNonces();
     return hostId;
   }
 
@@ -2203,6 +2333,151 @@ export class DecentralizedHost {
     return null;
   }
 
+  #knownSyncIds() {
+    const ids = new Set();
+    for (const map of [this.orgEvents, this.roomEvents, this.taskEvents]) {
+      for (const events of map.values()) {
+        for (const id of events.keys()) ids.add(String(id));
+      }
+    }
+    for (const snapshot of this.directorySnapshots.values()) {
+      if (snapshot) ids.add(directorySnapshotId(snapshot));
+    }
+    return ids;
+  }
+
+  #snapshotEventIds(snapshot = {}) {
+    const ids = new Set();
+    for (const stream of ["orgs", "rooms", "tasks"]) {
+      for (const list of Object.values(snapshot?.[stream] ?? {})) {
+        for (const event of Array.isArray(list) ? list : []) {
+          if (event?.id) ids.add(String(event.id));
+        }
+      }
+    }
+    for (const item of Array.isArray(snapshot?.directory) ? snapshot.directory : []) {
+      if (item) ids.add(directorySnapshotId(item));
+    }
+    return ids;
+  }
+
+  /** Remember own event IDs the peer has acknowledged (bounded, known IDs only). */
+  #recordPeerAck(hostId, ids = []) {
+    if (!hostId || !Array.isArray(ids) || !ids.length) return 0;
+    const known = this.#knownSyncIds();
+    const set = this.syncAcks.get(hostId) ?? new Set();
+    let added = 0;
+    let seen = 0;
+    for (const raw of ids) {
+      if (seen >= 50000) break;
+      seen += 1;
+      const id = String(raw ?? "");
+      if (!id || id.length > 200 || !known.has(id) || set.has(id)) continue;
+      set.add(id);
+      added += 1;
+    }
+    if (added) this.syncAcks.set(hostId, set);
+    return added;
+  }
+
+  /**
+   * Split an incremental snapshot + ack list into request bodies that stay
+   * below the peer's 4MiB request-body limit. Only the final request asks for
+   * the peer's delta (`want: true`), so chunked uploads don't repeat it.
+   */
+  #buildSyncRequests({ delta, ackIds = [], chunkBytes }) {
+    const limit = Math.max(1024, Math.min(Number(chunkBytes) || 0, MAX_BODY_BYTES - 64 * 1024));
+    const entries = [];
+    for (const stream of ["orgs", "rooms", "tasks"]) {
+      for (const [key, list] of Object.entries(delta?.[stream] ?? {})) {
+        for (const event of Array.isArray(list) ? list : []) {
+          const bytes = Buffer.byteLength(JSON.stringify(event ?? null)) + 96;
+          if (bytes > MAX_BODY_BYTES - 2048) {
+            throw Object.assign(new Error("sync event exceeds the 4MiB request limit"), { status: 413 });
+          }
+          entries.push({ stream, key, item: event, bytes });
+        }
+      }
+    }
+    for (const item of Array.isArray(delta?.directory) ? delta.directory : []) {
+      const bytes = Buffer.byteLength(JSON.stringify(item ?? null)) + 96;
+      if (bytes > MAX_BODY_BYTES - 2048) {
+        throw Object.assign(new Error("sync directory snapshot exceeds the 4MiB request limit"), {
+          status: 413,
+        });
+      }
+      entries.push({ stream: "directory", key: null, item, bytes });
+    }
+    const host = delta?.host ?? this.#hostInfo().host;
+    const skeleton = () => ({
+      host,
+      orgs: {},
+      rooms: {},
+      tasks: {},
+      directory: [],
+      sync: { version: 2, ack: [], want: false },
+    });
+    const append = (snapshot, entry) => {
+      if (entry.stream === "directory") {
+        snapshot.directory.push(entry.item);
+        return;
+      }
+      if (!snapshot[entry.stream][entry.key]) snapshot[entry.stream][entry.key] = [];
+      snapshot[entry.stream][entry.key].push(entry.item);
+    };
+    const baseBytes = Buffer.byteLength(JSON.stringify(skeleton())) + 256;
+    const snapshots = [];
+    let current = skeleton();
+    let currentBytes = baseBytes;
+    let count = 0;
+    for (const entry of entries) {
+      if (count > 0 && currentBytes + entry.bytes > limit) {
+        snapshots.push(current);
+        current = skeleton();
+        currentBytes = baseBytes;
+        count = 0;
+      }
+      append(current, entry);
+      currentBytes += entry.bytes;
+      count += 1;
+    }
+    snapshots.push(current);
+
+    const ackQueue = [...new Set(ackIds.map(String).filter(Boolean))];
+    const requests = [];
+    const fillAcks = (snapshot) => {
+      const base = Buffer.byteLength(JSON.stringify(snapshot));
+      let remaining = limit - base - 512;
+      const ack = [];
+      while (ackQueue.length && remaining > 80 && ack.length < 5000) {
+        const id = ackQueue[0];
+        const bytes = Buffer.byteLength(JSON.stringify(id)) + 1;
+        if (bytes > remaining) break;
+        ack.push(ackQueue.shift());
+        remaining -= bytes;
+      }
+      snapshot.sync.ack = ack;
+      return ack.length;
+    };
+    for (const snapshot of snapshots) {
+      fillAcks(snapshot);
+      requests.push(snapshot);
+    }
+    while (ackQueue.length) {
+      const snapshot = skeleton();
+      if (!fillAcks(snapshot)) break;
+      requests.push(snapshot);
+    }
+    if (!requests.length) requests.push(skeleton());
+    requests[requests.length - 1].sync.want = true;
+    for (const request of requests) {
+      if (Buffer.byteLength(JSON.stringify(request)) > MAX_BODY_BYTES - 1024) {
+        throw Object.assign(new Error("sync request exceeds the 4MiB request limit"), { status: 413 });
+      }
+    }
+    return requests;
+  }
+
   async syncWithPeer(peerUrl) {
     const peer = String(peerUrl ?? "").replace(/\/+$/, "");
     if (!peer) throw new Error("peer url required");
@@ -2210,17 +2485,118 @@ export class DecentralizedHost {
     if (!targetHost) {
       return { skipped: true, reason: "no shared-org active host for endpoint" };
     }
-    const res = await this.#signedFetch(peer, "/api/net/sync", {
-      method: "POST",
-      body: this.exportSnapshot({ forHostId: targetHost.hostId }),
+    const targetId = targetHost.hostId;
+    // Incremental delta: only visible events the target host has not acked yet.
+    const ownAcked = this.syncAcks.get(targetId) ?? new Set();
+    const delta = this.exportSnapshot({ forHostId: targetId, excludeIds: ownAcked });
+    const pendingAckIds = [...(this.syncPendingAck.get(targetId) ?? new Set())];
+    const requests = this.#buildSyncRequests({
+      delta,
+      ackIds: pendingAckIds,
+      chunkBytes: this.syncChunkBytes,
     });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(data?.error || `sync failed: ${res.status}`);
+    const aggregate = {
+      org: { accepted: [], rejected: [] },
+      rooms: { accepted: [], rejected: [] },
+      tasks: { accepted: [], rejected: [] },
+      directory: [],
+      missingBlobs: new Set(),
+    };
+    const newOwnAcks = new Set();
+    const newPeerEvents = new Set();
+    const ackDelivered = [];
+    let incremental = false;
+    let sentEvents = 0;
+    for (const request of requests) {
+      sentEvents += this.#snapshotEventIds(request).size;
+      const res = await this.#signedFetch(peer, "/api/net/sync", {
+        method: "POST",
+        body: request,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (res.status === 413) {
+          throw new Error(
+            data?.error
+              ? `sync rejected by peer (413): ${data.error}`
+              : "sync rejected by peer (413): request body exceeds 4MiB limit",
+          );
+        }
+        throw new Error(data?.error || `sync failed: ${res.status}`);
+      }
+      if (!data || typeof data !== "object") throw new Error("sync failed: invalid response");
+      if (data.sync?.version === 2) incremental = true;
+      if (Array.isArray(data.sync?.ack)) {
+        for (const id of data.sync.ack) {
+          if (typeof id === "string" && id) newOwnAcks.add(id);
+        }
+      }
+      const result = this.importSnapshot(data, {
+        fromHostId: data?.host?.id ?? targetId,
+      });
+      aggregate.org.accepted.push(...(result.org?.accepted ?? []));
+      aggregate.org.rejected.push(...(result.org?.rejected ?? []));
+      aggregate.rooms.accepted.push(...(result.rooms?.accepted ?? []));
+      aggregate.rooms.rejected.push(...(result.rooms?.rejected ?? []));
+      aggregate.tasks.accepted.push(...(result.tasks?.accepted ?? []));
+      aggregate.tasks.rejected.push(...(result.tasks?.rejected ?? []));
+      aggregate.directory.push(...(result.directory ?? []));
+      for (const hash of result.missingBlobs ?? []) aggregate.missingBlobs.add(hash);
+      const knownIds = this.#knownSyncIds();
+      for (const id of this.#snapshotEventIds(data)) {
+        if (knownIds.has(id)) newPeerEvents.add(id);
+      }
+      if (Array.isArray(request.sync?.ack)) ackDelivered.push(...request.sync.ack);
+    }
     this.peerEndpoints.add(peer);
-    const result = this.importSnapshot(data, {
-      fromHostId: data?.host?.id ?? targetHost.hostId,
-    });
-    for (const hash of result.missingBlobs ?? []) {
+    if (incremental && newOwnAcks.size) {
+      const set = this.syncAcks.get(targetId) ?? new Set();
+      let changed = false;
+      for (const id of newOwnAcks) {
+        if (!set.has(id)) {
+          set.add(id);
+          changed = true;
+        }
+      }
+      if (changed) this.syncAcks.set(targetId, set);
+    }
+    if (newPeerEvents.size) {
+      // Events received from the peer are obviously known to that peer: never
+      // echo them back, and queue them for an explicit ack on the next request.
+      const knownByPeer = this.syncAcks.get(targetId) ?? new Set();
+      for (const id of newPeerEvents) knownByPeer.add(id);
+      this.syncAcks.set(targetId, knownByPeer);
+      const set = this.syncPendingAck.get(targetId) ?? new Set();
+      let changed = false;
+      for (const id of newPeerEvents) {
+        if (!set.has(id)) {
+          set.add(id);
+          changed = true;
+        }
+      }
+      if (changed) this.syncPendingAck.set(targetId, set);
+    }
+    if (ackDelivered.length && this.syncPendingAck.has(targetId)) {
+      const set = this.syncPendingAck.get(targetId);
+      for (const id of ackDelivered) set.delete(id);
+      if (!set.size) this.syncPendingAck.delete(targetId);
+    }
+    this.#save();
+    const result = {
+      org: aggregate.org,
+      rooms: aggregate.rooms,
+      tasks: aggregate.tasks,
+      directory: aggregate.directory,
+      missingBlobs: [...aggregate.missingBlobs],
+      sync: {
+        version: 2,
+        incremental,
+        requests: requests.length,
+        sentEvents,
+        acked: newOwnAcks.size,
+      },
+    };
+    for (const hash of result.missingBlobs) {
       try {
         const blobRes = await this.#signedFetch(peer, `/api/net/blobs/${hash}`, { method: "GET" });
         if (!blobRes.ok) continue;
@@ -3180,7 +3556,7 @@ ${task.description}`
 
   // ------------------------------------------------------------------- guests
 
-  grantGuest({ userId, publicKey, displayName = "", scope = {}, expiresAt = null } = {}) {
+  grantGuest({ userId, publicKey, displayName = "", expiresAt = null, scope = null } = {}) {
     if (!userId && publicKey) {
       try {
         userId = idForKey(String(publicKey), "user");
@@ -3193,27 +3569,34 @@ ${task.description}`
     if (!verifyIdentityKey({ id: String(userId), publicKey, kind: "user" })) {
       throw Object.assign(new Error("invalid guest identity key"), { status: 400 });
     }
+    // Guest scope is not enforced by any business API, so it is not accepted:
+    // a grant that looks scoped would imply a restriction that does not exist.
+    const scoped = scope && typeof scope === "object" ? scope : {};
+    const requested = ["orgIds", "rooms", "agents"].flatMap((key) =>
+      Array.isArray(scoped[key]) ? scoped[key].map(String).filter(Boolean) : [],
+    );
+    if (requested.length) {
+      throw Object.assign(
+        new Error("guest scope is not supported: it is not enforced; grant without scope"),
+        { status: 400 },
+      );
+    }
     const grant = {
       userId: String(userId),
       publicKey,
       displayName: String(displayName ?? ""),
-      scope: {
-        orgIds: Array.isArray(scope.orgIds) ? scope.orgIds.map(String) : [],
-        rooms: Array.isArray(scope.rooms) ? scope.rooms.map(String) : [],
-        agents: Array.isArray(scope.agents) ? scope.agents.map(String) : [],
-      },
       expiresAt: expiresAt ? Number(expiresAt) : null,
       grantedAt: this.now(),
       grantedBy: this.master.id,
     };
     this.guestGrants.set(grant.userId, grant);
-    this.#audit("guest_granted", { guestId: grant.userId, orgId: grant.scope.orgIds[0] ?? null });
+    this.#audit("guest_granted", { guestId: grant.userId });
     this.#save();
     return grant;
   }
 
   listGuests() {
-    return [...this.guestGrants.values()].map((grant) => ({ ...grant, scope: { ...grant.scope } }));
+    return [...this.guestGrants.values()].map((grant) => ({ ...grant }));
   }
 
   revokeGuest(userId) {
@@ -3257,7 +3640,6 @@ ${task.description}`
       token,
       userId: grant.userId,
       displayName: grant.displayName,
-      scope: { ...grant.scope },
       createdAt: this.now(),
       expiresAt: this.now() + 8 * 60 * 60 * 1000,
     };
@@ -3365,7 +3747,9 @@ ${task.description}`
     }
     for (const grant of backup.guestGrants ?? []) {
       if (grant?.userId && !this.guestGrants.has(grant.userId)) {
-        this.guestGrants.set(grant.userId, grant);
+        const record = { ...grant };
+        delete record.scope;
+        this.guestGrants.set(record.userId, record);
         summary.guestGrants += 1;
       }
     }
@@ -3604,21 +3988,31 @@ ${task.description}`
 
   // --------------------------------------------------------- LAN invitations
 
+  #pruneDiscoveredPeers(now = this.now()) {
+    for (const [key, peer] of [...this.discoveredPeers.entries()]) {
+      const lastSeen = Number(peer?.lastSeen ?? 0);
+      if (!isDiscoverableHostPeer(peer, this.hostId) || !(now - lastSeen < DISCOVERED_HOST_TTL_MS)) {
+        this.discoveredPeers.delete(key);
+      }
+    }
+  }
+
   discoveredHosts() {
-    const now = this.now();
-    return [...this.discoveredPeers.values()]
-      .filter(
-        (peer) => peer?.nodeId && peer.nodeId !== this.hostId && now - Number(peer.lastSeen ?? 0) < 60_000,
-      )
-      .map((peer) => ({
+    this.#pruneDiscoveredPeers();
+    return [...this.discoveredPeers.values()].map((peer) => {
+      const endpoints = [...new Set([...(peer.endpoints ?? []), peer.endpoint])]
+        .map((item) => String(item ?? "").trim())
+        .filter((item) => item && !isLoopbackEndpoint(item));
+      return {
         hostId: peer.nodeId,
         name: peer.name || peer.nodeId,
-        endpoint: peer.endpoint ?? null,
-        endpoints: [...new Set([...(peer.endpoints ?? []), peer.endpoint].filter(Boolean))],
+        endpoint: endpoints[0] ?? null,
+        endpoints,
         address: peer.address ?? null,
         fingerprint: peer.fingerprint ?? null,
         lastSeen: peer.lastSeen ?? 0,
-      }));
+      };
+    });
   }
 
   #orderedPeerEndpoints(peer) {
@@ -3944,7 +4338,11 @@ ${task.description}`
       ...(lanAddresses.length ? { interfaces: lanAddresses } : {}),
     });
     this.discovery.on("peer", (peer) => {
-      this.discoveredPeers.set(peer.nodeId, peer);
+      const lastSeen = Number(peer?.lastSeen ?? 0) || this.now();
+      const candidate = { ...peer, lastSeen };
+      if (!isDiscoverableHostPeer(candidate, this.hostId)) return;
+      this.discoveredPeers.set(peer.nodeId, candidate);
+      this.#pruneDiscoveredPeers();
       if (peer.endpoint) this.peerEndpoints.add(String(peer.endpoint).replace(/\/+$/, ""));
     });
     this.discovery.start().catch(() => {});
@@ -4148,9 +4546,31 @@ ${task.description}`
         errorResponse(res, 400, "invalid JSON body");
         return;
       }
+      const sync = body?.sync && typeof body.sync === "object" ? body.sync : null;
+      if (sync && Array.isArray(sync.ack)) this.#recordPeerAck(sender, sync.ack);
       this.importSnapshot(body, { fromHostId: sender });
-      res.writeHead(200, JSON_HEADERS);
-      res.end(JSON.stringify(this.exportSnapshot({ forHostId: sender })));
+      const known = this.#knownSyncIds();
+      const ack = [...this.#snapshotEventIds(body)].filter((id) => known.has(id));
+      const want = sync?.want !== false;
+      if (want) {
+        const excludeIds = this.syncAcks.get(sender) ?? new Set();
+        const snapshot = this.exportSnapshot({ forHostId: sender, excludeIds });
+        snapshot.sync = { version: 2, ack };
+        res.writeHead(200, JSON_HEADERS);
+        res.end(JSON.stringify(snapshot));
+      } else {
+        res.writeHead(200, JSON_HEADERS);
+        res.end(
+          JSON.stringify({
+            ...this.#hostInfo(),
+            orgs: {},
+            rooms: {},
+            tasks: {},
+            directory: [],
+            sync: { version: 2, ack },
+          }),
+        );
+      }
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/net/exec/info") {
@@ -4227,6 +4647,7 @@ ${task.description}`
 export {
   createIdentity,
   createRoomGenesis,
+  isDiscoverableHostPeer,
   reduceOrg,
   reduceRoom,
   reduceTasks,

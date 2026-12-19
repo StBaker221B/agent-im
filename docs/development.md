@@ -113,3 +113,10 @@ PowerShell 便捷脚本位于 `scripts/`（启动/重启/备份/恢复/打包/�
 - **工作区 provider**：`app/workspaces.mjs` / `worktrees.mjs` / `orca-workspaces.mjs`，权限与租约在 `app/task-wiring.mjs` / `gateway.mjs`。
 - **审批与工具门禁**：`app/approvals.mjs`、`app/tool-gate.mjs`、`app/approval-policy.mjs`。
 - **Host/Turn 协议**：`app/host-turns.mjs`、`app/remote-runtime.mjs`、`scripts/runtime-host.mjs`。
+
+## 分支、worktree 与服务启动规范（2026-12-19 起）
+
+- 分支：`main` 为 Matrix/联邦默认主线并受 `protect-main` ruleset 保护（必须 PR、线性历史、必需 CI `verify`）；旧中心化版本保留为 `centralized` 分支与 tag `centralized-final-2026-12-19`；`lite` 保持独立。
+- 服务启动：Agent IM 服务固定从 **main 工作区**启动（Windows `D:\leisure\agent-im` / Ubuntu `/home/ubuntu/agent-im`），不再从临时/功能 worktree 启动或维护专用运行 worktree；`D:\leisure\agent-im\app\data\start-matrix.cmd` 的代码目录与 webDist 需指向 main 工作区（历史数据目录 `D:\leisure\agent-im\app\data` 保持不变，不纳入 git）。
+- 开发与上线流程：各 Agent 使用**各自独立的 git worktree** 修改（不要直接改 main checkout）；在 worktree 分支运行测试/lint/build 后提交，开 PR 合入 `main`（禁止直接 push main）；合并后由 admin 在 main 工作区 `git pull --ff-only`（或 fast-forward）并重启服务，改动才生效。
+- 隔离：不同 Agent 不共用工作 worktree；测试/worktree 路径、端口、数据目录按需隔离；不要提交密钥、token、个人数据或运行日志。

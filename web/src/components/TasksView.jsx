@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import Icon from "./Icon";
 import TaskDetailModal from "./TaskDetailModal";
+import TaskGraph from "./TaskGraph";
+import EmptyState from "./EmptyState";
+import LoadingState from "./LoadingState";
 
 const STATUS = {
   pending: "待处理",
@@ -40,16 +43,13 @@ function acceptanceState(task) {
   return "";
 }
 
-function sortByUpdated(a, b) {
-  return String(b.updatedAt ?? b.createdAt ?? "").localeCompare(String(a.updatedAt ?? a.createdAt ?? ""));
-}
-
-export default function TasksView({ data, onNew, onOpenRoom, onBack }) {
+export default function TasksView({ data, onNew, onOpenRoom, onBack, embedded = false, refreshSignal = 0 }) {
   const [tasks, setTasks] = useState([]);
   const [graph, setGraph] = useState(null);
   const [mode, setMode] = useState("list");
   const [filter, setFilter] = useState("open");
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState(null);
   const [detailTask, setDetailTask] = useState(null);
 
@@ -64,15 +64,18 @@ export default function TasksView({ data, onNew, onOpenRoom, onBack }) {
       setError("");
     } catch (err) {
       setError(err.message);
+    } finally {
+      setLoading(false);
     }
   };
 
   useEffect(() => {
+    setLoading(true);
     load();
     const timer = setInterval(load, 3000);
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode]);
+  }, [mode, refreshSignal]);
 
   async function act(task, action) {
     setBusyId(task.id);
@@ -103,36 +106,6 @@ export default function TasksView({ data, onNew, onOpenRoom, onBack }) {
     () => new Map((graph?.blocked ?? []).map((entry) => [entry.taskId, entry])),
     [graph],
   );
-
-  const graphRows = useMemo(() => {
-    if (!graph) return [];
-    const visibleTasks = tasks.filter((task) => {
-      if (filter === "open") return !TERMINAL.has(task.status);
-      if (filter) return task.status === filter;
-      return true;
-    });
-    const visibleIds = new Set(visibleTasks.map((task) => task.id));
-    const visibleById = new Map(visibleTasks.map((task) => [task.id, task]));
-    const children = graph.children ?? {};
-    const rows = [];
-    const visited = new Set();
-    function walk(task, depth) {
-      if (!task || visited.has(task.id)) return;
-      visited.add(task.id);
-      rows.push({ task, depth });
-      for (const childId of children[task.id] ?? []) {
-        const child = visibleById.get(childId);
-        if (child) walk(child, depth + 1);
-      }
-    }
-    const roots = visibleTasks
-      .filter((task) => !task.parentId || !visibleIds.has(task.parentId))
-      .sort(sortByUpdated);
-    for (const root of roots) walk(root, 0);
-    // Parent/child cycles or hidden ancestors must not make tasks disappear.
-    for (const task of [...visibleTasks].sort(sortByUpdated)) walk(task, 0);
-    return rows;
-  }, [graph, tasks, filter]);
 
   function blockerText(entry) {
     if (!entry) return "";
@@ -165,22 +138,24 @@ export default function TasksView({ data, onNew, onOpenRoom, onBack }) {
       ];
 
   return (
-    <section className="tasks-view">
-      <header className="view-head">
-        <button type="button" className="icon-btn only-mobile" onClick={onBack} aria-label="返回会话列表">
-          <Icon name="back" />
-        </button>
-        <div className="view-title">
-          <h2>任务</h2>
-          <p>持久任务台账；到期会派发到房间，重启不丢</p>
-        </div>
-        <div className="view-actions">
-          <button type="button" className="primary" onClick={onNew}>
-            <Icon name="plus" size={16} />
-            新建任务
+    <section className={`tasks-view${embedded ? " embedded" : ""}`}>
+      {!embedded ? (
+        <header className="view-head">
+          <button type="button" className="icon-btn only-mobile" onClick={onBack} aria-label="返回会话列表">
+            <Icon name="back" />
           </button>
-        </div>
-      </header>
+          <div className="view-title">
+            <h2>任务</h2>
+            <p>持久任务台账；到期会派发到房间，重启不丢</p>
+          </div>
+          <div className="view-actions">
+            <button type="button" className="primary" onClick={onNew}>
+              <Icon name="plus" size={16} />
+              新建任务
+            </button>
+          </div>
+        </header>
+      ) : null}
 
       <div className="tasks-filters">
         <label className="field compact">
@@ -214,7 +189,23 @@ export default function TasksView({ data, onNew, onOpenRoom, onBack }) {
         <span className="tasks-count">{visible.length} 个任务</span>
       </div>
 
-      {error && <p className="form-error">{error}</p>}
+      {error ? (
+        <div className="inline-error" role="alert">
+          <span className="inline-error-title">载入失败</span>
+          <span className="form-error">{error}</span>
+          <button
+            type="button"
+            className="ghost small"
+            onClick={() => {
+              setLoading(true);
+              load();
+            }}
+          >
+            重试
+          </button>
+        </div>
+      ) : null}
+      {loading && !tasks.length && !error ? <LoadingState label="正在加载任务…" rows={3} cards /> : null}
 
       {mode === "graph" ? (
         <div className="task-graph-list">
@@ -226,56 +217,33 @@ export default function TasksView({ data, onNew, onOpenRoom, onBack }) {
               ))}
             </div>
           )}
-          {graphRows.map(({ task, depth }) => {
-            const owner = task.ownerName || names.get(task.owner) || "未指定";
-            const acceptance = acceptanceState(task);
-            const blocked = blockerText(blockedById.get(task.id));
-            const childCount = (graph?.children?.[task.id] ?? []).length;
-            const parentTitle = task.parentId ? titleOf(task.parentId) : "—";
-            return (
-              <article
-                className={`task-graph-node status-${task.status}`}
-                key={task.id}
-                style={{ "--task-depth": depth }}
-              >
-                <div className="task-graph-node-head">
-                  <span className={`task-status status-${task.status}`}>
-                    {STATUS[task.status] ?? task.status}
-                  </span>
-                  <button type="button" className="task-graph-title" onClick={() => setDetailTask(task)}>
-                    {task.title}
-                  </button>
-                  {task.kind === "group" && <span className="task-graph-badge">group</span>}
-                  {task.kind === "verify" && <span className="task-graph-badge">verify</span>}
-                  {ready.has(task.id) && <span className="task-graph-badge ready">ready</span>}
-                  {acceptance && (
-                    <span className={`task-graph-badge ${acceptance === "验收失败" ? "danger" : ""}`}>
-                      {acceptance}
-                    </span>
-                  )}
-                  {task.needsAttention && <span className="task-attention">需关注</span>}
-                </div>
-                <p className="task-meta">
-                  负责人：{owner} · 父：{parentTitle} · 子任务 {childCount}
-                  {task.roomName
-                    ? ` · 房间：${task.roomName}`
-                    : task.roomId
-                      ? " · 房间已删除"
-                      : " · 未绑定房间"}
-                  {task.assignee ? ` · 认领：${names.get(task.assignee) || task.assignee}` : ""}
-                </p>
-                {blocked && <p className="task-graph-blockers">阻塞：{blocked}</p>}
-                {blockedById.get(task.id)?.hiddenDependency && (
-                  <p className="task-graph-blockers">有不可见的依赖/子任务仍在阻塞此任务。</p>
-                )}
-              </article>
-            );
-          })}
-          {!graphRows.length && !error && (
-            <p className="muted">
-              {graph ? "还没有任务。新建一个，到期会自动派发到房间。" : "加载任务图中…"}
-            </p>
-          )}
+          {visible.length > 0 ? (
+            <TaskGraph
+              tasks={visible}
+              graph={graph}
+              ready={ready}
+              blockedById={blockedById}
+              names={names}
+              statusLabels={STATUS}
+              acceptanceOf={acceptanceState}
+              blockerText={blockerText}
+              titleOf={titleOf}
+              onOpenTask={(task) => setDetailTask(task)}
+            />
+          ) : null}
+          {!visible.length && !error && !loading && graph ? (
+            <EmptyState
+              icon="tasks"
+              title={filter ? "当前筛选下没有任务" : "还没有任务"}
+              description={
+                filter
+                  ? "可以切换到「全部」查看所有任务，或新建一个任务。"
+                  : "新建一个任务，绑定房间并设置到期时间后会自动派发。"
+              }
+              actionLabel={filter ? "查看全部" : "新建任务"}
+              onAction={() => (filter ? setFilter("") : onNew?.())}
+            />
+          ) : null}
         </div>
       ) : (
         <div className="task-list">
@@ -399,7 +367,19 @@ export default function TasksView({ data, onNew, onOpenRoom, onBack }) {
               </article>
             );
           })}
-          {!visible.length && <p className="muted">还没有任务。新建一个，到期会自动派发到房间。</p>}
+          {!visible.length && !loading && !error ? (
+            <EmptyState
+              icon="tasks"
+              title={filter ? "当前筛选下没有任务" : "还没有任务"}
+              description={
+                filter
+                  ? "可以切换到「全部」查看所有任务，或新建一个任务。"
+                  : "新建一个任务，绑定房间并设置到期时间后会自动派发。"
+              }
+              actionLabel={filter ? "查看全部" : "新建任务"}
+              onAction={() => (filter ? setFilter("") : onNew?.())}
+            />
+          ) : null}
         </div>
       )}
 

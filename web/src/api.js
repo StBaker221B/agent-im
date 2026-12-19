@@ -27,9 +27,35 @@ async function request(path, { method = "GET", body } = {}) {
   return data;
 }
 
+async function requestRaw(path, { method = "PUT", body, headers = {} } = {}) {
+  const res = await fetch(path, { method, headers, body });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    // non-JSON error body; leave data null
+  }
+  if (!res.ok) {
+    if (res.status === 401 && !path.startsWith("/api/auth/")) unauthorizedHandler?.();
+    const error = new Error(data?.error ?? `${res.status} ${res.statusText}`);
+    error.status = res.status;
+    error.code = data?.code;
+    throw error;
+  }
+  return data;
+}
+
 export const api = {
   authMe: () => request("/api/auth/me"),
   updateMe: (payload) => request("/api/auth/me", { method: "PATCH", body: payload }),
+  uploadAvatar: (file) =>
+    requestRaw("/api/me/avatar", {
+      method: "POST",
+      body: file,
+      headers: { "Content-Type": file?.type || "application/octet-stream" },
+    }),
+  removeAvatar: () => request("/api/me/avatar", { method: "DELETE" }),
   authConfig: () => request("/api/auth/config"),
   login: (username, password) => request("/api/auth/login", { method: "POST", body: { username, password } }),
   logout: () => request("/api/auth/logout", { method: "POST", body: {} }),
@@ -69,6 +95,48 @@ export const api = {
   intake: (problem) => request("/api/intake", { method: "POST", body: { problem } }),
   tasks: () => request("/api/tasks"),
   taskGraph: () => request("/api/tasks/graph"),
+  goals: ({ status = "", ownerId = "" } = {}) => {
+    const params = new URLSearchParams();
+    if (status) params.set("status", status);
+    if (ownerId) params.set("ownerId", ownerId);
+    const query = params.toString();
+    return request(`/api/goals${query ? `?${query}` : ""}`);
+  },
+  goal: (goalId) => request(`/api/goals/${encodeURIComponent(goalId)}`),
+  createGoal: (payload) => request("/api/goals", { method: "POST", body: payload }),
+  updateGoal: (goalId, payload) =>
+    request(`/api/goals/${encodeURIComponent(goalId)}`, { method: "PATCH", body: payload }),
+  deleteGoal: (goalId) => request(`/api/goals/${encodeURIComponent(goalId)}`, { method: "DELETE" }),
+  addGoalCheckpoint: (goalId, text) =>
+    request(`/api/goals/${encodeURIComponent(goalId)}/checkpoint`, {
+      method: "POST",
+      body: { text },
+    }),
+  automations: ({ enabled = "", trigger = "" } = {}) => {
+    const params = new URLSearchParams();
+    if (enabled !== "") params.set("enabled", String(enabled));
+    if (trigger) params.set("trigger", trigger);
+    const query = params.toString();
+    return request(`/api/automations${query ? `?${query}` : ""}`);
+  },
+  automation: (ruleId) => request(`/api/automations/${encodeURIComponent(ruleId)}`),
+  createAutomation: (payload) => request("/api/automations", { method: "POST", body: payload }),
+  updateAutomation: (ruleId, payload) =>
+    request(`/api/automations/${encodeURIComponent(ruleId)}`, { method: "PATCH", body: payload }),
+  deleteAutomation: (ruleId) =>
+    request(`/api/automations/${encodeURIComponent(ruleId)}`, { method: "DELETE" }),
+  automationRuns: (ruleId, { status = "", limit = 50, cursor = "" } = {}) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (status) params.set("status", status);
+    if (cursor) params.set("cursor", cursor);
+    return request(`/api/automations/${encodeURIComponent(ruleId)}/runs?${params}`);
+  },
+  automationRun: (runId) => request(`/api/automation-runs/${encodeURIComponent(runId)}`),
+  rotateAutomationWebhookSecret: (ruleId) =>
+    request(`/api/automations/${encodeURIComponent(ruleId)}/rotate-webhook-secret`, {
+      method: "POST",
+      body: {},
+    }),
   turns: ({ status = "", limit = 50 } = {}) => {
     const params = new URLSearchParams({ limit: String(limit) });
     if (status) params.set("status", status);
@@ -331,6 +399,21 @@ export const api = {
       method: "POST",
       body: {},
     }),
+  agentKnowledge: (agentId) => request(`/api/agents/${encodeURIComponent(agentId)}/knowledge`),
+  saveAgentKnowledge: (agentId, name, content) =>
+    request(`/api/agents/${encodeURIComponent(agentId)}/knowledge/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      body: { content },
+    }),
+  deleteAgentKnowledge: (agentId, name) =>
+    request(`/api/agents/${encodeURIComponent(agentId)}/knowledge/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
+  reloadAgentKnowledge: (agentId) =>
+    request(`/api/agents/${encodeURIComponent(agentId)}/knowledge/reload`, {
+      method: "POST",
+      body: {},
+    }),
   search: (q, { cursor = null, limit = 50 } = {}) =>
     request(
       `/api/search?q=${encodeURIComponent(q)}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
@@ -353,4 +436,27 @@ export const api = {
       method: "POST",
       body: { filename, contentType, data, text },
     }),
+  uploadInit: (roomId, payload) =>
+    request(`/api/rooms/${encodeURIComponent(roomId)}/upload/init`, {
+      method: "POST",
+      body: payload,
+    }),
+  uploadChunk: (roomId, uploadId, offset, buffer) =>
+    requestRaw(
+      `/api/rooms/${encodeURIComponent(roomId)}/upload/${encodeURIComponent(uploadId)}?offset=${offset}`,
+      {
+        method: "PUT",
+        body: buffer,
+        headers: { "Content-Type": "application/octet-stream" },
+      },
+    ),
+  uploadComplete: (roomId, uploadId, { text = "" } = {}) =>
+    request(`/api/rooms/${encodeURIComponent(roomId)}/upload/${encodeURIComponent(uploadId)}/complete`, {
+      method: "POST",
+      body: { text },
+    }),
+  uploadCancel: (roomId, uploadId) =>
+    request(`/api/rooms/${encodeURIComponent(roomId)}/upload/${encodeURIComponent(uploadId)}`, {
+      method: "DELETE",
+    }).catch(() => null),
 };

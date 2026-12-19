@@ -13,10 +13,13 @@ import {
   renameSync,
   unlinkSync,
   mkdtempSync,
+  rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { buildAgentPrompt } from "./reply.mjs";
+
+let promptFileSequence = 0;
 
 // Generic pre-tool approval bridge, generated only when a runtime profile
 // declares an auto-wirable approvalHook and the caller opts in. It reuses the
@@ -30,6 +33,8 @@ const wire = String(process.env.AGENT_IM_APPROVAL_WIRE || runtime).trim();
 const url = String(process.env.AGENT_IM_TOOL_GATE_URL || "").trim();
 const token = String(process.env.AGENT_IM_TOOL_GATE_TOKEN || "").trim();
 const agentId = String(process.env.AGENT_IM_TOOL_GATE_AGENT || "").trim();
+const laneKey = String(process.env.AGENT_IM_LANE_KEY || "").trim();
+const slotId = String(process.env.AGENT_IM_SLOT_ID || "").trim();
 const timeoutMs = Number(process.env.AGENT_IM_APPROVAL_TIMEOUT_MS) || 8000;
 const failOpen = process.env.AGENT_IM_TOOL_GATE_FAIL_OPEN === "1";
 
@@ -67,6 +72,8 @@ try {
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
     body: JSON.stringify({
       agentId,
+      ...(laneKey ? { laneKey } : {}),
+      ...(slotId ? { slotId } : {}),
       tool: event.tool_name ?? event.tool ?? null,
       input: event.tool_input ?? event.toolInput ?? null,
       toolUseId: event.tool_use_id ?? event.toolUseId ?? null,
@@ -199,6 +206,7 @@ export class CliAdapter {
     this.env = { ...process.env, ...(profile.env ?? {}), ...(opts.env ?? {}) };
     this.sessionScope = opts.sessionScope ?? "room";
     this.sessionStorePath = opts.sessionStorePath ?? null;
+    this.ownsPromptDir = !opts.promptDir;
     this.promptDir = opts.promptDir ?? mkdtempSync(join(tmpdir(), "agent-im-cli-"));
     this.log = opts.log ?? (() => {});
     this.spawnFn = opts.spawnFn ?? spawn;
@@ -293,6 +301,8 @@ export class CliAdapter {
   async health() {
     return [...this.sessions.values()].map((s) => ({
       key: s.key,
+      laneKey: s.laneKey ?? null,
+      slotId: s.slotId ?? null,
       pid: s.child?.pid,
       alive: Boolean(s.child && !s.exited),
       sessionId: s.sessionId,
@@ -301,11 +311,13 @@ export class CliAdapter {
   }
 
   keyFor(ctx) {
+    if (ctx?.forceLaneSession) return `${ctx.roomId}/${ctx.threadId}`;
     if (this.sessionScope === "agent") return `agent:${this.agentId}`;
     return `${ctx.roomId}/${ctx.threadId}`;
   }
 
   async ensureSession(ctx) {
+    if (this.closed) throw new Error("adapter closed");
     const key = this.keyFor(ctx);
     let session = this.sessions.get(key);
     if (!session) {
@@ -316,10 +328,21 @@ export class CliAdapter {
         exited: true,
         pending: null,
         stderr: "",
+        laneKey: ctx.laneKey ?? null,
+        slotId: ctx.slotId ?? null,
+        forceLaneSession: Boolean(ctx.forceLaneSession),
       };
       this.sessions.set(key, session);
+    } else {
+      if (ctx.laneKey) session.laneKey = ctx.laneKey;
+      if (ctx.slotId) session.slotId = ctx.slotId;
+      session.forceLaneSession = Boolean(ctx.forceLaneSession);
     }
     return session;
+  }
+
+  async releaseSession(sessionRef) {
+    if (sessionRef?.key) this.sessions.delete(sessionRef.key);
   }
 
   #composePrompt(envelope) {
@@ -355,7 +378,7 @@ export class CliAdapter {
     const resumeId = turn.state.sessionId;
     let promptPath = null;
     if (this.profile.promptMode === "file") {
-      promptPath = join(this.promptDir, `prompt-${process.pid}-${Date.now()}.txt`);
+      promptPath = join(this.promptDir, `prompt-${process.pid}-${Date.now()}-${++promptFileSequence}.txt`);
       writeFileSync(promptPath, prompt, "utf8");
       turn.promptPath = promptPath;
     }
@@ -424,20 +447,26 @@ export class CliAdapter {
       }
     }
     const cwd = execution?.cwd ?? this.cwd;
+    const env = {
+      ...this.env,
+      AGENT_IM_AGENT_ID: this.agentId,
+      ...(session.laneKey ? { AGENT_IM_LANE_KEY: session.laneKey } : {}),
+      ...(session.slotId ? { AGENT_IM_SLOT_ID: session.slotId } : {}),
+    };
     const child = useShell
       ? this.spawnFn(
           process.env.ComSpec || "cmd.exe",
           ["/d", "/s", "/c", [command, ...args].map(quoteArg).join(" ")],
           {
             cwd,
-            env: this.env,
+            env,
             stdio: ["pipe", "pipe", "pipe"],
             windowsHide: true,
           },
         )
       : this.spawnFn(command, spawnArgs, {
           cwd,
-          env: this.env,
+          env,
           stdio: ["pipe", "pipe", "pipe"],
           windowsHide: true,
         });
@@ -593,6 +622,9 @@ export class CliAdapter {
         turn.finished = true;
         turn.queue.fail(new Error("adapter closed"));
       }
+    }
+    if (this.ownsPromptDir) {
+      rmSync(this.promptDir, { recursive: true, force: true });
     }
   }
 }

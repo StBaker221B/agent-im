@@ -84,10 +84,16 @@ export function decideToolGate({
   toolInput = null,
   roomId = null,
   turnId = null,
+  laneKey = null,
+  slotId = null,
+  epoch = null,
+  approvalId = null,
+  waitForApproval = false,
   approvals,
   forceGate = false,
   mode = "high_risk",
   timeoutAction = "pause",
+  timeoutMs = 10 * 60 * 1000,
   requestedBy = null,
   executionRoot = null,
   requireExecutionRoot = false,
@@ -154,16 +160,106 @@ export function decideToolGate({
   if (approvals.isAlwaysAllowed({ agentId: agent.id, roomId, tool })) {
     return { allow: true, reason: "always_allow" };
   }
-  const approved = approvals.consumeApproved?.({ agentId: agent.id, roomId, tool });
+  const requestedApproval = approvalId ? (approvals.get?.(String(approvalId).trim()) ?? null) : null;
+  if (approvalId) {
+    const sameScope =
+      requestedApproval &&
+      requestedApproval.agentId === agent.id &&
+      (requestedApproval.roomId ?? null) === (roomId ?? null) &&
+      requestedApproval.tool === tool &&
+      (requestedApproval.laneKey ?? null) === (laneKey ?? null) &&
+      (requestedApproval.slotId ?? null) === (slotId ?? null) &&
+      (requestedApproval.turnId ?? null) === (turnId ?? null) &&
+      (requestedApproval.epoch ?? null) === (epoch ?? null);
+    if (!sameScope) {
+      return {
+        allow: false,
+        reason: "approval_scope_mismatch",
+        approvalId: requestedApproval?.id ?? String(approvalId),
+        final: true,
+        message: "审批请求已失效或与当前工具调用不匹配",
+      };
+    }
+    if (requestedApproval.status === "approved") {
+      const approved = approvals.consumeApproved?.({
+        approvalId: requestedApproval.id,
+        agentId: agent.id,
+        roomId,
+        tool,
+        laneKey,
+        slotId,
+        turnId,
+        epoch,
+      });
+      if (approved) {
+        return {
+          allow: true,
+          reason: "approved_once",
+          approvalId: approved.id,
+          expiresAt: approved.expiresAt,
+        };
+      }
+      return {
+        allow: false,
+        reason: "approval_no_longer_valid",
+        approvalId: requestedApproval.id,
+        final: true,
+        expiresAt: requestedApproval.expiresAt,
+        message: `工具 ${tool} 的审批已过期或已使用`,
+      };
+    }
+    if (requestedApproval.status === "pending") {
+      return {
+        allow: false,
+        reason: "pending",
+        approvalId: requestedApproval.id,
+        expiresAt: requestedApproval.expiresAt,
+        wait: Boolean(requestedApproval.waitForApproval),
+        message: `工具 ${tool} 等待人类批准（${requestedApproval.id}）`,
+      };
+    }
+    const labels = {
+      denied: "已拒绝",
+      paused: "已暂停",
+      stale: "已失效",
+    };
+    return {
+      allow: false,
+      reason: requestedApproval.status,
+      approvalId: requestedApproval.id,
+      expiresAt: requestedApproval.expiresAt,
+      final: true,
+      message: `工具 ${tool} 的审批${labels[requestedApproval.status] ?? `状态为 ${requestedApproval.status}`}`,
+    };
+  }
+  const approved = approvals.consumeApproved?.({
+    agentId: agent.id,
+    roomId,
+    tool,
+    laneKey,
+    slotId,
+    turnId,
+    epoch,
+  });
   if (approved) return { allow: true, reason: "approved_once", approvalId: approved.id };
   const pending = approvals
     .list({ status: "pending", agentId: agent.id, roomId, limit: 100 })
-    .find((approval) => approval.tool === tool);
+    .find(
+      (approval) =>
+        approval.tool === tool &&
+        (approval.laneKey ?? null) === (laneKey ?? null) &&
+        (laneKey == null ||
+          ((approval.slotId ?? null) === (slotId ?? null) &&
+            (approval.turnId ?? null) === (turnId ?? null) &&
+            (approval.epoch ?? null) === (epoch ?? null))),
+    );
   if (pending) {
     return {
       allow: false,
       reason: "pending",
       approvalId: pending.id,
+      expiresAt: pending.expiresAt,
+      wait: Boolean(pending.waitForApproval),
       message: `工具 ${tool} 等待人类批准（${pending.id}）`,
     };
   }
@@ -171,15 +267,22 @@ export function decideToolGate({
     agentId: agent.id,
     roomId,
     turnId,
+    laneKey,
+    slotId,
+    epoch,
     tool,
     risk,
     requestedBy,
+    timeoutMs,
     timeoutAction: timeoutAction === "deny" ? "deny" : "pause",
+    waitForApproval,
   });
   return {
     allow: false,
     reason: "created",
     approvalId: approval.id,
+    expiresAt: approval.expiresAt,
+    wait: Boolean(approval.waitForApproval),
     message: `工具 ${tool} 需要人类批准（${approval.id}），已加入待办`,
   };
 }

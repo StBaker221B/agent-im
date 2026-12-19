@@ -22,6 +22,9 @@ import { join } from "node:path";
 const DEFAULT_FILES = [
   "state.json",
   "tasks.json",
+  "goals.json",
+  "automations.json",
+  "automation-runs.json",
   "turns.json",
   "approvals.json",
   "host-approvals.json",

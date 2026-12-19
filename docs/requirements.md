@@ -57,6 +57,7 @@
 
 - 支持 runtime：`claude`、`codex`、`hermes`、`openclaw`、`dsh`、`script`（确定性测试/演示）；真实 CLI 适配（streaming/工具事件/session 续跑）。
 - Agent 配置：显示名、角色模板 + 额外 roles 标签、wakePolicy、triage（冷却/每小时上限/skipAcks）、toolsMode（template/full/off）、toolGate、fullAccess、workspaceOnly、dailyBudgetUsd、contextWindow、autoHandoff/autoHandoffPercent、model、hermesProfile/dshProfile、sessionScope（room/agent）、visibility、teamIds、hostId（local / `peer:<nodeId>` / `org:<hostId>` / `host_...`）、allowPeerDm、ownerId、grants、systemPrompt。
+- 模型策略：Agent 的 `model` 字段通过共享纯校验函数校验；拒绝 `deepseek-v4-pro` 及其大小写/首尾空白/带 provider 前缀或后缀变体（如 `deepseek-v4-pro[1m]`、`deepseek/deepseek-v4-pro`），`createAgent`/`updateAgent` 返回 400 且不创建、不修改 Agent；允许 `deepseek-flash`、`deepseek-flash[1m]`、`deepseek/deepseek-flash`、空字符串与 `null`；保留 `app/model-pricing.mjs` 历史计价条目，不改已有 Agent、CLI 参数，不新增默认回退。
 - 生命周期：创建（自动注册 Matrix 用户与 agent home）/暂停恢复/软删除/恢复/重置会话/交接快照（handoff）/确定性压缩（compact）/自动上下文 handoff 与会话轮换/中断停止/全局暂停恢复/硬 kill 恢复。
 - **在线配置更新**：通过 PATCH/UI 保存影响 runtime 的字段（模板、工具、model、cwd、sessionScope、toolGate、fullAccess、hostId、systemPrompt）时，必须替换正在使用的 runtime（关闭旧实例且不能误关新实例），无需重启进程。
 - **ToolGate（Claude/Codex）**：

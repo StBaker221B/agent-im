@@ -2095,6 +2095,238 @@ test("ACK acknowledges a message without posting a room message", async () => {
   }
 });
 
+test("external ACK marker matches gateway ACK event, delivery and inbox-close semantics", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-ack-parity-"));
+  try {
+    const turnStore = new TurnStore(join(dir, "turns.json"));
+    const acks = [];
+    const built = await setup(dir, {
+      busMode: true,
+      turnStore,
+      onEvent: (event) => {
+        if (event.type === "ack") acks.push(event);
+      },
+      mockReply: (envelope) => `ACK: ${envelope.message.id}`,
+    });
+    await built.gateway.start();
+    await waitFor(() => built.engine.rooms.has(GROUP), "room ensured");
+    const thread = built.engine.getThread(GROUP, "main");
+    const initialMessages = thread.messages.length;
+    const gwTrigger = await built.bus.send(HUMAN, GROUP, {
+      text: "@claude-dev ack gateway",
+      mentions: [CLAUDE],
+    });
+    await waitFor(() => acks.length === 1 && acks[0].messageId === gwTrigger.eventId, "gateway ack");
+    assert.equal(thread.messages.length, initialMessages + 1, "gateway ACK posts no room message");
+    const gwTurn = turnStore.findByTrigger({
+      roomId: GROUP,
+      threadId: "main",
+      triggerEventId: gwTrigger.eventId,
+      agentId: CLAUDE,
+    });
+    assert.equal(gwTurn?.status, "sent");
+    assert.equal(gwTurn?.outboundEventId, null);
+    await waitFor(
+      () =>
+        built.gateway.inboxList({ agentId: CLAUDE }).find((item) => item.eventId === gwTrigger.eventId)
+          ?.status === "processed",
+      "gateway ACK closes inbox",
+    );
+    assert.equal(built.gateway.deliveryFor(gwTrigger.eventId)?.[CLAUDE], "processed");
+
+    assert.equal(built.gateway.setDriver(CLAUDE, "external").ok, true);
+    const extTrigger = await built.bus.send(HUMAN, GROUP, {
+      text: "@claude-dev ack external",
+      mentions: [CLAUDE],
+    });
+    await waitFor(
+      () =>
+        built.gateway.inboxList({ agentId: CLAUDE }).find((item) => item.eventId === extTrigger.eventId)
+          ?.reason === "external_driver",
+      "external wake pending",
+    );
+    const beforeExtAck = thread.messages.length;
+    const result = await built.gateway.externalSend(CLAUDE, {
+      roomId: GROUP,
+      text: `ACK: ${extTrigger.eventId}`,
+      correlationId: "ext-ack-1",
+    });
+    assert.equal(result.action, "ack");
+    assert.equal(result.sent, false);
+    assert.equal(result.eventId, null);
+    await waitFor(() => acks.length === 2, "external ack event");
+    assert.equal(acks[1].messageId, extTrigger.eventId);
+    assert.equal(acks[1].agentId, acks[0].agentId);
+    assert.equal(acks[1].roomId, acks[0].roomId);
+    assert.equal(acks[1].threadId, acks[0].threadId);
+    assert.equal(acks[1].turnId, null);
+    assert.equal(thread.messages.length, beforeExtAck, "external ACK posts no room message");
+    assert.equal(built.gateway.deliveryFor(extTrigger.eventId)?.[CLAUDE], "processed");
+    assert.equal(
+      built.gateway.inboxList({ agentId: CLAUDE }).find((item) => item.eventId === extTrigger.eventId)
+        ?.status,
+      "processed",
+    );
+    assert.equal(
+      turnStore.findByTrigger({
+        roomId: GROUP,
+        threadId: "main",
+        triggerEventId: extTrigger.eventId,
+        agentId: CLAUDE,
+      }),
+      null,
+      "external driver ACK creates no turn",
+    );
+    const auditLines = readFileSync(join(dir, "audit.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const ackAudits = auditLines.filter((entry) => entry.kind === "message_ack");
+    assert.deepEqual(
+      ackAudits.map((entry) => entry.messageId),
+      [gwTrigger.eventId, extTrigger.eventId],
+    );
+    await built.gateway.stop();
+    await built.bus.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("auto replay skips external-driver pending inbox but manual replay still runs it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-external-replay-"));
+  try {
+    const turnStore = new TurnStore(join(dir, "turns.json"));
+    const built = await setup(dir, {
+      busMode: true,
+      turnStore,
+      autoReplay: true,
+      autoReplayIntervalMs: 50,
+    });
+    await built.gateway.start();
+    await waitFor(() => built.engine.rooms.has(GROUP), "room ensured");
+    assert.equal(built.gateway.setDriver(CLAUDE, "external").ok, true);
+    const { eventId } = await built.bus.send(HUMAN, GROUP, {
+      text: "@claude-dev queued while external",
+      mentions: [CLAUDE],
+    });
+    await waitFor(
+      () =>
+        built.gateway.inboxList({ agentId: CLAUDE }).find((item) => item.eventId === eventId)?.reason ===
+        "external_driver",
+      "external pending inbox",
+    );
+    assert.equal(built.gateway.setDriver(CLAUDE, "gateway").ok, true);
+    await sleep(300);
+    assert.equal(built.mock.calls.length, 0, "auto replay must not start a turn");
+    assert.equal(
+      turnStore.findByTrigger({
+        roomId: GROUP,
+        threadId: "main",
+        triggerEventId: eventId,
+        agentId: CLAUDE,
+      }),
+      null,
+    );
+    const record = built.gateway.inboxList({ agentId: CLAUDE }).find((item) => item.eventId === eventId);
+    assert.equal(record.status, "pending");
+    assert.equal(record.reason, "external_driver");
+    const auto = await built.gateway.replayInbox({
+      agentId: CLAUDE,
+      statuses: ["pending"],
+      reason: "auto_replay",
+    });
+    assert.equal(auto.replayed, 0);
+    assert.equal(auto.skipped, 0);
+    assert.equal(built.mock.calls.length, 0);
+    const manual = await built.gateway.replayInbox({
+      agentId: CLAUDE,
+      eventId,
+      reason: "replay",
+    });
+    assert.equal(manual.replayed, 1, JSON.stringify(manual));
+    await waitFor(() => built.mock.calls.length === 1, "manual replay starts turn");
+    await built.gateway.stop();
+    await built.bus.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("auto replay is not starved by protected external pending rows ahead of the limit", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-external-replay-starvation-"));
+  try {
+    const built = await setup(dir, { busMode: true });
+    await built.gateway.start();
+    await waitFor(() => built.engine.rooms.has(GROUP), "room ensured");
+    assert.equal(built.gateway.setDriver(CLAUDE, "external").ok, true);
+    const protectedIds = [];
+    for (let index = 0; index < 10; index += 1) {
+      const { eventId } = await built.bus.send(HUMAN, GROUP, {
+        text: `@claude-dev protected external ${index}`,
+        mentions: [CLAUDE],
+      });
+      protectedIds.push(eventId);
+    }
+    await waitFor(() => {
+      const pending = built.gateway.inboxList({ agentId: CLAUDE, status: "pending" });
+      return pending.length === 10 && pending.every((record) => record.reason === "external_driver");
+    }, "10 protected external pending rows");
+    assert.equal(built.gateway.setDriver(CLAUDE, "gateway").ok, true);
+    built.gateway.drainingAgents.add(CLAUDE);
+    let normalId;
+    try {
+      const sent = await built.bus.send(HUMAN, GROUP, {
+        text: "@claude-dev normal pending behind protected rows",
+        mentions: [CLAUDE],
+      });
+      normalId = sent.eventId;
+      await waitFor(
+        () =>
+          built.gateway.inboxList({ agentId: CLAUDE }).find((record) => record.eventId === normalId)
+            ?.status === "pending",
+        "normal pending row",
+      );
+    } finally {
+      built.gateway.drainingAgents.delete(CLAUDE);
+    }
+    const first = await built.gateway.replayInbox({
+      agentId: CLAUDE,
+      limit: 10,
+      statuses: ["pending"],
+      reason: "auto_replay",
+    });
+    assert.equal(first.replayed, 1, JSON.stringify(first));
+    await waitFor(() => built.mock.calls.length === 1, "normal pending replayed");
+    const after = built.gateway.inboxList({ agentId: CLAUDE });
+    for (const id of protectedIds) {
+      const record = after.find((item) => item.eventId === id);
+      assert.equal(record.status, "pending");
+      assert.equal(record.reason, "external_driver");
+    }
+    const second = await built.gateway.replayInbox({
+      agentId: CLAUDE,
+      limit: 10,
+      statuses: ["pending"],
+      reason: "auto_replay",
+    });
+    assert.equal(second.replayed, 0, "repeated auto_replay stays starved-free");
+    assert.equal(built.mock.calls.length, 1);
+    const manual = await built.gateway.replayInbox({
+      agentId: CLAUDE,
+      eventId: protectedIds[0],
+      reason: "replay",
+    });
+    assert.equal(manual.replayed, 1, JSON.stringify(manual));
+    await waitFor(() => built.mock.calls.length === 2, "manual replay of protected row");
+    await built.gateway.stop();
+    await built.bus.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("ingress queue waits when pendingQueue reaches maxQueueDepth", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-queue-"));
   try {
@@ -3131,6 +3363,84 @@ test("selfCheckSignals classifies DM, reply-to-agent and owned-task messages as 
     assert.equal(addressedIds.includes("$task-2"), false, "task owned by another agent is not addressed");
     assert.equal(signals.ambiguousCount, 0);
     assert.ok(signals.addressedRooms.includes(DM));
+    await gateway.stop();
+  } finally {
+    await gatewayRef?.stop().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("external driver keeps wakes in inbox, skips replay and sends via shared reply markers", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-external-driver-"));
+  const auditEvents = [];
+  let gatewayRef = null;
+  try {
+    const { gateway, bus, mock } = await setup(dir, {
+      busMode: true,
+      audit: { write: (event) => auditEvents.push(event) },
+      mockReply: () => "PASS",
+    });
+    gatewayRef = gateway;
+    await gateway.start();
+    const switched = gateway.setDriver(CLAUDE, "external");
+    assert.equal(switched.ok, true);
+    const mention = await bus.clientFor(HUMAN).send(GROUP, {
+      text: "@claude-dev hello while external",
+      mentions: [CLAUDE],
+    });
+    await waitFor(
+      () =>
+        gateway
+          .inboxList({ agentId: CLAUDE })
+          .some(
+            (record) =>
+              record.eventId === mention.eventId &&
+              record.status === "pending" &&
+              record.reason === "external_driver",
+          ),
+      "wake lands in inbox pending",
+    );
+    assert.equal(mock.calls.length, 0, "external driver never pulls runtime");
+    const replay = await gateway.selfCheckReplay(CLAUDE, {
+      eventId: mention.eventId,
+      roomId: GROUP,
+      threadId: "main",
+    });
+    assert.equal(replay.replayed, false);
+    assert.equal(replay.reason, "external_driver");
+    assert.equal(replay.handled, true);
+    assert.equal(mock.calls.length, 0, "self-check replay respects external driver");
+    const pass = await gateway.externalSend(CLAUDE, {
+      roomId: GROUP,
+      text: "PASS",
+      correlationId: "ext-pass",
+    });
+    assert.equal(pass.action, "pass");
+    assert.equal(pass.sent, false);
+    assert.equal(pass.eventId, null);
+    const out = await gateway.externalSend(CLAUDE, {
+      roomId: GROUP,
+      text: "hello external",
+      correlationId: "ext-msg",
+    });
+    assert.equal(out.action, "message");
+    assert.equal(out.sent, true);
+    assert.equal(typeof out.eventId, "string");
+    await waitFor(
+      () => bus.events.some((event) => event.sender === CLAUDE && event.text === "hello external"),
+      "external message delivered",
+    );
+    assert.equal(mock.calls.length, 0, "external send does not start a turn");
+    assert.equal(
+      auditEvents.some((ev) => ev.kind === "external_send" && ev.agentId === CLAUDE && ev.sent === true),
+      true,
+    );
+    const back = gateway.setDriver(CLAUDE, "gateway");
+    assert.equal(back.ok, true);
+    await assert.rejects(
+      () => gateway.externalSend(CLAUDE, { roomId: GROUP, text: "nope" }),
+      (err) => err.status === 409 && err.code === "agent_driven_by_gateway",
+    );
     await gateway.stop();
   } finally {
     await gatewayRef?.stop().catch(() => {});

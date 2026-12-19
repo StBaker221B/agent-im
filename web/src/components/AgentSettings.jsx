@@ -76,6 +76,7 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
   );
   const [onboarding, setOnboarding] = useState(agent.onboarding ?? null);
   const [onboardingBusy, setOnboardingBusy] = useState(false);
+  const [driver, setDriver] = useState(agent.driver === "external" ? "external" : "gateway");
   const [selfCheck, setSelfCheck] = useState(agent.selfCheck !== false);
   const [selfCheckMinutes, setSelfCheckMinutes] = useState(
     agent.selfCheckMs ? String(Math.round((Number(agent.selfCheckMs) / 60000) * 10) / 10) : "",
@@ -140,6 +141,7 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
     setContextWindow(Number(agent.contextWindow ?? 0));
     setAutoHandoff(agent.autoHandoff !== false);
     setAutoHandoffPercent(Math.round(Number(agent.autoHandoffPercent ?? 0.9) * 100));
+    setDriver(agent.driver === "external" ? "external" : "gateway");
     setSelfCheck(agent.selfCheck !== false);
     setSelfCheckMinutes(
       agent.selfCheckMs ? String(Math.round((Number(agent.selfCheckMs) / 60000) * 10) / 10) : "",
@@ -190,6 +192,7 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
           String(selfCheckMinutes).trim() === ""
             ? null
             : Math.max(1000, Math.round(Number(selfCheckMinutes) * 60000) || 600000),
+        driver,
         model,
         dshProfile: dshProfile || null,
         hermesProfile: hermesProfile.trim().toLowerCase() || null,
@@ -296,6 +299,27 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
           </select>
           <Hint>单选；决定哪些消息会唤醒它。human_all 最主动，mention_only / ambient 最安静。</Hint>
         </label>
+      </div>
+
+      <div className="field-row">
+        <label className="field">
+          <span>驱动方式</span>
+          <select name="driver" value={driver} onChange={(e) => setDriver(e.target.value)}>
+            <option value="gateway">gateway（IM 自动唤醒）</option>
+            <option value="external">external（外部 Agent 接入）</option>
+          </select>
+          <Hint>
+            external 时 gateway 只把唤醒写入 inbox，不启动 turn；外部 Agent 通过 /api/agent/v1
+            读取和发送消息。
+          </Hint>
+        </label>
+        <div className="field">
+          <span>外部接入状态</span>
+          <div className="settings-note">
+            驱动：{agent.driver === "external" ? "external" : "gateway"} · 最近活跃：
+            {agent.lastSeenAt ? new Date(agent.lastSeenAt).toLocaleString() : "—"}
+          </div>
+        </div>
       </div>
 
       {template && (

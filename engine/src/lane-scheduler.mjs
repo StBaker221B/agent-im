@@ -447,6 +447,26 @@ export class LaneScheduler {
     return [...this.slots.values()].filter((slot) => slot.agentId === agentId);
   }
 
+  /** Drop waiting/coalesced jobs for an agent without touching active slots. */
+  clearAgentQueue(agentId) {
+    let removed = 0;
+    const eventIds = [];
+    for (const lane of this.lanes.values()) {
+      if (lane.agentId !== agentId) continue;
+      for (const job of lane.waiting) {
+        removed += 1;
+        eventIds.push(...(job.eventIds ?? []));
+      }
+      if (lane.coalesced) {
+        removed += 1;
+        eventIds.push(...(lane.coalesced.eventIds ?? []));
+      }
+      lane.waiting = [];
+      lane.coalesced = null;
+    }
+    return { removed, eventIds: [...new Set(eventIds)] };
+  }
+
   /** Release active slots for a restart/fallback while preserving waiting/coalesced work. */
   resetActivePreservingQueue() {
     const slots = [...this.slots.values()];

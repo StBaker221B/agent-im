@@ -8397,6 +8397,25 @@ function auditTenantFor(entry = {}) {
   return store.human?.tenantId ?? "default";
 }
 
+function decisionViewerId(authUser) {
+  return authUser?.matrixId ?? authUser?.id ?? store.human.id;
+}
+
+function parseDecisionMessageIds(rawIds, { allowOmitted = false } = {}) {
+  if (rawIds === undefined && allowOmitted) return { ok: true, ids: null };
+  if (!Array.isArray(rawIds) || rawIds.length < 1 || rawIds.length > 200) {
+    return { ok: false, error: "messageIds must be an array of 1-200 ids" };
+  }
+  const ids = [];
+  for (const raw of rawIds) {
+    if (typeof raw !== "string" || !raw || raw.length > 200) {
+      return { ok: false, error: "bad message id" };
+    }
+    ids.push(raw);
+  }
+  return { ok: true, ids };
+}
+
 function writeAudit(entry = {}) {
   const enriched = { ...entry, tenantId: auditTenantFor(entry) };
   host.gateway.audit.write(enriched);
@@ -13483,9 +13502,60 @@ async function handleApi(req, res, url) {
     const room = store.room(roomId);
     if (!room) return json(res, 404, { error: "room not found" });
     if (!messageId || messageId.length > 200) return json(res, 400, { error: "bad message id" });
-    const viewerId = authUser?.matrixId ?? authUser?.id ?? store.human.id;
+    const viewerId = decisionViewerId(authUser);
     const pref = store.updateRoomPref(viewerId, roomId, { dismissDecision: messageId });
-    writeAudit({ kind: "room_decision_dismissed", roomId, messageId, by: viewerId });
+    writeAudit({ kind: "room_decision_dismissed", roomId, messageId, by: viewerId, count: 1 });
+    return json(res, 200, { ok: true, dismissedDecisions: pref?.dismissedDecisions ?? [] });
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "rooms" &&
+    parts[3] === "decisions" &&
+    parts.length === 5 &&
+    (parts[4] === "dismiss" || parts[4] === "restore")
+  ) {
+    const roomId = decodeURIComponent(parts[2]);
+    const room = store.room(roomId);
+    if (!room) return json(res, 404, { error: "room not found" });
+    const body = await readBody(req);
+    const viewerId = decisionViewerId(authUser);
+    if (parts[4] === "dismiss") {
+      const parsed = parseDecisionMessageIds(body?.messageIds);
+      if (!parsed.ok) return json(res, 400, { error: parsed.error });
+      const ids = [...new Set(parsed.ids)];
+      const pref = store.updateRoomPref(viewerId, roomId, { dismissDecisions: ids });
+      writeAudit({
+        kind: "room_decision_dismissed",
+        roomId,
+        by: viewerId,
+        count: ids.length,
+      });
+      return json(res, 200, { ok: true, dismissedDecisions: pref?.dismissedDecisions ?? [] });
+    }
+    const before = store.roomPref(viewerId, roomId);
+    const beforeIds = Array.isArray(before?.dismissedDecisions) ? before.dismissedDecisions : [];
+    let restorePatch;
+    let all;
+    if (body?.all === true || (body?.messageIds === undefined && body?.all !== false)) {
+      all = true;
+      restorePatch = { restoreDecisions: "all" };
+    } else {
+      const parsed = parseDecisionMessageIds(body?.messageIds);
+      if (!parsed.ok) return json(res, 400, { error: parsed.error });
+      all = false;
+      restorePatch = { restoreDecisions: [...new Set(parsed.ids)] };
+    }
+    const pref = store.updateRoomPref(viewerId, roomId, restorePatch);
+    const afterIds = Array.isArray(pref?.dismissedDecisions) ? pref.dismissedDecisions : [];
+    const count = all ? beforeIds.length : Math.max(0, beforeIds.length - afterIds.length);
+    writeAudit({
+      kind: "room_decision_restored",
+      roomId,
+      by: viewerId,
+      count,
+      all,
+    });
     return json(res, 200, { ok: true, dismissedDecisions: pref?.dismissedDecisions ?? [] });
   }
 

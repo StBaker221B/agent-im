@@ -1,33 +1,276 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decisionChoices, extractDecisionOptions, looksLikeDecision } from "../../web/src/lib/decisions.js";
+import {
+  DECISION_DISMISS_CHUNK_SIZE,
+  DECISION_TTL_MS,
+  TRAY_VISIBLE,
+  chunkDecisionIds,
+  classifyProseDecision,
+  composeDecisionTray,
+  decisionChoices,
+  dismissDecisionChunks,
+  extractDecisionOptions,
+  looksLikeDecision,
+  proseDecisionVerdict,
+} from "../../web/src/lib/decisions.js";
 
-test("intake prose asking a named human to confirm is a decision", () => {
+test("T-F1 existing prose decisions still behave", () => {
   assert.equal(looksLikeDecision("请 @erin 确认两点：范围是否指桌面端或内容缩放；目标分辨率是多少。"), true);
-});
-
-test("a correct-me ask is a decision", () => {
   assert.equal(looksLikeDecision("如果实际指图片缩放，请 @erin 纠正。"), true);
-});
-
-test("status prose without an ask is not a decision", () => {
   assert.equal(looksLikeDecision("已完成，现状如下：两个测试都通过了。"), false);
-});
-
-test("prose without explicit options does not default to allow/deny", () => {
   assert.deepEqual(decisionChoices("请 @erin 确认两点：范围是否指桌面端或内容缩放。"), []);
-});
-
-test("approval prose still offers allow/deny", () => {
   assert.deepEqual(decisionChoices("需要你批准我执行这个命令。"), [
     { key: "允许", text: "允许" },
     { key: "不允许", text: "不允许" },
   ]);
-});
-
-test("A/B options are extracted", () => {
   assert.deepEqual(extractDecisionOptions("A. 桌面端\nB. 内容缩放"), [
     { key: "A", text: "桌面端" },
     { key: "B", text: "内容缩放" },
   ]);
+});
+
+test("T-F2 descriptive mentions of a human do not create decision cards", () => {
+  for (const text of [
+    "风险：待 @Admin 确认是否修复",
+    "合并与重启由 @Admin 决定",
+    "等 @Admin 确认后",
+    "需 @Admin 确认",
+    "（待 @Admin 确认，见文末）",
+  ]) {
+    const result = classifyProseDecision(text);
+    assert.equal(result.kind, "descriptive", text);
+    assert.equal(looksLikeDecision(text), false, text);
+  }
+});
+
+test("T-F3 status/completion openers are status even with ask-like endings", () => {
+  for (const text of [
+    "执行完毕：所有检查通过。",
+    "现状（只读核对）：暂无新增问题。",
+    "进度：单测已通过。",
+    "已收到并确认执行，正文夹带待 @Admin 拍板。",
+    "DONE: 已完成并推送\n正文里是否需要你确认是否合并？",
+    "已完成。需要你确认是否合并。",
+    "BLOCK: 需要你批准后继续",
+  ]) {
+    const result = classifyProseDecision(text);
+    assert.equal(result.kind, "status", text);
+    assert.equal(looksLikeDecision(text), false, text);
+  }
+});
+
+test("T-F4 strong requests ask and past-tense allow does not", () => {
+  for (const text of ["需要你决定 A/B", "请给一句：X / Y", "是否允许我重启服务", "please approve"]) {
+    assert.equal(classifyProseDecision(text).kind, "ask", text);
+    assert.equal(looksLikeDecision(text), true, text);
+  }
+  assert.notEqual(classifyProseDecision("已允许我执行这个命令。").kind, "ask");
+  assert.equal(looksLikeDecision("已允许我执行这个命令。"), false);
+});
+
+test("T-F5 addressed asks are ask while descriptive prefixes stay descriptive", () => {
+  assert.equal(classifyProseDecision("请 @Admin 确认是否合并").kind, "ask");
+  assert.equal(classifyProseDecision("@Admin 请确认是否合并").kind, "ask");
+  const descriptive = classifyProseDecision("待 @Admin 确认是否合并");
+  assert.equal(descriptive.kind, "descriptive");
+  assert.equal(descriptive.matched.includes("@Admin"), true);
+});
+
+test("T-F6 mention gate reports to-agent and reply-to-agent", () => {
+  const humanId = "@admin:localhost";
+  const agentIds = ["@rsi-lead:localhost", "@rsi-coder:localhost"];
+  const leading = proseDecisionVerdict(
+    {
+      text: "@rsi-lead @rsi-coder 请确认这些改动",
+      mentions: ["@admin:localhost", "@rsi-lead:localhost", "@rsi-coder:localhost"],
+    },
+    { humanId, agentIds },
+  );
+  assert.deepEqual(leading, { show: false, reason: "to-agent" });
+
+  const addressedAgent = proseDecisionVerdict(
+    { text: "请 @rsi-coder 确认这些改动", mentions: ["@rsi-coder:localhost", "@admin:localhost"] },
+    { humanId, agentIds },
+  );
+  assert.deepEqual(addressedAgent, { show: false, reason: "to-agent" });
+
+  const replyToAgent = proseDecisionVerdict(
+    { text: "请确认是否合并", replyTo: "$agent-message" },
+    { humanId, agentIds, replyParentSender: "@rsi-lead:localhost" },
+  );
+  assert.deepEqual(replyToAgent, { show: false, reason: "reply-to-agent" });
+
+  const toHuman = proseDecisionVerdict(
+    { text: "请 @erin 确认两点：范围与分辨率", mentions: ["@erin:localhost"] },
+    { humanId, agentIds },
+  );
+  assert.deepEqual(toHuman, { show: true, reason: "ask" });
+
+  const humanLeading = proseDecisionVerdict(
+    { text: "@Admin 请确认是否合并", mentions: ["@admin:localhost"] },
+    { humanId, agentIds },
+  );
+  assert.deepEqual(humanLeading, { show: true, reason: "ask" });
+});
+
+test("T-F7 fenced code blocks and quote lines are stripped before matching", () => {
+  const text = "报告如下：\n```md\n请 @Admin 确认\n```\n> 请 @Admin 确认\n> 是否允许重启";
+  const result = classifyProseDecision(text);
+  assert.equal(result.kind, "none");
+  assert.deepEqual(proseDecisionVerdict({ text }, { humanId: "@admin:localhost", agentIds: [] }), {
+    show: false,
+    reason: "none",
+  });
+});
+
+test("T-F8 TTL boundary is strictly greater than the configured age", () => {
+  assert.deepEqual(DECISION_TTL_MS, {
+    prose: 60 * 60_000,
+    ask_human: 24 * 60 * 60_000,
+    tool: 24 * 60 * 60_000,
+  });
+  const now = Date.parse("2026-12-19T10:00:00.000Z");
+  for (const kind of ["prose", "ask_human", "tool"]) {
+    const ttl = DECISION_TTL_MS[kind];
+    const cards = [
+      { kind, message: { id: "before", createdAt: now - (ttl - 1) } },
+      { kind, message: { id: "edge", createdAt: now - ttl } },
+      { kind, message: { id: "after", createdAt: now - (ttl + 1) } },
+    ];
+    const tray = composeDecisionTray(cards, { now });
+    assert.deepEqual(
+      tray.active.map((card) => card.message.id),
+      ["before", "edge"],
+      kind,
+    );
+    assert.deepEqual(
+      tray.expired.map((card) => card.message.id),
+      ["after"],
+      kind,
+    );
+  }
+});
+
+test("T-F9 tray visible limit, folding counts, expiration-only and dismiss ids", () => {
+  assert.equal(TRAY_VISIBLE, 3);
+  const now = Date.parse("2026-12-19T10:00:00.000Z");
+  const activeCards = Array.from({ length: 7 }, (_, index) => ({
+    kind: "prose",
+    message: { id: `a${index}`, createdAt: now - index * 1_000 },
+  }));
+  const tray = composeDecisionTray(activeCards, { now });
+  assert.equal(tray.active.length, 7);
+  assert.equal(tray.expired.length, 0);
+  assert.deepEqual(
+    tray.visibleActive.map((card) => card.message.id),
+    ["a0", "a1", "a2"],
+  );
+  assert.equal(tray.hiddenActiveCount, 4);
+  assert.equal(tray.hiddenTotal, 4);
+  assert.equal(tray.expiredCount, 0);
+  assert.deepEqual(tray.dismissIds, ["a0", "a1", "a2", "a3", "a4", "a5", "a6"]);
+
+  const expiredOnly = [
+    { kind: "ask_human", message: { id: "e0", createdAt: now - DECISION_TTL_MS.ask_human - 1 } },
+    { kind: "tool", message: { id: "e1", createdAt: now - DECISION_TTL_MS.tool - 1 } },
+  ];
+  const onlyExpired = composeDecisionTray(expiredOnly, { now });
+  assert.deepEqual(onlyExpired.active, []);
+  assert.deepEqual(onlyExpired.visibleActive, []);
+  assert.equal(onlyExpired.hiddenTotal, 2);
+  assert.equal(onlyExpired.expiredCount, 2);
+  assert.deepEqual(
+    onlyExpired.expired.map((card) => card.message.id),
+    ["e0", "e1"],
+  );
+  assert.deepEqual(onlyExpired.dismissIds, ["e0", "e1"]);
+
+  const mixed = composeDecisionTray(
+    [
+      ...activeCards.slice(0, 4),
+      { kind: "ask_human", message: { id: "x0", createdAt: now - DECISION_TTL_MS.ask_human - 1 } },
+    ],
+    { now },
+  );
+  assert.equal(mixed.visibleActive.length, 3);
+  assert.equal(mixed.hiddenTotal, 2);
+  assert.equal(mixed.hiddenActiveCount, 1);
+  assert.equal(mixed.expiredCount, 1);
+});
+
+test("F3 dismiss-all chunks ids at 200 and stops on the first failed chunk", async () => {
+  assert.equal(DECISION_DISMISS_CHUNK_SIZE, 200);
+  assert.deepEqual(chunkDecisionIds([]), []);
+  assert.deepEqual(
+    chunkDecisionIds(["$a"]).map((chunk) => chunk.length),
+    [1],
+  );
+  assert.deepEqual(
+    chunkDecisionIds(Array.from({ length: 200 }, (_, index) => `$m${index}`)).map((chunk) => chunk.length),
+    [200],
+  );
+  const ids = Array.from({ length: 401 }, (_, index) => `$m${index}`);
+  const chunks = chunkDecisionIds(ids);
+  assert.deepEqual(
+    chunks.map((chunk) => chunk.length),
+    [200, 200, 1],
+  );
+  assert.deepEqual(chunks.flat(), ids);
+  const ids601 = Array.from({ length: 601 }, (_, index) => `$m${index}`);
+  assert.deepEqual(
+    chunkDecisionIds(ids601).map((chunk) => chunk.length),
+    [200, 200, 200, 1],
+  );
+
+  const calls = [];
+  const success = await dismissDecisionChunks(ids, async (chunk) => {
+    calls.push(chunk.length);
+    return true;
+  });
+  assert.deepEqual(success, { ok: true, completed: 3, total: 3 });
+  assert.deepEqual(calls, [200, 200, 1]);
+
+  const failedCalls = [];
+  const stopped = await dismissDecisionChunks(ids, async (chunk) => {
+    failedCalls.push(chunk.length);
+    return failedCalls.length !== 2;
+  });
+  assert.deepEqual(stopped, { ok: false, completed: 1, total: 3 });
+  assert.deepEqual(failedCalls, [200, 200], "must not submit chunks after the first failure");
+
+  const thrown = await dismissDecisionChunks(
+    ["$a", "$b"],
+    async (chunk) => {
+      if (chunk[0] === "$b") throw new Error("network down");
+      return true;
+    },
+    { chunkSize: 1 },
+  );
+  assert.deepEqual(thrown, { ok: false, completed: 1, total: 2 });
+});
+
+test("T-F10 tray ordering is newest-first with id tiebreak and injectable now", () => {
+  const now = Date.parse("2026-12-19T10:00:00.000Z");
+  const sameTime = now - 1_000;
+  const cards = [
+    { kind: "prose", message: { id: "$b", createdAt: sameTime } },
+    { kind: "prose", message: { id: "$a", createdAt: sameTime } },
+    { kind: "prose", message: { id: "$c", createdAt: sameTime } },
+    { kind: "prose", message: { id: "$new", createdAt: now - 10 } },
+  ];
+  const tray = composeDecisionTray(cards, { now });
+  assert.deepEqual(
+    tray.active.map((card) => card.message.id),
+    ["$new", "$a", "$b", "$c"],
+  );
+  const createdAt = now;
+  const boundaryCard = [{ kind: "prose", message: { id: "$x", createdAt } }];
+  assert.equal(
+    composeDecisionTray(boundaryCard, { now: createdAt + DECISION_TTL_MS.prose }).active.length,
+    1,
+  );
+  assert.equal(
+    composeDecisionTray(boundaryCard, { now: createdAt + DECISION_TTL_MS.prose + 1 }).expired.length,
+    1,
+  );
 });

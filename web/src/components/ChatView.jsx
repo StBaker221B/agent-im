@@ -6,7 +6,12 @@ import RoomSettingsModal from "./RoomSettingsModal";
 import TurnTraceModal from "./TurnTraceModal";
 import { colorFor, dayLabel, preview, sameRun, shouldShowDay, timeShort } from "../format";
 import { runtimeLabel } from "../runtime";
-import { decisionChoices, looksLikeDecision } from "../lib/decisions";
+import {
+  composeDecisionTray,
+  decisionChoices,
+  dismissDecisionChunks,
+  proseDecisionVerdict,
+} from "../lib/decisions";
 import { formatLiveText } from "../lib/live-text";
 import { CHAT_EMOJIS, insertEmojiAt } from "../emoji-input.mjs";
 import { uploadHint } from "../upload-meta.mjs";
@@ -243,6 +248,8 @@ export default function ChatView({
   onInvite,
   onApproveTool,
   onDismissDecision,
+  onDismissDecisions,
+  onRestoreDecisions,
   onApproveRoom,
   onDenyTool,
   onDenyRoom,
@@ -261,6 +268,9 @@ export default function ChatView({
   const [mentionIndex, setMentionIndex] = useState(0);
   const [dismissed, setDismissed] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [trayExpanded, setTrayExpanded] = useState(false);
+  const [decisionBusy, setDecisionBusy] = useState(false);
+  const [decisionNow, setDecisionNow] = useState(() => Date.now());
   const [activityOpen, setActivityOpen] = useState(false);
   const [attachments, setAttachments] = useState([]);
   const [attachmentNotice, setAttachmentNotice] = useState("");
@@ -311,6 +321,7 @@ export default function ChatView({
     return raw;
   };
   const messageById = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
+  const agentIds = useMemo(() => new Set(agentsById.keys()), [agentsById]);
   const imageGallery = useMemo(
     () =>
       messages
@@ -345,7 +356,6 @@ export default function ChatView({
     const answerFor = (message) =>
       messages.find((item) => item.sender === human.id && item.replyTo === message.id);
     const dismissed = new Set(room?.dismissedDecisions ?? []);
-    const proseWindowStart = (messages.at(-1)?.createdAt ?? 0) - 60 * 60_000;
     const pending = [];
     for (const message of messages) {
       if (message.sender === human.id) continue;
@@ -366,25 +376,35 @@ export default function ChatView({
         continue;
       }
       if (message.intent === "room_request") continue;
-      // Prose decisions cannot be answered by replyTo reliably; bound them to
-      // the recent window so old status reports do not keep asking.
-      if ((message.createdAt ?? 0) < proseWindowStart) continue;
-      if (/^(继续中|状态如下|已生效|已完成|现状)/.test(String(message.text ?? "").trim())) {
-        continue;
-      }
-      // A question addressed only to another agent (usually the room leader)
-      // is that agent's call, not a human decision. Don't ask the human to
-      // approve it again after the leader already answered.
-      const mentionIds = message.mentions ?? [];
-      const addressedToHuman = mentionIds.includes(human.id);
-      const addressedToAgent = mentionIds.some((id) => id !== human.id && agentsById.has(id));
-      if (addressedToAgent && !addressedToHuman) continue;
-      if (looksLikeDecision(message.text)) {
+      const verdict = proseDecisionVerdict(message, {
+        humanId: human.id,
+        agentIds,
+        replyParentSender: message.replyTo ? (messageById.get(message.replyTo)?.sender ?? null) : null,
+      });
+      if (verdict.show) {
         pending.push({ kind: "prose", message });
       }
     }
     return pending;
-  }, [messages, human.id, agentsById, room?.dismissedDecisions]);
+  }, [messages, human.id, agentsById, agentIds, messageById, room?.dismissedDecisions]);
+  useEffect(() => {
+    setTrayExpanded(false);
+    setDecisionBusy(false);
+  }, [room?.id]);
+  useEffect(() => {
+    if (!pendingDecisions.length) return undefined;
+    setDecisionNow(Date.now());
+    const timer = setInterval(() => setDecisionNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [pendingDecisions.length, room?.id]);
+  const decisionTray = useMemo(
+    () => composeDecisionTray(pendingDecisions, { now: decisionNow }),
+    [pendingDecisions, decisionNow],
+  );
+  const dismissedRelevant = useMemo(() => {
+    const ids = Array.isArray(room?.dismissedDecisions) ? room.dismissedDecisions : [];
+    return ids.filter((id) => messageById.has(id));
+  }, [room, messageById]);
   const mentionPattern = useMemo(() => {
     const names = members
       .flatMap((m) => [m.name, m.displayName, m.role === "generic" ? null : m.role])
@@ -991,6 +1011,143 @@ export default function ChatView({
     }
   }
 
+  async function dismissAllDecisions() {
+    if (!onDismissDecisions || decisionBusy) return;
+    const ids = decisionTray.dismissIds;
+    if (!ids.length) return;
+    setDecisionBusy(true);
+    try {
+      // The batch endpoint accepts up to 200 ids. Submit in order and stop on
+      // the first failure: earlier chunks stay dismissed (their responses were
+      // merged by App) and the failed/remaining cards stay visible for retry.
+      await dismissDecisionChunks(ids, (chunk) => onDismissDecisions(chunk));
+    } finally {
+      setDecisionBusy(false);
+    }
+  }
+
+  async function restoreDismissedDecisions() {
+    if (!onRestoreDecisions || decisionBusy) return;
+    setDecisionBusy(true);
+    try {
+      await onRestoreDecisions();
+    } catch {
+      // App notifies; keep local state unchanged on failure.
+    } finally {
+      setDecisionBusy(false);
+    }
+  }
+
+  function renderDecisionCard(decision, expired = false) {
+    const message = decision.message;
+    const member = memberById.get(message.sender);
+    const name = member?.displayName || message.displayName || message.senderName;
+    const choices =
+      decision.kind === "ask_human"
+        ? (message.options?.length ? message.options : ["同意", "不同意"]).map((option) => ({
+            value: option,
+            label: option,
+            title: option,
+          }))
+        : decision.kind === "prose"
+          ? decisionChoices(message.text).map((option) => ({
+              value: option.key,
+              label: option.key === option.text ? option.key : `${option.key} · ${preview(option.text, 32)}`,
+              title: option.text,
+            }))
+          : [];
+    return (
+      <article className={`decision-card${expired ? " expired" : ""}`} key={message.id}>
+        <div className="decision-card-head">
+          <span className="decision-agent">{name}</span>
+          <span className="decision-kind">
+            {decision.kind === "tool"
+              ? `工具申请 · ${decision.tool}`
+              : decision.kind === "ask_human"
+                ? "需要选择"
+                : "待确认"}
+          </span>
+          {expired && <span className="decision-badge-expired">已过期</span>}
+          <span className="decision-time">{timeShort(message.createdAt)}</span>
+        </div>
+        <p className="decision-summary">
+          {decision.kind === "ask_human" ? message.question || message.text : summarizeDecision(message.text)}
+        </p>
+        <div className="decision-actions">
+          {decision.kind === "tool" && (
+            <>
+              <button
+                type="button"
+                className="approve-tool"
+                onClick={() => onApproveTool(message.sender, decision.tool)}
+              >
+                批准 {decision.tool}
+              </button>
+              {onDenyTool && (
+                <button type="button" className="approve-tool deny" onClick={() => onDenyTool(message)}>
+                  拒绝
+                </button>
+              )}
+            </>
+          )}
+          {decision.kind !== "tool" &&
+            choices.map((choice) => (
+              <button
+                type="button"
+                className="approve-tool"
+                key={choice.value}
+                title={choice.title}
+                onClick={() => onSend(choice.value, message.id)}
+              >
+                {choice.label}
+              </button>
+            ))}
+          {decision.kind === "prose" && choices.length === 0 && (
+            <button type="button" className="approve-tool" onClick={() => onSend("确认", message.id)}>
+              {/建议|推荐|RECOMMEND/i.test(String(message.text ?? "")) ? "确认（按建议）" : "确认"}
+            </button>
+          )}
+          {decision.kind !== "tool" && (
+            <>
+              <button
+                type="button"
+                className="approve-tool ghost"
+                onClick={() => {
+                  setReplyTarget(message);
+                  requestAnimationFrame(() => inputRef.current?.focus());
+                }}
+              >
+                {decision.kind === "prose" && choices.length === 0 ? "有调整…" : "其他…"}
+              </button>
+              {decision.kind === "ask_human" && (
+                <button
+                  type="button"
+                  className="approve-tool ghost"
+                  onClick={() => onSend("不回答", message.id)}
+                >
+                  不回答
+                </button>
+              )}
+              {onDismissDecision && (
+                <button
+                  type="button"
+                  className="approve-tool ghost"
+                  title="忽略此卡片（不发送回复，只对自己隐藏）"
+                  onClick={() => onDismissDecision(message.id)}
+                >
+                  忽略
+                </button>
+              )}
+            </>
+          )}
+        </div>
+        <button type="button" className="decision-source" onClick={() => jumpToMessage(message.id)}>
+          查看原文
+        </button>
+      </article>
+    );
+  }
+
   return (
     <section className="chat" style={accent ? { "--room-accent": accent } : undefined}>
       <header className="chat-head">
@@ -1579,143 +1736,87 @@ export default function ChatView({
         onDragLeave={onComposerDragLeave}
         onDrop={onComposerDrop}
       >
-        {pendingDecisions.length > 0 && (
-          <section className="decision-tray" aria-label="待决策事项">
+        {decisionTray.active.length + decisionTray.expired.length > 0 ? (
+          <section
+            className="decision-tray"
+            aria-label="待决策事项"
+            data-decision-active={decisionTray.active.length}
+            data-decision-expired={decisionTray.expired.length}
+          >
             <div className="decision-tray-head">
-              <strong>需要你决定</strong>
-              <span className="decision-count">{pendingDecisions.length} 项</span>
+              <div className="decision-tray-title">
+                <strong>需要你决定</strong>
+                <span className="decision-count">{decisionTray.active.length} 项</span>
+              </div>
+              <div className="decision-tray-actions">
+                {decisionTray.dismissIds.length > 0 && onDismissDecisions && (
+                  <button
+                    type="button"
+                    className="ghost small"
+                    data-testid="decision-dismiss-all"
+                    disabled={decisionBusy}
+                    onClick={dismissAllDecisions}
+                  >
+                    全部忽略
+                  </button>
+                )}
+                {dismissedRelevant.length > 0 && onRestoreDecisions && (
+                  <button
+                    type="button"
+                    className="ghost small"
+                    data-testid="decision-restore"
+                    disabled={decisionBusy}
+                    onClick={restoreDismissedDecisions}
+                  >
+                    恢复已忽略（{dismissedRelevant.length}）
+                  </button>
+                )}
+              </div>
             </div>
             <div className="decision-list">
-              {pendingDecisions.map((decision) => {
-                const message = decision.message;
-                const member = memberById.get(message.sender);
-                const name = member?.displayName || message.displayName || message.senderName;
-                const choices =
-                  decision.kind === "ask_human"
-                    ? (message.options?.length ? message.options : ["同意", "不同意"]).map((option) => ({
-                        value: option,
-                        label: option,
-                        title: option,
-                      }))
-                    : decision.kind === "prose"
-                      ? decisionChoices(message.text).map((option) => ({
-                          value: option.key,
-                          label:
-                            option.key === option.text
-                              ? option.key
-                              : `${option.key} · ${preview(option.text, 32)}`,
-                          title: option.text,
-                        }))
-                      : [];
-                return (
-                  <article className="decision-card" key={message.id}>
-                    <div className="decision-card-head">
-                      <span className="decision-agent">{name}</span>
-                      <span className="decision-kind">
-                        {decision.kind === "tool"
-                          ? `工具申请 · ${decision.tool}`
-                          : decision.kind === "ask_human"
-                            ? "需要选择"
-                            : "待确认"}
-                      </span>
-                      <span className="decision-time">{timeShort(message.createdAt)}</span>
-                    </div>
-                    <p className="decision-summary">
-                      {decision.kind === "ask_human"
-                        ? message.question || message.text
-                        : summarizeDecision(message.text)}
-                    </p>
-                    <div className="decision-actions">
-                      {decision.kind === "tool" && (
-                        <>
-                          <button
-                            type="button"
-                            className="approve-tool"
-                            onClick={() => onApproveTool(message.sender, decision.tool)}
-                          >
-                            批准 {decision.tool}
-                          </button>
-                          {onDenyTool && (
-                            <button
-                              type="button"
-                              className="approve-tool deny"
-                              onClick={() => onDenyTool(message)}
-                            >
-                              拒绝
-                            </button>
-                          )}
-                        </>
-                      )}
-                      {decision.kind !== "tool" &&
-                        choices.map((choice) => (
-                          <button
-                            type="button"
-                            className="approve-tool"
-                            key={choice.value}
-                            title={choice.title}
-                            onClick={() => onSend(choice.value, message.id)}
-                          >
-                            {choice.label}
-                          </button>
-                        ))}
-                      {decision.kind === "prose" && choices.length === 0 && (
-                        <button
-                          type="button"
-                          className="approve-tool"
-                          onClick={() => onSend("确认", message.id)}
-                        >
-                          {/建议|推荐|RECOMMEND/i.test(String(message.text ?? ""))
-                            ? "确认（按建议）"
-                            : "确认"}
-                        </button>
-                      )}
-                      {decision.kind !== "tool" && (
-                        <>
-                          <button
-                            type="button"
-                            className="approve-tool ghost"
-                            onClick={() => {
-                              setReplyTarget(message);
-                              requestAnimationFrame(() => inputRef.current?.focus());
-                            }}
-                          >
-                            {decision.kind === "prose" && choices.length === 0 ? "有调整…" : "其他…"}
-                          </button>
-                          {decision.kind === "ask_human" && (
-                            <button
-                              type="button"
-                              className="approve-tool ghost"
-                              onClick={() => onSend("不回答", message.id)}
-                            >
-                              不回答
-                            </button>
-                          )}
-                          {onDismissDecision && (
-                            <button
-                              type="button"
-                              className="approve-tool ghost"
-                              title="忽略此卡片（不发送回复，只对自己隐藏）"
-                              onClick={() => onDismissDecision(message.id)}
-                            >
-                              忽略
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      className="decision-source"
-                      onClick={() => jumpToMessage(message.id)}
-                    >
-                      查看原文
-                    </button>
-                  </article>
-                );
-              })}
+              {(trayExpanded
+                ? [
+                    ...decisionTray.active.map((decision) => ({ decision, expired: false })),
+                    ...decisionTray.expired.map((decision) => ({ decision, expired: true })),
+                  ]
+                : decisionTray.visibleActive.map((decision) => ({ decision, expired: false }))
+              ).map(({ decision, expired }) => renderDecisionCard(decision, expired))}
+              {decisionTray.hiddenTotal > 0 && (
+                <button
+                  type="button"
+                  className="decision-fold-toggle"
+                  data-testid="decision-fold-toggle"
+                  aria-expanded={trayExpanded}
+                  onClick={() => setTrayExpanded((value) => !value)}
+                >
+                  {trayExpanded
+                    ? "收起"
+                    : `还有 ${decisionTray.hiddenTotal} 项${
+                        decisionTray.expiredCount > 0 ? `（含 ${decisionTray.expiredCount} 项已过期）` : ""
+                      }`}
+                </button>
+              )}
             </div>
           </section>
-        )}
+        ) : dismissedRelevant.length > 0 ? (
+          <div className="decision-dismissed-bar">
+            <span>已忽略 {dismissedRelevant.length} 项</span>
+            {onRestoreDecisions && (
+              <>
+                <span aria-hidden="true"> · </span>
+                <button
+                  type="button"
+                  className="decision-restore-link"
+                  data-testid="decision-restore"
+                  disabled={decisionBusy}
+                  onClick={restoreDismissedDecisions}
+                >
+                  恢复
+                </button>
+              </>
+            )}
+          </div>
+        ) : null}
         {(floorAgent || thinkingMembers.length > 0 || queuedMembers.length > 0) && (
           <div className="thinking" aria-live="polite">
             <span className="thinking-dots" aria-hidden="true">

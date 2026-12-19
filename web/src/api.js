@@ -317,6 +317,16 @@ export const api = {
       method: "POST",
       body: {},
     }),
+  dismissDecisions: (roomId, messageIds) =>
+    request(`/api/rooms/${encodeURIComponent(roomId)}/decisions/dismiss`, {
+      method: "POST",
+      body: { messageIds },
+    }),
+  restoreDecisions: (roomId, messageIds = null) =>
+    request(`/api/rooms/${encodeURIComponent(roomId)}/decisions/restore`, {
+      method: "POST",
+      body: messageIds === null ? { all: true } : { messageIds },
+    }),
   thread: (roomId, rootId, { from = null, limit = 100 } = {}) => {
     const params = new URLSearchParams({ limit: String(limit) });
     if (from) params.set("from", from);

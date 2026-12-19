@@ -1,0 +1,286 @@
+{
+  "schema": "agentim/p4-t2-rollback-evidence/1",
+  "task": "P4-T2 rollback pending-inbox replay (read-only observation)",
+  "capturedAt": "2026-12-19T14:43:32.513Z",
+  "instance": {
+    "runId": "p4-run2",
+    "port": 18991,
+    "pid": 69236,
+    "laneSchedulerMode": "rollback",
+    "dataDir": "<P4_RUN_ROOT>/data",
+    "serverLog": "<P4_RUN_ROOT>/server.log",
+    "rawEvidenceArchive": "<LOCAL_EVIDENCE_ARCHIVE>",
+    "productionUntouched": true,
+    "codeBase": {
+      "commit": "a0d4a7ad6ca51e4d7bd276fa384663c1912e0365",
+      "mainCheckoutClean": true,
+      "note": "Isolated instance was started from the main checkout at a0d4a7ad6ca51e4d7bd276fa384663c1912e0365. origin/main later advanced to a6e703f after PR #22 merged S2b, which does not change the gateway inbox replay logic."
+    },
+    "startupParamsSummary": {
+      "port": 18991,
+      "homeserverPort": 18008,
+      "serverName": "localhost",
+      "laneSchedulerEnv": "AGENT_IM_LANE_SCHEDULER=rollback",
+      "otherEnv": "same as prior rollback start: auth/secrets enabled, bus=1, agent/node parallelism=2, shared-memory=1, require-tool-gate=1",
+      "production8791And8790Untouched": true
+    },
+    "startupSummary": {
+      "pendingTriggersRestored": 3,
+      "replayMode": "serial",
+      "rooms": 6,
+      "agents": 2,
+      "errorLogLines": 0,
+      "quiescentRoomThreadsLogged": 7
+    }
+  },
+  "health": {
+    "ok": true,
+    "running": true,
+    "featureState": "rollback",
+    "configuredMode": "rollback",
+    "effectiveMode": "off",
+    "effectiveParallelism": 1,
+    "nodeParallelism": 2,
+    "blockedReason": "rollback_requested",
+    "rollbackStrategy": "drain_to_serial",
+    "memoryGateReason": null,
+    "activeTurns": 0,
+    "waiting": 0,
+    "coalesced": 0
+  },
+  "baseline": {
+    "role": "gateway-state.json captured before instance start",
+    "sizeBytes": 31046,
+    "mtime": "2026-12-19T04:28:10.598Z",
+    "sha256": "26638ffa23c4812fa9ff334fc2bb8f042ee1801bd8a3ebd1bf16625dcc9dd078",
+    "inbox": {
+      "total": 54,
+      "processed": 47,
+      "failed": 4,
+      "pending": 3,
+      "uniqueEventIds": 54
+    }
+  },
+  "final": {
+    "role": "gateway-state.json captured after replay settled",
+    "sizeBytes": 31176,
+    "mtime": "2026-12-19T14:43:24.715Z",
+    "sha256": "606598f1738efbf07c751650ec28fcf3e2f15f1c5e1c7776e3bd255e13a7498a",
+    "inbox": {
+      "total": 54,
+      "processed": 50,
+      "failed": 4,
+      "pending": 0,
+      "uniqueEventIds": 54
+    },
+    "stabilityNote": "After replay completed, only the sync cursor field advanced periodically; inbox counts and inbox records stayed unchanged across captures at 22:42:37 and 22:43:32 local time."
+  },
+  "replay": {
+    "verdict": "PASS_WITH_NOTE",
+    "targets": [
+      {
+        "label": "E1",
+        "baselineStatus": "pending",
+        "baselineReason": null,
+        "finalStatus": "processed",
+        "finalReason": null,
+        "attempts": 1,
+        "finishedAt": "2026-12-19T14:41:07.086Z",
+        "turnStatus": "sent",
+        "parallelism": 1,
+        "outcome": "pass",
+        "newRoomMessages": 0,
+        "note": "Stale pending trigger whose prompt already had an answered reply later in the room history; replay turn produced PASS to avoid a duplicate answer."
+      },
+      {
+        "label": "E2",
+        "baselineStatus": "pending",
+        "baselineReason": "coalesced",
+        "finalStatus": "processed",
+        "finalReason": null,
+        "attempts": 1,
+        "finishedAt": "2026-12-19T14:42:05.735Z",
+        "turnStatus": "sent",
+        "parallelism": 1,
+        "outcome": "message",
+        "newRoomMessages": 1,
+        "note": "Outbound message corresponds to the expected long-report task prefix for that room."
+      },
+      {
+        "label": "E3",
+        "baselineStatus": "pending",
+        "baselineReason": "coalesced",
+        "finalStatus": "processed",
+        "finalReason": null,
+        "attempts": 1,
+        "finishedAt": "2026-12-19T14:42:24.607Z",
+        "turnStatus": "sent",
+        "parallelism": 1,
+        "outcome": "message",
+        "newRoomMessages": 1,
+        "note": "Outbound message corresponds to the expected long-report task prefix for that room."
+      }
+    ],
+    "serialTimeline": [
+      {
+        "label": "E1",
+        "queuedMs": 1797691265149,
+        "startedMs": 1797691265229,
+        "finishedMs": 1797691267086
+      },
+      {
+        "label": "E2",
+        "queuedMs": 1797691267087,
+        "startedMs": 1797691267124,
+        "finishedMs": 1797691325735
+      },
+      {
+        "label": "E3",
+        "queuedMs": 1797691325735,
+        "startedMs": 1797691325767,
+        "finishedMs": 1797691344607
+      }
+    ]
+  },
+  "invariants": {
+    "inboxAddedRecords": 0,
+    "inboxRemovedRecords": 0,
+    "inboxChangedRecords": 3,
+    "processedDelta": 3,
+    "failedDelta": 0,
+    "pendingDelta": -3,
+    "duplicateEventIdsAfter": 0,
+    "eachTargetConsumedExactlyOnce": true
+  },
+  "turns": {
+    "totalAfter": 54,
+    "newForReplay": 3,
+    "allStatusSent": true,
+    "allParallelismOne": true,
+    "duplicateTriggerEventIds": 0,
+    "duplicateOutboundEventIds": 0
+  },
+  "audit": {
+    "windowStartMs": 1797691265000,
+    "recordsInWindow": 39,
+    "kinds": {
+      "turn_queued": 3,
+      "turn_coalesced": 2,
+      "turn_started": 3,
+      "turn_finished": 3,
+      "outbound": 3,
+      "usage": 3,
+      "memory_injected": 3,
+      "memory_committed": 3,
+      "parallel_gate_blocked": 1,
+      "requester_notified": 2,
+      "room_ready": 6,
+      "quiescent": 7
+    },
+    "turnFinishedStatuses": {
+      "sent": 3
+    },
+    "errorCodes": [],
+    "busTurnErrors": 0,
+    "exceptions": 0
+  },
+  "roomMessages": {
+    "replayWindowOutboundTotal": 3,
+    "outboundTypeMessage": 2,
+    "outboundTypePass": 1,
+    "perTargetNewMessages": {
+      "E1": 0,
+      "E2": 1,
+      "E3": 1
+    }
+  },
+  "artifactsLocalOnly": [
+    {
+      "name": "pre-start-gateway-state.json",
+      "sizeBytes": 31046,
+      "sha256": "26638ffa23c4812fa9ff334fc2bb8f042ee1801bd8a3ebd1bf16625dcc9dd078"
+    },
+    {
+      "name": "final-gateway-state.json",
+      "sizeBytes": 31176,
+      "sha256": "606598f1738efbf07c751650ec28fcf3e2f15f1c5e1c7776e3bd255e13a7498a"
+    },
+    {
+      "name": "final-turns.json",
+      "sizeBytes": 1483785,
+      "sha256": "ff07e3f7cc5895789816dfbc37adb5abdc0487002e676e824d607f5a1b57aeda"
+    },
+    {
+      "name": "final-audit.jsonl",
+      "sizeBytes": 870699,
+      "sha256": "553a4111b8f137e99048e09f473ebda4fcf1153876ee3d8a1f0b537a5a9f0d55"
+    },
+    {
+      "name": "final-state.json",
+      "sizeBytes": 9190,
+      "sha256": "629a29986374d07c2a95c32b6ec8869a5c9f28e422d48f9ddd49b21d2b13f317"
+    },
+    {
+      "name": "final-server.log",
+      "sizeBytes": 1404,
+      "sha256": "f88907170cbda27ad0d7377cd08c84a3d46225f3f2ff52b4788310877bdbbacb"
+    },
+    {
+      "name": "final-health.json",
+      "sizeBytes": 850,
+      "sha256": "e51ec6b826d25d4382b93d96bf1369f5c6d066f06aa2aeb50bc5235eb77003a4"
+    },
+    {
+      "name": "instance.json",
+      "sizeBytes": 551,
+      "sha256": "0ce03dad428e3f92d3f38ef9847598714b090bfa016e777a06e1ae23aaf7447e"
+    }
+  ],
+  "section6Coverage": {
+    "verdict": "PASS_WITH_NOTE",
+    "source": "frozen raw snapshots plus independent read-only review by @rsi-reviewer on 2026-12-19",
+    "items": [
+      {
+        "item": "rollback configuration effective",
+        "result": "PASS",
+        "evidence": "featureState=rollback, configuredMode=rollback, effectiveMode=off, effectiveParallelism=1, nodeParallelism=2, drain_to_serial, memoryGateReason=null; startup log restored 3 pending triggers in serial mode."
+      },
+      {
+        "item": "retained pending triggers replay",
+        "result": "PASS",
+        "evidence": "processed 47->50, failed 4->4, pending 3->0; each target attempts=1 reason=null; 3 unique non-overlapping turns parallelism=1 status=sent; room output 0/1/1 with one valid PASS."
+      },
+      {
+        "item": "bus_turn_error and duplicate replies",
+        "result": "PASS",
+        "evidence": "replay window audit: 0 errorCode, 0 new bus_turn_error, 0 exceptions; 3 turn_finished status=sent; outbound 3 (2 message + 1 pass)."
+      },
+      {
+        "item": "memory preserved",
+        "result": "PASS",
+        "evidence": "independent snapshot review vs backups/p4-rollback-pre: agent-a lastSeq 34->45 contiguous 1..45; agent-b 2->2 contiguous 1..2; 0 gaps/duplicates/prevSeq breaks; 8 entries and 1 commit each; no decrease."
+      },
+      {
+        "item": "memory.pending and corrupt files",
+        "result": "PASS",
+        "evidence": "independent snapshot review found no new memory.pending* or corrupt files in current dataDir."
+      },
+      {
+        "item": "old PIDs exited and single instance",
+        "result": "PASS",
+        "evidence": "historical PIDs 56864/7412/5516/77408/80080 not running; current listener on port 18991 is PID 69236 only."
+      },
+      {
+        "item": "duplicate native sessions",
+        "result": "PASS",
+        "evidence": "current session maps: agent-a 3 room mappings with 3 unique session IDs; agent-b 2 mappings with 2 unique session IDs; no duplicates."
+      },
+      {
+        "item": "IM-87 / ToolGate serial path",
+        "result": "UNCOVERED",
+        "evidence": "not exercised in this read-only replay (no message sent, no ToolGate/approval path); replay window audit tool_gate=0 approval=0; earlier rollback-serial evidence predates this restart and is excluded."
+      }
+    ]
+  },
+  "rawEvidencePolicy": "Raw files contain room/message identifiers and local paths and are kept outside the repository; this directory contains only the sanitized summary, section 6 coverage table and hashes."
+}

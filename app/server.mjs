@@ -323,6 +323,12 @@ const uploadMaxMb = (() => {
 const uploadMaxBytes = Math.floor(uploadMaxMb * 1024 * 1024);
 const uploadChunkBytes = Math.min(uploadMaxBytes, 4 * 1024 * 1024);
 const uploadBodyLimit = Math.ceil((uploadMaxBytes * 4) / 3) + 1024 * 1024;
+const agentApiMediaMaxBytes = (() => {
+  const raw = Number(process.env.AGENT_IM_AGENT_API_MEDIA_MAX_BYTES);
+  if (!Number.isFinite(raw) || raw <= 0) return 20 * 1024 * 1024;
+  return Math.min(200 * 1024 * 1024, Math.max(1, Math.floor(raw)));
+})();
+const agentMediaBodyLimit = Math.ceil(uploadMaxBytes * 1.4);
 const uploadSessionTtlMs = Math.max(60_000, Number(process.env.AGENT_IM_UPLOAD_TTL_MS) || 15 * 60_000);
 const uploadMaxSessions = Math.max(1, Number(process.env.AGENT_IM_UPLOAD_MAX_SESSIONS) || 20);
 const uploadMaxSessionsPerUser = Math.max(1, Number(process.env.AGENT_IM_UPLOAD_MAX_SESSIONS_PER_USER) || 4);
@@ -9495,13 +9501,13 @@ function agentApiError(res, status, error, code, extra = {}) {
   return json(res, status, { error, code, ...extra });
 }
 
-async function readAgentJsonBody(req) {
+async function readAgentJsonBody(req, { maxBytes = 128 * 1024, tooLargeCode = "invalid_request" } = {}) {
   try {
-    const body = await readBody(req, 128 * 1024);
+    const body = await readBody(req, maxBytes);
     return { ok: true, body: body && typeof body === "object" ? body : {} };
   } catch (err) {
     if (err.status === 413) {
-      return { ok: false, status: 413, error: "request body too large", code: "invalid_request" };
+      return { ok: false, status: 413, error: "request body too large", code: tooLargeCode };
     }
     if (/invalid JSON/i.test(err.message ?? "")) {
       return { ok: false, status: 400, error: "invalid json", code: "invalid_json" };
@@ -9553,6 +9559,45 @@ function afterAgentCursor(record, cursor) {
   return String(record.eventId) > cursor.eventId;
 }
 
+function agentApiAttachmentKind(msgtype) {
+  if (msgtype === "m.image") return "image";
+  if (msgtype === "m.audio") return "audio";
+  if (msgtype === "m.video") return "video";
+  return "file";
+}
+
+function agentApiAttachments(message) {
+  if (!message || message.redacted) return null;
+  const msgtype = String(message.msgtype ?? "m.text");
+  const url = typeof message.url === "string" ? message.url : "";
+  if (msgtype === "m.text" || !url) return null;
+  const info = message.fileInfo && typeof message.fileInfo === "object" ? message.fileInfo : {};
+  return [
+    {
+      kind: agentApiAttachmentKind(msgtype),
+      msgtype,
+      url,
+      name: typeof info.name === "string" ? info.name : null,
+      mimetype: typeof info.mimetype === "string" ? info.mimetype : null,
+      size: typeof info.size === "number" && Number.isFinite(info.size) ? info.size : null,
+    },
+  ];
+}
+
+function decodeAgentMediaBase64(raw) {
+  if (raw === undefined || raw === null) return Buffer.alloc(0);
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim();
+  if (!cleaned) return Buffer.alloc(0);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) return null;
+  if (cleaned.length % 4 === 1) return null;
+  if (cleaned.includes("=") && cleaned.length % 4 !== 0) return null;
+  const padded = cleaned + "=".repeat((4 - (cleaned.length % 4)) % 4);
+  const bytes = Buffer.from(padded, "base64");
+  if (bytes.toString("base64").replace(/=+$/, "") !== padded.replace(/=+$/, "")) return null;
+  return bytes;
+}
+
 function agentApiMessage(roomId, thread, message) {
   const base = {
     eventId: message.id,
@@ -9565,6 +9610,7 @@ function agentApiMessage(roomId, thread, message) {
   if (message.redacted) return { ...base, redacted: true };
   const full = String(message.text ?? "");
   const truncated = full.length > 4000;
+  const attachments = agentApiAttachments(message);
   return {
     ...base,
     text: truncated ? full.slice(0, 4000) : full,
@@ -9572,6 +9618,7 @@ function agentApiMessage(roomId, thread, message) {
     ...(Array.isArray(message.mentions) && message.mentions.length
       ? { mentions: [...message.mentions] }
       : {}),
+    ...(attachments ? { attachments } : {}),
   };
 }
 
@@ -9644,16 +9691,32 @@ async function handleAgentApi(req, res, url, parts) {
   const isTaskEventList = method === "GET" && sub.length === 3 && sub[0] === "tasks" && sub[2] === "events";
   const isTaskRead = isTaskList || isTaskDetail || isTaskEventList;
   const isKnowledge = method === "GET" && sub.length === 1 && sub[0] === "knowledge";
-  if (!isWhoami && !isRooms && !isMessages && !isWait && !isAck && !isTaskRead && !isKnowledge) {
+  const isMediaDownload = method === "GET" && sub.length === 1 && sub[0] === "media";
+  const isMediaUpload = method === "POST" && sub.length === 3 && sub[0] === "rooms" && sub[2] === "media";
+  if (
+    !isWhoami &&
+    !isRooms &&
+    !isMessages &&
+    !isWait &&
+    !isAck &&
+    !isTaskRead &&
+    !isKnowledge &&
+    !isMediaDownload &&
+    !isMediaUpload
+  ) {
     return agentApiError(res, 404, "not found", "invalid_request");
   }
-  const requiredScope = isWhoami ? null : isMessages && method === "POST" ? "agent:send" : "agent:read";
+  const requiredScope = isWhoami
+    ? null
+    : (isMessages && method === "POST") || isMediaUpload
+      ? "agent:send"
+      : "agent:read";
   if (requiredScope && !(tokenRecord.scopes ?? []).includes(requiredScope)) {
     return agentApiError(res, 403, "insufficient scope", "insufficient_scope", {
       required: requiredScope,
     });
   }
-  const isWrite = isAck || (isMessages && method === "POST");
+  const isWrite = isAck || (isMessages && method === "POST") || isMediaUpload;
   if (isWrite && agentDriver(agent) !== "external") {
     return agentApiError(res, 409, "agent is driven by gateway", "agent_driven_by_gateway");
   }
@@ -9784,6 +9847,70 @@ async function handleAgentApi(req, res, url, parts) {
   if (isKnowledge) {
     return json(res, 200, knowledgeSnapshot(agent));
   }
+  if (isMediaDownload) {
+    const uri = String(url.searchParams.get("uri") ?? "");
+    const match = /^mxc:\/\/([^/]+)\/([^/]+)$/.exec(uri);
+    if (!match) return agentApiError(res, 400, "invalid media uri", "invalid_media_uri");
+    const tenantId = agent.tenantId ?? "default";
+    const allowed = mediaIndex.roomsFor(uri).some((roomId) => {
+      const room = store.room(roomId);
+      return (
+        room &&
+        (room.tenantId ?? "default") === tenantId &&
+        Array.isArray(room.memberIds) &&
+        room.memberIds.includes(agent.id)
+      );
+    });
+    if (!allowed) return agentApiError(res, 404, "media not found", "media_not_found");
+    let media;
+    try {
+      media = await human.downloadMedia(match[1], match[2]);
+    } catch {
+      return agentApiError(res, 404, "media not found", "media_not_found");
+    }
+    const total = media.body.length;
+    if (total > agentApiMediaMaxBytes) {
+      return agentApiError(res, 413, "media too large", "media_too_large");
+    }
+    const headers = {
+      "Content-Type": media.contentType,
+      "Cache-Control": "private, max-age=3600",
+      "X-Content-Type-Options": "nosniff",
+      "Accept-Ranges": "bytes",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+    };
+    let body = media.body;
+    let status = 200;
+    const rangeHeader = req.headers.range;
+    if (rangeHeader) {
+      const matchRange = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader).trim());
+      let start = NaN;
+      let end = NaN;
+      if (matchRange && !(matchRange[1] === "" && matchRange[2] === "")) {
+        if (matchRange[1] === "") {
+          const suffix = Number(matchRange[2]);
+          if (Number.isFinite(suffix) && suffix > 0) {
+            start = Math.max(0, total - suffix);
+            end = total - 1;
+          }
+        } else {
+          start = Number(matchRange[1]);
+          end = matchRange[2] === "" ? total - 1 : Number(matchRange[2]);
+          if (Number.isFinite(start) && Number.isFinite(end)) end = Math.min(end, total - 1);
+        }
+      }
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || end < start) {
+        res.writeHead(416, { ...headers, "Content-Range": `bytes */${total}` });
+        return res.end();
+      }
+      body = media.body.subarray(start, end + 1);
+      status = 206;
+      headers["Content-Range"] = `bytes ${start}-${end}/${total}`;
+    }
+    headers["Content-Length"] = body.length;
+    res.writeHead(status, headers);
+    return res.end(body);
+  }
   if (isMessages) {
     const roomId = decodeURIComponent(sub[1]);
     const room = store.room(roomId);
@@ -9818,6 +9945,7 @@ async function handleAgentApi(req, res, url, parts) {
             continue;
           }
           if (!message.redacted && !String(message.text ?? "").trim()) continue;
+          if (message.url) mediaIndex.add(message.url, room.id);
           visible.push({ thread, message });
         }
       }
@@ -9958,6 +10086,162 @@ async function handleAgentApi(req, res, url, parts) {
         status,
       });
       return agentApiError(res, status, err.message ?? "send failed", code);
+    }
+  }
+  if (isMediaUpload) {
+    const roomId = decodeURIComponent(sub[1]);
+    const room = store.room(roomId);
+    if (!room || roomTenantId(room) !== agentTenantId(agent)) {
+      return agentApiError(res, 404, "room not found", "room_not_found");
+    }
+    if (!Array.isArray(room.memberIds) || !room.memberIds.includes(agent.id)) {
+      return agentApiError(res, 403, "not a room member", "not_room_member");
+    }
+    const parsedBody = await readAgentJsonBody(req, {
+      maxBytes: agentMediaBodyLimit,
+      tooLargeCode: "file_too_large",
+    });
+    if (!parsedBody.ok) {
+      return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
+    }
+    const body = parsedBody.body;
+    const filenameRaw = typeof body.filename === "string" ? body.filename : "";
+    if (!filenameRaw.trim() || filenameRaw.length > 200) {
+      return agentApiError(res, 400, "filename must be 1-200 characters", "invalid_request");
+    }
+    const filename = filenameRaw.trim();
+    const contentTypeRaw = typeof body.contentType === "string" ? body.contentType : "";
+    if (!contentTypeRaw.trim() || contentTypeRaw.length > 120) {
+      return agentApiError(res, 400, "contentType must be 1-120 characters", "invalid_request");
+    }
+    const contentType = contentTypeRaw.trim();
+    const captionRaw = body.text === undefined || body.text === null ? "" : body.text;
+    if (typeof captionRaw !== "string") {
+      return agentApiError(res, 400, "text must be a string", "invalid_request");
+    }
+    if (captionRaw.length > 4000) {
+      return agentApiError(res, 400, "text too long", "text_too_long");
+    }
+    const caption = captionRaw.trim();
+    const threadId =
+      body.threadId === undefined || body.threadId === null ? "main" : String(body.threadId).trim();
+    if (threadId && threadId !== "main") {
+      return agentApiError(res, 400, "threadId must be main", "invalid_request");
+    }
+    const bytes = decodeAgentMediaBase64(body.data);
+    if (bytes === null) {
+      return agentApiError(res, 400, "invalid base64 data", "invalid_request");
+    }
+    if (!bytes.length) {
+      return agentApiError(res, 400, "empty file", "empty_file");
+    }
+    if (bytes.length > uploadMaxBytes) {
+      return agentApiError(res, 413, "file too large", "file_too_large");
+    }
+    const headerKey = req.headers["idempotency-key"];
+    const idemRaw = Array.isArray(headerKey) ? headerKey[0] : headerKey;
+    const idemKey = idemRaw === null || idemRaw === undefined ? null : String(idemRaw).trim() || null;
+    if (idemKey !== null && idemKey.length > 128) {
+      return agentApiError(res, 400, "idempotency key must be 1-128 characters", "invalid_request");
+    }
+    const idemCacheKey = idemKey ? `media:${agent.id}\n${idemKey}` : null;
+    const mediaFingerprint = idemCacheKey
+      ? createHash("sha256")
+          .update(JSON.stringify([room.id, filename, contentType, caption, bytes.toString("base64")]))
+          .digest("hex")
+      : null;
+    const conflicting = (entry) => Boolean(entry?.fingerprint) && entry.fingerprint !== mediaFingerprint;
+    if (idemCacheKey) {
+      const cached = agentApiIdempotency.get(idemCacheKey);
+      if (cached && (cached.inFlight || cached.expiresAt > Date.now())) {
+        if (conflicting(cached)) {
+          return agentApiError(
+            res,
+            409,
+            "idempotency key reused with different payload",
+            "idempotency_conflict",
+          );
+        }
+        if (cached.inFlight) {
+          const settled = await cached.promise;
+          if (!settled.ok) {
+            return agentApiError(res, settled.status, settled.error, settled.code);
+          }
+          return json(res, 200, settled.result);
+        }
+        return json(res, 200, cached.result);
+      }
+      if (cached) agentApiIdempotency.delete(idemCacheKey);
+    }
+    if (typeof host.gateway?.externalSendMedia !== "function") {
+      return agentApiError(res, 503, "agent unavailable", "agent_unavailable");
+    }
+    const mentions = caption ? mentionIdsIn(caption, room) : [];
+    let inflight = null;
+    if (idemCacheKey) {
+      let resolveInflight;
+      const promise = new Promise((resolve) => {
+        resolveInflight = resolve;
+      });
+      inflight = {
+        inFlight: true,
+        promise,
+        fingerprint: mediaFingerprint,
+        expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+        resolve: (settled) => resolveInflight(settled),
+      };
+      agentApiIdempotency.set(idemCacheKey, inflight);
+    }
+    try {
+      const result = await host.gateway.externalSendMedia(agent.id, {
+        roomId: room.id,
+        filename,
+        contentType,
+        bytes,
+        caption,
+        mentions,
+        correlationId: randomUUID(),
+      });
+      mediaIndex.add(result.url, room.id);
+      if (idemCacheKey) {
+        const nowMs = Date.now();
+        for (const [key, entry] of agentApiIdempotency) {
+          if (!entry.inFlight && entry.expiresAt <= nowMs) agentApiIdempotency.delete(key);
+        }
+        agentApiIdempotency.set(idemCacheKey, {
+          fingerprint: mediaFingerprint,
+          expiresAt: nowMs + 24 * 60 * 60 * 1000,
+          result,
+        });
+        inflight?.resolve({ ok: true, result });
+      }
+      writeAudit({
+        kind: "agent_api",
+        tokenId: tokenRecord.id,
+        agentId: agent.id,
+        action: "media_upload",
+        roomId: room.id,
+        eventId: result.eventId,
+        status: 201,
+      });
+      return json(res, 201, result);
+    } catch (err) {
+      const status = err.status ?? 502;
+      const code = err.code ?? "agent_unavailable";
+      if (idemCacheKey) {
+        agentApiIdempotency.delete(idemCacheKey);
+        inflight?.resolve({ ok: false, status, error: err.message ?? "upload failed", code });
+      }
+      writeAudit({
+        kind: "agent_api",
+        tokenId: tokenRecord.id,
+        agentId: agent.id,
+        action: "media_upload",
+        roomId: room.id,
+        eventId: null,
+        status,
+      });
+      return agentApiError(res, status, err.message ?? "upload failed", code);
     }
   }
   if (isAck) {

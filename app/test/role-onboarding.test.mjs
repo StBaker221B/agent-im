@@ -12,7 +12,7 @@ import {
   templateKnowledgePacks,
   templateSkills,
 } from "../role-templates.mjs";
-import { completeAgentOnboarding, ensureAgentOnboarding } from "../agent-onboarding.mjs";
+import { completeAgentOnboarding, ensureAgentOnboarding, onboardingView } from "../agent-onboarding.mjs";
 import { composeSystemPrompt } from "../store.mjs";
 import { syncAgentsOnboarding } from "../../scripts/sync-agent-onboarding.mjs";
 
@@ -93,6 +93,38 @@ test("onboarding installs role skills, injects first-run prompt, completes and i
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("onboardingView exposes the public onboarding fields for agent views", () => {
+  assert.equal(onboardingView(null), null);
+  const view = onboardingView({
+    status: "pending",
+    templateId: "coder",
+    templateVersion: ROLE_TEMPLATE_VERSION,
+    installedSkills: [{ id: "privacy-redaction", path: "skills/privacy-redaction/SKILL.md", sha256: "abc" }],
+    missingSkills: [],
+    knowledgePacks: ["coder"],
+    skills: ["privacy-redaction"],
+    reason: "create",
+    updatedAt: "2026-12-19T00:00:00.000Z",
+  });
+  assert.deepEqual(view, {
+    status: "pending",
+    templateId: "coder",
+    templateVersion: ROLE_TEMPLATE_VERSION,
+    installedSkills: [{ id: "privacy-redaction", path: "skills/privacy-redaction/SKILL.md", sha256: "abc" }],
+    missingSkills: [],
+    updatedAt: "2026-12-19T00:00:00.000Z",
+  });
+  const failed = onboardingView({ status: "pending", error: "boom", updatedAt: "2026-12-19T00:00:00.000Z" });
+  assert.deepEqual(failed, {
+    status: "pending",
+    templateId: null,
+    templateVersion: null,
+    installedSkills: [],
+    missingSkills: [],
+    updatedAt: "2026-12-19T00:00:00.000Z",
+  });
 });
 
 test("syncAgentsOnboarding updates existing non-deleted agents and skips deleted ones", () => {

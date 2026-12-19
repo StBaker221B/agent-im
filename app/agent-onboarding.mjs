@@ -185,6 +185,19 @@ export function completeAgentOnboarding(agent, { home = agent?.agentHome, now = 
   return completed;
 }
 
+export function onboardingView(record) {
+  if (!record) return null;
+  return {
+    status: record.status ?? "pending",
+    templateId: record.templateId ?? null,
+    templateVersion: record.templateVersion ?? null,
+    installedSkills: (record.installedSkills ?? []).map(({ id, path, sha256 }) => ({ id, path, sha256 })),
+    missingSkills: [...(record.missingSkills ?? [])],
+    updatedAt: record.updatedAt ?? null,
+    ...(record.completedAt ? { completedAt: record.completedAt } : {}),
+  };
+}
+
 export function onboardingPrompt(agent) {
   const onboarding = agent?.onboarding;
   if (!onboarding || onboarding.status === "completed") return "";

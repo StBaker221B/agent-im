@@ -261,6 +261,57 @@ test("member can create a public agent owned by themselves and same-tenant membe
     token: bobToken,
   });
   assert.equal(bobCard.status, 200, "same-tenant member can view the public agent card");
+  assert.equal(bobCard.data.card?.onboarding?.status, "pending");
+  assert.equal(bobCard.data.card?.onboarding?.templateId, "generic");
+  assert.ok(bobCard.data.card?.onboarding?.installedSkills.some((skill) => skill.id === "privacy-redaction"));
+  assert.deepEqual(bobCard.data.card?.onboarding?.missingSkills, []);
+
+  const onboardingRes = await apiJson(
+    app.base,
+    `/api/agents/${encodeURIComponent(created.data.id)}/onboarding`,
+    { token: aliceToken },
+  );
+  assert.equal(onboardingRes.status, 200, JSON.stringify(onboardingRes.data));
+  const onboarding = onboardingRes.data.onboarding;
+  assert.equal(onboarding.status, "pending");
+  assert.equal(onboarding.templateId, "generic");
+  assert.ok(onboarding.templateVersion);
+  assert.ok(onboarding.installedSkills.some((skill) => skill.id === "privacy-redaction"));
+  assert.deepEqual(onboarding.missingSkills, []);
+
+  const listedAgents = await apiJson(app.base, "/api/agents", { token: bobToken });
+  const listed = listedAgents.data.agents.find((agent) => agent.id === created.data.id);
+  assert.equal(listed?.onboarding?.status, "pending");
+  assert.equal(listed?.onboarding?.templateId, "generic");
+  assert.equal(listed?.onboarding?.templateVersion, onboarding.templateVersion);
+  assert.ok(listed?.onboarding?.installedSkills.some((skill) => skill.id === "privacy-redaction"));
+  assert.deepEqual(listed?.onboarding?.missingSkills, []);
+
+  const bobBootOnboarding = await apiJson(app.base, "/api/bootstrap", { token: bobToken });
+  const bootAgent = bobBootOnboarding.data.agents.find((agent) => agent.id === created.data.id);
+  assert.equal(bootAgent?.onboarding?.status, "pending");
+  assert.equal(bootAgent?.onboarding?.templateId, "generic");
+  assert.equal(bootAgent?.onboarding?.templateVersion, onboarding.templateVersion);
+  assert.ok(bootAgent?.onboarding?.installedSkills.some((skill) => skill.id === "privacy-redaction"));
+  assert.deepEqual(bootAgent?.onboarding?.missingSkills, []);
+
+  const completedOnboarding = await apiJson(
+    app.base,
+    `/api/agents/${encodeURIComponent(created.data.id)}/onboarding/complete`,
+    { method: "POST", token: aliceToken },
+  );
+  assert.equal(completedOnboarding.status, 200, JSON.stringify(completedOnboarding.data));
+  assert.equal(completedOnboarding.data.onboarding?.status, "completed");
+  const listedAfterComplete = await apiJson(app.base, "/api/agents", { token: bobToken });
+  assert.equal(
+    listedAfterComplete.data.agents.find((agent) => agent.id === created.data.id)?.onboarding?.status,
+    "completed",
+  );
+  const bobBootAfterComplete = await apiJson(app.base, "/api/bootstrap", { token: bobToken });
+  assert.equal(
+    bobBootAfterComplete.data.agents.find((agent) => agent.id === created.data.id)?.onboarding?.status,
+    "completed",
+  );
 
   const bobPatch = await apiJson(app.base, `/api/agents/${encodeURIComponent(created.data.id)}`, {
     method: "PATCH",

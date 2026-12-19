@@ -18,7 +18,7 @@ import {
   renderRoleCard,
   templateKnowledgePacks,
 } from "./role-templates.mjs";
-import { onboardingPrompt } from "./agent-onboarding.mjs";
+import { onboardingPrompt, onboardingView } from "./agent-onboarding.mjs";
 import { hydrateState, stripSecrets } from "./secrets.mjs";
 import { ensureTenants } from "./tenants.mjs";
 import {
@@ -679,6 +679,7 @@ export class Store {
         approvedTools: a.approvedTools ?? [],
         cwd: a.cwd ?? null,
         worktree: a.worktree ?? null,
+        onboarding: onboardingView(a.onboarding),
         status: a.status,
       };
     });

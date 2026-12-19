@@ -86,6 +86,7 @@ async function setup(
     onTaskClaim = null,
     onTaskRelease = null,
     onTaskBlocked = null,
+    onTaskFailed = null,
     onArtifact = null,
     onRoomRequest = null,
     onRoomInvite = null,
@@ -138,6 +139,7 @@ async function setup(
     onTaskClaim,
     onTaskRelease,
     onTaskBlocked,
+    onTaskFailed,
     onArtifact,
     onRoomRequest,
     onRoomInvite,
@@ -1343,6 +1345,145 @@ test("turn trace records schema and context metadata", async () => {
     assert.equal(turn.trace.prompt, "mock prompt");
     await built.gateway.stop();
     await built.bus.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ordinary DONE/BLOCK/FAIL markers invoke task callbacks without taskId and audit resolved ids", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-reply-bind-"));
+  try {
+    const replies = ["DONE: 完成普通汇报", "BLOCK: 等待外部依赖", "FAIL: 执行失败", "DONE: 显式任务完成"];
+    const calls = { done: [], blocked: [], failed: [] };
+    const { gateway, bus, engine } = await setup(dir, {
+      mockReply: () => replies.shift() ?? "PASS",
+      onTaskDone: (payload) => {
+        calls.done.push(payload);
+        return {
+          id: payload.taskId ?? "task-resolved-done",
+          status: "done",
+        };
+      },
+      onTaskBlocked: (payload) => {
+        calls.blocked.push(payload);
+        return {
+          id: payload.taskId ?? "task-resolved-blocked",
+          status: "blocked",
+        };
+      },
+      onTaskFailed: (payload) => {
+        calls.failed.push(payload);
+        return {
+          id: payload.taskId ?? "task-resolved-failed",
+          status: "failed",
+        };
+      },
+    });
+    await gateway.start();
+    const thread = engine.getThread(GROUP, "main");
+    await bus.clientFor(HUMAN).send(GROUP, {
+      text: "@claude-dev 普通完成汇报",
+      mentions: [CLAUDE],
+    });
+    await waitFor(() => calls.done.length === 1, "done callback without taskId");
+    assert.equal(calls.done[0].taskId, undefined);
+    assert.equal(calls.done[0].roomId, GROUP);
+    await waitFor(
+      () =>
+        thread.messages.some((message) => message.sender === CLAUDE && message.text.includes("完成普通汇报")),
+      "done reply delivered",
+    );
+    await bus.clientFor(HUMAN).send(GROUP, {
+      text: "@claude-dev 阻塞汇报",
+      mentions: [CLAUDE],
+    });
+    await waitFor(() => calls.blocked.length === 1, "blocked callback without taskId");
+    assert.equal(calls.blocked[0].taskId, undefined);
+    assert.equal(calls.blocked[0].roomId, GROUP);
+    await waitFor(
+      () =>
+        thread.messages.some((message) => message.sender === CLAUDE && message.text.includes("等待外部依赖")),
+      "blocked reply delivered",
+    );
+    await bus.clientFor(HUMAN).send(GROUP, {
+      text: "@claude-dev 失败汇报",
+      mentions: [CLAUDE],
+    });
+    await waitFor(() => calls.failed.length === 1, "failed callback without taskId");
+    assert.equal(calls.failed[0].taskId, undefined);
+    assert.equal(calls.failed[0].roomId, GROUP);
+    await waitFor(
+      () => thread.messages.some((message) => message.sender === CLAUDE && message.text.includes("执行失败")),
+      "failed reply delivered",
+    );
+    await bus.clientFor(HUMAN).send(GROUP, {
+      text: "@claude-dev 显式任务完成",
+      mentions: [CLAUDE],
+      taskId: "task-explicit",
+      taskOwner: CLAUDE,
+    });
+    await waitFor(() => calls.done.length === 2, "explicit taskId wins");
+    assert.equal(calls.done[1].taskId, "task-explicit");
+    await waitFor(
+      () =>
+        thread.messages.some((message) => message.sender === CLAUDE && message.text.includes("显式任务完成")),
+      "explicit done reply delivered",
+    );
+    const audits = readFileSync(join(dir, "audit.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const doneAudits = audits.filter((entry) => entry.kind === "task_done");
+    assert.deepEqual(doneAudits.map((entry) => entry.taskId).sort(), ["task-explicit", "task-resolved-done"]);
+    assert.ok(
+      audits.some((entry) => entry.kind === "task_blocked" && entry.taskId === "task-resolved-blocked"),
+    );
+    assert.ok(
+      audits.some((entry) => entry.kind === "task_failed" && entry.taskId === "task-resolved-failed"),
+    );
+    assert.equal(
+      audits.some(
+        (entry) => ["task_done", "task_blocked", "task_failed"].includes(entry.kind) && !entry.taskId,
+      ),
+      false,
+    );
+    await gateway.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("unresolved or stale task marker callbacks do not emit task transition audits", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-reply-unbound-"));
+  try {
+    const calls = [];
+    const { gateway, bus, engine } = await setup(dir, {
+      mockReply: () => "DONE: 没有可绑定任务",
+      onTaskDone: (payload) => {
+        calls.push(payload);
+        return null;
+      },
+    });
+    await gateway.start();
+    const thread = engine.getThread(GROUP, "main");
+    await bus.clientFor(HUMAN).send(GROUP, {
+      text: "@claude-dev 汇报",
+      mentions: [CLAUDE],
+    });
+    await waitFor(() => calls.length === 1, "done callback invoked");
+    assert.equal(calls[0].taskId, undefined);
+    assert.equal(calls[0].roomId, GROUP);
+    await waitFor(
+      () =>
+        thread.messages.some(
+          (message) => message.sender === CLAUDE && message.text.includes("没有可绑定任务"),
+        ),
+      "ordinary reply still posted when unbound",
+    );
+    const audit = readFileSync(join(dir, "audit.jsonl"), "utf8");
+    assert.doesNotMatch(audit, /"kind":"task_done"/);
+    await gateway.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -78,6 +78,7 @@
 - 团队模板：21 角色模板、5 团队模板（软件/评审/调研/方向/交付小队）、TeamModal 一键创建 N 个真实 agent + 群；成员模板项目群共享 workspace/digest 任务（如交付小队）。
 - 需求顾问（intake）：`POST /api/intake` 创建/复用 `intake` Claude agent 并发起私聊评估；返回 RECOMMEND 与 ask_human 选项。
 - 多 Agent 协作：@ 唤醒链、TASK/ASSIGN/CLAIM/RELEASE/DONE/BLOCK/FAIL/ASK_HUMAN 等标记、任务自动完成判定、父任务 rollup、远程 owner 完成回写。
+- 普通汇报任务绑定（2026-12-19）：无显式 `taskId` 的精确 `DONE:`/`BLOCK:`/`FAIL:` 标记只绑定同 agent、同 room 的当前任务；`DONE` 兼容 `active/blocked/awaiting`，`BLOCK/FAIL` 仅兼容 `active`；候选按 `lastDispatchedAt` 降序、再按 `updatedAt` 降序排序（`createdAt` 不参与），最前候选在这两个字段上仍并列时视为歧义：不更新任务、不触发任务通知，由服务端写 `task_bind_ambiguous` 审计，房间消息照常发送；显式 `taskId` 优先级最高且显式值无效时不回退猜测候选。
 - Agent 侧房间（`REQUEST_ROOM`）：发起 agent 始终作为 leader 加入新房间（即使本轮由人类消息触发）；DM 由发起 agent 发送带目标 @ 的首条消息唤醒对方；群聊由房间创建者发 kickoff；房间 owner 仍为发起 agent 的 owner 人类（创建者可见）。
 
 ### 4.4 组织网络（org-network）与跨主机协作

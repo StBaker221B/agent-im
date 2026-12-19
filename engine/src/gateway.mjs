@@ -4117,7 +4117,7 @@ export class Gateway {
     roomId,
     threadId,
     text,
-    taskId = null,
+    taskId = undefined,
     turnId = null,
     claimEpoch = null,
     automation = null,
@@ -4334,27 +4334,27 @@ export class Gateway {
         text: `${failed ? "任务失败" : "任务阻塞"}：${action.reason}`,
         intent: failed ? "failed" : "blocked",
       };
-      if (taskId) {
-        try {
-          const updated = await (failed ? this.onTaskFailed : this.onTaskBlocked)?.({
-            taskId,
-            agentId,
-            roomId,
-            summary: action.reason,
-            claimEpoch,
-            automation,
-          });
-          if (updated && !updated.stale) {
-            this.audit.write({ kind: failed ? "task_failed" : "task_blocked", agentId, taskId });
-          }
-        } catch (err) {
-          this.audit.write({
-            kind: "task_status_error",
-            agentId,
-            taskId,
-            error: String(err),
-          });
+      try {
+        const updated = await (failed ? this.onTaskFailed : this.onTaskBlocked)?.({
+          taskId,
+          agentId,
+          roomId,
+          summary: action.reason,
+          claimEpoch,
+          automation,
+        });
+        const resolved = updated && !updated.stale ? String(updated.id ?? updated.taskId ?? "").trim() : "";
+        if (resolved && !taskId) taskId = resolved;
+        if (updated && !updated.stale && taskId) {
+          this.audit.write({ kind: failed ? "task_failed" : "task_blocked", agentId, taskId });
         }
+      } catch (err) {
+        this.audit.write({
+          kind: "task_status_error",
+          agentId,
+          taskId,
+          error: String(err),
+        });
       }
     } else if (action.type === "artifact") {
       outbound = await this.#applyArtifactAction(action, {
@@ -4366,20 +4366,22 @@ export class Gateway {
       });
     } else if (action.type === "done") {
       outbound = { type: "done", reason: action.reason, text: action.reason, intent: "done" };
-      if (taskId) {
-        try {
-          const done = await this.onTaskDone?.({
-            taskId,
-            agentId,
-            roomId,
-            summary: action.reason,
-            claimEpoch,
-            automation,
-          });
-          if (done && !done.stale) this.audit.write({ kind: "task_done", agentId, taskId });
-        } catch (err) {
-          this.audit.write({ kind: "task_done_error", agentId, taskId, error: String(err) });
+      try {
+        const done = await this.onTaskDone?.({
+          taskId,
+          agentId,
+          roomId,
+          summary: action.reason,
+          claimEpoch,
+          automation,
+        });
+        const resolved = done && !done.stale ? String(done.id ?? done.taskId ?? "").trim() : "";
+        if (resolved && !taskId) taskId = resolved;
+        if (done && !done.stale && taskId) {
+          this.audit.write({ kind: "task_done", agentId, taskId });
         }
+      } catch (err) {
+        this.audit.write({ kind: "task_done_error", agentId, taskId, error: String(err) });
       }
     } else if (action.type === "message") {
       outbound = {
@@ -4463,7 +4465,7 @@ export class Gateway {
       }
     }
 
-    return { outbound, mentions };
+    return { outbound, mentions, taskId };
   }
 
   async #runTurn(agentId, runtime, envelope, lease = null, bus = false, recovered = false, runSlot = null) {
@@ -4471,9 +4473,10 @@ export class Gateway {
       roomId,
       threadId = envelope.message.threadId ?? "main",
       id: triggerId,
-      taskId,
+      taskId: messageTaskId,
       automation: triggerAutomation,
     } = envelope.message;
+    let taskId = messageTaskId;
     const effectAutomation = triggerAutomation
       ? {
           ...triggerAutomation,
@@ -5065,7 +5068,11 @@ export class Gateway {
       return this.engine.failTurn(roomId, threadId, agentId, message, { bus }).granted;
     }
 
-    const { outbound, mentions } = await this.#applyReplyText({
+    const {
+      outbound,
+      mentions,
+      taskId: resolvedTaskId,
+    } = await this.#applyReplyText({
       agentId,
       roomId,
       threadId,
@@ -5078,6 +5085,7 @@ export class Gateway {
       requesterKind: envelope.message?.senderKind ?? null,
       client,
     });
+    if (!taskId && resolvedTaskId) taskId = resolvedTaskId;
     // Completion feedback: if this looks like a substantive result, make sure
     // the human/agent who triggered the turn is mentioned, so the assigner
     // gets a notification instead of having to poll the room.

@@ -119,7 +119,7 @@ import {
   taskDepth,
 } from "./task-graph.mjs";
 import { inheritWorkspaceMode, planArchiveRoom, planDecompose, planTaskRoom } from "./task-projection.mjs";
-import { resolveReplyTaskId } from "./task-reply-binding.mjs";
+import { resolveReplyTaskBinding } from "./task-reply-binding.mjs";
 import {
   planAgentClaim,
   planAgentLeaseRelease,
@@ -5126,6 +5126,22 @@ async function notifyTaskAssigner(task, ownerId, summary, status = "done") {
   });
 }
 
+function resolveAgentReplyTask({ taskId, agentId, roomId = null, marker }) {
+  if (taskId) return { taskId, ambiguous: false };
+  const binding = resolveReplyTaskBinding({ tasks: tasks.list(), agentId, roomId, marker });
+  if (binding.ambiguous) {
+    writeAudit({
+      kind: "task_bind_ambiguous",
+      agentId,
+      roomId,
+      marker,
+      candidateIds: binding.candidateIds,
+    });
+    return { taskId: null, ambiguous: true };
+  }
+  return { taskId: binding.taskId, ambiguous: false };
+}
+
 async function taskDoneByAgent({
   taskId,
   agentId,
@@ -5134,10 +5150,9 @@ async function taskDoneByAgent({
   claimEpoch = null,
   automation = null,
 }) {
-  const resolvedTaskId =
-    taskId || resolveReplyTaskId({ tasks: tasks.list(), agentId, roomId, marker: "done" });
-  if (!resolvedTaskId) return null;
-  const task = tasks.get(resolvedTaskId);
+  const binding = resolveAgentReplyTask({ taskId, agentId, roomId, marker: "done" });
+  if (!binding.taskId) return null;
+  const task = tasks.get(binding.taskId);
   if (!task) return null;
   const stale = staleClaimSubmit(task, agentId, claimEpoch);
   if (stale) return stale;
@@ -5198,9 +5213,9 @@ async function setTaskStatusByAgent({
   claimEpoch = null,
   automation = null,
 }) {
-  const resolvedTaskId = taskId || resolveReplyTaskId({ tasks: tasks.list(), agentId, roomId, marker });
-  if (!resolvedTaskId) return null;
-  const task = tasks.get(resolvedTaskId);
+  const binding = resolveAgentReplyTask({ taskId, agentId, roomId, marker });
+  if (!binding.taskId) return null;
+  const task = tasks.get(binding.taskId);
   if (!task) return null;
   const stale = staleClaimSubmit(task, agentId, claimEpoch);
   if (stale) return stale;
@@ -5278,10 +5293,9 @@ async function taskFailedByAgent({
   claimEpoch = null,
   automation = null,
 }) {
-  const resolvedTaskId =
-    taskId || resolveReplyTaskId({ tasks: tasks.list(), agentId, roomId, marker: "fail" });
-  if (!resolvedTaskId) return null;
-  const task = tasks.get(resolvedTaskId);
+  const binding = resolveAgentReplyTask({ taskId, agentId, roomId, marker: "fail" });
+  if (!binding.taskId) return null;
+  const task = tasks.get(binding.taskId);
   if (!task) return null;
   const stale = staleClaimSubmit(task, agentId, claimEpoch);
   if (stale) return stale;

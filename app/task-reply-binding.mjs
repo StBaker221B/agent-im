@@ -4,12 +4,14 @@
 // Rules:
 // - explicit taskId always wins (caller handles it before consulting this);
 // - candidates must be owned by the reporting agent and bound to the same room;
-// - statuses must be compatible: DONE accepts active/blocked, BLOCK/FAIL only active;
-// - latest activity wins: max(lastDispatchedAt, updatedAt, createdAt), then
-//   updatedAt/createdAt desc, then id asc for deterministic tie-breaking.
+// - statuses must be compatible: DONE accepts active/blocked/awaiting,
+//   BLOCK/FAIL only active;
+// - sort by lastDispatchedAt desc, then updatedAt desc (createdAt is ignored);
+// - if the top candidates tie on both timestamps, report ambiguity and do not
+//   bind (createdAt/id must not break the tie).
 
 const MARKER_STATUSES = {
-  done: new Set(["active", "blocked"]),
+  done: new Set(["active", "blocked", "awaiting"]),
   block: new Set(["active"]),
   fail: new Set(["active"]),
 };
@@ -20,31 +22,59 @@ function parseTs(value) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-export function taskReplyRecency(task) {
-  return Math.max(parseTs(task?.lastDispatchedAt), parseTs(task?.updatedAt), parseTs(task?.createdAt));
+function compareCandidates(left, right) {
+  const dispatched = parseTs(right.lastDispatchedAt) - parseTs(left.lastDispatchedAt);
+  if (dispatched !== 0) return dispatched;
+  return parseTs(right.updatedAt) - parseTs(left.updatedAt);
 }
 
-export function resolveReplyTaskId({
+function emptyResult(extra = {}) {
+  return { taskId: null, explicit: false, ambiguous: false, candidateIds: [], ...extra };
+}
+
+export function resolveReplyTaskBinding({
   tasks = [],
   taskId = null,
   agentId = null,
   roomId = null,
   marker = null,
 } = {}) {
-  if (taskId !== null && taskId !== undefined && String(taskId).trim()) return String(taskId);
+  if (taskId !== null && taskId !== undefined && String(taskId).trim()) {
+    return { taskId: String(taskId), explicit: true, ambiguous: false, candidateIds: [] };
+  }
   const allowed = MARKER_STATUSES[String(marker ?? "").toLowerCase()];
-  if (!allowed || !agentId || !roomId) return null;
+  if (!allowed || !agentId || !roomId) return emptyResult();
   const list = Array.isArray(tasks) ? tasks : (tasks?.list?.() ?? []);
   const candidates = list.filter(
     (task) => task && task.owner === agentId && task.roomId === roomId && allowed.has(task.status),
   );
-  if (!candidates.length) return null;
-  candidates.sort(
-    (left, right) =>
-      taskReplyRecency(right) - taskReplyRecency(left) ||
-      parseTs(right.updatedAt) - parseTs(left.updatedAt) ||
-      parseTs(right.createdAt) - parseTs(left.createdAt) ||
-      String(left.id).localeCompare(String(right.id)),
+  if (!candidates.length) return emptyResult();
+  const sorted = [...candidates].sort(compareCandidates);
+  const top = sorted[0];
+  const topDispatched = parseTs(top.lastDispatchedAt);
+  const topUpdated = parseTs(top.updatedAt);
+  const tied = sorted.filter(
+    (task) => parseTs(task.lastDispatchedAt) === topDispatched && parseTs(task.updatedAt) === topUpdated,
   );
-  return candidates[0].id ?? null;
+  if (tied.length > 1) {
+    return {
+      taskId: null,
+      explicit: false,
+      ambiguous: true,
+      candidateIds: tied
+        .map((task) => task.id)
+        .filter(Boolean)
+        .sort(),
+    };
+  }
+  return {
+    taskId: top.id ?? null,
+    explicit: false,
+    ambiguous: false,
+    candidateIds: top.id ? [top.id] : [],
+  };
+}
+
+export function resolveReplyTaskId(options = {}) {
+  return resolveReplyTaskBinding(options).taskId;
 }

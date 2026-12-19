@@ -8,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AuthStore } from "../auth.mjs";
 import { TaskStore } from "../tasks.mjs";
-import { resolveReplyTaskId, taskReplyRecency } from "../task-reply-binding.mjs";
+import { resolveReplyTaskBinding, resolveReplyTaskId } from "../task-reply-binding.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
@@ -18,6 +18,7 @@ const AGENT = "@binding-bot:localhost";
 const OTHER = "@other-bot:localhost";
 const ROOM = "!bind-room:localhost";
 const QUIET = "!bind-quiet:localhost";
+const AMBIG_ROOM = "!bind-ambig:localhost";
 const OTHER_ROOM = "!bind-other:localhost";
 
 async function freePort() {
@@ -217,14 +218,17 @@ async function startFakeMatrix() {
   };
 }
 
-function setTask(tasks, taskId, { status, at, createdAt }) {
+function setTask(tasks, taskId, { status, at, lastDispatchedAt, updatedAt, createdAt, needsAttention }) {
   if (status) tasks.update(taskId, { status });
   const task = tasks.get(taskId);
   if (createdAt) task.createdAt = createdAt;
+  if (needsAttention !== undefined) task.needsAttention = needsAttention;
   if (at) {
     task.lastDispatchedAt = at;
     task.updatedAt = at;
   }
+  if (lastDispatchedAt !== undefined) task.lastDispatchedAt = lastDispatchedAt;
+  if (updatedAt !== undefined) task.updatedAt = updatedAt;
   tasks.save();
   return task;
 }
@@ -299,7 +303,7 @@ process.stdin.on("data", (chunk) => {
   return bin;
 }
 
-test("resolveReplyTaskId enforces explicit precedence, owner/room/status compatibility and determinism", (t) => {
+test("resolveReplyTaskBinding enforces explicit precedence, owner/room/status compatibility and ambiguity", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "agentim-reply-bind-unit-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const tasks = new TaskStore(join(dir, "tasks.json"));
@@ -314,12 +318,12 @@ test("resolveReplyTaskId enforces explicit precedence, owner/room/status compati
     at: "2026-12-19T09:30:00.000Z",
     createdAt: base,
   });
-  setTask(tasks, tasks.create({ title: "pending", owner: AGENT, roomId: ROOM }).id, {
-    at: "2026-12-19T12:00:00.000Z",
+  const awaiting = setTask(tasks, tasks.create({ title: "awaiting", owner: AGENT, roomId: ROOM }).id, {
+    status: "awaiting",
+    at: "2026-12-19T09:20:00.000Z",
     createdAt: base,
   });
-  setTask(tasks, tasks.create({ title: "awaiting", owner: AGENT, roomId: ROOM }).id, {
-    status: "awaiting",
+  setTask(tasks, tasks.create({ title: "pending", owner: AGENT, roomId: ROOM }).id, {
     at: "2026-12-19T12:00:00.000Z",
     createdAt: base,
   });
@@ -343,15 +347,26 @@ test("resolveReplyTaskId enforces explicit precedence, owner/room/status compati
     tasks.create({ title: "other-room", owner: AGENT, roomId: OTHER_ROOM }).id,
     { status: "active", at: "2026-12-19T14:00:00.000Z", createdAt: base },
   );
+  const explicit = resolveReplyTaskBinding({
+    tasks: tasks.list(),
+    taskId: "task-explicit",
+    agentId: AGENT,
+    roomId: ROOM,
+    marker: "done",
+  });
+  assert.equal(explicit.taskId, "task-explicit");
+  assert.equal(explicit.explicit, true);
+  assert.equal(explicit.ambiguous, false);
+  // Explicit taskId (even a missing one) is never replaced by a guessed candidate.
   assert.equal(
     resolveReplyTaskId({
       tasks: tasks.list(),
-      taskId: "task-explicit",
+      taskId: "task-missing",
       agentId: AGENT,
       roomId: ROOM,
       marker: "done",
     }),
-    "task-explicit",
+    "task-missing",
   );
   assert.equal(
     resolveReplyTaskId({ tasks: tasks.list(), agentId: AGENT, roomId: ROOM, marker: "done" }),
@@ -365,7 +380,7 @@ test("resolveReplyTaskId enforces explicit precedence, owner/room/status compati
     resolveReplyTaskId({ tasks: tasks.list(), agentId: AGENT, roomId: ROOM, marker: "fail" }),
     active.id,
   );
-  // DONE also accepts blocked tasks; BLOCK/FAIL only accept active tasks.
+  // DONE accepts blocked/awaiting too; BLOCK/FAIL only accept active tasks.
   setTask(tasks, active.id, { status: "done" });
   assert.equal(
     resolveReplyTaskId({ tasks: tasks.list(), agentId: AGENT, roomId: ROOM, marker: "done" }),
@@ -379,8 +394,18 @@ test("resolveReplyTaskId enforces explicit precedence, owner/room/status compati
     resolveReplyTaskId({ tasks: tasks.list(), agentId: AGENT, roomId: ROOM, marker: "fail" }),
     null,
   );
-  // Once all candidates are terminal, the same ordinary report resolves to nothing.
   setTask(tasks, blocked.id, { status: "done" });
+  assert.equal(
+    resolveReplyTaskId({ tasks: tasks.list(), agentId: AGENT, roomId: ROOM, marker: "done" }),
+    awaiting.id,
+    "DONE binds an awaiting task",
+  );
+  assert.equal(
+    resolveReplyTaskId({ tasks: tasks.list(), agentId: AGENT, roomId: ROOM, marker: "block" }),
+    null,
+  );
+  // Once all candidates are terminal, the same ordinary report resolves to nothing.
+  setTask(tasks, awaiting.id, { status: "done" });
   assert.equal(
     resolveReplyTaskId({ tasks: tasks.list(), agentId: AGENT, roomId: ROOM, marker: "done" }),
     null,
@@ -402,28 +427,66 @@ test("resolveReplyTaskId enforces explicit precedence, owner/room/status compati
     null,
   );
 
-  // Deterministic tie-breaking and recency across lastDispatchedAt/updatedAt.
-  const tieA = setTask(tasks, tasks.create({ title: "tie-a", owner: "tie-agent", roomId: ROOM }).id, {
-    status: "active",
-    at: "2026-12-19T15:00:00.000Z",
-    createdAt: base,
-  });
-  const tieB = setTask(tasks, tasks.create({ title: "tie-b", owner: "tie-agent", roomId: ROOM }).id, {
-    status: "active",
-    at: "2026-12-19T15:00:00.000Z",
-    createdAt: base,
-  });
-  assert.equal(taskReplyRecency(tieA), Date.parse("2026-12-19T15:00:00.000Z"));
-  const expectedTie = [tieA.id, tieB.id].sort()[0];
-  assert.equal(
-    resolveReplyTaskId({ tasks: tasks.list(), agentId: "tie-agent", roomId: ROOM, marker: "done" }),
-    expectedTie,
+  // lastDispatchedAt desc wins over a newer updatedAt.
+  const dispatchA = setTask(
+    tasks,
+    tasks.create({ title: "dispatch-a", owner: "sort-agent", roomId: ROOM }).id,
+    {
+      status: "active",
+      lastDispatchedAt: "2026-12-19T10:00:00.000Z",
+      updatedAt: "2026-12-19T09:00:00.000Z",
+      createdAt: base,
+    },
   );
-  const newer = tieA.id === expectedTie ? tieB : tieA;
-  setTask(tasks, newer.id, { at: "2026-12-19T16:00:00.000Z" });
+  const dispatchB = setTask(
+    tasks,
+    tasks.create({ title: "dispatch-b", owner: "sort-agent", roomId: ROOM }).id,
+    {
+      status: "active",
+      lastDispatchedAt: "2026-12-19T08:00:00.000Z",
+      updatedAt: "2026-12-19T11:00:00.000Z",
+      createdAt: base,
+    },
+  );
   assert.equal(
-    resolveReplyTaskId({ tasks: tasks.list(), agentId: "tie-agent", roomId: ROOM, marker: "done" }),
-    newer.id,
+    resolveReplyTaskId({ tasks: tasks.list(), agentId: "sort-agent", roomId: ROOM, marker: "done" }),
+    dispatchA.id,
+  );
+  // Same lastDispatchedAt -> newer updatedAt wins.
+  setTask(tasks, dispatchA.id, { lastDispatchedAt: "2026-12-19T12:00:00.000Z" });
+  setTask(tasks, dispatchB.id, { lastDispatchedAt: "2026-12-19T12:00:00.000Z" });
+  setTask(tasks, dispatchA.id, { updatedAt: "2026-12-19T12:10:00.000Z" });
+  setTask(tasks, dispatchB.id, { updatedAt: "2026-12-19T12:20:00.000Z" });
+  assert.equal(
+    resolveReplyTaskId({ tasks: tasks.list(), agentId: "sort-agent", roomId: ROOM, marker: "done" }),
+    dispatchB.id,
+  );
+  // Top candidates tied on lastDispatchedAt AND updatedAt -> ambiguous, even when
+  // createdAt/id differ (neither may break the tie).
+  const ambA = setTask(tasks, tasks.create({ title: "amb-a", owner: "amb-agent", roomId: ROOM }).id, {
+    status: "active",
+    lastDispatchedAt: "2026-12-19T14:00:00.000Z",
+    updatedAt: "2026-12-19T14:00:00.000Z",
+    createdAt: "2026-12-19T09:00:00.000Z",
+  });
+  const ambB = setTask(tasks, tasks.create({ title: "amb-b", owner: "amb-agent", roomId: ROOM }).id, {
+    status: "active",
+    lastDispatchedAt: "2026-12-19T14:00:00.000Z",
+    updatedAt: "2026-12-19T14:00:00.000Z",
+    createdAt: "2026-12-19T13:00:00.000Z",
+  });
+  const ambiguous = resolveReplyTaskBinding({
+    tasks: tasks.list(),
+    agentId: "amb-agent",
+    roomId: ROOM,
+    marker: "done",
+  });
+  assert.equal(ambiguous.taskId, null);
+  assert.equal(ambiguous.ambiguous, true);
+  assert.deepEqual(ambiguous.candidateIds, [ambA.id, ambB.id].sort());
+  assert.equal(
+    resolveReplyTaskId({ tasks: tasks.list(), agentId: "amb-agent", roomId: ROOM, marker: "done" }),
+    null,
   );
 });
 
@@ -447,6 +510,7 @@ test("ordinary room DONE/BLOCK/FAIL reports bind the owner's current task end-to
   });
   matrix.seedRoom(ROOM, [ADMIN, AGENT]);
   matrix.seedRoom(QUIET, [ADMIN, AGENT]);
+  matrix.seedRoom(AMBIG_ROOM, [ADMIN, AGENT]);
   matrix.seedRoom(OTHER_ROOM, [ADMIN]);
   const now = Date.now();
   const room = (id, memberIds) => ({
@@ -479,7 +543,7 @@ test("ordinary room DONE/BLOCK/FAIL reports bind the owner's current task end-to
           accessToken: "token-admin",
         },
         agents: [],
-        rooms: [room(ROOM, [ADMIN, AGENT]), room(QUIET, [ADMIN, AGENT])],
+        rooms: [room(ROOM, [ADMIN, AGENT]), room(QUIET, [ADMIN, AGENT]), room(AMBIG_ROOM, [ADMIN, AGENT])],
       },
       null,
       2,
@@ -520,6 +584,39 @@ test("ordinary room DONE/BLOCK/FAIL reports bind the owner's current task end-to
       status: "active",
       at: at(3),
       createdAt: at(-100),
+    },
+  );
+  const awaitingTask = setTask(tasks, tasks.create({ title: "awaiting", owner: AGENT, roomId: ROOM }).id, {
+    status: "awaiting",
+    at: at(2),
+    createdAt: at(-100),
+  });
+  // Keep a second awaiting task in the room so the human-message auto-resume
+  // shortcut (single awaiting task -> message carries explicit taskId) does not
+  // take over the ordinary-report binding path under test.
+  const awaitingOld = setTask(tasks, tasks.create({ title: "awaiting-old", owner: AGENT, roomId: ROOM }).id, {
+    status: "awaiting",
+    at: at(1),
+    createdAt: at(-100),
+  });
+  const ambiguousA = setTask(
+    tasks,
+    tasks.create({ title: "ambiguous-a", owner: AGENT, roomId: AMBIG_ROOM }).id,
+    {
+      status: "active",
+      at: at(8),
+      createdAt: at(-100),
+      needsAttention: true,
+    },
+  );
+  const ambiguousB = setTask(
+    tasks,
+    tasks.create({ title: "ambiguous-b", owner: AGENT, roomId: AMBIG_ROOM }).id,
+    {
+      status: "active",
+      at: at(8),
+      createdAt: at(-50),
+      needsAttention: true,
     },
   );
   const otherRoomTask = setTask(
@@ -654,6 +751,13 @@ test("ordinary room DONE/BLOCK/FAIL reports bind the owner's current task end-to
   const failedNow = await waitStatus(failTask.id, "failed");
   assert.match(failedNow.lastError ?? "", /manual fail/);
 
+  // DONE also closes an awaiting task (implicit binding: two awaiting tasks
+  // existed, so the human message did not carry an auto-resume taskId).
+  await send(ROOM, "done-report");
+  await waitStatus(awaitingTask.id, "done");
+  await send(ROOM, "done-report");
+  await waitStatus(awaitingOld.id, "done");
+
   // With only terminal/failed/other-agent tasks left, another DONE is a no-op.
   const tasksBefore = readFileSync(join(dataDir, "tasks.json"), "utf8");
   const doneEventsBefore = matrix.eventCount(ROOM);
@@ -666,12 +770,22 @@ test("ordinary room DONE/BLOCK/FAIL reports bind the owner's current task end-to
     assert.equal(current.status, id === terminalTask.id ? "done" : "active");
   }
 
-  // A room with no candidate task leaves the task store untouched.
+  // A room whose owner has no compatible task leaves the task store untouched.
   const quietEventsBefore = matrix.eventCount(QUIET);
   await send(QUIET, "done-report");
   await waitFor(() => matrix.eventCount(QUIET) >= quietEventsBefore + 2, "bot reply in quiet room");
   await new Promise((resolveWait) => setTimeout(resolveWait, 200));
   assert.equal(readFileSync(join(dataDir, "tasks.json"), "utf8"), tasksBefore);
+
+  // Tied candidates are ambiguous: no task update, no task notification, an
+  // audit is written, and the room reply is still posted.
+  const ambigEventsBefore = matrix.eventCount(AMBIG_ROOM);
+  await send(AMBIG_ROOM, "done-report");
+  await waitFor(() => matrix.eventCount(AMBIG_ROOM) >= ambigEventsBefore + 2, "bot reply in ambiguous room");
+  await new Promise((resolveWait) => setTimeout(resolveWait, 200));
+  assert.equal(readFileSync(join(dataDir, "tasks.json"), "utf8"), tasksBefore);
+  assert.equal((await taskStatus(ambiguousA.id)).status, "active");
+  assert.equal((await taskStatus(ambiguousB.id)).status, "active");
 
   const auditText = readFileSync(join(dataDir, "audit.jsonl"), "utf8");
   const audits = auditText
@@ -682,13 +796,29 @@ test("ordinary room DONE/BLOCK/FAIL reports bind the owner's current task end-to
   const transitions = audits.filter((entry) => entry.kind === "task_done_transition");
   assert.deepEqual(
     transitions.map((entry) => entry.taskId).sort(),
-    [activeTask.id, blockedTask.id, blockTask.id].sort(),
+    [activeTask.id, blockedTask.id, blockTask.id, awaitingTask.id, awaitingOld.id].sort(),
   );
   assert.equal(
     audits.some(
       (entry) =>
         entry.kind === "task_done_transition" &&
-        [otherAgentTask.id, otherRoomTask.id, terminalTask.id].includes(entry.taskId),
+        [otherAgentTask.id, otherRoomTask.id, terminalTask.id, ambiguousA.id, ambiguousB.id].includes(
+          entry.taskId,
+        ),
+    ),
+    false,
+  );
+  const ambiguousAudits = audits.filter((entry) => entry.kind === "task_bind_ambiguous");
+  assert.equal(ambiguousAudits.length, 1, JSON.stringify(ambiguousAudits));
+  assert.equal(ambiguousAudits[0].agentId, AGENT);
+  assert.equal(ambiguousAudits[0].roomId, AMBIG_ROOM);
+  assert.equal(ambiguousAudits[0].marker, "done");
+  assert.deepEqual(ambiguousAudits[0].candidateIds, [ambiguousA.id, ambiguousB.id].sort());
+  assert.equal(
+    audits.some(
+      (entry) =>
+        ["task_done", "task_blocked", "task_failed"].includes(entry.kind) &&
+        [ambiguousA.id, ambiguousB.id].includes(entry.taskId),
     ),
     false,
   );

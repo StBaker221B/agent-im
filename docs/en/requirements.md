@@ -73,6 +73,7 @@
 - Team templates: 21 role templates, 5 team templates; TeamModal creates N real agents + group; digest task/shared workspace templates.
 - Intake advisor (`POST /api/intake`): creates/reuses `intake` Claude agent, opens DM, returns RECOMMEND/ask_human options.
 - Multi-agent collaboration: `@` wake chains, TASK/ASSIGN/CLAIM/RELEASE/DONE/BLOCK/FAIL/ASK_HUMAN markers, automatic task completion, parent rollup, remote-owner completion sync.
+- Ordinary report task binding (2026-12-19): exact `DONE:`/`BLOCK:`/`FAIL:` markers without an explicit `taskId` bind only to the same agent's current task in the same room; `DONE` accepts `active/blocked/awaiting`, while `BLOCK/FAIL` accept only `active`. Candidates are ranked by `lastDispatchedAt` descending, then `updatedAt` descending (`createdAt` does not participate); if the top candidates still tie on both fields, the result is ambiguous: no task update, no task notification, server writes a `task_bind_ambiguous` audit, and the room message is still posted. Explicit `taskId` has highest priority and an invalid explicit id never falls back to guessing a candidate.
 - Agent side rooms (`REQUEST_ROOM`): the requesting agent always joins the new room as leader (even when the turn was triggered by a human message); DMs are seeded by the requesting agent with a message mentioning the target to wake it; groups get a creator kickoff; the room owner remains the requesting agent's owner human (visible to the creator).
 
 ### 4.4 Organization Network & Cross-Host

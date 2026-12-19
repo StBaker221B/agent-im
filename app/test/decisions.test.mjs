@@ -1,11 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  DECISION_DISMISS_CHUNK_SIZE,
   DECISION_TTL_MS,
   TRAY_VISIBLE,
+  chunkDecisionIds,
   classifyProseDecision,
   composeDecisionTray,
   decisionChoices,
+  dismissDecisionChunks,
   extractDecisionOptions,
   looksLikeDecision,
   proseDecisionVerdict,
@@ -193,6 +196,52 @@ test("T-F9 tray visible limit, folding counts, expiration-only and dismiss ids",
   assert.equal(mixed.hiddenTotal, 2);
   assert.equal(mixed.hiddenActiveCount, 1);
   assert.equal(mixed.expiredCount, 1);
+});
+
+test("F3 dismiss-all chunks ids at 200 and stops on the first failed chunk", async () => {
+  assert.equal(DECISION_DISMISS_CHUNK_SIZE, 200);
+  assert.deepEqual(chunkDecisionIds([]), []);
+  assert.deepEqual(
+    chunkDecisionIds(["$a"]).map((chunk) => chunk.length),
+    [1],
+  );
+  assert.deepEqual(
+    chunkDecisionIds(Array.from({ length: 200 }, (_, index) => `$m${index}`)).map((chunk) => chunk.length),
+    [200],
+  );
+  const ids = Array.from({ length: 401 }, (_, index) => `$m${index}`);
+  const chunks = chunkDecisionIds(ids);
+  assert.deepEqual(
+    chunks.map((chunk) => chunk.length),
+    [200, 200, 1],
+  );
+  assert.deepEqual(chunks.flat(), ids);
+
+  const calls = [];
+  const success = await dismissDecisionChunks(ids, async (chunk) => {
+    calls.push(chunk.length);
+    return true;
+  });
+  assert.deepEqual(success, { ok: true, completed: 3, total: 3 });
+  assert.deepEqual(calls, [200, 200, 1]);
+
+  const failedCalls = [];
+  const stopped = await dismissDecisionChunks(ids, async (chunk) => {
+    failedCalls.push(chunk.length);
+    return failedCalls.length !== 2;
+  });
+  assert.deepEqual(stopped, { ok: false, completed: 1, total: 3 });
+  assert.deepEqual(failedCalls, [200, 200], "must not submit chunks after the first failure");
+
+  const thrown = await dismissDecisionChunks(
+    ["$a", "$b"],
+    async (chunk) => {
+      if (chunk[0] === "$b") throw new Error("network down");
+      return true;
+    },
+    { chunkSize: 1 },
+  );
+  assert.deepEqual(thrown, { ok: false, completed: 1, total: 2 });
 });
 
 test("T-F10 tray ordering is newest-first with id tiebreak and injectable now", () => {

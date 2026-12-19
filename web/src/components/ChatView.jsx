@@ -6,7 +6,12 @@ import RoomSettingsModal from "./RoomSettingsModal";
 import TurnTraceModal from "./TurnTraceModal";
 import { colorFor, dayLabel, preview, sameRun, shouldShowDay, timeShort } from "../format";
 import { runtimeLabel } from "../runtime";
-import { composeDecisionTray, decisionChoices, proseDecisionVerdict } from "../lib/decisions";
+import {
+  composeDecisionTray,
+  decisionChoices,
+  dismissDecisionChunks,
+  proseDecisionVerdict,
+} from "../lib/decisions";
 import { formatLiveText } from "../lib/live-text";
 import { CHAT_EMOJIS, insertEmojiAt } from "../emoji-input.mjs";
 import { uploadHint } from "../upload-meta.mjs";
@@ -1012,9 +1017,10 @@ export default function ChatView({
     if (!ids.length) return;
     setDecisionBusy(true);
     try {
-      await onDismissDecisions(ids);
-    } catch {
-      // App notifies; keep local state unchanged on failure.
+      // The batch endpoint accepts up to 200 ids. Submit in order and stop on
+      // the first failure: earlier chunks stay dismissed (their responses were
+      // merged by App) and the failed/remaining cards stay visible for retry.
+      await dismissDecisionChunks(ids, (chunk) => onDismissDecisions(chunk));
     } finally {
       setDecisionBusy(false);
     }

@@ -8,6 +8,8 @@ export const DECISION_TTL_MS = {
 
 export const TRAY_VISIBLE = 3;
 
+export const DECISION_DISMISS_CHUNK_SIZE = 200;
+
 const MENTION_TOKEN = "@[\\p{L}\\p{N}._=-]+(?::[A-Za-z0-9.-]+)?";
 
 const STATUS_OPENER =
@@ -266,6 +268,36 @@ function compareCardsNewestFirst(a, b) {
   const idA = String(a.message?.id ?? "");
   const idB = String(b.message?.id ?? "");
   return idA < idB ? -1 : idA > idB ? 1 : 0;
+}
+
+export function chunkDecisionIds(ids, size = DECISION_DISMISS_CHUNK_SIZE) {
+  if (!Array.isArray(ids)) return [];
+  const numeric = Number(size);
+  const limit =
+    Number.isFinite(numeric) && Math.floor(numeric) > 0 ? Math.floor(numeric) : DECISION_DISMISS_CHUNK_SIZE;
+  const chunks = [];
+  for (let index = 0; index < ids.length; index += limit) {
+    chunks.push(ids.slice(index, index + limit));
+  }
+  return chunks;
+}
+
+export async function dismissDecisionChunks(ids, submit, { chunkSize = DECISION_DISMISS_CHUNK_SIZE } = {}) {
+  const chunks = chunkDecisionIds(ids, chunkSize);
+  if (typeof submit !== "function") return { ok: false, completed: 0, total: chunks.length };
+  let completed = 0;
+  for (const chunk of chunks) {
+    let ok;
+    try {
+      const result = await submit(chunk);
+      ok = result !== false;
+    } catch {
+      ok = false;
+    }
+    if (!ok) return { ok: false, completed, total: chunks.length };
+    completed += 1;
+  }
+  return { ok: true, completed, total: chunks.length };
 }
 
 export function composeDecisionTray(

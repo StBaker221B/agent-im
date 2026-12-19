@@ -6,6 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chunkDecisionIds } from "../../web/src/lib/decisions.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
@@ -74,7 +75,7 @@ async function api(base, path, { method = "GET", body, rawBody } = {}) {
   return { status: res.status, data };
 }
 
-test("F3 decision routes: batch dismiss/restore, validation, single compatibility and audit", async (t) => {
+async function startDecisionServer(t) {
   const matrix = await startFakeMatrix();
   const dataDir = mkdtempSync(join(tmpdir(), "agentim-decision-routes-"));
   const port = await freePort();
@@ -153,18 +154,25 @@ test("F3 decision routes: batch dismiss/restore, validation, single compatibilit
     if (!ready) await new Promise((resolveWait) => setTimeout(resolveWait, 100));
   }
   assert.equal(ready, true, "server did not become healthy");
-
-  const roomPath = `/api/rooms/${encodeURIComponent(roomId)}/decisions`;
-  const auditEntries = () =>
-    readFileSync(join(dataDir, "audit.jsonl"), "utf8")
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
-  const persistedPref = () => {
-    const state = JSON.parse(readFileSync(join(dataDir, "state.json"), "utf8"));
-    return state.roomPrefs?.["@admin:localhost"]?.[roomId] ?? null;
+  return {
+    base,
+    roomId,
+    roomPath: `/api/rooms/${encodeURIComponent(roomId)}/decisions`,
+    auditEntries: () =>
+      readFileSync(join(dataDir, "audit.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line)),
+    persistedPref: () => {
+      const state = JSON.parse(readFileSync(join(dataDir, "state.json"), "utf8"));
+      return state.roomPrefs?.["@admin:localhost"]?.[roomId] ?? null;
+    },
   };
+}
+
+test("F3 decision routes: batch dismiss/restore, validation, single compatibility and audit", async (t) => {
+  const { base, roomId, roomPath, auditEntries, persistedPref } = await startDecisionServer(t);
 
   // Not found routes.
   for (const [path, body] of [
@@ -289,4 +297,65 @@ test("F3 decision routes: batch dismiss/restore, validation, single compatibilit
   );
   assert.equal(restoreAudit.at(-1).by, "@admin:localhost");
   assert.equal(restoreAudit.at(-1).roomId, roomId);
+});
+
+test("F3 201+ card dismiss-all chunks at 200 and preserves partial progress on failure", async (t) => {
+  const { base, roomPath, auditEntries, persistedPref } = await startDecisionServer(t);
+  const ids = Array.from({ length: 401 }, (_, index) => `$many-${index}`);
+  const chunks = chunkDecisionIds(ids);
+  assert.deepEqual(
+    chunks.map((chunk) => chunk.length),
+    [200, 200, 1],
+  );
+  let latest = null;
+  const lengths = [];
+  for (const chunk of chunks) {
+    const res = await api(base, `${roomPath}/dismiss`, {
+      method: "POST",
+      body: { messageIds: chunk },
+    });
+    assert.equal(res.status, 200);
+    latest = res.data.dismissedDecisions;
+    lengths.push(latest.length);
+  }
+  assert.deepEqual(lengths, [200, 400, 401]);
+  assert.deepEqual(latest, ids);
+  assert.deepEqual(persistedPref().dismissedDecisions, ids);
+
+  const cleared = await api(base, `${roomPath}/restore`, {
+    method: "POST",
+    body: { all: true },
+  });
+  assert.deepEqual(cleared.data, { ok: true, dismissedDecisions: [] });
+
+  const retryIds = Array.from({ length: 205 }, (_, index) => `$retry-${index}`);
+  const retryChunks = chunkDecisionIds(retryIds);
+  assert.deepEqual(
+    retryChunks.map((chunk) => chunk.length),
+    [200, 5],
+  );
+  const first = await api(base, `${roomPath}/dismiss`, {
+    method: "POST",
+    body: { messageIds: retryChunks[0] },
+  });
+  assert.equal(first.status, 200);
+  assert.equal(first.data.dismissedDecisions.length, 200);
+  const failed = await api(base, "/api/rooms/%21missing%3Alocalhost/decisions/dismiss", {
+    method: "POST",
+    body: { messageIds: retryChunks[1] },
+  });
+  assert.equal(failed.status, 404);
+  assert.equal(persistedPref().dismissedDecisions.length, 200);
+  const retried = await api(base, `${roomPath}/dismiss`, {
+    method: "POST",
+    body: { messageIds: retryChunks[1] },
+  });
+  assert.equal(retried.status, 200);
+  assert.equal(retried.data.dismissedDecisions.length, 205);
+  assert.equal(retried.data.dismissedDecisions.at(-1), "$retry-204");
+  const dismissAudit = auditEntries().filter((entry) => entry.kind === "room_decision_dismissed");
+  assert.deepEqual(
+    dismissAudit.map((entry) => entry.count),
+    [200, 200, 1, 200, 5],
+  );
 });

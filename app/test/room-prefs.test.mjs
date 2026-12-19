@@ -99,7 +99,7 @@ test("dismissed decision cards persist per user and cap the stored list", (t) =>
   assert.deepEqual(reopened.roomPref("@admin:localhost", "!r:localhost").dismissedDecisions, ["$m1", "$m2"]);
 });
 
-test("T-F11 batch dismiss appends/dedupes, caps at 500 and persists", (t) => {
+test("T-F11 batch dismiss appends/dedupes, keeps all ids across 500 and persists", (t) => {
   const { dir, store } = tempStore(t);
   const pref = store.updateRoomPref("@admin:localhost", "!r:localhost", {
     dismissDecisions: ["$m1", "$m2", "$m1"],
@@ -115,13 +115,14 @@ test("T-F11 batch dismiss appends/dedupes, caps at 500 and persists", (t) => {
   ]);
   const many = Array.from({ length: 505 }, (_, index) => `$bulk-${index}`);
   store.updateRoomPref("@admin:localhost", "!r:localhost", { dismissDecisions: many });
-  const capped = store.roomPref("@admin:localhost", "!r:localhost").dismissedDecisions;
-  assert.equal(capped.length, 500);
-  assert.equal(capped[0], "$bulk-5");
-  assert.equal(capped.at(-1), "$bulk-504");
+  const retained = store.roomPref("@admin:localhost", "!r:localhost").dismissedDecisions;
+  assert.equal(retained.length, 508);
+  assert.equal(retained[0], "$m1");
+  assert.equal(retained[3], "$bulk-0");
+  assert.equal(retained.at(-1), "$bulk-504");
   assert.equal(store.roomPref("@alice:localhost", "!r:localhost"), null);
   const reopened = new Store({ dataDir: dir });
-  assert.deepEqual(reopened.roomPref("@admin:localhost", "!r:localhost").dismissedDecisions, capped);
+  assert.deepEqual(reopened.roomPref("@admin:localhost", "!r:localhost").dismissedDecisions, retained);
 });
 
 test("T-F12 restore supports subset/all, missing ids and repeated idempotent calls", (t) => {

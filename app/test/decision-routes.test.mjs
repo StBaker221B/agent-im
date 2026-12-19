@@ -359,3 +359,59 @@ test("F3 201+ card dismiss-all chunks at 200 and preserves partial progress on f
     [200, 200, 1, 200, 5],
   );
 });
+
+test("F3 501/601 card dismiss-all keeps every id across the old 500 persistence cap", async (t) => {
+  const { base, roomPath, persistedPref } = await startDecisionServer(t);
+
+  const ids501 = Array.from({ length: 501 }, (_, index) => `$h501-${index}`);
+  const chunks501 = chunkDecisionIds(ids501);
+  assert.deepEqual(
+    chunks501.map((chunk) => chunk.length),
+    [200, 200, 101],
+  );
+  const lengths501 = [];
+  let latest = null;
+  for (const chunk of chunks501) {
+    const res = await api(base, `${roomPath}/dismiss`, {
+      method: "POST",
+      body: { messageIds: chunk },
+    });
+    assert.equal(res.status, 200);
+    latest = res.data.dismissedDecisions;
+    lengths501.push(latest.length);
+  }
+  assert.deepEqual(lengths501, [200, 400, 501]);
+  assert.deepEqual(latest, ids501);
+  assert.deepEqual(persistedPref().dismissedDecisions, ids501);
+
+  const cleared = await api(base, `${roomPath}/restore`, {
+    method: "POST",
+    body: { all: true },
+  });
+  assert.deepEqual(cleared.data, { ok: true, dismissedDecisions: [] });
+
+  const ids601 = Array.from({ length: 601 }, (_, index) => `$h601-${index}`);
+  const chunks601 = chunkDecisionIds(ids601);
+  assert.deepEqual(
+    chunks601.map((chunk) => chunk.length),
+    [200, 200, 200, 1],
+  );
+  const lengths601 = [];
+  for (const chunk of chunks601) {
+    const res = await api(base, `${roomPath}/dismiss`, {
+      method: "POST",
+      body: { messageIds: chunk },
+    });
+    assert.equal(res.status, 200);
+    latest = res.data.dismissedDecisions;
+    lengths601.push(latest.length);
+  }
+  assert.deepEqual(lengths601, [200, 400, 600, 601]);
+  assert.equal(latest.length, 601);
+  assert.equal(new Set(latest).size, 601);
+  assert.deepEqual(latest, ids601);
+  const persisted601 = persistedPref().dismissedDecisions;
+  assert.deepEqual(persisted601, ids601);
+  assert.equal(persisted601.includes("$h601-0"), true);
+  assert.equal(persisted601.includes("$h601-600"), true);
+});

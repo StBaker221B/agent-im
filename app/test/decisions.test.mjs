@@ -216,6 +216,11 @@ test("F3 dismiss-all chunks ids at 200 and stops on the first failed chunk", asy
     [200, 200, 1],
   );
   assert.deepEqual(chunks.flat(), ids);
+  const ids601 = Array.from({ length: 601 }, (_, index) => `$m${index}`);
+  assert.deepEqual(
+    chunkDecisionIds(ids601).map((chunk) => chunk.length),
+    [200, 200, 200, 1],
+  );
 
   const calls = [];
   const success = await dismissDecisionChunks(ids, async (chunk) => {

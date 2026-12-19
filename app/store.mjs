@@ -602,16 +602,19 @@ export class Store {
     if (patch.dismissDecision) {
       const id = String(patch.dismissDecision).slice(0, 200);
       const list = Array.isArray(pref.dismissedDecisions) ? pref.dismissedDecisions : [];
-      if (id && !list.includes(id)) pref.dismissedDecisions = [...list, id].slice(-500);
+      if (id && !list.includes(id)) pref.dismissedDecisions = [...list, id];
     }
     if (patch.dismissDecisions !== undefined) {
+      // Keep all dismissed ids: "dismiss all" must cover every loaded active
+      // and expired card regardless of accumulated history. The batch API
+      // still caps each request at 200; restore clears/filters this list.
       const incoming = Array.isArray(patch.dismissDecisions) ? patch.dismissDecisions : [];
       const list = Array.isArray(pref.dismissedDecisions) ? [...pref.dismissedDecisions] : [];
       for (const raw of incoming) {
         const id = String(raw ?? "").slice(0, 200);
         if (id && !list.includes(id)) list.push(id);
       }
-      pref.dismissedDecisions = list.slice(-500);
+      pref.dismissedDecisions = list;
     }
     if (patch.restoreDecisions !== undefined) {
       const current = Array.isArray(pref.dismissedDecisions) ? pref.dismissedDecisions : [];

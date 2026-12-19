@@ -127,6 +127,27 @@ test("onboardingView exposes the public onboarding fields for agent views", () =
   });
 });
 
+test("role cards expose branch naming convention for code/review/coordination roles", () => {
+  const coderPrompt = composeSystemPrompt({
+    templateId: "coder",
+    systemPrompt: "base",
+    agentHome: null,
+    runtime: "claude",
+    toolsMode: "off",
+    approvedTools: [],
+  });
+  assert.match(coderPrompt, /分支规范：<type>\/<kebab-case-scope>/);
+  const genericPrompt = composeSystemPrompt({
+    templateId: "generic",
+    systemPrompt: "base",
+    agentHome: null,
+    runtime: "claude",
+    toolsMode: "off",
+    approvedTools: [],
+  });
+  assert.doesNotMatch(genericPrompt, /分支规范：<type>/);
+});
+
 test("syncAgentsOnboarding updates existing non-deleted agents and skips deleted ones", () => {
   const home = mkdtempSync(join(tmpdir(), "agentim-sync-onboarding-"));
   try {

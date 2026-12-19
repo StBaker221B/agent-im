@@ -9,6 +9,23 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 
 export const ROLE_TEMPLATE_VERSION = "2026-12-19.1";
+export const BRANCH_NAMING_RULE =
+  "<type>/<kebab-case-scope>（feat/fix/docs/refactor/test/chore）；按任务命名，不按角色/人名；一任务一分支，从最新 main 创建，PR 合并后删除分支";
+const BRANCH_NAMING_ROLES = new Set([
+  "coder",
+  "reviewer",
+  "committer",
+  "project-lead",
+  "architect",
+  "qa",
+  "verifier",
+  "functional-verifier",
+  "toolsmith",
+  "steward",
+]);
+export function branchNamingFor(template) {
+  return BRANCH_NAMING_ROLES.has(template?.id) ? BRANCH_NAMING_RULE : "";
+}
 export const CORE_KNOWLEDGE_PACKS = ["core-collaboration", "core-privacy", "core-quality"];
 export const CORE_SKILLS = ["privacy-redaction", "evidence-handoff"];
 export const ROLE_EXTRA_SKILLS = {
@@ -612,6 +629,7 @@ export function renderRoleCard(template) {
     "边界：",
     ...template.boundaries.map((x) => `- ${x}`),
     `决策权：${(template.decisionRights ?? []).join("；") || "无特殊决策权"}`,
+    ...(branchNamingFor(template) ? [`分支规范：${branchNamingFor(template)}`] : []),
     `思维方式：${template.thinkingStyle}`,
     `沟通方式：${template.communicationStyle}`,
     `交接：需要时找 ${template.handoff?.ask ?? "对应角色"}；完成标准：${template.handoff?.done ?? "职责内闭环"}`,
@@ -671,6 +689,7 @@ export function publicTemplate(template) {
     communicationStyle: template.communicationStyle,
     knowledgePacks: template.knowledgePacks,
     skills: templateSkills(template),
+    branchNaming: branchNamingFor(template) || undefined,
     tools: template.tools,
     handoff: template.handoff,
     successCriteria: template.successCriteria,

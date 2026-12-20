@@ -20,6 +20,8 @@ export function toEnvelope(message, { turnId = null } = {}) {
     replyTo: message.replyTo ?? null,
     taskId: message.taskId ?? null,
     correlationId: message.correlationId ?? null,
+    ...(message.systemEvent ? { systemEvent: message.systemEvent } : {}),
+    ...(message.actor ? { actor: message.actor } : {}),
     turnId: message.turnId ?? turnId,
     createdAt: message.createdAt ?? null,
   };

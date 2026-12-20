@@ -1,6 +1,8 @@
 // Agent IM protocol engine: deterministic floor / quiescence / consensus engine.
 // No external deps. Time is injected so tests are deterministic.
 
+import { classifySenderKind } from "../../app/system-identity.mjs";
+
 let seq = 0;
 const nextId = (prefix) => `${prefix}-${++seq}`;
 
@@ -273,12 +275,14 @@ export class Engine {
     const seen = new Set(thread.messages.map((m) => m.id));
     for (const input of messages) {
       if (!input?.id || seen.has(input.id)) continue;
+      const senderKind =
+        input.senderKind ?? classifySenderKind({ senderId: input.sender, kinds: this.agents });
       const message = {
         id: input.id,
         roomId,
         threadId,
         sender: input.sender,
-        senderKind: input.senderKind ?? this.agents.get(input.sender)?.kind ?? "human",
+        senderKind,
         text: input.text ?? "",
         intent: input.intent ?? "chat",
         mentions: input.mentions ?? [],
@@ -287,6 +291,8 @@ export class Engine {
         taskId: input.taskId,
         taskOwner: input.taskOwner,
         artifact: input.artifact,
+        ...(senderKind === "system" && input.systemEvent ? { systemEvent: input.systemEvent } : {}),
+        ...(senderKind === "system" && input.actor ? { actor: input.actor } : {}),
         createdAt: input.createdAt ?? this.now,
       };
       thread.messages.push(message);
@@ -435,23 +441,31 @@ export class Engine {
     }
     this.processedMessageIds.add(id);
 
+    const senderKind = input.senderKind ?? classifySenderKind({ senderId: input.sender, kinds: this.agents });
+    const unknown = senderKind === "unknown";
     const message = {
       id,
       roomId: input.roomId,
       threadId: input.threadId,
       sender: input.sender,
-      senderKind: input.senderKind ?? this.agents.get(input.sender)?.kind ?? "human",
+      senderKind,
       text: input.text ?? "",
-      intent: input.intent ?? "chat",
+      intent: unknown ? "chat" : (input.intent ?? "chat"),
       mentions: input.mentions ?? [],
       replyTo: input.replyTo,
-      proposalId: input.proposalId,
-      taskId: input.taskId,
-      taskOwner: input.taskOwner,
-      artifact: input.artifact,
+      ...(unknown
+        ? {}
+        : {
+            proposalId: input.proposalId,
+            taskId: input.taskId,
+            taskOwner: input.taskOwner,
+            artifact: input.artifact,
+          }),
       ...(input.msgtype && input.msgtype !== "m.text" ? { msgtype: input.msgtype } : {}),
       ...(input.url ? { url: input.url } : {}),
       ...(input.fileInfo ? { fileInfo: input.fileInfo } : {}),
+      ...(senderKind === "system" && input.systemEvent ? { systemEvent: input.systemEvent } : {}),
+      ...(senderKind === "system" && input.actor ? { actor: input.actor } : {}),
       createdAt: input.createdAt ?? this.now,
     };
 
@@ -940,6 +954,7 @@ export class Engine {
 
   attentionFor(agentId, message) {
     if (message.mentions?.includes(agentId)) return "direct_mention";
+    if (message.senderKind === "unknown") return "ambient";
     if (message.intent === "task" && message.taskOwner === agentId) return "task_owner";
     if (message.replyTo) {
       const replied = this.#findMessage(message.roomId, message.threadId, message.replyTo);
@@ -982,6 +997,9 @@ export class Engine {
     if (this.rooms.get(message.roomId)?.paused) return "room_paused";
     if (agent.id === message.sender) return "sender";
     const attention = this.attentionFor(agent.id, message);
+    if (message.senderKind === "unknown") {
+      return attention === "direct_mention" ? null : "policy:unknown_sender";
+    }
     switch (agent.wakePolicy) {
       case "all":
         return null;

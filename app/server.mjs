@@ -2648,6 +2648,8 @@ function messageView(m) {
     url: m.url ?? null,
     fileInfo: m.fileInfo ?? null,
     intent: m.intent ?? "chat",
+    ...(m.systemEvent ? { systemEvent: m.systemEvent } : {}),
+    ...(m.actor ? { actor: m.actor } : {}),
     tool: m.tool ?? null,
     room: m.room ?? null,
     options: m.options ?? null,

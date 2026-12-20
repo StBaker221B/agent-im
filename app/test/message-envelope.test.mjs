@@ -45,3 +45,20 @@ test("toEnvelope applies defaults and rejects messages without an id", () => {
     createdAt: null,
   });
 });
+
+test("toEnvelope adds systemEvent/actor only when present (legacy shape unchanged)", () => {
+  const actor = { id: "a1", kind: "agent", name: "Agent One" };
+  const envelope = toEnvelope({
+    id: "$m3",
+    sender: "@agentim-system:test",
+    senderKind: "system",
+    text: "task",
+    systemEvent: "task_notify",
+    actor,
+  });
+  assert.equal(envelope.systemEvent, "task_notify");
+  assert.deepEqual(envelope.actor, actor);
+  const legacy = toEnvelope({ id: "$m4", text: "old" });
+  assert.equal(Object.hasOwn(legacy, "systemEvent"), false);
+  assert.equal(Object.hasOwn(legacy, "actor"), false);
+});

@@ -286,16 +286,216 @@ export class CliAdapter {
   }
 
   capabilities() {
-    return (
-      this.profile.capabilities ?? {
-        streaming: true,
-        interrupt: true,
-        resume: true,
-        approval: false,
-        tools: false,
-        multi_session: true,
+    const base = this.profile.capabilities ?? {
+      streaming: true,
+      interrupt: true,
+      resume: true,
+      approval: false,
+      tools: false,
+      multi_session: true,
+    };
+    return { ...base, supportsEphemeral: this.supportsEphemeral() };
+  }
+
+  supportsEphemeral() {
+    return Boolean(this.profile?.ephemeral?.supported);
+  }
+
+  /**
+   * Optional isolated one-shot call for runtimes whose profile explicitly
+   * declares `ephemeral.supported` plus a tools-off no-resume arg builder.
+   * Current CLI profiles do not declare it, so capability detection reports
+   * unsupported and L2 is skipped for them.
+   */
+  async ephemeralSend({
+    prompt = "",
+    system = "",
+    model = null,
+    maxOutputTokens = 64,
+    timeoutMs = 20_000,
+    tools = false,
+  } = {}) {
+    if (this.closed) throw new Error("adapter closed");
+    if (!this.supportsEphemeral()) {
+      throw Object.assign(new Error(`${this.profile?.name ?? "cli"} does not support ephemeralSend`), {
+        code: "ephemeral_unsupported",
+      });
+    }
+    const inputText = String(prompt ?? "").slice(0, 1500);
+    const outputLimit = Math.max(1, Math.min(1024, Math.floor(Number(maxOutputTokens) || 64)));
+    const timeout = Math.max(1, Math.min(120_000, Math.floor(Number(timeoutMs) || 20_000)));
+    const tempDir = mkdtempSync(join(tmpdir(), "agent-im-cli-ephemeral-"));
+    const combined = [system, inputText].filter(Boolean).join("\n\n");
+    let promptPath = null;
+    if (this.profile.promptMode === "file") {
+      promptPath = join(tempDir, "prompt.txt");
+      writeFileSync(promptPath, combined, "utf8");
+    }
+    const meta = this.profile.ephemeral ?? {};
+    const builder = meta.buildArgs ?? this.profile.buildArgs;
+    const args = builder({
+      resumeId: null,
+      model: model ?? this.model ?? null,
+      cwd: this.cwd,
+      agentId: this.agentId,
+      agentName: this.agentName,
+      promptPath,
+      approvalHook: null,
+      profileName: this.profileName,
+      role: null,
+      execution: null,
+      fullAccess: false,
+      ephemeral: true,
+      tools: false,
+      maxOutputTokens: outputLimit,
+      timeoutMs: timeout,
+      ...this.profileExtras,
+    });
+    let command = this.profile.command;
+    let spawnArgs = Array.isArray(args) ? args : [];
+    let useShell = process.platform === "win32" && this.profile.shell !== false;
+    if (useShell) {
+      const shim = resolveWindowsCommandShim(command, this.env);
+      if (shim) {
+        command = shim.command;
+        spawnArgs = [...shim.argsPrefix, ...spawnArgs];
+        useShell = false;
       }
-    );
+    }
+    const env = {
+      ...this.env,
+      AGENT_IM_AGENT_ID: this.agentId,
+      AGENT_IM_SELF_CHECK_EPHEMERAL: "1",
+      AGENT_IM_EPHEMERAL_MAX_OUTPUT_TOKENS: String(outputLimit),
+      AGENT_IM_EPHEMERAL_TIMEOUT_MS: String(timeout),
+    };
+    let child;
+    try {
+      child = useShell
+        ? this.spawnFn(
+            process.env.ComSpec || "cmd.exe",
+            ["/d", "/s", "/c", [command, ...spawnArgs].map(quoteArg).join(" ")],
+            { cwd: this.cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
+          )
+        : this.spawnFn(command, spawnArgs, {
+            cwd: this.cwd,
+            env,
+            stdio: ["pipe", "pipe", "pipe"],
+            windowsHide: true,
+          });
+    } catch (err) {
+      try {
+        rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+      throw err;
+    }
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      let stdout = "";
+      let stderr = "";
+      const started = Date.now();
+      const state = {
+        sessionId: null,
+        text: "",
+        usage: null,
+        costUsd: null,
+        error: null,
+      };
+      const timer = setTimeout(() => {
+        const err = new Error(`${this.profile.name} ephemeral timeout after ${timeout}ms`);
+        err.code = "light_selfcheck_timeout";
+        finish(err);
+      }, timeout);
+      const cleanup = () => {
+        clearTimeout(timer);
+        try {
+          promptPath && unlinkSync(promptPath);
+        } catch {}
+        try {
+          rmSync(tempDir, { recursive: true, force: true });
+        } catch {}
+        try {
+          child.stdin?.destroy?.();
+        } catch {}
+      };
+      const finish = (err, payload) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        this.#kill(child);
+        if (err) reject(err);
+        else resolve(payload);
+      };
+      const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+      if (this.profile.parseLine) {
+        rl.on("line", (line) => {
+          if (settled) return;
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          try {
+            this.profile.parseLine(trimmed, state);
+          } catch (err) {
+            state.error = `parse error: ${err.message}`;
+          }
+        });
+      } else {
+        child.stdout.on("data", (chunk) => {
+          stdout += chunk.toString();
+        });
+      }
+      child.stderr?.on("data", (chunk) => {
+        stderr += chunk.toString();
+        if (stderr.length > 4000) stderr = stderr.slice(-4000);
+      });
+      child.on("error", (err) =>
+        finish(new Error(`${this.profile.name} ephemeral spawn error: ${err.message}`)),
+      );
+      child.on("exit", (code, signal) => {
+        if (settled) return;
+        try {
+          rl.close();
+        } catch {}
+        if (this.profile.parseOutput) {
+          try {
+            this.profile.parseOutput(stdout, state);
+          } catch (err) {
+            finish(err);
+            return;
+          }
+        }
+        if (state.error) {
+          finish(new Error(`${this.profile.name}: ${state.error}`));
+          return;
+        }
+        if (code !== 0) {
+          finish(
+            new Error(
+              `${this.profile.name} ephemeral exited code=${code} signal=${signal}${stderr ? `\n${stderr.slice(-500)}` : ""}`,
+            ),
+          );
+          return;
+        }
+        finish(null, {
+          text: String(state.text ?? "").trim(),
+          usage: state.usage ?? null,
+          costUsd: state.costUsd ?? null,
+          durationMs: Date.now() - started,
+        });
+      });
+      try {
+        child.stdin?.on?.("error", () => {});
+        if (this.profile.promptMode === "file") {
+          child.stdin?.end?.();
+        } else {
+          const payload = this.profile.promptMode === "stdin" ? combined : combined;
+          if (child.stdin?.end) child.stdin.end(payload);
+          else child.stdin?.write?.(payload);
+        }
+      } catch (err) {
+        finish(err);
+      }
+      void tools;
+    });
   }
 
   async health() {

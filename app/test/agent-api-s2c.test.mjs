@@ -1068,7 +1068,7 @@ test("external S2c: SSE events cursors, replay, concurrency, CLI/MCP events", as
     .filter(Boolean)
     .map((line) => JSON.parse(line));
   const toolsListMsg = mcpMessages.find((msg) => msg.id === 2);
-  assert.equal(toolsListMsg.result.tools.length, 7);
+  assert.equal(toolsListMsg.result.tools.length, 16);
   assert.ok(toolsListMsg.result.tools.some((tool) => tool.name === "agentim_events"));
   const eventsCall = mcpMessages.find((msg) => msg.id === 3);
   assert.equal(eventsCall.result.isError, undefined, JSON.stringify(eventsCall));

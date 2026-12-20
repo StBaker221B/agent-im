@@ -74,6 +74,8 @@ export class GatewayClient {
   #restarting = false;
   #restartTimer = null;
   #restartCount = 0;
+  #externalAuths = new Map();
+  #externalAuthSeq = 0;
 
   constructor({
     transport,
@@ -120,15 +122,31 @@ export class GatewayClient {
       parallelismGateState: () => client.request("gateway.parallelismGateState"),
       drainForFallback: (params) => client.request("gateway.drainForFallback", params ?? {}),
       resolveToolGateTurn: (params) => client.request("gateway.resolveToolGateTurn", params ?? {}),
-      externalSend: (agentId, params = {}) => client.request("gateway.externalSend", { ...params, agentId }),
-      externalSendMedia: (agentId, params = {}) =>
-        client.request("gateway.externalSendMedia", {
-          ...params,
+      setDriver: (agentId, driver) => client.request("gateway.setDriver", { agentId, driver }),
+      externalSend: (agentId, params = {}) => {
+        const { authorize = null, ...rest } = params;
+        const token = client.#registerExternalAuthorize(authorize);
+        const payload = { ...rest, agentId };
+        if (token) payload.authorizeToken = token;
+        return client.request("gateway.externalSend", payload).finally(() => {
+          if (token) client.#releaseExternalAuth(token);
+        });
+      },
+      externalSendMedia: (agentId, params = {}) => {
+        const { authorize = null, ...rest } = params;
+        const token = client.#registerExternalAuthorize(authorize);
+        const payload = {
+          ...rest,
           agentId,
-          bytes: (Buffer.isBuffer(params.bytes) ? params.bytes : Buffer.from(params.bytes ?? [])).toString(
+          bytes: (Buffer.isBuffer(rest.bytes) ? rest.bytes : Buffer.from(rest.bytes ?? [])).toString(
             "base64",
           ),
-        }),
+        };
+        if (token) payload.authorizeToken = token;
+        return client.request("gateway.externalSendMedia", payload).finally(() => {
+          if (token) client.#releaseExternalAuth(token);
+        });
+      },
       deliveryFor: (eventId) => client.#deliveries.get(eventId) ?? null,
     };
 
@@ -258,6 +276,29 @@ export class GatewayClient {
     return this.#roomActivities.get(roomId) ?? { floor: null, queued: [], states: {} };
   }
 
+  #registerExternalAuthorize(authorize) {
+    if (typeof authorize !== "function") return null;
+    const token = `ext-auth-${++this.#externalAuthSeq}`;
+    this.#externalAuths.set(token, { authorize, release: null });
+    return token;
+  }
+
+  #releaseExternalAuth(token) {
+    const entry = this.#externalAuths.get(token);
+    if (!entry) return false;
+    this.#externalAuths.delete(token);
+    const release = entry.release;
+    entry.release = null;
+    if (typeof release === "function") {
+      try {
+        release();
+      } catch (err) {
+        this.#log(`[gateway] external write release failed: ${err.message}`);
+      }
+    }
+    return true;
+  }
+
   request(method, params = {}) {
     if (this.#exited) return Promise.reject(new Error("gateway process is not running"));
     const id = `r${++this.#nextRequestId}`;
@@ -383,6 +424,29 @@ export class GatewayClient {
   }
 
   async #onCallback(message) {
+    if (message.name === "externalWriteAuthorize" || message.name === "externalWriteRelease") {
+      const token = message.payload?.token;
+      try {
+        if (message.name === "externalWriteAuthorize") {
+          const entry = this.#externalAuths.get(token);
+          if (!entry) {
+            throw Object.assign(new Error("external write authorization expired"), {
+              status: 409,
+              code: "authorize_expired",
+            });
+          }
+          const release = await entry.authorize();
+          entry.release = typeof release === "function" ? release : null;
+          this.#send(callbackResultFrame(message.id, { ok: true }));
+        } else {
+          this.#releaseExternalAuth(token);
+          this.#send(callbackResultFrame(message.id, true));
+        }
+      } catch (err) {
+        this.#send(callbackErrorFrame(message.id, err));
+      }
+      return;
+    }
     const handler = this.#handlers[message.name];
     try {
       const result = typeof handler === "function" ? await handler(message.payload) : null;
@@ -462,6 +526,7 @@ export class GatewayClient {
         roles: [...(agent.roles ?? [])],
         wakePolicy: agent.wakePolicy ?? null,
         role: agent.role ?? null,
+        ...(agent.driver ? { driver: agent.driver === "external" ? "external" : "gateway" } : {}),
       });
     }
     for (const id of [...this.#engineAgents.keys()]) {

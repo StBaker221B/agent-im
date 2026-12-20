@@ -3,7 +3,8 @@
 // Token comes from AGENT_IM_AGENT_TOKEN or a 0600 --config JSON file; it is
 // never accepted in argv and never printed.
 
-import { readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 
 function fail(code, error) {
@@ -49,12 +50,19 @@ export function loadClientConfig(argv = []) {
       code: "missing_token",
     });
   }
-  return { url, token, args };
+  const leaseId =
+    String(process.env.AGENT_IM_AGENT_LEASE ?? fileConfig?.leaseId ?? fileConfig?.lease ?? "").trim() || null;
+  return { url, token, leaseId, args };
 }
 
 export async function agentApiCall(config, path, { method = "GET", body, headers = {} } = {}) {
+  const leaseHeaders =
+    config.leaseId && !Object.keys(headers).some((name) => name.toLowerCase() === "x-agent-lease")
+      ? { "X-Agent-Lease": config.leaseId }
+      : {};
   const finalHeaders = {
     Authorization: `Bearer ${config.token}`,
+    ...leaseHeaders,
     ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     ...headers,
   };
@@ -83,6 +91,41 @@ export async function agentApiCall(config, path, { method = "GET", body, headers
     });
   }
   return data;
+}
+
+export async function agentApiRaw(config, path, { method = "GET", headers = {} } = {}) {
+  const leaseHeaders =
+    config.leaseId && !Object.keys(headers).some((name) => name.toLowerCase() === "x-agent-lease")
+      ? { "X-Agent-Lease": config.leaseId }
+      : {};
+  let res;
+  try {
+    res = await fetch(`${config.url}/api/agent/v1${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${config.token}`, ...leaseHeaders, ...headers },
+    });
+  } catch (err) {
+    throw Object.assign(new Error(err?.message || "request failed"), { code: "network_error" });
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    let payload;
+    try {
+      payload = text ? JSON.parse(text) : null;
+    } catch {
+      payload = null;
+    }
+    const data = payload && typeof payload === "object" ? payload : { error: text || "request failed" };
+    throw Object.assign(new Error(data.error || `HTTP ${res.status}`), {
+      code: data.code || `http_${res.status}`,
+      payload: data,
+    });
+  }
+  return {
+    bytes: Buffer.from(await res.arrayBuffer()),
+    contentType: res.headers.get("content-type") ?? "application/octet-stream",
+    headers: res.headers,
+  };
 }
 
 export async function streamAgentEvents(
@@ -293,6 +336,119 @@ export async function runCli(argv = process.argv.slice(2)) {
         body,
         headers,
       });
+    }
+    if (command === "tasks") {
+      const { out } = parseFlagArgs(rest, { values: ["status", "room-id", "roomId"] });
+      const query = new URLSearchParams();
+      if (out.status !== undefined) query.set("status", out.status);
+      const roomId = out["room-id"] ?? out.roomId;
+      if (roomId !== undefined) query.set("roomId", roomId);
+      const suffix = query.toString() ? `?${query.toString()}` : "";
+      return await agentApiCall(config, `/tasks${suffix}`);
+    }
+    if (command === "task") {
+      const taskId = rest[0];
+      if (!taskId) throw Object.assign(new Error("task requires <taskId>"), { code: "invalid_args" });
+      return await agentApiCall(config, `/tasks/${encodeURIComponent(taskId)}`);
+    }
+    if (command === "task-events") {
+      const taskId = rest[0];
+      if (!taskId) {
+        throw Object.assign(new Error("task-events requires <taskId>"), { code: "invalid_args" });
+      }
+      return await agentApiCall(config, `/tasks/${encodeURIComponent(taskId)}/events`);
+    }
+    if (command === "knowledge") {
+      return await agentApiCall(config, "/knowledge");
+    }
+    if (command === "media-get") {
+      const { out, positional } = parseFlagArgs(rest, { values: ["output", "out"] });
+      const uri = positional[0];
+      if (!uri) throw Object.assign(new Error("media-get requires <uri>"), { code: "invalid_args" });
+      const raw = await agentApiRaw(config, `/media?uri=${encodeURIComponent(uri)}`);
+      const output = out.output ?? out.out;
+      if (output !== undefined) {
+        mkdirSync(dirname(output), { recursive: true });
+        writeFileSync(output, raw.bytes);
+        return { ok: true, path: output, bytes: raw.bytes.length, contentType: raw.contentType };
+      }
+      process.stdout.write(raw.bytes);
+      return null;
+    }
+    if (command === "media-upload") {
+      const { out, positional } = parseFlagArgs(rest, {
+        values: ["file", "data", "filename", "content-type", "text", "thread", "idempotency-key"],
+        flags: ["stdin"],
+      });
+      const roomId = positional[0];
+      if (!roomId) {
+        throw Object.assign(new Error("media-upload requires <roomId>"), { code: "invalid_args" });
+      }
+      let data;
+      if (out.data !== undefined && out.file !== undefined) {
+        throw Object.assign(new Error("use either --file or --data"), { code: "invalid_args" });
+      }
+      if (out.data !== undefined) {
+        data = out.data;
+      } else if (out.file !== undefined) {
+        data = readFileSync(out.file).toString("base64");
+      } else if (out.stdin) {
+        const chunks = [];
+        for await (const chunk of process.stdin) chunks.push(chunk);
+        data = Buffer.concat(chunks).toString("base64");
+      } else {
+        throw Object.assign(new Error("media-upload requires --file or --stdin"), {
+          code: "invalid_args",
+        });
+      }
+      const filename = out.filename ?? (out.file !== undefined ? basename(out.file) : "upload.bin");
+      const body = {
+        filename,
+        contentType: out["content-type"] ?? "application/octet-stream",
+        data,
+      };
+      if (out.text !== undefined) body.text = out.text;
+      if (out.thread !== undefined) body.threadId = out.thread;
+      const headers = out["idempotency-key"] ? { "Idempotency-Key": out["idempotency-key"] } : {};
+      return await agentApiCall(config, `/rooms/${encodeURIComponent(roomId)}/media`, {
+        method: "POST",
+        body,
+        headers,
+      });
+    }
+    if (command === "lease") {
+      const [action, ...leaseArgs] = rest;
+      if (action === "acquire") {
+        const { out } = parseFlagArgs(leaseArgs, { values: ["client-id", "ttl-ms"] });
+        if (!out["client-id"]) {
+          throw Object.assign(new Error("lease acquire requires --client-id"), {
+            code: "invalid_args",
+          });
+        }
+        const body = { clientId: out["client-id"] };
+        if (out["ttl-ms"] !== undefined) {
+          const ttl = Number(out["ttl-ms"]);
+          if (!Number.isInteger(ttl)) {
+            throw Object.assign(new Error("--ttl-ms must be an integer"), { code: "invalid_args" });
+          }
+          body.ttlMs = ttl;
+        }
+        return await agentApiCall(config, "/lease", { method: "POST", body });
+      }
+      if (action === "renew" || action === "release") {
+        if (!config.leaseId) {
+          throw Object.assign(
+            new Error("AGENT_IM_AGENT_LEASE or --config leaseId is required for lease operations"),
+            { code: "invalid_args" },
+          );
+        }
+        const body = { leaseId: config.leaseId };
+        if (action === "renew") {
+          return await agentApiCall(config, "/lease/renew", { method: "POST", body });
+        }
+        return await agentApiCall(config, "/lease", { method: "DELETE", body });
+      }
+      throw Object.assign(new Error("lease requires acquire|renew|release"), { code: "invalid_args" });
     }
     if (command === "wait") {
       const { out } = parseFlagArgs(rest, { values: ["after", "timeout"] });

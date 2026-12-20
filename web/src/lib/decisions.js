@@ -20,7 +20,7 @@ const DESCRIPTIVE_MENTION =
 
 const CLAUSE_BOUNDARY = /[。！？!?；;]|(?<![0-9])\.(?=\s|$)/g;
 const COMPLETED_AFTER_MENTION =
-  /^(?:[事项工作流程检查任务进度内容问题]{0,8})?[，,\s]*(?:已经|已)(?:全部|都)?(?:完成|解决|解除|结束|取消|关闭)|^[，,\s]*不继续/u;
+  /^(?:[事项工作流程检查任务进度内容问题情况项]{0,8})?[，,\s]*(?:(?:已经|已)[\s\S]{0,16}|(?:全部|都|基本|陆续)?(?:处理)?(?:完毕|完|好|清零|清空|归零|解决|解除|完成|结束|取消|关闭|撤下|撤除|失效)|不继续)/u;
 
 function clauseBefore(text, index) {
   const prior = text.slice(0, index);

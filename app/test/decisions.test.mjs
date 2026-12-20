@@ -125,6 +125,8 @@ test("T-FP01 direct requests to humans still ask after the narrative filter", ()
     "需要确认已经完成。\n请 @Admin 决定是否合并",
     "风险已经决定不继续。\n请 @Admin 确认是否恢复",
     "待确认事项已全部解决，请 @Admin 决定是否上线",
+    "待确认事项已清零，请 @Admin 决定是否上线",
+    "待确认事项已处理完毕，请 @Admin 决定是否上线",
     "需要确认已经完成，请 @Admin 决定是否合并",
     "风险：是否允许我执行修复",
     "如果实际指图片缩放，请 @erin 纠正。",

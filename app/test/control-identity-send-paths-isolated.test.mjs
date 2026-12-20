@@ -530,7 +530,9 @@ test("real C1-C10 business send paths use the system identity and concurrent C7 
       matrix.enqueue(enqueueArgs);
       await sleep(400);
     }
-    throw new Error(`timeout waiting for ${label}`);
+    throw new Error(
+      `timeout waiting for ${label}\nSENT=${matrix.sent.map((item) => item.content["com.agentim.system_event"] ?? item.content.body).join(",")}\n${logs.slice(-1500)}`,
+    );
   };
   const seed = await triggerUntil(
     "room_seed",

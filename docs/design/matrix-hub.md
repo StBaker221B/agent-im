@@ -18,7 +18,7 @@
 3. **控制面数据走「准权威」中枢**：组织账本/目录/任务事件/presence 的**真相仍是签名事件**（host/人类 Ed25519 签名不变）；中枢只做有序日志尾 + 哈希链 head + 快照缓存 + 压缩增量 + 批量拉取 + 离线队列 + 幂等去重。中枢不签名、不改写状态、不执行任务；被攻陷不能伪造单个事件或改账本 CA 记录。**但签名不保证完备性/全局一致性**：单 uplink 下 hub 可等义分叉或选择性遗漏——必须配独立锚点（强制 checkpoint 或 mesh head 交换，§5.6），无锚点时明确只保证真实性与不回滚。
 4. **多级中枢**：树形 uplink（总部 hub ↔ 分支 hub ↔ 小组 hub/边缘）+ 保留横向 mesh；每级有 `hubId`/`epoch`/`headHash`；分支分区时子树可继续本地服务，恢复后按游标补齐。
 5. **信任模型**：中枢是**半可信通信组件**（可宕、可慢、可被攻陷）。完整性靠签名链 + head 链 + 独立锚点（§5.6）；CA 私钥离线/独立 issuer 保管，不在 hub 进程（§5.3）；机密性在共享 homeserver 模式下明确让渡给中枢（写入模式选择文档）；检测到异常 → `hub_quarantine` + 自动降级回 mesh + admin 切换中枢。
-6. **§7 的「CA 按主机钉定 / 完整 SSRF」被本模式触发**：纳入 Phase 2/3 门槛（hub 链路证书指纹钉定、禁重定向、DNS 解析一次 + 私网白名单在 Phase 2；Matrix 联邦按 server_name 钉定在 Phase 3 经边缘 `agentim-fed-gateway` 实现，不改 Tuwunel，§5.3）；未完成前 hub 模式仅限受管私网 + 可信中枢，不宣称可跨信任域/公网。
+6. **§7 的「CA 按主机钉定 / 完整 SSRF」被本模式触发**：纳入 Phase 2/3 门槛（hub 链路证书指纹钉定、禁重定向、DNS 解析一次 + 私网白名单在 Phase 2；Matrix 联邦按 server_name 钉定在 Phase 3 经边缘 `agentim-fed-gateway` 本地分流 TLS 实现，不改 Tuwunel，§5.3）；未完成前 hub 模式仅限受管私网 + 可信中枢，不宣称可跨信任域/公网。
 7. **v1 建议单租户中枢**（一中枢一组织）；多租户只做隔离/密钥/配额设计评估，是否实现交 @admin 拍板（§9 Q1）。
 8. **兼容现有 lite/matrix 导出与备份**：`/api/dec/export` v1 与 `decentralized-restore.mjs` 契约不变、旧节点忽略 hub 可选字段；hub 不导入也不改写 decentralized 导出；Tuwunel DB / hub relay 状态 / 离线身份 / CA 私钥逐项给出「可导入 / 仅备份 / 不支持」矩阵（§5.10.1）。
 
@@ -189,9 +189,10 @@
 - **按 server_name 证书指纹钉定（不改 Tuwunel 的实现路径）**：
   - 事实限制：Tuwunel 通过 `SSL_CERT_FILE` 进程级 bundle 验证对端（链 + SAN），**没有**按 server_name 的 CA/指纹钉定；`nameConstraints` 只缩小爆炸半径，不等于钉定。
   - **hub 链路（edge↔hub 控制面，Phase 2）**：自有 HTTP 栈，直接按账本 `caFingerprint`/`tlsCertFingerprint` 做真钉定（+ 禁重定向 + DNS 解析一次并固定 IP）——不依赖 Tuwunel。
-  - **Matrix 联邦 8448（Phase 3，不改 Tuwunel 二进制）**：新增边缘侧 `agentim-fed-gateway`（SNI 感知 TLS 钉定网关，sidecar）：
-    - 出站：Tuwunel 的 resolver 把远端 server_name 解析到本机网关端口；Tuwunel 的 `SSL_CERT_FILE` 只含**本机网关自签 CA**；网关读 SNI → 按账本解析真实目标（直连或 §5.3.1 relay）→ 校验对端 leaf 指纹 == 账本钉定且链到根/委托 CA → 透传；指纹不符即断并记 `fed_pin_mismatch` 审计。
-    - 入站：远端连本机 8448（网关）→ 网关用真实 leaf（私钥仅网关持有，Tuwunel 不再直接对外听 8448）终结 TLS → 以本机回环 TLS 转发给 Tuwunel 联邦监听端口（Tuwunel 联邦服务端不校验客户端证书，无需改造）。
+  - **Matrix 联邦 8448（Phase 3，不改 Tuwunel 二进制）**：新增边缘侧 `agentim-fed-gateway`（**本地分流 TLS** 钉定网关，sidecar）。**二选一结论：采用 ② 本地分流 TLS**；不采用 ① 纯 L4 透明代理——纯 L4 无法查看加密后的对端 leaf 指纹，Tuwunel 仍只能按 `SSL_CERT_FILE` bundle 校验（无按 server_name 钉定），因此纯 L4 网关**不能**声称钉定。② 的契约：
+    - **出站（Tuwunel 作为客户端）**：Tuwunel 的 resolver 把远端 server_name 解析到**本机 loopback** 网关监听端口（如 `127.0.0.1:<gw-out>`，与入站/Tuwunel 端口分离）；网关为远端 server_name 用**本机网关 CA** 签一张仅供本机 Tuwunel 信任的本地 leaf（SAN=远端 server_name）并在 loopback 监听上出示；Tuwunel 的 `SSL_CERT_FILE` **只含本机网关 CA**，只校验 Tuwunel↔网关这一段。网关另建**上游独立 TLS** 连真实目标（直连或 §5.3.1 relay，SNI=远端 server_name），按账本严格钉定校验对端真实 leaf（指纹 == `tlsCertFingerprint`、链到根/委托 CA、SAN/nameConstraints 通过）；不符即断并记 `fed_pin_mismatch` 审计。两段 TLS 在网关处终结/重建，Matrix HTTP 字节仅在网关进程**内存**中为明文（不写日志/不落盘，审计只记元数据）。
+    - **入站（与出站对称，远端作为客户端）**：远端连本机对外 8448（网关入站监听）→ 网关出示**真实 leaf**（委托 CA 签发；私钥仅网关持有，Tuwunel 不再对外监听 8448）并终结 TLS → 网关以**独立本机 TLS** 连到 Tuwunel 的 loopback 联邦监听端口（Tuwunel 在该端口用网关 CA 签发的本地证书，配置于 `[global.tls] certs/key`；网关校验该本地证书链/指纹）。Tuwunel 联邦服务端不校验客户端证书，无需改造。出/入站两段互相独立：网关在启动/轮换时校验自身真实 leaf == 账本 `org.host.cert`，入站连接时校验 SNI=本机 server_name。
+    - **本地信任边界与私钥保管**：**网关 CA 私钥 + 本地 leaf 签发密钥只归 gateway 组件**（独立 OS 账号/文件 0400，只服务本机 loopback；不入账本、不进入任何对端信任）；真实 leaf 私钥由 gateway 持有（不进 Tuwunel 进程）；Tuwunel 只持有/信任本地 loopback 证书与网关 CA。若网关 CA 私钥泄露，仅能冒充「本机→本机 Tuwunel」的对端（等价本机已失守），不影响其他主机；对端真实性由 gateway 对真实 leaf 的账本钉定独立保证（不依赖 Tuwunel 的 bundle）。网关是本机受信组件（与 Tuwunel 同主机同管理员信任域），能看到本机终结点处明文 Matrix HTTP（仅内存）；relay 仍是纯 L4、只见密文（§5.3.1）。
     - **未部署网关时**：F 模式只有「CA + nameConstraints bundle 信任」，文档与验收**不得宣称按主机钉定**；不修改 Tuwunel 源码，上游支持按 server_name 信任锚只作为远期备选、不作为假设。
 - 账本 host 记录扩展可选字段：`role`、`matrixServerName`、`matrixPort`、`matrixCaCert`、`caFingerprint`、`tlsCertFingerprint`、`relayEndpoint`、`relayId`、`relayTarget`、`hubId`、`hubParent`、`hubEpoch`。edge 只信任账本中 active hosts/hubs 公布的、由 admin/授权 issuer 签名的 CA/指纹；**不信任 hub 单方推送的 CA**。
 - Tuwunel 拓扑：hub 建议独立主机/VM（systemd 或容器/WSL 模板），`SSL_CERT_FILE` 指向 bundle；`ip_range_denylist` 只对受管私网 CIDR 放开；候选资源基线 2 vCPU / 4 GB / 50 GB SSD（待压测，见 §5.11）；homeserver DB 纳入 hub 备份（§5.10.1）。
@@ -295,11 +296,11 @@ hub 只在外面加 `relay: { hubId, hubSeq, receivedAt, sig }`，不改原事�
   1. 账本钉定每 host/hub CA 与 TLS 证书指纹（`caFingerprint`/`tlsCertFingerprint`），建连时校验（含自签/私有 CA 场景）；hub link Phase 2 真钉定；
   2. `#signedFetch` 与 hub/Matrix 出站客户端**禁止重定向**；
   3. DNS 解析一次并钉定 IP，拒绝 loopback/link-local/metadata；私网按组织部署白名单（CIDR）；
-  4. Tuwunel 联邦信任从「`SSL_CERT_FILE` 全局 bundle 盲信」升级为按 server_name/账本分域校验（链 + 指纹）：Phase 3 经 `agentim-fed-gateway` 实现（不改 Tuwunel，§5.3）；未部署网关时只到 CA + nameConstraints，不宣称 pinning；CA 轮换/吊销按 §5.3 签名链；
+  4. Tuwunel 联邦信任从「`SSL_CERT_FILE` 全局 bundle 盲信」升级为按 server_name/账本分域校验（链 + 指纹）：Phase 3 经 `agentim-fed-gateway` 本地分流 TLS 实现（Tuwunel 只信任本机网关 CA 的 loopback 段；网关对真实上游按账本钉定；不改 Tuwunel，§5.3）；未部署网关时只到 CA + nameConstraints，不宣称 pinning；CA 轮换/吊销按 §5.3 签名链；
   5. hub 作为请求发起方同样校验 edge（对称）；
   6. 审计/错误/日志脱敏。
 - **排期**：Phase 2 先落 ①②③（hub link 与 signedFetch）；Phase 3 落 ④⑤（含 `agentim-fed-gateway`）；**未完成前 hub 模式仅限受管私网 + admin 知情的可信中枢**，不宣称公网/跨信任域/多租户安全。
-- **验收**：伪 CA/伪证书、重定向、DNS rebinding、metadata/loopback 目标均被拒绝；hub link 钉定生效；未装网关时不宣称 pinning、装网关后错指纹断连（T-HUB-10 / T-HUB-13）。
+- **验收**：伪 CA/伪证书、重定向、DNS rebinding、metadata/loopback 目标均被拒绝；hub link 钉定生效；未装网关时不宣称 pinning；装网关后真实 Tuwunel 经网关成功收发、错误远端指纹断连、错误/伪造本地证书被拒（T-HUB-10 / T-HUB-13）。
 
 ### 5.7 多租户中枢（仅设计评估，不实现）
 
@@ -404,7 +405,7 @@ hub 只在外面加 `relay: { hubId, hubSeq, receivedAt, sig }`，不改原事�
 - `POST /api/hub/v1/heartbeat`：edge → hub 在线/负载/版本；响应带 `hubHead`、上级/关键告警（不代替 pull）。
 - `GET /api/hub/v1/presence?orgId=`：聚合在线视图（带 TTL/采集时间）。
 - 事件类型：`org.hub.set`、`hub.checkpoint`（入账本，admin 签；hub 模式按 §5.6 强制周期）；CA/证书账本事件 `org.ca.set`/`org.ca.delegate`/`org.host.cert`/`org.ca.revoke`（admin 或 scope 内 issuer 签，§5.3）；`task.*` 原样透传；`presence.heartbeat`（不入账本）；目录快照结构不变。
-- Matrix：模式 S 走现有 C-S API（/sync、send、media）；模式 F 走现有 federation 配置 + 委托 CA/DNS + 可选 L4 relay（SNI 路由契约 §5.3.1）；联邦 TLS 钉定经 `agentim-fed-gateway`（§5.3，不改 Tuwunel）；不新增自定义联邦协议。
+- Matrix：模式 S 走现有 C-S API（/sync、send、media）；模式 F 走现有 federation 配置 + 委托 CA/DNS + 可选 L4 relay（SNI 路由契约 §5.3.1）；联邦 TLS 钉定经 `agentim-fed-gateway` 本地分流 TLS（§5.3，不改 Tuwunel）；不新增自定义联邦协议。
 - 管理面：`org.hub.set` 复用 `/api/dec/orgs/:id/*` 产品 API 与 admin 权限；hub 切换/吊销写审计。
 
 ## 7. 分阶段排期
@@ -414,7 +415,7 @@ hub 只在外面加 `relay: { hubId, hubSeq, receivedAt, sig }`，不改原事�
 | P0 设计评审 | 本文档评审；@admin 回答 §9 开放问题（可先按建议默认） | — | @rsi-designer（稿）/ @rsi-lead（组织评审）/ @rsi-reviewer / @admin | 范围膨胀（多租户/公网提前塞入） | 评审通过 + 决定 v1 范围与模式默认 |
 | P1 Hub 角色与最小链路 | `AGENT_IM_ROLE`、红线守卫、hub 配置/info/attach/invite、签名同步骨架、共享 HS 接入（模式 S 最小收发）、审计与脱敏；模式选择文档初稿 | P0 | @rsi-coder 实现；@rsi-reviewer 验证；@rsi-designer 契约澄清 | 红线被绕过；现有 API 暴露执行入口；与现有 mesh 回归冲突 | T-HUB-1/2/3 + 现有 app/engine 回归全绿；隔离实例可演示 |
 | P2 快照/缓存/中继 | 账本快照+尾日志+归档、`headHash` 链与已知 head 回滚检测、目录批量/缓存/stale、任务事件中继、离线队列/背压/去重、presence、压缩分片、§7 ①②③（hub link 指纹钉定/禁重定向/DNS+IP 校验）、`anchorMode=mesh` 基础（head 交换） | P1 | @rsi-coder；@rsi-reviewer；@rsi-designer | 一致性/去重边界；存储增长；安全绕过 | T-HUB-5（回滚部分）/6/7/8、T-HUB-10（①②③部分） |
-| P3 层级与自有 HS 联邦 | 多级 uplink/父子转发、CA 保管与签名链（离线根 + 独立 issuer + `org.ca.*`/`org.host.cert` + 轮换/吊销）、模式 F 委托 CA/DNS + L4 relay（SNI 路由/防环，§5.3.1）、`agentim-fed-gateway` 联邦钉定、§7 ④⑤、强制锚点（checkpoint/mesh/both + 降级门槛）、hub 备份恢复脚本与 §5.10.1 矩阵演练、hub 切换 | P2 | @rsi-coder；@rsi-reviewer；@rsi-designer | CA/DNS 委托与轮换运维；分区重放/环路；M5 改造波及现有 federation；网关新增运维面 | T-HUB-4/5/9/10/11/13 + 现有 federation 测试回归 |
+| P3 层级与自有 HS 联邦 | 多级 uplink/父子转发、CA 保管与签名链（离线根 + 独立 issuer + `org.ca.*`/`org.host.cert` + 轮换/吊销）、模式 F 委托 CA/DNS + L4 relay（SNI 路由/防环，§5.3.1）、`agentim-fed-gateway` 本地分流 TLS 钉定（loopback 网关 CA、两段独立 TLS、上游按账本钉定）、§7 ④⑤、强制锚点（checkpoint/mesh/both + 降级门槛）、hub 备份恢复脚本与 §5.10.1 矩阵演练、hub 切换 | P2 | @rsi-coder；@rsi-reviewer；@rsi-designer | CA/DNS 委托与轮换运维；分区重放/环路；M5 改造波及现有 federation；网关新增运维面（本地 CA/端口/loopback 隔离） | T-HUB-4/5/9/10/11/13 + 现有 federation 测试回归 |
 | P4 压测与评估 | `hub-loadtest.mjs`、基线调优、多租户设计评审、跨组织 peering 仅评估、模式选择/部署/压测文档定稿 | P2/P3 + @admin 决定 | @rsi-lead / @rsi-designer / @rsi-coder / @admin | 压测不达标；范围蔓延 | T-HUB-11（全量演练）/12 + 压测报告 + 多租户/跨组织决策记录 |
 
 - 时间盒建议：每阶段单独立任务并设上限（建议 P1/P2 各 1–2 天内先出可演示最小件，具体由 @rsi-lead 排期）；P1 红线/安全验收不过不进入 P2；每阶段可独立停止/回滚。
@@ -428,13 +429,13 @@ hub 只在外面加 `relay: { hubId, hubSeq, receivedAt, sig }`，不改原事�
 | T-HUB-1 | hub 红线：`role=hub` 拒绝创建 Agent/turn/exec/peer/toolGate；永不进入执行位置；写 `hub_redline_denied` 审计 | 单测 + HTTP 试探 403 + 启动守卫日志 + 审计断言 |
 | T-HUB-2 | hub 配置/发现/邀请/attach：签名/邀请码/过期/重复；证书指纹不匹配拒绝；server_name 唯一性 | 集成测试（隔离 hub+edge） |
 | T-HUB-3 | 模式 S：edge 无本地 Tuwunel 经 hub 收发消息/媒体；hub 重启持久；hub 断连时 outbox 重试且不重复 | 2 进程 + Tuwunel 隔离实例；kill/restart 演练 |
-| T-HUB-4 | 模式 F：两 edge 自有 HS 经委托 CA/DNS 联邦收发；**两个不同 server_name 的边缘穿过同一 `relayEndpoint`**：SNI 分别路由到正确目标（不得错投）、未知/缺失 SNI 关闭且无默认后端、SNI 跨 scope 拒绝、配置防环（目标=relay 自身/另一 relay 拒绝）、目标不可达/relay 宕机/重启的失败语义与重试、SRV 直连回退；hub L4 relay 不终止 TLS、不见明文；伪证书/错指纹拒绝 | 隔离 Tuwunel × 2（`s1.*`/`s2.*`）+ 共享 relay + edge DNS/SRV 配置；tcpdump/日志确认 relay 不终止 TLS；错误 SNI/环路负例；kill/restart 演练 |
+| T-HUB-4 | 模式 F：两 edge 自有 HS 经委托 CA/DNS 联邦收发；**两个不同 server_name 的边缘穿过同一 `relayEndpoint`**：SNI 分别路由到正确目标（不得错投）、未知/缺失 SNI 关闭且无默认后端、SNI 跨 scope 拒绝、配置防环（目标=relay 自身/另一 relay 拒绝）、目标不可达/relay 宕机/重启的失败语义与重试、SRV 直连回退；hub L4 relay 不终止 TLS、不见明文；伪证书拒绝（未部署 gateway 时按 CA/nameConstraints 校验；leaf 指纹钉定用例见 T-HUB-10） | 隔离 Tuwunel × 2（`s1.*`/`s2.*`）+ 共享 relay + edge DNS/SRV 配置；tcpdump/日志确认 relay 不终止 TLS；错误 SNI/环路负例；kill/restart 演练 |
 | T-HUB-5 | 账本准权威与分叉/遗漏：快照+tail 与全量归约一致；伪造/篡改签名事件拒绝；**回滚**（head 链回退/不延续）被 `hub_rollback_detected` 拒绝；**双客户端等义分叉**（恶意 hub 对 A/B 返回同 `(hubId,epoch,hubSeq)` 不同且签名合法的历史）经锚点（`hub.checkpoint` 与/或 mesh head 交换）触发 `hub_equivocation_detected` + `hub_quarantine`；**选择性遗漏**（hub 对 B 漏发 A 已收事件）经 head 交换/checkpoint 触发 `hub_omission_suspected`；**无锚点单 uplink** 场景验证标 `hub_trust_degraded` 且不宣称完备性；锚点超时触发 `hub_anchor_stale` → 超 `anchorDegradeAfter` 自动降级 mesh；无矛盾时正常续传 | 单测 + 合成恶意 hub（分叉/遗漏/回滚三组探针）+ 双 edge 客户端 + 锚点开关矩阵（checkpoint/mesh/both/none） |
 | T-HUB-6 | 目录批量/缓存：增量游标、gzip 解压一致、`seq` 旧快照忽略、stale TTL、private 永不出现、批量拉取 p95 记录 | 单测 + 合成 200 host 目录 |
 | T-HUB-7 | 任务事件中继：离线 edge 重连后按序补齐一次；重复投递去重；乱序 pending；旧 authority/旧 epoch 拒绝；hub 不改任务状态；同 seq 冲突审计 | 单测 + 集成 |
 | T-HUB-8 | 离线队列/背压/幂等：队列满 429/507、低优先级丢弃审计、ledger/task 不丢、重试同 id 去重、断网 1h 排空 | 集成演练 + 指标断言 |
 | T-HUB-9 | 多级：HQ↔分支↔小组 3 级事件上下行；父级断连子树自治、恢复按游标补齐；无环路/重复风暴 | 隔离 3 级实例 |
-| T-HUB-10 | 信任/安全：伪 CA/伪证书、重定向、DNS rebinding、loopback/link-local/metadata 目标全部拒绝；**hub link 证书指纹钉定生效（错指纹/账本外证书拒绝）**；账本拒绝 hub 单方推送的 CA/证书变更（非 admin/issuer 签名被拒）；**未装 `agentim-fed-gateway` 的 F 模式验收不宣称 pinning；装网关后对端错误 leaf 指纹断连并记 `fed_pin_mismatch`**；共享 HS 模式 S 明文边界在文档中声明；审计/日志无正文/token/secret | 安全用例（含错指纹负例）+ redaction 检查 + 代码审查 |
+| T-HUB-10 | 信任/安全：伪 CA/伪证书、重定向、DNS rebinding、loopback/link-local/metadata 目标全部拒绝；**hub link 证书指纹钉定生效（错指纹/账本外证书拒绝）**；账本拒绝 hub 单方推送的 CA/证书变更（非 admin/issuer 签名被拒）；**`agentim-fed-gateway` 本地分流 TLS（真实 Tuwunel 参与）**：① 两隔离 Tuwunel 经各自 gateway 成功联邦收发/房间历史同步（Tuwunel 仅信任本机网关 CA，`SSL_CERT_FILE` 不含远端 CA）；② 上游对端真实 leaf 指纹与账本钉定不符 → 网关断连并记 `fed_pin_mismatch`，消息不投递；③ 伪造/未由网关 CA 签发的本地证书（或 SAN 不匹配）被 Tuwunel/gateway 拒绝，链到真实 CA 但非钉定指纹的 leaf 也被拒；④ 网关 CA 私钥/真实 leaf 私钥不出现于 Tuwunel 配置、账本、日志与备份；⑤ 网关内存明文不落盘/不进日志，relay 仍为 L4 只见密文；**未装网关的 F 模式验收不宣称 pinning**；共享 HS 模式 S 明文边界在文档中声明；审计/日志无正文/token/secret | 隔离 Tuwunel × 2 + gateway × 2（含 relay 与直连两种路径）集成用例（成功收发 + 错远端指纹 + 伪造/错误本地证书负例）+ tcpdump/日志断言 + redaction 检查 + 代码审查 |
 | T-HUB-11 | 迁移/回滚与备份兼容矩阵：shadow→切换→回退 mesh 数据一致；按 §5.10.1 逐行：**11a** lite/matrix v1 导出（无身份）导入 edge/standalone 后 org/room/task/directory 结果与预期一致、matrix 含 hub 可选字段导入旧节点兼容；**11b** 离线身份备份经 `--identities` 恢复后 `hostId`/`masterId` 不变且在线 `/api/dec/export?identities=1` 仍不返回身份（ADR-024 回归）、edge `POST /api/admin/backup` 停服恢复并重配 uplink；**11c** Tuwunel DB 同 `server_name` 恢复后可登录/房间历史一致、跨 `server_name` 恢复被拒、与 edge 游标对齐；**11d** hub relay 备份恢复后 `hubId`/`epoch` 不变、队列/游标不丢不重（或按 F1/F7 重建并审计）；**11e** hub/edge 备份与磁盘扫描无根/委托 CA 私钥；**11f** `decentralized-restore.mjs` 回归 + `hub-restore.mjs` 不改 `server_name`/不混写数据目录；账本/目录/任务无丢失 | 集成演练 + 校验脚本（隔离实例、脱敏归档） |
 | T-HUB-12 | 规模压测：§5.11 候选基线在隔离实例上测 p50/p95/p99、内存/磁盘/队列/恢复；脚本可复现；报告脱敏归档 | `hub-loadtest.mjs` 输出 JSON/MD |
 | T-HUB-13 | CA 保管/轮换/吊销：根 CA 仅离线存在；委托 CA `pathLen=0` + `nameConstraints` 越界签发被拒；leaf 90 天自动续签 + 双钉 7 天重叠 + 30 天告警；`org.host.cert`/`org.ca.revoke` 仅 admin 或 scope 内 issuer 签名有效；吊销立即生效（重建 bundle/钉定表）；hub 进程用户无法读取委托 CA 私钥 | 隔离 CA 演练（签发/续签/越界/吊销）+ 文件权限与备份扫描 + 单测 |

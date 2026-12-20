@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { commandShortcutFooter, commandShortcutLabel, isMacPlatform } from "../../web/src/platform.mjs";
+import {
+  commandShortcutFooter,
+  commandShortcutLabel,
+  commandTriggerAriaLabel,
+  commandTriggerTitle,
+  isMacPlatform,
+} from "../../web/src/platform.mjs";
 
 test("command shortcut hint shows Ctrl+K on Windows/Linux and ⌘K on macOS", () => {
   const windows = { platform: "Win32", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/159.0" };
@@ -17,6 +23,10 @@ test("command shortcut hint shows Ctrl+K on Windows/Linux and ⌘K on macOS", ()
   assert.equal(commandShortcutLabel(mac), "⌘K");
   assert.equal(commandShortcutFooter(windows), "Ctrl+K 随时打开");
   assert.equal(commandShortcutFooter(mac), "⌘K 随时打开");
+  assert.equal(commandTriggerTitle(windows), "命令栏（Ctrl+K）");
+  assert.equal(commandTriggerTitle(mac), "命令栏（⌘K）");
+  assert.equal(commandTriggerAriaLabel(windows), "打开命令栏（Ctrl+K）");
+  assert.equal(commandTriggerAriaLabel(mac), "打开命令栏（⌘K）");
 });
 
 test("command shortcut hint prefers userAgentData.platform when available", () => {
@@ -31,5 +41,13 @@ test("command shortcut hint prefers userAgentData.platform when available", () =
       userAgent: "Windows",
     }),
     "Ctrl+K",
+  );
+  assert.equal(
+    commandTriggerAriaLabel({
+      userAgentData: { platform: "macOS" },
+      platform: "Win32",
+      userAgent: "Windows",
+    }),
+    "打开命令栏（⌘K）",
   );
 });

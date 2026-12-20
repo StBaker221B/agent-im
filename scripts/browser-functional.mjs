@@ -1732,25 +1732,35 @@ async function runSidebar(conn, state, context) {
       const mac = /mac|iphone|ipad|ipod/i.test(String(navigator.platform || navigator.userAgent || ""));
       const expected = mac ? "⌘K" : "Ctrl+K";
       const trigger = document.querySelector(".command-trigger");
+      const icon = trigger?.querySelector("svg");
       const foot = document.querySelector(".command-foot");
       return {
         mac,
         expected,
         text: trigger?.textContent.trim() ?? "",
         title: trigger?.title ?? "",
+        ariaLabel: trigger?.getAttribute("aria-label") ?? "",
+        hasIcon: Boolean(icon),
+        iconHidden: icon?.getAttribute("aria-hidden") ?? "",
+        triggerWidth: trigger ? Math.round(trigger.getBoundingClientRect().width) : 0,
+        triggerHeight: trigger ? Math.round(trigger.getBoundingClientRect().height) : 0,
         footer: foot?.textContent.replace(/\\s+/g, " ").trim() ?? "",
       };
     })()`,
   );
   check(
-    "command shortcut hint matches platform (Ctrl+K on Windows/Linux, ⌘K on macOS)",
-    shortcutHint.text === shortcutHint.expected &&
+    "command trigger is icon-only and keeps title/aria-label shortcut hints",
+    shortcutHint.text === "" &&
+      shortcutHint.hasIcon &&
+      shortcutHint.iconHidden === "true" &&
       shortcutHint.title === `命令栏（${shortcutHint.expected}）` &&
-      !shortcutHint.title.includes("Ctrl/⌘") &&
+      shortcutHint.ariaLabel === `打开命令栏（${shortcutHint.expected}）` &&
       shortcutHint.footer === `↑↓ 选择 · Enter 打开 · Esc 关闭 · ${shortcutHint.expected} 随时打开` &&
       shortcutHint.footer.split("随时打开").length - 1 === 1 &&
+      !shortcutHint.title.includes("Ctrl/⌘") &&
       !shortcutHint.footer.includes("Ctrl/⌘") &&
-      (shortcutHint.mac || shortcutHint.text === "Ctrl+K"),
+      shortcutHint.triggerWidth <= 44 &&
+      shortcutHint.triggerHeight <= 44,
     JSON.stringify(shortcutHint),
   );
   await conn.send("Input.dispatchKeyEvent", {
@@ -1769,6 +1779,7 @@ async function runSidebar(conn, state, context) {
   });
   await waitFor(conn, `!document.querySelector('.command-palette')`, "palette closed by Esc");
   check("command palette closes with Esc", true);
+  await capture(state, "02-sidebar-command-trigger.png");
 
   await conn.send("Input.dispatchKeyEvent", {
     type: "keyDown",
@@ -3272,6 +3283,7 @@ async function runMobile(conn, state, context) {
       listView.hash === "#/",
     JSON.stringify(listView),
   );
+  await capture(state, "05m-sidebar-command-trigger.png");
 
   const roomLongPress = await evaluate(
     conn,

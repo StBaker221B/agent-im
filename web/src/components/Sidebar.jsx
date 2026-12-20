@@ -6,7 +6,7 @@ import { listTime, preview } from "../format";
 import { filterRooms, roomTitle } from "../room-filter.mjs";
 import { clampRoomMenuPosition, isRoomMenuKey } from "../room-menu.mjs";
 import { sidebarGroups } from "../sidebar-nav.mjs";
-import { commandShortcutLabel } from "../platform.mjs";
+import { commandTriggerAriaLabel, commandTriggerTitle } from "../platform.mjs";
 
 export default function Sidebar({
   data,
@@ -57,7 +57,6 @@ export default function Sidebar({
   const suppressRoomClickRef = useRef(false);
   const suppressRoomClickResetRef = useRef(null);
   const agents = data?.agents ?? [];
-  const shortcutLabel = commandShortcutLabel();
   const visibleRooms = useMemo(
     () => (data?.rooms ?? []).filter((room) => !removedRoomIds?.has?.(room.id)),
     [data, removedRoomIds],
@@ -401,10 +400,10 @@ export default function Sidebar({
           type="button"
           className="command-trigger"
           onClick={onOpenPalette}
-          title={`命令栏（${shortcutLabel}）`}
-          aria-label="打开命令栏"
+          title={commandTriggerTitle()}
+          aria-label={commandTriggerAriaLabel()}
         >
-          <span>{shortcutLabel}</span>
+          <Icon name="search" size={16} />
         </button>
       </header>
 

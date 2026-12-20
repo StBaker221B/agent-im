@@ -16,6 +16,7 @@ import { formatLiveText } from "../lib/live-text";
 import { CHAT_EMOJIS, insertEmojiAt } from "../emoji-input.mjs";
 import { uploadHint } from "../upload-meta.mjs";
 import { emojiOnlyClass } from "../emoji-only.mjs";
+import { readRoomDraft, writeRoomDraft } from "../room-drafts.mjs";
 import ImageLightbox from "./ImageLightbox";
 
 const MAX_ATTACHMENTS = 9;
@@ -262,7 +263,7 @@ export default function ChatView({
   onRoomSaved,
   onOpenTask,
 }) {
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(() => readRoomDraft(room?.id, human?.id));
   const [replyTarget, setReplyTarget] = useState(null);
   const [mention, setMention] = useState(null);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -674,9 +675,14 @@ export default function ChatView({
     typingTimer.current = setTimeout(() => onTyping?.(true), 350);
   }
 
+  function updateValue(next) {
+    setValue(next);
+    writeRoomDraft(room?.id, next, human?.id);
+  }
+
   function onInput(e) {
     const next = e.target.value;
-    setValue(next);
+    updateValue(next);
     setDismissed(false);
     notifyTyping(Boolean(next.trim()));
     const caret = e.target.selectionStart ?? next.length;
@@ -699,7 +705,7 @@ export default function ChatView({
     const before = value.slice(0, mention.start);
     const pad = before && !/\s$/.test(before) ? " " : "";
     const next = `${before}${pad}@${member.name} ${value.slice(caret)}`;
-    setValue(next);
+    updateValue(next);
     setMention(null);
     setDismissed(true);
     requestAnimationFrame(() => {
@@ -715,7 +721,7 @@ export default function ChatView({
     const start = el?.selectionStart ?? value.length;
     const end = el?.selectionEnd ?? start;
     const next = insertEmojiAt(value, emoji, start, end);
-    setValue(next.value);
+    updateValue(next.value);
     setDismissed(false);
     setMention(null);
     setInputEmojiOpen(false);
@@ -918,7 +924,7 @@ export default function ChatView({
               return previous.filter((entry) => entry.id !== item.id);
             });
             if (index === 0) {
-              setValue("");
+              updateValue("");
               setMention(null);
               setReplyTarget(null);
               nearBottom.current = true;
@@ -945,7 +951,7 @@ export default function ChatView({
     setSendError("");
     const ok = await onSend(text, replyTarget?.id ?? null);
     if (ok) {
-      setValue("");
+      updateValue("");
       setMention(null);
       setReplyTarget(null);
       setSendError("");

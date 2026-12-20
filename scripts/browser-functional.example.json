@@ -65,6 +65,10 @@
     "name": "contacts page card grid / hierarchical chips / search / tabs / mobile layout"
   },
   {
+    "type": "drafts",
+    "name": "composer drafts per room, reload restore, send clear/failure keep & discard"
+  },
+  {
     "type": "logout",
     "name": "logout"
   }

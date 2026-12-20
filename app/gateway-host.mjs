@@ -11,6 +11,7 @@ import { CliAdapter } from "../engine/src/cli-adapter.mjs";
 import { CLI_RUNTIME_NAMES, cliRuntimeProfile } from "../engine/src/cli-runtimes.mjs";
 import { ScriptPeer, scripts } from "../engine/src/script-peer.mjs";
 import { MatrixClient } from "../engine/src/matrix-transport.mjs";
+import { matrixOutboxPath } from "../engine/src/matrix-outbox.mjs";
 import { Gateway } from "../engine/src/gateway.mjs";
 import { TurnStore } from "./turns.mjs";
 import { defaultModelForRuntime, estimateCost } from "./model-pricing.mjs";
@@ -513,6 +514,10 @@ export async function createHost({
   const clients = new Map();
   const runtimes = new Map();
   const roomModes = new Map(store.rooms.map((room) => [room.id, room.mode ?? "brief"]));
+  const edgeOutboxOptions = (userId) =>
+    /^edge$/i.test(String(process.env.AGENT_IM_ROLE ?? "").trim())
+      ? { outboxPath: matrixOutboxPath(dataDir, userId, store.homeserver) }
+      : {};
   for (const agent of store.agents) {
     if (agent.status === "deleted") continue;
     engine.addAgent(engineProfile(agent, humanId, busMode));
@@ -524,6 +529,7 @@ export async function createHost({
         accessToken: agent.accessToken,
         kinds,
         log: (msg) => log(`[matrix:${agent.name}] ${msg}`),
+        ...edgeOutboxOptions(agent.id),
       }),
     );
     runtimes.set(
@@ -805,6 +811,7 @@ export async function createHost({
         accessToken: agent.accessToken,
         kinds,
         log: (msg) => log(`[matrix:${agent.name}] ${msg}`),
+        ...edgeOutboxOptions(agent.id),
       });
       const runtime = createRuntime(agent, {
         dataDir,

@@ -3,9 +3,16 @@
 // m.room.message events, and sends threaded/mention-bearing messages.
 // No external deps; uses global fetch (Node >= 22).
 
+import { MatrixSendOutbox } from "./matrix-outbox.mjs";
+
 const API = "/_matrix/client/v3";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isOutboxRetryable(err) {
+  if (err instanceof MatrixError) return err.status === 408 || err.status === 429 || err.status >= 500;
+  return true;
+}
 
 export class MatrixError extends Error {
   constructor(status, body, method, path) {
@@ -26,6 +33,10 @@ export class MatrixClient {
     fetchImpl = globalThis.fetch,
     requestTimeoutMs = 30_000,
     log = () => {},
+    outboxPath = null,
+    outboxRetryMinMs = 250,
+    outboxRetryMaxMs = 5000,
+    outboxMaxEntries = 500,
   }) {
     if (!homeserver) throw new Error("matrix: homeserver required");
     if (!userId) throw new Error("matrix: userId required");
@@ -38,6 +49,18 @@ export class MatrixClient {
     this.requestTimeoutMs = requestTimeoutMs;
     this.log = log;
     this.txnSeq = 0;
+    this.outbox = null;
+    if (outboxPath) {
+      this.outbox = new MatrixSendOutbox({
+        path: outboxPath,
+        log,
+        retryMinMs: outboxRetryMinMs,
+        retryMaxMs: outboxRetryMaxMs,
+        maxEntries: outboxMaxEntries,
+        sendEntry: (entry) => this.#sendOutboxEntry(entry),
+      });
+      this.outbox.start();
+    }
   }
 
   async #request(method, path, { query, body, timeoutMs, retries = 2 } = {}) {
@@ -324,12 +347,22 @@ export class MatrixClient {
     } else if (payload.replyTo) {
       content["m.relates_to"] = { "m.in_reply_to": { event_id: payload.replyTo } };
     }
-    const res = await this.#request(
-      "PUT",
-      `/rooms/${encodeURIComponent(roomId)}/send/m.room.message/${encodeURIComponent(txnId)}`,
-      { body: content },
-    );
-    return { eventId: res.event_id, txnId };
+    try {
+      const res = await this.#request(
+        "PUT",
+        `/rooms/${encodeURIComponent(roomId)}/send/m.room.message/${encodeURIComponent(txnId)}`,
+        {
+          body: content,
+          ...(this.outbox ? { retries: 0 } : {}),
+        },
+      );
+      return { eventId: res.event_id, txnId };
+    } catch (err) {
+      if (!this.outbox || !isOutboxRetryable(err)) throw err;
+      this.outbox.enqueue({ txnId, roomId, content });
+      this.log(`outbox queued txn=${txnId}`);
+      return { eventId: `$pending-${txnId}`, txnId, queued: true };
+    }
   }
 
   async setTyping(roomId, typing) {
@@ -391,6 +424,20 @@ export class MatrixClient {
   #nextTxnId() {
     this.txnSeq += 1;
     return `agentim-${this.userId.replace(/[^a-zA-Z0-9._=-]/g, "_")}-${Date.now()}-${this.txnSeq}`;
+  }
+
+  async #sendOutboxEntry(entry) {
+    const res = await this.#request(
+      "PUT",
+      `/rooms/${encodeURIComponent(entry.roomId)}/send/m.room.message/${encodeURIComponent(entry.txnId)}`,
+      { body: entry.content, retries: 0 },
+    );
+    if (!res?.event_id) {
+      throw Object.assign(new Error("matrix send returned no event id"), {
+        code: "invalid_response",
+      });
+    }
+    return res.event_id;
   }
 
   #normalize(roomId, ev) {

@@ -63,6 +63,8 @@ import {
 } from "./auth.mjs";
 import { AVATAR_MAX_BYTES, AvatarStore, normalizeAvatarContentType } from "./avatars.mjs";
 import { AgentTokenStore } from "./agent-tokens.mjs";
+import { parseAgentImRole } from "./hub-role.mjs";
+import { runHubServer } from "./hub-server.mjs";
 import {
   AgentLeaseStore,
   DEFAULT_LEASE_TTL_MS,
@@ -222,6 +224,7 @@ import { AuditLog } from "../engine/src/audit.mjs";
 import { createGatewayClient } from "./gateway-client.mjs";
 import { gatewayModeFromEnv } from "./gateway-config.mjs";
 import { MatrixClient } from "../engine/src/matrix-transport.mjs";
+import { matrixOutboxPath } from "../engine/src/matrix-outbox.mjs";
 import { CLI_RUNTIME_NAMES } from "../engine/src/cli-runtimes.mjs";
 import { parseMentionIds } from "../engine/src/mentions.mjs";
 import { scripts as builtinScripts } from "../engine/src/script-peer.mjs";
@@ -273,6 +276,20 @@ const portArg = process.argv.indexOf("--port");
 const port = Number(portArg >= 0 ? process.argv[portArg + 1] : (process.env.PORT ?? 8790));
 const hostName = String(process.env.AGENT_IM_HOST ?? "").trim() || "127.0.0.1";
 const log = (...args) => console.log(...args);
+let agentImRole;
+try {
+  agentImRole = parseAgentImRole(process.env.AGENT_IM_ROLE);
+} catch (err) {
+  console.error(`[app] ${err.message}`);
+  process.exit(1);
+}
+if (agentImRole === "hub") {
+  // P1 hub role runs a standalone communication-only server: no Store,
+  // gateway host, runtime, turn store, workspace or peer/exec path is created.
+  await runHubServer({ port, hostName, dataDir, log, env: process.env });
+  process.exit(0);
+}
+if (agentImRole !== "mesh") log(`[app] role=${agentImRole}`);
 // The control plane owns child-runtime env policy; adapters do not.
 const sanitizedEnvKeys = applyAgentEnvPolicy(process.env);
 if (sanitizedEnvKeys.length) {
@@ -1012,6 +1029,11 @@ async function matrixTokenFor(user) {
   return session.access_token;
 }
 
+function edgeOutboxOptions(userId) {
+  if (agentImRole !== "edge") return {};
+  return { outboxPath: matrixOutboxPath(dataDir, userId, store.homeserver) };
+}
+
 async function clientForUser(user) {
   if (!user || user.id === store.human.id || user.matrixId === store.human.id) return human;
   if (!user.matrixId) throw Object.assign(new Error("user has no Matrix identity"), { status: 403 });
@@ -1023,6 +1045,7 @@ async function clientForUser(user) {
     userId: user.matrixId,
     accessToken: token,
     kinds,
+    ...edgeOutboxOptions(user.matrixId),
   });
   userClients.set(user.id, client);
   return client;
@@ -1044,6 +1067,7 @@ function agentReadClient(agent) {
     userId: agent.id,
     accessToken: agent.accessToken,
     kinds,
+    ...edgeOutboxOptions(agent.id),
   });
 }
 
@@ -1124,6 +1148,8 @@ async function ensureHumanSession() {
     userId: store.human.id,
     accessToken: store.human.accessToken,
     kinds,
+    ...(agentImRole === "edge" ? { log: (msg) => log(`[matrix:human] ${msg}`) } : {}),
+    ...edgeOutboxOptions(store.human.id),
   });
   try {
     await client.whoami();
@@ -1143,6 +1169,8 @@ async function ensureHumanSession() {
       userId: store.human.id,
       accessToken: session.access_token,
       kinds,
+      ...(agentImRole === "edge" ? { log: (msg) => log(`[matrix:human] ${msg}`) } : {}),
+      ...edgeOutboxOptions(store.human.id),
     });
   }
 }
@@ -14388,6 +14416,7 @@ async function handleApi(req, res, url) {
     store.markRead(roomId, Date.now(), sender.id);
     return json(res, 200, {
       eventId: sent.eventId,
+      ...(sent.queued ? { queued: true, txnId: sent.txnId } : {}),
       mentions,
       message: {
         id: sent.eventId,
@@ -14400,6 +14429,7 @@ async function handleApi(req, res, url) {
         replyTo,
         threadId,
         createdAt: Date.now(),
+        ...(sent.queued ? { pending: true } : {}),
       },
     });
   }

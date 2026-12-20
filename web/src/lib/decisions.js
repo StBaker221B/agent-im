@@ -20,7 +20,10 @@ const DESCRIPTIVE_MENTION =
 
 const CLAUSE_BOUNDARY = /[。！？!?；;]|(?<![0-9])\.(?=\s|$)/g;
 const COMPLETED_AFTER_MENTION =
-  /^(?:[事项工作流程检查任务进度内容问题情况项]{0,8})?[，,\s]*(?:(?:已经|已)[\s\S]{0,16}|(?:全部|都|基本|陆续)?(?:处理)?(?:完毕|完|好|清零|清空|归零|解决|解除|完成|结束|取消|关闭|撤下|撤除|失效)|不继续)/u;
+  /^(?:[事项工作流程检查任务进度内容问题情况项]{0,8})?[，,\s]*(?:(?:均已|均|都已经|已经|已|全部|都|基本|陆续|彻底|完全)*)(?:完成|解决|解除|结束|终止|取消|关闭|撤下|撤除|撤回|失效|清零|清空|归零|办结|了结|结清|收尾|归档|搞定|处理完(?:毕)?|处理掉|(?:处理|确认|核对|检查|审批)?完毕)/u;
+
+const UNRESOLVED_AFTER_MENTION =
+  /(?:尚未|还未|仍未|还没|没有|未完成|未处理|未解决|未清零|未结束|部分|一部分|仍在|还在|仍待|待处理|待定|待确认|正在|继续)/u;
 
 function clauseBefore(text, index) {
   const prior = text.slice(0, index);
@@ -39,7 +42,7 @@ function hasPriorNarrativeMention(text, index) {
   let match;
   while ((match = regex.exec(clause))) {
     const after = clause.slice(match.index + match[0].length);
-    if (COMPLETED_AFTER_MENTION.test(after)) {
+    if (COMPLETED_AFTER_MENTION.test(after) && !UNRESOLVED_AFTER_MENTION.test(after)) {
       if (match.index === regex.lastIndex) regex.lastIndex += 1;
       continue;
     }

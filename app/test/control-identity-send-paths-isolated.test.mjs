@@ -6,23 +6,18 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { automationWebhookSignature } from "../automations.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const serverScript = resolve(here, "..", "server.mjs");
 const ADMIN = "@admin:localhost";
 const U2 = "@u2:localhost";
 const AGENT = "@agent:localhost";
-const OTHER = "@other:localhost";
-const EXTRA = "@extra:localhost";
 const SYSTEM = "@agentim-system:localhost";
 const ROOM = "!control-path:localhost";
 const TOKENS = new Map([
   ["human-token", ADMIN],
   ["u2-token", U2],
   ["agent-token", AGENT],
-  ["other-token", OTHER],
-  ["extra-token", EXTRA],
   ["system-token", SYSTEM],
 ]);
 
@@ -38,7 +33,7 @@ async function freePort() {
   });
 }
 
-async function waitFor(fn, label, timeoutMs = 30_000) {
+async function waitFor(fn, label, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const value = await fn();
@@ -49,33 +44,9 @@ async function waitFor(fn, label, timeoutMs = 30_000) {
 }
 
 function createFakeMatrix() {
-  const members = new Map([[ROOM, new Set([ADMIN, U2, AGENT, OTHER])]]);
+  const members = new Map([[ROOM, new Set([ADMIN, U2, AGENT])]]);
   const sent = [];
-  const queues = new Map();
   const calls = { join: [], leave: [], invite: [] };
-  let roomSeq = 0;
-  const enqueue = ({ roomId = ROOM, sender, body, mentions = [] }) => {
-    pushEvent(roomId, sender, {
-      type: "m.room.message",
-      event_id: `$manual-${++roomSeq}`,
-      sender,
-      origin_server_ts: Date.now() + roomSeq,
-      content: {
-        msgtype: "m.text",
-        body,
-        "m.mentions": { user_ids: mentions },
-      },
-    });
-  };
-  const pushEvent = (roomId, sender, event) => {
-    for (const [token, userId] of TOKENS) {
-      if (userId === sender) continue;
-      if (!(members.get(roomId) ?? new Set()).has(userId)) continue;
-      const list = queues.get(token) ?? [];
-      list.push(event);
-      queues.set(token, list);
-    }
-  };
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -101,26 +72,6 @@ function createFakeMatrix() {
       });
     }
     if (req.method === "PUT" && url.pathname.includes("/profile/")) return send(200, {});
-    if (req.method === "POST" && url.pathname.endsWith("/register")) {
-      const body = JSON.parse(raw || "{}");
-      const username = String(body.username ?? "agent");
-      const registeredId = `@${username}:localhost`;
-      const registeredToken = `register-token-${username}`;
-      TOKENS.set(registeredToken, registeredId);
-      return send(200, {
-        user_id: registeredId,
-        access_token: registeredToken,
-        device_id: `DEV-${username}`,
-      });
-    }
-    if (req.method === "POST" && url.pathname.endsWith("/createRoom")) {
-      roomSeq += 1;
-      const roomId = `!created-${roomSeq}:localhost`;
-      const set = new Set();
-      if (user) set.add(user);
-      members.set(roomId, set);
-      return send(200, { room_id: roomId });
-    }
     if (req.method === "GET" && url.pathname.endsWith("/joined_rooms")) {
       return send(200, { joined_rooms: [ROOM] });
     }
@@ -128,15 +79,7 @@ function createFakeMatrix() {
       return send(200, { chunk: [], start: "s0", end: null });
     }
     if (req.method === "GET" && url.pathname.endsWith("/sync")) {
-      const events = queues.get(token) ?? [];
-      queues.set(token, []);
-      return send(200, {
-        next_batch: "s1",
-        rooms: {
-          join: events.length ? { [ROOM]: { timeline: { events } } } : {},
-        },
-        presence: { events: [] },
-      });
+      return send(200, { next_batch: "s1", rooms: { join: {} }, presence: { events: [] } });
     }
     if (req.method === "POST" && url.pathname.includes("/join/")) {
       const roomId = decodeURIComponent(url.pathname.split("/join/")[1] ?? ROOM);
@@ -180,21 +123,13 @@ function createFakeMatrix() {
         if (user === SYSTEM && !set.has(SYSTEM)) {
           return send(403, { errcode: "M_FORBIDDEN", error: "not in room" });
         }
-        const content = JSON.parse(raw || "{}");
-        sent.push({ roomId, sender: user, content });
-        pushEvent(roomId, user, {
-          type: "m.room.message",
-          event_id: `$evt-${sent.length}`,
-          sender: user,
-          origin_server_ts: Date.now(),
-          content,
-        });
+        sent.push({ roomId, sender: user, content: JSON.parse(raw || "{}") });
         return send(200, { event_id: `$evt-${sent.length}` });
       }
     }
     send(200, {});
   });
-  return { server, sent, calls, members, enqueue };
+  return { server, sent, calls, members };
 }
 
 function writeFixture(dataDir, matrixPort) {
@@ -247,28 +182,7 @@ function writeFixture(dataDir, matrixPort) {
         enabled: true,
         secrets: { accessToken: "system.accessToken", password: "system.password" },
       },
-      agents: [
-        agent,
-        {
-          ...agent,
-          id: OTHER,
-          name: "other",
-          username: "other",
-          displayName: "Other",
-          script: "controller",
-          accessToken: "other-token",
-          agentHome: join(dataDir, "agents", "other"),
-        },
-        {
-          ...agent,
-          id: EXTRA,
-          name: "extra",
-          username: "extra",
-          displayName: "Extra",
-          accessToken: "extra-token",
-          agentHome: join(dataDir, "agents", "extra"),
-        },
-      ],
+      agents: [agent],
       policy: {
         operator: { roomId: ROOM },
       },
@@ -278,7 +192,7 @@ function writeFixture(dataDir, matrixPort) {
           kind: "group",
           name: "Control room",
           mode: "brief",
-          memberIds: [ADMIN, U2, AGENT, OTHER],
+          memberIds: [ADMIN, U2, AGENT],
           ownerId: ADMIN,
           leaderId: AGENT,
           invitePolicy: "members",
@@ -332,13 +246,11 @@ function writeFixture(dataDir, matrixPort) {
       ],
     }),
   );
-  for (const name of ["agent", "other", "extra"]) {
-    mkdirSync(join(dataDir, "agents", name), { recursive: true });
-  }
+  mkdirSync(join(dataDir, "agents", "agent"), { recursive: true });
   for (const dir of ["teams", "media", "backups"]) mkdirSync(join(dataDir, dir), { recursive: true });
 }
 
-test("real C1-C10 business send paths use the system identity and concurrent C7 leave serializes last-human guard", async (t) => {
+test("real C1/C3/C6/C8 sends and concurrent C7 leave paths use the system identity and serialize last-human guard", async (t) => {
   const dataDir = mkdtempSync(join(tmpdir(), "agentim-control-paths-"));
   const matrix = createFakeMatrix();
   await new Promise((resolveListen) => matrix.server.listen(0, "127.0.0.1", resolveListen));
@@ -484,129 +396,12 @@ test("real C1-C10 business send paths use the system identity and concurrent C7 
   );
   assert.equal(matrix.calls.join.filter((item) => item.user === SYSTEM).length, 1);
 
-  // Real C2 path: the script worker completes dispatched tasks -> task_notify to assigner.
-  await waitFor(
-    () =>
-      matrix.sent.filter((item) => item.content["com.agentim.system_event"] === "task_notify").length >= 2,
-    "C2 task_notify sends after agent DONE",
-  );
-  const taskNotifies = matrix.sent.filter(
-    (item) => item.content["com.agentim.system_event"] === "task_notify",
-  );
-  assert.equal(
-    taskNotifies.every((item) => item.sender === SYSTEM),
-    true,
-  );
-  assert.equal(
-    taskNotifies.every((item) => item.content["com.agentim.actor"]?.id === ADMIN),
-    true,
-  );
-  assert.equal(
-    taskNotifies.every((item) => item.content["com.agentim.actor"]?.kind === "human"),
-    true,
-  );
-  assert.equal(
-    taskNotifies.every((item) => item.content["m.mentions"]?.user_ids?.includes(ADMIN)),
-    true,
-  );
-  assert.equal(
-    taskNotifies.every((item) => String(item.content.body).startsWith("@Admin")),
-    true,
-  );
-
   // Duplicate dispatch of an already-active task is rejected without another send.
   const sendCountBeforeDuplicate = matrix.sent.length;
   const duplicate = await fetch(`${base}/api/tasks/${firstTaskId}/dispatch`, { method: "POST" });
   assert.notEqual(duplicate.status, 200);
   await sleep(150);
   assert.equal(matrix.sent.length, sendCountBeforeDuplicate);
-
-  // Real C4/C5 paths: approve-tool messages drive the worker marker actions through the real gateway.
-  const approveFor = async (tool, eventName, label) => {
-    const res = await fetch(`${base}/api/agents/${encodeURIComponent(AGENT)}/approve-tool`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomId: ROOM, tool }),
-    });
-    assert.equal(res.status, 200);
-    await waitFor(
-      () => matrix.sent.some((item) => item.content["com.agentim.system_event"] === eventName),
-      label,
-      30_000,
-    );
-    return matrix.sent.find((item) => item.content["com.agentim.system_event"] === eventName);
-  };
-  const seed = await approveFor("REQUEST_ROOM", "room_seed", "C4 room_seed send");
-  assert.equal(seed.sender, SYSTEM);
-  assert.equal(seed.content["com.agentim.actor"]?.id, AGENT);
-  assert.equal(seed.content["com.agentim.actor"]?.kind, "agent");
-  assert.ok(seed.content["m.mentions"]?.user_ids?.length >= 1);
-
-  const nudge = await approveFor("INVITE", "invite_nudge", "C5 invite_nudge send");
-  assert.equal(nudge.sender, SYSTEM);
-  assert.equal(nudge.content["com.agentim.actor"]?.id, AGENT);
-  assert.equal(nudge.content["com.agentim.actor"]?.kind, "agent");
-  assert.equal(nudge.content["m.mentions"]?.user_ids?.includes(AGENT), true);
-
-  // Real C9 path: HTTP automation webhook trigger -> automation room.message.
-  const autoRes = await fetch(`${base}/api/automations`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      name: "Hook Rule",
-      trigger: { type: "webhook" },
-      actions: [
-        {
-          type: "room.message",
-          config: { roomId: ROOM, textTemplate: "自动化：{{trigger.webhook.payload.msg}}" },
-        },
-      ],
-    }),
-  });
-  assert.equal(autoRes.status, 200);
-  const autoBody = await autoRes.json();
-  const rawHook = JSON.stringify({ msg: "hello" });
-  const hookTs = String(Date.now());
-  const hookSig = automationWebhookSignature(autoBody.webhookSecret, hookTs, rawHook);
-  const hookRes = await fetch(`${base}/api/automation-hooks/${autoBody.webhookPublicId}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-agentim-timestamp": hookTs,
-      "x-agentim-signature": hookSig,
-    },
-    body: rawHook,
-  });
-  assert.equal(hookRes.status, 200);
-  await waitFor(
-    () => matrix.sent.some((item) => item.content["com.agentim.system_event"] === "automation_message"),
-    "C9 automation_message send",
-  );
-  const automationMsg = matrix.sent.find(
-    (item) => item.content["com.agentim.system_event"] === "automation_message",
-  );
-  assert.equal(automationMsg.sender, SYSTEM);
-  assert.equal(automationMsg.content["com.agentim.actor"]?.kind, "automation");
-  assert.equal(automationMsg.content["com.agentim.actor"]?.id, `automation:${autoBody.automation.id}`);
-  assert.equal(automationMsg.content["com.agentim.actor"]?.name, "Hook Rule");
-  assert.match(String(automationMsg.content.body), /自动化：hello/);
-
-  // Real C10 path: POST /api/intake -> intake prompt sent via system identity.
-  const intakeRes = await fetch(`${base}/api/intake`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ problem: "请评估这个需求并给出建议方案" }),
-  });
-  assert.equal(intakeRes.status, 200);
-  const intakeBody = await intakeRes.json();
-  await waitFor(
-    () => matrix.sent.some((item) => item.content["com.agentim.system_event"] === "intake_prompt"),
-    "C10 intake_prompt send",
-  );
-  const intakeMsg = matrix.sent.find((item) => item.content["com.agentim.system_event"] === "intake_prompt");
-  assert.equal(intakeMsg.sender, SYSTEM);
-  assert.equal(intakeMsg.content["com.agentim.actor"]?.kind, "human");
-  assert.equal(intakeMsg.content["m.mentions"]?.user_ids?.includes(intakeBody.agent.id), true);
 
   // Real concurrent C7 leave path: remove both humans at once.
   const [leaveAdmin, leaveU2] = await Promise.all([

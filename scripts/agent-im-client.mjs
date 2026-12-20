@@ -85,6 +85,135 @@ export async function agentApiCall(config, path, { method = "GET", body, headers
   return data;
 }
 
+export async function streamAgentEvents(
+  config,
+  { after, lastEventId, maxEvents = 0, timeoutMs = 0, onEvent } = {},
+) {
+  const query = new URLSearchParams();
+  if (after !== undefined) query.set("after", after);
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  const headers = { Authorization: `Bearer ${config.token}`, Accept: "text/event-stream" };
+  if (lastEventId !== undefined) headers["Last-Event-ID"] = lastEventId;
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer = null;
+  if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    timer.unref?.();
+  }
+  const events = [];
+  let inboxCount = 0;
+  let lastId = null;
+  const emit = (evt) => {
+    events.push(evt);
+    if (evt.event === "inbox") {
+      inboxCount += 1;
+      if (typeof evt.id === "string") lastId = evt.id;
+    }
+    onEvent?.(evt);
+  };
+  const parseBlock = (block) => {
+    let type = "message";
+    let id;
+    let hasFields = false;
+    const dataLines = [];
+    for (const line of block.split(/\r?\n/)) {
+      if (!line || line.startsWith(":")) continue;
+      const idx = line.indexOf(":");
+      const field = idx === -1 ? line : line.slice(0, idx);
+      let value = idx === -1 ? "" : line.slice(idx + 1);
+      if (value.startsWith(" ")) value = value.slice(1);
+      if (field === "event") {
+        type = value;
+        hasFields = true;
+      } else if (field === "id") {
+        id = value;
+        hasFields = true;
+      } else if (field === "data") {
+        dataLines.push(value);
+        hasFields = true;
+      }
+    }
+    if (!hasFields) return null;
+    if (!id && type === "message" && dataLines.length === 0) return null;
+    const raw = dataLines.join("\n");
+    let data = raw;
+    if (raw) {
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        data = raw;
+      }
+    } else {
+      data = null;
+    }
+    return { ...(id !== undefined ? { id } : {}), event: type, data };
+  };
+  try {
+    let res;
+    try {
+      res = await fetch(`${config.url}/api/agent/v1/events${suffix}`, { headers, signal: controller.signal });
+    } catch (err) {
+      if (timedOut) return { events, lastEventId: lastId, timedOut: true };
+      throw Object.assign(new Error(err?.message || "request failed"), { code: "network_error" });
+    }
+    if (!res.ok) {
+      const text = await res.text();
+      let payload;
+      try {
+        payload = text ? JSON.parse(text) : null;
+      } catch {
+        payload = null;
+      }
+      const data = payload && typeof payload === "object" ? payload : { error: text || "request failed" };
+      throw Object.assign(new Error(data.error || `HTTP ${res.status}`), {
+        code: data.code || `http_${res.status}`,
+        payload: data,
+      });
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let done = false;
+    while (!done) {
+      let chunk;
+      try {
+        chunk = await reader.read();
+      } catch (err) {
+        if (timedOut || controller.signal.aborted) break;
+        throw Object.assign(new Error(err?.message || "stream failed"), { code: "network_error" });
+      }
+      if (chunk.done) break;
+      buffer += decoder.decode(chunk.value, { stream: true });
+      while (!done) {
+        const match = /\r?\n\r?\n/.exec(buffer);
+        if (!match) break;
+        const block = buffer.slice(0, match.index);
+        buffer = buffer.slice(match.index + match[0].length);
+        const evt = parseBlock(block);
+        if (!evt) continue;
+        emit(evt);
+        if (maxEvents > 0 && inboxCount >= maxEvents) {
+          done = true;
+          controller.abort();
+          try {
+            await reader.cancel();
+          } catch {
+            // closed
+          }
+          break;
+        }
+      }
+    }
+    return { events, lastEventId: lastId, timedOut };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function parseFlagArgs(args, { values = [], flags = [] } = {}) {
   const out = {};
   const positional = [];
@@ -172,6 +301,37 @@ export async function runCli(argv = process.argv.slice(2)) {
       if (out.timeout !== undefined) query.set("timeout", out.timeout);
       const suffix = query.toString() ? `?${query.toString()}` : "";
       return await agentApiCall(config, `/wait${suffix}`);
+    }
+    if (command === "events") {
+      const { out } = parseFlagArgs(rest, {
+        values: ["after", "last-event-id", "max-events", "timeout"],
+      });
+      let maxEvents = 0;
+      if (out["max-events"] !== undefined) {
+        const parsed = Number(out["max-events"]);
+        if (!Number.isInteger(parsed) || parsed < 1) {
+          throw Object.assign(new Error("--max-events must be a positive integer"), { code: "invalid_args" });
+        }
+        maxEvents = parsed;
+      }
+      let timeoutMs = 0;
+      if (out.timeout !== undefined) {
+        const seconds = Number(out.timeout);
+        if (!Number.isFinite(seconds) || seconds < 0) {
+          throw Object.assign(new Error("--timeout must be a non-negative number of seconds"), {
+            code: "invalid_args",
+          });
+        }
+        timeoutMs = seconds * 1000;
+      }
+      await streamAgentEvents(config, {
+        after: out.after,
+        lastEventId: out["last-event-id"],
+        maxEvents,
+        timeoutMs,
+        onEvent: (evt) => process.stdout.write(`${JSON.stringify(evt)}\n`),
+      });
+      return null;
     }
     if (command === "ack") {
       const { out, positional } = parseFlagArgs(rest, { values: ["status"] });

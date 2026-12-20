@@ -3,7 +3,7 @@
 // Stateless: each tool maps 1:1 to one /api/agent/v1 endpoint.
 
 import { pathToFileURL } from "node:url";
-import { agentApiCall, loadClientConfig } from "./agent-im-client.mjs";
+import { agentApiCall, loadClientConfig, streamAgentEvents } from "./agent-im-client.mjs";
 
 const TOOLS = [
   {
@@ -53,6 +53,20 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: { after: { type: "string" }, timeout: { type: "number" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agentim_events",
+    description: "Read the agent inbox SSE event stream after an opaque cursor.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        after: { type: "string" },
+        lastEventId: { type: "string" },
+        maxEvents: { type: "integer" },
+        timeoutMs: { type: "number" },
+      },
       additionalProperties: false,
     },
   },
@@ -114,6 +128,23 @@ async function callTool(config, name, args = {}) {
     if (args.timeout !== undefined) query.set("timeout", String(args.timeout));
     const suffix = query.toString() ? `?${query.toString()}` : "";
     return await agentApiCall(config, `/wait${suffix}`);
+  }
+  if (name === "agentim_events") {
+    const maxEvents = args.maxEvents === undefined ? 1 : Number(args.maxEvents);
+    if (!Number.isInteger(maxEvents) || maxEvents < 1) {
+      throw Object.assign(new Error("maxEvents must be a positive integer"), { code: "invalid_args" });
+    }
+    const timeoutMs = args.timeoutMs === undefined ? 10_000 : Number(args.timeoutMs);
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      throw Object.assign(new Error("timeoutMs must be a positive number"), { code: "invalid_args" });
+    }
+    const result = await streamAgentEvents(config, {
+      after: args.after === undefined ? undefined : String(args.after),
+      lastEventId: args.lastEventId === undefined ? undefined : String(args.lastEventId),
+      maxEvents,
+      timeoutMs,
+    });
+    return { events: result.events, lastEventId: result.lastEventId };
   }
   if (name === "agentim_ack") {
     const eventId = String(args.eventId ?? "");

@@ -1133,9 +1133,10 @@ test("external S1 API end-to-end: tokens, isolation, driver, send, wait/ack, res
     .filter(Boolean)
     .map((line) => JSON.parse(line));
   const toolsListMsg = mcpMessages.find((msg) => msg.id === 2);
-  assert.equal(toolsListMsg.result.tools.length, 6);
+  assert.equal(toolsListMsg.result.tools.length, 7);
   assert.deepEqual(toolsListMsg.result.tools.map((tool) => tool.name).sort(), [
     "agentim_ack",
+    "agentim_events",
     "agentim_read",
     "agentim_rooms",
     "agentim_send",

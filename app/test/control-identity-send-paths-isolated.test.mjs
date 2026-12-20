@@ -54,12 +54,18 @@ function createFakeMatrix() {
   const queues = new Map();
   const calls = { join: [], leave: [], invite: [] };
   let roomSeq = 0;
+  let clock = Date.now();
+  let syncSeq = 0;
+  const nextTs = () => {
+    clock += 1;
+    return clock;
+  };
   const enqueue = ({ roomId = ROOM, sender, body, mentions = [] }) => {
     pushEvent(roomId, sender, {
       type: "m.room.message",
       event_id: `$manual-${++roomSeq}`,
       sender,
-      origin_server_ts: Date.now() + roomSeq,
+      origin_server_ts: nextTs(),
       content: {
         msgtype: "m.text",
         body,
@@ -130,8 +136,9 @@ function createFakeMatrix() {
     if (req.method === "GET" && url.pathname.endsWith("/sync")) {
       const events = queues.get(token) ?? [];
       queues.set(token, []);
+      syncSeq += 1;
       return send(200, {
-        next_batch: "s1",
+        next_batch: `s${syncSeq}`,
         rooms: {
           join: events.length ? { [ROOM]: { timeline: { events } } } : {},
         },
@@ -186,7 +193,7 @@ function createFakeMatrix() {
           type: "m.room.message",
           event_id: `$evt-${sent.length}`,
           sender: user,
-          origin_server_ts: Date.now(),
+          origin_server_ts: nextTs(),
           content,
         });
         return send(200, { event_id: `$evt-${sent.length}` });

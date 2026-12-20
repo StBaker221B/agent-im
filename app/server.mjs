@@ -63,6 +63,14 @@ import {
 } from "./auth.mjs";
 import { AVATAR_MAX_BYTES, AvatarStore, normalizeAvatarContentType } from "./avatars.mjs";
 import { AgentTokenStore } from "./agent-tokens.mjs";
+import {
+  AgentLeaseStore,
+  DEFAULT_LEASE_TTL_MS,
+  MIN_LEASE_TTL_MS,
+  MAX_LEASE_TTL_MS,
+  LEASE_CLIENT_ID_RE,
+} from "./agent-lease.mjs";
+import { AgentIdempotencyStore } from "./agent-idempotency.mjs";
 import { validateAgentModel } from "./model-policy.mjs";
 import {
   coerceAgentParallelism,
@@ -323,7 +331,24 @@ const agentApiStreamHeartbeatMs = (() => {
   return Math.max(50, Math.floor(raw));
 })();
 const EXTERNAL_STALE_MS = Math.max(1000, Number(process.env.AGENT_IM_EXTERNAL_STALE_MS) || 900_000);
-const agentApiIdempotency = new Map();
+const agentApiIdempotency = new AgentIdempotencyStore({
+  filePath: join(dataDir, "agent-api-idempotency.json"),
+});
+const agentLeases = new AgentLeaseStore({
+  onAcquire: ({ agentId, clientId, expiresAt }) => {
+    writeAudit({ kind: "agent_lease_acquired", agentId, clientId, expiresAt });
+  },
+  onRelease: (lease, reason) => {
+    writeAudit({
+      kind: "agent_lease_released",
+      agentId: lease.agentId,
+      ...(lease.clientId ? { clientId: lease.clientId } : {}),
+      reason,
+    });
+  },
+});
+const agentLeaseSweepTimer = setInterval(() => agentLeases.sweep(), 500);
+agentLeaseSweepTimer.unref?.();
 const approvals = new ApprovalStore({ path: join(dataDir, "approvals.json") });
 const backups = new BackupManager({ dataDir, key: process.env.AGENT_IM_BACKUP_KEY ?? null });
 const hosts = new HostStore({ path: join(dataDir, "hosts.json") });
@@ -3821,6 +3846,7 @@ async function updateAgent(agentId, body, actor = null) {
       to: driverSwitch.to,
       by: actor?.id ?? "local",
     });
+    if (driverSwitch.to === "gateway") agentLeases.clear(agent.id, "driver_switch");
   }
   if (patch.status === "paused") releaseAgentLeases(agent.id, "agent_paused");
   const engineAgent = host.engine.agents.get(agent.id);
@@ -9960,10 +9986,9 @@ function agentApiMessage(roomId, thread, message) {
 
 function touchAgentApiSeen(agent, tokenRecord, now) {
   agentTokens.touch(tokenRecord.id, now);
-  if (!agent.lastSeenAt || now - Number(agent.lastSeenAt) >= 60_000) {
-    agent.lastSeenAt = now;
-    store.save();
-  }
+  const previous = Number(agent.lastSeenAt ?? 0);
+  agent.lastSeenAt = now;
+  if (!previous || now - previous >= 60_000) store.save();
 }
 
 const AGENT_TASK_LIST_LIMIT = 500;
@@ -10030,6 +10055,10 @@ async function handleAgentApi(req, res, url, parts) {
   const isKnowledge = method === "GET" && sub.length === 1 && sub[0] === "knowledge";
   const isMediaDownload = method === "GET" && sub.length === 1 && sub[0] === "media";
   const isMediaUpload = method === "POST" && sub.length === 3 && sub[0] === "rooms" && sub[2] === "media";
+  const isLeaseAcquire = method === "POST" && sub.length === 1 && sub[0] === "lease";
+  const isLeaseRenew = method === "POST" && sub.length === 2 && sub[0] === "lease" && sub[1] === "renew";
+  const isLeaseRelease = method === "DELETE" && sub.length === 1 && sub[0] === "lease";
+  const isLeaseRoute = isLeaseAcquire || isLeaseRenew || isLeaseRelease;
   if (
     !isWhoami &&
     !isRooms &&
@@ -10040,22 +10069,24 @@ async function handleAgentApi(req, res, url, parts) {
     !isTaskRead &&
     !isKnowledge &&
     !isMediaDownload &&
-    !isMediaUpload
+    !isMediaUpload &&
+    !isLeaseRoute
   ) {
     return agentApiError(res, 404, "not found", "invalid_request");
   }
-  const requiredScope = isWhoami
-    ? null
-    : (isMessages && method === "POST") || isMediaUpload
-      ? "agent:send"
-      : "agent:read";
+  const requiredScope =
+    isWhoami || isLeaseRoute
+      ? null
+      : (isMessages && method === "POST") || isMediaUpload
+        ? "agent:send"
+        : "agent:read";
   if (requiredScope && !(tokenRecord.scopes ?? []).includes(requiredScope)) {
     return agentApiError(res, 403, "insufficient scope", "insufficient_scope", {
       required: requiredScope,
     });
   }
-  const isWrite = isAck || (isMessages && method === "POST") || isMediaUpload;
-  if (isWrite && agentDriver(agent) !== "external") {
+  const isWrite = isAck || (isMessages && method === "POST") || isMediaUpload || isLeaseRoute;
+  if (isWrite && !isLeaseRoute && agentDriver(agent) !== "external") {
     return agentApiError(res, 409, "agent is driven by gateway", "agent_driven_by_gateway");
   }
   const limiter = isWrite ? agentApiWriteLimiter : agentApiReadLimiter;
@@ -10078,8 +10109,79 @@ async function handleAgentApi(req, res, url, parts) {
       lastSeenAt: agent.lastSeenAt ?? null,
       externalStale: staleBefore,
       pendingInbox: agentPendingInbox(agent.id),
+      lease:
+        agentDriver(agent) === "external"
+          ? agentLeases.snapshot(agent.id)
+          : { active: false, expiresAt: null },
       serverTime: now,
     });
+  }
+  if (isLeaseAcquire) {
+    if (agentDriver(agent) !== "external") {
+      return agentApiError(res, 409, "agent is driven by gateway", "agent_driven_by_gateway");
+    }
+    const parsedBody = await readAgentJsonBody(req);
+    if (!parsedBody.ok) {
+      return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
+    }
+    const body = parsedBody.body;
+    if (typeof body.clientId !== "string" || !LEASE_CLIENT_ID_RE.test(body.clientId)) {
+      return agentApiError(res, 400, "invalid clientId", "invalid_client_id");
+    }
+    const ttlMs = body.ttlMs === undefined ? DEFAULT_LEASE_TTL_MS : body.ttlMs;
+    if (
+      typeof ttlMs !== "number" ||
+      !Number.isInteger(ttlMs) ||
+      ttlMs < MIN_LEASE_TTL_MS ||
+      ttlMs > MAX_LEASE_TTL_MS
+    ) {
+      return agentApiError(res, 400, "invalid lease ttl", "invalid_ttl");
+    }
+    const acquired = agentLeases.acquire(agent.id, { clientId: body.clientId, ttlMs });
+    if (!acquired.ok) {
+      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((acquired.expiresAt - Date.now()) / 1000))));
+      return agentApiError(res, 409, "lease held by another client", "lease_held", {
+        expiresAt: acquired.expiresAt,
+      });
+    }
+    return json(res, 200, {
+      leaseId: acquired.leaseId,
+      clientId: acquired.clientId,
+      ttlMs: acquired.ttlMs,
+      expiresAt: acquired.expiresAt,
+    });
+  }
+  if (isLeaseRenew) {
+    const parsedBody = await readAgentJsonBody(req);
+    if (!parsedBody.ok) {
+      return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
+    }
+    const leaseId = typeof parsedBody.body.leaseId === "string" ? parsedBody.body.leaseId : null;
+    const renewed = agentLeases.renew(agent.id, { leaseId });
+    if (!renewed.ok) return agentApiError(res, 409, "lease lost", "lease_lost");
+    return json(res, 200, { leaseId: renewed.leaseId, expiresAt: renewed.expiresAt });
+  }
+  if (isLeaseRelease) {
+    const parsedBody = await readAgentJsonBody(req);
+    if (!parsedBody.ok) {
+      return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
+    }
+    const leaseId = typeof parsedBody.body.leaseId === "string" ? parsedBody.body.leaseId : null;
+    const released = agentLeases.release(agent.id, { leaseId });
+    return json(res, 200, { ok: true, released: released.released });
+  }
+  if ((isAck || (isMessages && method === "POST") || isMediaUpload) && agentDriver(agent) === "external") {
+    const current = agentLeases.active(agent.id);
+    if (current) {
+      const suppliedHeader = req.headers["x-agent-lease"];
+      const supplied = Array.isArray(suppliedHeader) ? suppliedHeader[0] : suppliedHeader;
+      if (typeof supplied !== "string" || supplied !== current.leaseId) {
+        res.setHeader("Retry-After", String(Math.max(1, Math.ceil((current.expiresAt - Date.now()) / 1000))));
+        return agentApiError(res, 409, "agent lease required", "lease_held", {
+          expiresAt: current.expiresAt,
+        });
+      }
+    }
   }
   if (isRooms) {
     const tenantId = agent.tenantId ?? "default";
@@ -10322,20 +10424,16 @@ async function handleAgentApi(req, res, url, parts) {
     if (idemKey !== null && idemKey.length > 128) {
       return agentApiError(res, 400, "idempotency key must be 1-128 characters", "invalid_request");
     }
-    const idemCacheKey = idemKey ? `${agent.id}\n${idemKey}` : null;
-    if (idemCacheKey) {
-      const cached = agentApiIdempotency.get(idemCacheKey);
-      if (cached && (cached.inFlight || cached.expiresAt > Date.now())) {
-        if (cached.inFlight) {
-          const settled = await cached.promise;
-          if (!settled.ok) {
-            return agentApiError(res, settled.status, settled.error, settled.code);
-          }
-          return json(res, 200, settled.result);
+    if (idemKey) {
+      const existing = agentApiIdempotency.lookup(agent.id, idemKey);
+      if (existing.state === "in_flight") {
+        const settled = await existing.promise;
+        if (!settled.ok) {
+          return agentApiError(res, settled.status, settled.error, settled.code);
         }
-        return json(res, 200, cached.result);
+        return json(res, 200, settled.result);
       }
-      if (cached) agentApiIdempotency.delete(idemCacheKey);
+      if (existing.state === "hit") return json(res, 200, existing.result);
     }
     if (!text.trim()) return agentApiError(res, 400, "empty message", "empty_message");
     if (text.length > 16000) return agentApiError(res, 400, "text too long", "text_too_long");
@@ -10356,19 +10454,7 @@ async function handleAgentApi(req, res, url, parts) {
     // Claim the idempotency key before the first async side effect so concurrent
     // duplicates wait for this request instead of sending twice.
     let inflight = null;
-    if (idemCacheKey) {
-      let resolveInflight;
-      const promise = new Promise((resolve) => {
-        resolveInflight = resolve;
-      });
-      inflight = {
-        inFlight: true,
-        promise,
-        expiresAt: Date.now() + 24 * 60 * 60 * 1000,
-        resolve: (settled) => resolveInflight(settled),
-      };
-      agentApiIdempotency.set(idemCacheKey, inflight);
-    }
+    if (idemKey) inflight = agentApiIdempotency.begin(agent.id, idemKey);
     try {
       const sent = await host.gateway.externalSend(agent.id, {
         roomId: room.id,
@@ -10386,15 +10472,8 @@ async function handleAgentApi(req, res, url, parts) {
         threadId: sent.threadId ?? threadId,
         createdAt: sent.createdAt ?? Date.now(),
       };
-      if (idemCacheKey) {
-        const nowMs = Date.now();
-        for (const [key, entry] of agentApiIdempotency) {
-          if (!entry.inFlight && entry.expiresAt <= nowMs) agentApiIdempotency.delete(key);
-        }
-        agentApiIdempotency.set(idemCacheKey, {
-          expiresAt: nowMs + 24 * 60 * 60 * 1000,
-          result,
-        });
+      if (idemKey) {
+        agentApiIdempotency.complete(agent.id, idemKey, result);
         inflight?.resolve({ ok: true, result });
       }
       writeAudit({
@@ -10410,8 +10489,8 @@ async function handleAgentApi(req, res, url, parts) {
     } catch (err) {
       const status = err.status ?? 502;
       const code = err.code ?? "agent_unavailable";
-      if (idemCacheKey) {
-        agentApiIdempotency.delete(idemCacheKey);
+      if (idemKey) {
+        agentApiIdempotency.fail(agent.id, idemKey);
         inflight?.resolve({ ok: false, status, error: err.message ?? "send failed", code });
       }
       writeAudit({
@@ -10480,53 +10559,42 @@ async function handleAgentApi(req, res, url, parts) {
     if (idemKey !== null && idemKey.length > 128) {
       return agentApiError(res, 400, "idempotency key must be 1-128 characters", "invalid_request");
     }
-    const idemCacheKey = idemKey ? `media:${agent.id}\n${idemKey}` : null;
-    const mediaFingerprint = idemCacheKey
+    const mediaIdemKey = idemKey ? `media:${idemKey}` : null;
+    const mediaFingerprint = mediaIdemKey
       ? createHash("sha256")
           .update(JSON.stringify([room.id, filename, contentType, caption, bytes.toString("base64")]))
           .digest("hex")
       : null;
-    const conflicting = (entry) => Boolean(entry?.fingerprint) && entry.fingerprint !== mediaFingerprint;
-    if (idemCacheKey) {
-      const cached = agentApiIdempotency.get(idemCacheKey);
-      if (cached && (cached.inFlight || cached.expiresAt > Date.now())) {
-        if (conflicting(cached)) {
-          return agentApiError(
-            res,
-            409,
-            "idempotency key reused with different payload",
-            "idempotency_conflict",
-          );
-        }
-        if (cached.inFlight) {
-          const settled = await cached.promise;
-          if (!settled.ok) {
-            return agentApiError(res, settled.status, settled.error, settled.code);
-          }
-          return json(res, 200, settled.result);
-        }
-        return json(res, 200, cached.result);
+    if (mediaIdemKey) {
+      const existing = agentApiIdempotency.lookup(agent.id, mediaIdemKey, {
+        fingerprint: mediaFingerprint,
+      });
+      if (existing.state === "conflict") {
+        return agentApiError(
+          res,
+          409,
+          "idempotency key reused with different payload",
+          "idempotency_conflict",
+        );
       }
-      if (cached) agentApiIdempotency.delete(idemCacheKey);
+      if (existing.state === "in_flight") {
+        const settled = await existing.promise;
+        if (!settled.ok) {
+          return agentApiError(res, settled.status, settled.error, settled.code);
+        }
+        return json(res, 200, settled.result);
+      }
+      if (existing.state === "hit") return json(res, 200, existing.result);
     }
     if (typeof host.gateway?.externalSendMedia !== "function") {
       return agentApiError(res, 503, "agent unavailable", "agent_unavailable");
     }
     const mentions = caption ? mentionIdsIn(caption, room) : [];
     let inflight = null;
-    if (idemCacheKey) {
-      let resolveInflight;
-      const promise = new Promise((resolve) => {
-        resolveInflight = resolve;
-      });
-      inflight = {
-        inFlight: true,
-        promise,
+    if (mediaIdemKey) {
+      inflight = agentApiIdempotency.begin(agent.id, mediaIdemKey, {
         fingerprint: mediaFingerprint,
-        expiresAt: Date.now() + 24 * 60 * 60 * 1000,
-        resolve: (settled) => resolveInflight(settled),
-      };
-      agentApiIdempotency.set(idemCacheKey, inflight);
+      });
     }
     try {
       const result = await host.gateway.externalSendMedia(agent.id, {
@@ -10539,15 +10607,9 @@ async function handleAgentApi(req, res, url, parts) {
         correlationId: randomUUID(),
       });
       mediaIndex.add(result.url, room.id);
-      if (idemCacheKey) {
-        const nowMs = Date.now();
-        for (const [key, entry] of agentApiIdempotency) {
-          if (!entry.inFlight && entry.expiresAt <= nowMs) agentApiIdempotency.delete(key);
-        }
-        agentApiIdempotency.set(idemCacheKey, {
+      if (mediaIdemKey) {
+        agentApiIdempotency.complete(agent.id, mediaIdemKey, result, {
           fingerprint: mediaFingerprint,
-          expiresAt: nowMs + 24 * 60 * 60 * 1000,
-          result,
         });
         inflight?.resolve({ ok: true, result });
       }
@@ -10564,8 +10626,8 @@ async function handleAgentApi(req, res, url, parts) {
     } catch (err) {
       const status = err.status ?? 502;
       const code = err.code ?? "agent_unavailable";
-      if (idemCacheKey) {
-        agentApiIdempotency.delete(idemCacheKey);
+      if (mediaIdemKey) {
+        agentApiIdempotency.fail(agent.id, mediaIdemKey);
         inflight?.resolve({ ok: false, status, error: err.message ?? "upload failed", code });
       }
       writeAudit({

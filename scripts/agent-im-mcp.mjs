@@ -2,8 +2,10 @@
 // Minimal stdio MCP server for the external-agent S1 API.
 // Stateless: each tool maps 1:1 to one /api/agent/v1 endpoint.
 
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
-import { agentApiCall, loadClientConfig, streamAgentEvents } from "./agent-im-client.mjs";
+import { agentApiCall, agentApiRaw, loadClientConfig, streamAgentEvents } from "./agent-im-client.mjs";
 
 const TOOLS = [
   {
@@ -42,8 +44,102 @@ const TOOLS = [
         threadId: { type: "string" },
         taskId: { type: "string" },
         idempotencyKey: { type: "string" },
+        leaseId: { type: "string" },
       },
       required: ["roomId", "text"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agentim_tasks",
+    description: "List visible tasks (optional status/roomId filters).",
+    inputSchema: {
+      type: "object",
+      properties: { status: { type: "string" }, roomId: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agentim_task",
+    description: "Get one visible task with artifacts and verification history.",
+    inputSchema: {
+      type: "object",
+      properties: { taskId: { type: "string" } },
+      required: ["taskId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agentim_task_events",
+    description: "List task timeline events (checkpoints + audit) for a visible task.",
+    inputSchema: {
+      type: "object",
+      properties: { taskId: { type: "string" } },
+      required: ["taskId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agentim_knowledge",
+    description: "Read the token agent's knowledge snapshot.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "agentim_media_get",
+    description: "Download a room media attachment by mxc URI (base64 or to a local file).",
+    inputSchema: {
+      type: "object",
+      properties: { uri: { type: "string" }, outputPath: { type: "string" } },
+      required: ["uri"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agentim_media_upload",
+    description: "Upload base64 media bytes to a room as an attachment message.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        roomId: { type: "string" },
+        filename: { type: "string" },
+        contentType: { type: "string" },
+        data: { type: "string" },
+        text: { type: "string" },
+        threadId: { type: "string" },
+        idempotencyKey: { type: "string" },
+        leaseId: { type: "string" },
+      },
+      required: ["roomId", "filename", "contentType", "data"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agentim_lease_acquire",
+    description: "Acquire or replace the external-driver lease for the token agent.",
+    inputSchema: {
+      type: "object",
+      properties: { clientId: { type: "string" }, ttlMs: { type: "integer" } },
+      required: ["clientId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agentim_lease_renew",
+    description: "Renew the current external-driver lease.",
+    inputSchema: {
+      type: "object",
+      properties: { leaseId: { type: "string" } },
+      required: ["leaseId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agentim_lease_release",
+    description: "Release the current external-driver lease (idempotent).",
+    inputSchema: {
+      type: "object",
+      properties: { leaseId: { type: "string" } },
+      required: ["leaseId"],
       additionalProperties: false,
     },
   },
@@ -78,6 +174,7 @@ const TOOLS = [
       properties: {
         eventId: { type: "string" },
         status: { type: "string", enum: ["read", "processed", "skipped"] },
+        leaseId: { type: "string" },
       },
       required: ["eventId", "status"],
       additionalProperties: false,
@@ -115,12 +212,86 @@ async function callTool(config, name, args = {}) {
     if (args.replyTo !== undefined) body.replyTo = String(args.replyTo);
     if (args.threadId !== undefined) body.threadId = String(args.threadId);
     if (args.taskId !== undefined) body.taskId = String(args.taskId);
-    const headers = args.idempotencyKey ? { "Idempotency-Key": String(args.idempotencyKey) } : {};
+    const headers = {};
+    if (args.idempotencyKey) headers["Idempotency-Key"] = String(args.idempotencyKey);
+    if (args.leaseId !== undefined) headers["X-Agent-Lease"] = String(args.leaseId);
     return await agentApiCall(config, `/rooms/${encodeURIComponent(roomId)}/messages`, {
       method: "POST",
       body,
       headers,
     });
+  }
+  if (name === "agentim_tasks") {
+    const query = new URLSearchParams();
+    if (args.status !== undefined) query.set("status", String(args.status));
+    if (args.roomId !== undefined) query.set("roomId", String(args.roomId));
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    return await agentApiCall(config, `/tasks${suffix}`);
+  }
+  if (name === "agentim_task") {
+    const taskId = String(args.taskId ?? "");
+    if (!taskId) throw Object.assign(new Error("taskId is required"), { code: "invalid_args" });
+    return await agentApiCall(config, `/tasks/${encodeURIComponent(taskId)}`);
+  }
+  if (name === "agentim_task_events") {
+    const taskId = String(args.taskId ?? "");
+    if (!taskId) throw Object.assign(new Error("taskId is required"), { code: "invalid_args" });
+    return await agentApiCall(config, `/tasks/${encodeURIComponent(taskId)}/events`);
+  }
+  if (name === "agentim_knowledge") {
+    return await agentApiCall(config, "/knowledge");
+  }
+  if (name === "agentim_media_get") {
+    const uri = String(args.uri ?? "");
+    if (!uri) throw Object.assign(new Error("uri is required"), { code: "invalid_args" });
+    const raw = await agentApiRaw(config, `/media?uri=${encodeURIComponent(uri)}`);
+    if (args.outputPath !== undefined) {
+      const outputPath = String(args.outputPath);
+      mkdirSync(dirname(outputPath), { recursive: true });
+      writeFileSync(outputPath, raw.bytes);
+      return { ok: true, path: outputPath, bytes: raw.bytes.length, contentType: raw.contentType };
+    }
+    return {
+      contentType: raw.contentType,
+      bytes: raw.bytes.length,
+      base64: raw.bytes.toString("base64"),
+    };
+  }
+  if (name === "agentim_media_upload") {
+    const roomId = String(args.roomId ?? "");
+    if (!roomId) throw Object.assign(new Error("roomId is required"), { code: "invalid_args" });
+    const body = {
+      filename: String(args.filename ?? ""),
+      contentType: String(args.contentType ?? ""),
+      data: String(args.data ?? ""),
+    };
+    if (args.text !== undefined) body.text = String(args.text);
+    if (args.threadId !== undefined) body.threadId = String(args.threadId);
+    const headers = {};
+    if (args.idempotencyKey) headers["Idempotency-Key"] = String(args.idempotencyKey);
+    if (args.leaseId !== undefined) headers["X-Agent-Lease"] = String(args.leaseId);
+    return await agentApiCall(config, `/rooms/${encodeURIComponent(roomId)}/media`, {
+      method: "POST",
+      body,
+      headers,
+    });
+  }
+  if (name === "agentim_lease_acquire") {
+    const clientId = String(args.clientId ?? "");
+    if (!clientId) throw Object.assign(new Error("clientId is required"), { code: "invalid_args" });
+    const body = { clientId };
+    if (args.ttlMs !== undefined) body.ttlMs = args.ttlMs;
+    return await agentApiCall(config, "/lease", { method: "POST", body });
+  }
+  if (name === "agentim_lease_renew") {
+    const leaseId = String(args.leaseId ?? "");
+    if (!leaseId) throw Object.assign(new Error("leaseId is required"), { code: "invalid_args" });
+    return await agentApiCall(config, "/lease/renew", { method: "POST", body: { leaseId } });
+  }
+  if (name === "agentim_lease_release") {
+    const leaseId = String(args.leaseId ?? "");
+    if (!leaseId) throw Object.assign(new Error("leaseId is required"), { code: "invalid_args" });
+    return await agentApiCall(config, "/lease", { method: "DELETE", body: { leaseId } });
   }
   if (name === "agentim_wait") {
     const query = new URLSearchParams();
@@ -149,9 +320,11 @@ async function callTool(config, name, args = {}) {
   if (name === "agentim_ack") {
     const eventId = String(args.eventId ?? "");
     if (!eventId) throw Object.assign(new Error("eventId is required"), { code: "invalid_args" });
+    const headers = args.leaseId !== undefined ? { "X-Agent-Lease": String(args.leaseId) } : {};
     return await agentApiCall(config, `/inbox/${encodeURIComponent(eventId)}/ack`, {
       method: "POST",
       body: { status: args.status },
+      headers,
     });
   }
   throw Object.assign(new Error(`unknown tool: ${name}`), { code: "unknown_tool" });

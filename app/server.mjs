@@ -10021,6 +10021,25 @@ function agentTaskArtifactView(artifact) {
   };
 }
 
+function rejectAgentWriteGate(res, req, agent) {
+  if (agentDriver(agent) !== "external") {
+    agentApiError(res, 409, "agent is driven by gateway", "agent_driven_by_gateway");
+    return true;
+  }
+  const current = agentLeases.active(agent.id);
+  if (!current) return false;
+  const suppliedHeader = req.headers["x-agent-lease"];
+  const supplied = Array.isArray(suppliedHeader) ? suppliedHeader[0] : suppliedHeader;
+  if (typeof supplied !== "string" || supplied !== current.leaseId) {
+    res.setHeader("Retry-After", String(Math.max(1, Math.ceil((current.expiresAt - Date.now()) / 1000))));
+    agentApiError(res, 409, "agent lease required", "lease_held", {
+      expiresAt: current.expiresAt,
+    });
+    return true;
+  }
+  return false;
+}
+
 async function handleAgentApi(req, res, url, parts) {
   const now = Date.now();
   const rawToken = agentBearerToken(req);
@@ -10124,6 +10143,11 @@ async function handleAgentApi(req, res, url, parts) {
     if (!parsedBody.ok) {
       return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
     }
+    // Re-check after the async body read: a concurrent PATCH can switch the
+    // driver to gateway while the request body is still streaming in.
+    if (agentDriver(agent) !== "external") {
+      return agentApiError(res, 409, "agent is driven by gateway", "agent_driven_by_gateway");
+    }
     const body = parsedBody.body;
     if (typeof body.clientId !== "string" || !LEASE_CLIENT_ID_RE.test(body.clientId)) {
       return agentApiError(res, 400, "invalid clientId", "invalid_client_id");
@@ -10170,18 +10194,11 @@ async function handleAgentApi(req, res, url, parts) {
     const released = agentLeases.release(agent.id, { leaseId });
     return json(res, 200, { ok: true, released: released.released });
   }
-  if ((isAck || (isMessages && method === "POST") || isMediaUpload) && agentDriver(agent) === "external") {
-    const current = agentLeases.active(agent.id);
-    if (current) {
-      const suppliedHeader = req.headers["x-agent-lease"];
-      const supplied = Array.isArray(suppliedHeader) ? suppliedHeader[0] : suppliedHeader;
-      if (typeof supplied !== "string" || supplied !== current.leaseId) {
-        res.setHeader("Retry-After", String(Math.max(1, Math.ceil((current.expiresAt - Date.now()) / 1000))));
-        return agentApiError(res, 409, "agent lease required", "lease_held", {
-          expiresAt: current.expiresAt,
-        });
-      }
-    }
+  if (
+    (isAck || (isMessages && method === "POST") || isMediaUpload) &&
+    rejectAgentWriteGate(res, req, agent)
+  ) {
+    return undefined;
   }
   if (isRooms) {
     const tenantId = agent.tenantId ?? "default";
@@ -10416,6 +10433,7 @@ async function handleAgentApi(req, res, url, parts) {
     if (!parsedBody.ok) {
       return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
     }
+    if (rejectAgentWriteGate(res, req, agent)) return undefined;
     const body = parsedBody.body;
     const text = typeof body.text === "string" ? body.text : "";
     const headerKey = req.headers["idempotency-key"];
@@ -10431,6 +10449,7 @@ async function handleAgentApi(req, res, url, parts) {
         if (!settled.ok) {
           return agentApiError(res, settled.status, settled.error, settled.code);
         }
+        if (rejectAgentWriteGate(res, req, agent)) return undefined;
         return json(res, 200, settled.result);
       }
       if (existing.state === "hit") return json(res, 200, existing.result);
@@ -10521,6 +10540,7 @@ async function handleAgentApi(req, res, url, parts) {
     if (!parsedBody.ok) {
       return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
     }
+    if (rejectAgentWriteGate(res, req, agent)) return undefined;
     const body = parsedBody.body;
     const filenameRaw = typeof body.filename === "string" ? body.filename : "";
     if (!filenameRaw.trim() || filenameRaw.length > 200) {
@@ -10582,6 +10602,7 @@ async function handleAgentApi(req, res, url, parts) {
         if (!settled.ok) {
           return agentApiError(res, settled.status, settled.error, settled.code);
         }
+        if (rejectAgentWriteGate(res, req, agent)) return undefined;
         return json(res, 200, settled.result);
       }
       if (existing.state === "hit") return json(res, 200, existing.result);
@@ -10648,6 +10669,7 @@ async function handleAgentApi(req, res, url, parts) {
     if (!parsedBody.ok) {
       return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
     }
+    if (rejectAgentWriteGate(res, req, agent)) return undefined;
     const status = parsedBody.body.status;
     if (!["read", "processed", "skipped"].includes(status)) {
       return agentApiError(res, 400, "invalid status", "invalid_status");

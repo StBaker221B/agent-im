@@ -895,6 +895,117 @@ test("external S2d: lease gate, persistent idempotency, stale/restart/switch and
     body: { driver: "external" },
   });
   assert.equal(switchedBack.status, 200, JSON.stringify(switchedBack.data));
+  // Concurrency race: slow request body + concurrent driver switch must not
+  // create a lease (re-check driver after await readAgentJsonBody).
+  const slowJsonPost = async (path, token, bodyObj, beforeFinish) => {
+    const payload = JSON.stringify(bodyObj);
+    const encoder = new TextEncoder();
+    let streamController = null;
+    const bodyStream = new ReadableStream({
+      start(controller) {
+        streamController = controller;
+        controller.enqueue(encoder.encode(payload.slice(0, 5)));
+      },
+    });
+    const responsePromise = fetch(base + path, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: bodyStream,
+      duplex: "half",
+    });
+    await sleep(150);
+    await beforeFinish();
+    streamController.enqueue(encoder.encode(payload.slice(5)));
+    streamController.close();
+    const res = await responsePromise;
+    const text = await res.text();
+    let data;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = text;
+    }
+    return { status: res.status, data, headers: res.headers };
+  };
+  const raceLease = await slowJsonPost(
+    "/api/agent/v1/lease",
+    alphaFull,
+    { clientId: "race-client", ttlMs: 10_000 },
+    async () => {
+      const patch = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
+        method: "PATCH",
+        body: { driver: "gateway" },
+      });
+      assert.equal(patch.status, 200, JSON.stringify(patch.data));
+    },
+  );
+  assert.equal(raceLease.status, 409, JSON.stringify(raceLease.data));
+  assert.equal(raceLease.data.code, "agent_driven_by_gateway");
+  const backExternal = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
+    method: "PATCH",
+    body: { driver: "external" },
+  });
+  assert.equal(backExternal.status, 200, JSON.stringify(backExternal.data));
+  const whoAfterRace = await api(base, "/api/agent/v1/whoami", { token: alphaFull });
+  assert.equal(whoAfterRace.data.lease.active, false, "race must not leave a residual lease");
+  // Same post-await lease gate for send/media/ack: lease acquired while the
+  // request body is still streaming must block the write without side effects.
+  const eventsBeforeRaceSend = matrix.roomEvents(ROOM_A).length;
+  let midFlightLeaseId = null;
+  const raceSend = await slowJsonPost(
+    `/api/agent/v1/rooms/${encodeURIComponent(ROOM_A)}/messages`,
+    alphaFull,
+    { text: "@alpha race send body" },
+    async () => {
+      const acq = await leasePost(alphaRead, { clientId: "client-race", ttlMs: 5000 });
+      assert.equal(acq.status, 200, JSON.stringify(acq.data));
+      midFlightLeaseId = acq.data.leaseId;
+    },
+  );
+  assert.equal(raceSend.status, 409, JSON.stringify(raceSend.data));
+  assert.equal(raceSend.data.code, "lease_held");
+  assert.equal(matrix.roomEvents(ROOM_A).length, eventsBeforeRaceSend);
+  const releaseRaceLease = await leaseDelete(alphaRead, { leaseId: midFlightLeaseId });
+  assert.equal(releaseRaceLease.status, 200);
+  assert.equal(releaseRaceLease.data.released, true);
+  const uploadsBeforeRace = matrix.mediaUploads();
+  midFlightLeaseId = null;
+  const raceUpload = await slowJsonPost(
+    `/api/agent/v1/rooms/${encodeURIComponent(ROOM_A)}/media`,
+    alphaFull,
+    {
+      filename: "race.png",
+      contentType: "image/png",
+      data: Buffer.from("RACE-BYTES").toString("base64"),
+    },
+    async () => {
+      const acq = await leasePost(alphaRead, { clientId: "client-race-media", ttlMs: 5000 });
+      assert.equal(acq.status, 200, JSON.stringify(acq.data));
+      midFlightLeaseId = acq.data.leaseId;
+    },
+  );
+  assert.equal(raceUpload.status, 409, JSON.stringify(raceUpload.data));
+  assert.equal(raceUpload.data.code, "lease_held");
+  assert.equal(matrix.mediaUploads(), uploadsBeforeRace);
+  const releaseRaceMedia = await leaseDelete(alphaRead, { leaseId: midFlightLeaseId });
+  assert.equal(releaseRaceMedia.status, 200);
+  assert.equal(releaseRaceMedia.data.released, true);
+  midFlightLeaseId = null;
+  const raceAck = await slowJsonPost(
+    `/api/agent/v1/inbox/${encodeURIComponent(firstEventId)}/ack`,
+    alphaFull,
+    { status: "read" },
+    async () => {
+      const acq = await leasePost(alphaRead, { clientId: "client-race-ack", ttlMs: 5000 });
+      assert.equal(acq.status, 200, JSON.stringify(acq.data));
+      midFlightLeaseId = acq.data.leaseId;
+    },
+  );
+  assert.equal(raceAck.status, 409, JSON.stringify(raceAck.data));
+  assert.equal(raceAck.data.code, "lease_held");
+  const releaseRaceAck = await leaseDelete(alphaRead, { leaseId: midFlightLeaseId });
+  assert.equal(releaseRaceAck.status, 200);
+  assert.equal(releaseRaceAck.data.released, true);
 
   // CLI/MCP: tasks/task/task-events/knowledge/media-get/media-upload/lease.
   const cliScript = resolve(repoRoot, "scripts", "agent-im-client.mjs");

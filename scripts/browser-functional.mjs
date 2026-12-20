@@ -3273,6 +3273,80 @@ async function runMobile(conn, state, context) {
     JSON.stringify(listView),
   );
 
+  const roomLongPress = await evaluate(
+    conn,
+    `(() => {
+      const row = document.querySelector(".sidebar .room-list .room-row");
+      if (!row) return false;
+      const rect = row.getBoundingClientRect();
+      const start = new Event("touchstart", { bubbles: true, cancelable: true });
+      Object.defineProperty(start, "touches", {
+        value: [{ clientX: rect.left + 32, clientY: rect.top + 20 }],
+      });
+      row.dispatchEvent(start);
+      return { hashBefore: location.hash, x: Math.round(rect.left + 32), y: Math.round(rect.top + 20) };
+    })()`,
+  );
+  await delay(650);
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector(".ctx-menu[role='menu']"))`,
+    "room context menu opened by touch long press",
+  );
+  const roomLongPressOpen = await evaluate(
+    conn,
+    `(() => {
+      const menu = document.querySelector(".ctx-menu[role='menu']");
+      const rect = menu?.getBoundingClientRect();
+      return {
+        labels: [...document.querySelectorAll(".ctx-menu [role='menuitem']")].map((el) => el.textContent.trim()),
+        inViewport: Boolean(
+          rect &&
+            rect.left >= 0 &&
+            rect.top >= 0 &&
+            rect.right <= window.innerWidth &&
+            rect.bottom <= window.innerHeight
+        ),
+        left: rect ? Math.round(rect.left) : 0,
+        top: rect ? Math.round(rect.top) : 0,
+      };
+    })()`,
+  );
+  await capture(state, "05m-room-menu-longpress.png");
+  await evaluate(
+    conn,
+    `(() => {
+      const row = document.querySelector(".sidebar .room-list .room-row");
+      const end = new Event("touchend", { bubbles: true, cancelable: true });
+      Object.defineProperty(end, "touches", { value: [] });
+      row?.dispatchEvent(end);
+      row?.querySelector("button.room")?.click();
+      return true;
+    })()`,
+  );
+  await delay(260);
+  const roomLongPressReleased = await evaluate(
+    conn,
+    `({
+      menuOpen: Boolean(document.querySelector(".ctx-menu[role='menu']")),
+      listView: Boolean(document.querySelector(".app.mobile-list")) && !document.querySelector(".app.chat-view"),
+      hash: location.hash,
+    })`,
+  );
+  check(
+    "mobile room long press opens the menu and keeps it open after release without opening the room",
+    Boolean(roomLongPress) &&
+      roomLongPressReleased.menuOpen &&
+      roomLongPressReleased.listView &&
+      roomLongPressReleased.hash === roomLongPress.hashBefore &&
+      roomLongPressOpen.labels.length >= 6 &&
+      roomLongPressOpen.labels.includes("隐藏会话") &&
+      roomLongPressOpen.inViewport,
+    JSON.stringify({ roomLongPress, roomLongPressOpen, roomLongPressReleased }),
+  );
+  await pressKey(conn, "Escape", "Escape", 27);
+  await waitFor(conn, `!document.querySelector(".ctx-menu[role='menu']")`, "mobile room menu closed by Esc");
+
   await clickSelector(conn, ".sidebar .room-list .room-row button.room", "mobile room row");
   await waitFor(
     conn,

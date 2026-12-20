@@ -55,6 +55,7 @@ export default function Sidebar({
   const menuTriggerRef = useRef(null);
   const longPressRef = useRef(null);
   const suppressRoomClickRef = useRef(false);
+  const suppressRoomClickResetRef = useRef(null);
   const agents = data?.agents ?? [];
   const shortcutLabel = commandShortcutLabel();
   const visibleRooms = useMemo(
@@ -116,14 +117,23 @@ export default function Sidebar({
   useEffect(
     () => () => {
       if (longPressRef.current) clearTimeout(longPressRef.current);
+      if (suppressRoomClickResetRef.current) clearTimeout(suppressRoomClickResetRef.current);
     },
     [],
   );
 
+  function clearSuppressedRoomClick() {
+    if (suppressRoomClickResetRef.current) {
+      clearTimeout(suppressRoomClickResetRef.current);
+      suppressRoomClickResetRef.current = null;
+    }
+    suppressRoomClickRef.current = false;
+  }
+
   function closeMenu(restoreFocus = true) {
     const trigger = menuTriggerRef.current;
     cancelRoomLongPress();
-    suppressRoomClickRef.current = false;
+    clearSuppressedRoomClick();
     setMenu(null);
     if (restoreFocus && trigger && document.contains(trigger)) trigger.focus();
   }
@@ -133,8 +143,15 @@ export default function Sidebar({
     const focusTimer = requestAnimationFrame(() => {
       menuRef.current?.querySelector('[role="menuitem"]:not([disabled])')?.focus();
     });
-    const close = () => {
-      suppressRoomClickRef.current = false;
+    const close = (event) => {
+      if (
+        event?.type === "click" &&
+        suppressRoomClickRef.current &&
+        event.target?.closest?.(".sidebar .room-list .room-row")
+      ) {
+        return;
+      }
+      clearSuppressedRoomClick();
       setMenu(null);
     };
     const onKey = (e) => {
@@ -238,7 +255,7 @@ export default function Sidebar({
     const trigger = event.currentTarget;
     const x = touch.clientX;
     const y = touch.clientY;
-    suppressRoomClickRef.current = false;
+    clearSuppressedRoomClick();
     cancelRoomLongPress();
     longPressRef.current = setTimeout(() => {
       longPressRef.current = null;
@@ -289,8 +306,13 @@ export default function Sidebar({
           tabIndex={-1}
           onClick={(event) => {
             if (suppressRoomClickRef.current) {
-              suppressRoomClickRef.current = false;
               event.preventDefault();
+              event.stopPropagation();
+              if (suppressRoomClickResetRef.current) clearTimeout(suppressRoomClickResetRef.current);
+              suppressRoomClickResetRef.current = setTimeout(() => {
+                suppressRoomClickRef.current = false;
+                suppressRoomClickResetRef.current = null;
+              }, 0);
               return;
             }
             onSelectRoom(room.id);

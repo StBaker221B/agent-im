@@ -97,9 +97,10 @@ export function normalizeCertFingerprint(value) {
 }
 
 export function validateServerName(value) {
-  const raw = String(value ?? "")
+  let raw = String(value ?? "")
     .trim()
     .toLowerCase();
+  if (raw.endsWith(".")) raw = raw.slice(0, -1);
   if (!/^[a-z0-9.-]{1,253}$/.test(raw)) return null;
   if (raw.startsWith(".") || raw.endsWith(".") || raw.includes("..")) return null;
   return raw;

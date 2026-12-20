@@ -24,6 +24,7 @@ import {
   hubSignedHeaders,
   normalizeCertFingerprint,
   parseAgentImRole,
+  validateServerName,
   verifyHubHead,
 } from "../hub-role.mjs";
 import { createIdentity, signText } from "../../engine/src/decentralized/crypto.mjs";
@@ -447,7 +448,7 @@ test("hub role P1: config parsing and footprint helpers", () => {
       AGENT_IM_ORG_ID: "org-unit",
       AGENT_IM_HUB_EPOCH: "3",
       AGENT_IM_HUB_PARENT: "hub-parent",
-      AGENT_IM_HUB_SERVER_NAME: "HUB.Unit.Test",
+      AGENT_IM_HUB_SERVER_NAME: " HUB.Unit.Test. ",
       AGENT_IM_HUB_HOMESERVER: "http://127.0.0.1:18008",
       AGENT_IM_HUB_CERT_FINGERPRINT: "AA:BB:CC:DD",
       AGENT_IM_HUB_ADMIN_TOKEN: "admin-unit",
@@ -465,6 +466,10 @@ test("hub role P1: config parsing and footprint helpers", () => {
   assert.equal(config.homeserver, "http://127.0.0.1:18008");
   assert.equal(config.certFingerprint, "aabbccdd");
   assert.equal(normalizeCertFingerprint("AA:BB:CC:DD"), "aabbccdd");
+  assert.equal(validateServerName(" EDGE.Test. "), "edge.test");
+  assert.equal(validateServerName("edge..test"), null);
+  assert.equal(validateServerName(".edge.test"), null);
+  assert.equal(validateServerName("edge test"), null);
   assert.equal(normalizeCertFingerprint("not a cert"), "not a cert");
   assert.equal(normalizeCertFingerprint(""), null);
 });
@@ -702,7 +707,7 @@ test("hub role P1: redline guard, invite/attach, signed sync skeleton, redaction
     inviteId: "inv-conflict-2",
     code: "invite-code-conflict-2",
     certFingerprint: "fingerprint-c2",
-    serverName: "EDGE-B.P1.TEST",
+    serverName: " EDGE-B.P1.TEST. ",
     mode: "S",
   });
   assert.equal(serverConflict.status, 409);

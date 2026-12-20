@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { filterRooms, roomTitle } from "../../web/src/room-filter.mjs";
+import { clampRoomMenuPosition, isRoomMenuKey } from "../../web/src/room-menu.mjs";
 import { sidebarGroups } from "../../web/src/sidebar-nav.mjs";
 import { buildPaletteItems } from "../../web/src/command-palette-model.mjs";
 
@@ -106,4 +107,44 @@ test("command palette puts message search first for a query and filters rooms an
     empty.some((item) => item.kind === "room" && item.id === "r2"),
     true,
   );
+});
+
+test("room menu clamps at pointer inside the viewport and accepts both keyboard shortcuts", () => {
+  assert.deepEqual(
+    clampRoomMenuPosition({
+      x: 120,
+      y: 160,
+      width: 190,
+      height: 240,
+      viewportWidth: 1280,
+      viewportHeight: 900,
+    }),
+    { x: 120, y: 160 },
+  );
+  assert.deepEqual(
+    clampRoomMenuPosition({
+      x: 1270,
+      y: 890,
+      width: 190,
+      height: 240,
+      viewportWidth: 1280,
+      viewportHeight: 900,
+    }),
+    { x: 1082, y: 652 },
+  );
+  assert.deepEqual(
+    clampRoomMenuPosition({
+      x: -20,
+      y: -10,
+      width: 190,
+      height: 240,
+      viewportWidth: 390,
+      viewportHeight: 844,
+    }),
+    { x: 8, y: 8 },
+  );
+  assert.equal(isRoomMenuKey({ key: "ContextMenu", shiftKey: false }), true);
+  assert.equal(isRoomMenuKey({ key: "F10", shiftKey: true }), true);
+  assert.equal(isRoomMenuKey({ key: "F10", shiftKey: false }), false);
+  assert.equal(isRoomMenuKey({ key: "Enter", shiftKey: false }), false);
 });

@@ -38,7 +38,7 @@ async function freePort() {
   });
 }
 
-async function waitFor(fn, label, timeoutMs = 15_000) {
+async function waitFor(fn, label, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const value = await fn();

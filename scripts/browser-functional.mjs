@@ -26,6 +26,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import "../engine/src/config.mjs";
+import { ROOM_DRAFT_STORAGE_PREFIX } from "../web/src/room-drafts.mjs";
 import { readFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -49,6 +50,7 @@ const STEP_TYPES = new Set([
   "mobile",
   "a11y",
   "states",
+  "drafts",
   "hardening",
   "graph",
   "message-menu",
@@ -71,6 +73,7 @@ const DEFAULT_STEP_NAMES = {
   mobile: "mobile 390/360 drawer, bottom nav & page layouts",
   a11y: "a11y 12px typography / focus-visible / 44px touch targets / lightbox",
   states: "states empty/loading/error/focus/aria/terminology audit",
+  drafts: "composer drafts per room, reload restore, send clear/failure keep & discard",
   hardening: "hardening room menu R1-R7 / inbox inline actions / search jump / sessions / mobile back",
   graph: "task topology graph nodes / edges / layered layout / hover / pan-zoom / detail / empty",
   "message-menu":
@@ -5282,6 +5285,281 @@ async function runAutomationUi(conn, state) {
   await capture(state, "06c-automation-settings.png");
 }
 
+async function runDrafts(conn, state) {
+  const draftPrefix = JSON.stringify(ROOM_DRAFT_STORAGE_PREFIX);
+  const clearDraftStorage = () =>
+    evaluate(
+      conn,
+      `(() => {
+        for (const key of Object.keys(localStorage)) {
+          if (key.startsWith(${draftPrefix})) localStorage.removeItem(key);
+        }
+        return true;
+      })()`,
+    );
+  const draftEntries = () =>
+    evaluate(
+      conn,
+      `Object.entries(localStorage)
+        .filter(([key]) => key.startsWith(${draftPrefix}))
+        .map(([key, value]) => ({ key, value }))`,
+    );
+  const textareaValue = () =>
+    evaluate(conn, `document.querySelector('.composer textarea[name="message"]')?.value ?? ""`);
+  const openRoom = async (index, label) => {
+    const clicked = await evaluate(
+      conn,
+      `(() => {
+        const button = document.querySelectorAll(".sidebar .room-list .room-row button.room")[${index}];
+        if (!button) return false;
+        button.click();
+        return true;
+      })()`,
+    );
+    if (!clicked) throw new Error(`draft test failed to open room index ${index}`);
+    await waitFor(conn, `Boolean(document.querySelector(".composer textarea[name='message']"))`, label);
+  };
+
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector(".sidebar .room-list .room-row button.room"))`,
+    "sidebar rooms for draft checks",
+  );
+  await clearDraftStorage();
+  const roomCount = await evaluate(
+    conn,
+    `document.querySelectorAll(".sidebar .room-list .room-row button.room").length`,
+  );
+  if (roomCount < 2) {
+    check("composer draft checks require at least two rooms in the fixture", false, `rooms=${roomCount}`);
+    return;
+  }
+
+  await openRoom(0, "draft room A composer");
+  await setInputValue(conn, '.composer textarea[name="message"]', "draft-alpha-A");
+  await waitFor(
+    conn,
+    `document.querySelector('.composer textarea[name="message"]')?.value === "draft-alpha-A"`,
+    "room A draft typed",
+  );
+  const entriesA = await draftEntries();
+  const keyA = entriesA[0]?.key ?? "";
+  check(
+    "typing in room A stores only that room's compositor draft",
+    entriesA.length === 1 && entriesA[0].value === "draft-alpha-A" && keyA.length > 0,
+    JSON.stringify(entriesA),
+  );
+
+  await openRoom(1, "draft room B composer");
+  const valueInB = await textareaValue();
+  const entriesBeforeB = await draftEntries();
+  check(
+    "switching to room B starts empty and does not leak room A's draft",
+    valueInB === "" &&
+      entriesBeforeB.length === 1 &&
+      entriesBeforeB[0].key === keyA &&
+      entriesBeforeB[0].value === "draft-alpha-A",
+    JSON.stringify({ valueInB, entriesBeforeB }),
+  );
+
+  await setInputValue(conn, '.composer textarea[name="message"]', "draft-beta-B");
+  await waitFor(
+    conn,
+    `document.querySelector('.composer textarea[name="message"]')?.value === "draft-beta-B"`,
+    "room B draft typed",
+  );
+  const entriesAB = await draftEntries();
+  const keyB = entriesAB.find((entry) => entry.value === "draft-beta-B")?.key ?? "";
+  check(
+    "room A and room B drafts are isolated in storage",
+    entriesAB.length === 2 &&
+      keyA.length > 0 &&
+      keyB.length > 0 &&
+      keyA !== keyB &&
+      entriesAB.some((entry) => entry.key === keyA && entry.value === "draft-alpha-A") &&
+      entriesAB.some((entry) => entry.key === keyB && entry.value === "draft-beta-B"),
+    JSON.stringify(entriesAB),
+  );
+
+  await setInputValue(conn, '.composer textarea[name="message"]', "");
+  await waitFor(
+    conn,
+    `!localStorage.getItem(${JSON.stringify(keyB)})`,
+    "room B draft removed after clearing",
+  );
+  const afterClearB = await draftEntries();
+  check(
+    "clearing the textarea discards only that room's draft",
+    afterClearB.length === 1 && afterClearB[0].key === keyA && afterClearB[0].value === "draft-alpha-A",
+    JSON.stringify(afterClearB),
+  );
+
+  await openRoom(0, "room A draft after switching back");
+  await waitFor(
+    conn,
+    `document.querySelector('.composer textarea[name="message"]')?.value === "draft-alpha-A"`,
+    "room A draft restored after switching back",
+  );
+  check("switching back to room A restores its draft", true);
+  await capture(state, "06-draft-restored-room-a.png");
+
+  await conn.send("Page.reload", { ignoreCache: true });
+  await waitFor(conn, `Boolean(document.querySelector(".sidebar"))`, "sidebar after draft reload", 20_000);
+  if (
+    await evaluate(
+      conn,
+      `document.querySelector('.composer textarea[name="message"]')?.value !== "draft-alpha-A"`,
+    )
+  ) {
+    await openRoom(0, "room A composer after draft reload");
+  }
+  await waitFor(
+    conn,
+    `document.querySelector('.composer textarea[name="message"]')?.value === "draft-alpha-A"`,
+    "room A draft restored after reload",
+  );
+  check("localStorage restores room A's draft after page reload", true);
+
+  await evaluate(
+    conn,
+    `(() => {
+      window.__draftOrigFetch = window.fetch.bind(window);
+      window.__draftSendMode = "ok";
+      window.__draftSendCalls = [];
+      window.fetch = async (input, init = {}) => {
+        const url = typeof input === "string" ? input : (input && input.url) || "";
+        const method = String((init && init.method) || (input && input.method) || "GET").toUpperCase();
+        let pathname = "";
+        try {
+          pathname = new URL(url, location.origin).pathname;
+        } catch {}
+        if (method === "POST" && /^\\/api\\/rooms\\/[^/]+\\/messages$/.test(pathname)) {
+          let body = {};
+          try {
+            body = typeof init.body === "string" ? JSON.parse(init.body) : {};
+          } catch {}
+          window.__draftSendCalls.push({ mode: window.__draftSendMode, text: body.text ?? "" });
+          if (window.__draftSendMode === "fail") {
+            return new Response(
+              JSON.stringify({ error: "模拟发送失败", message: "模拟发送失败" }),
+              { status: 500, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              message: {
+                id: "$draft-sent-" + window.__draftSendCalls.length,
+                sender: "draft-test",
+                senderName: "Admin",
+                displayName: "Admin",
+                msgtype: "m.text",
+                text: body.text ?? "",
+                createdAt: Date.now(),
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return window.__draftOrigFetch(input, init);
+      };
+      return true;
+    })()`,
+  );
+
+  await clickSelector(conn, ".composer .send", "send room A draft");
+  await waitFor(
+    conn,
+    `document.querySelector('.composer textarea[name="message"]')?.value === "" && window.__draftSendCalls?.length === 1`,
+    "successful send clears room A draft",
+  );
+  const afterSend = await draftEntries();
+  const sendCalls = await evaluate(conn, `window.__draftSendCalls.map((entry) => entry.text)`);
+  check(
+    "successful send clears the room draft",
+    afterSend.length === 0 && sendCalls[0] === "draft-alpha-A",
+    JSON.stringify({ afterSend, sendCalls }),
+  );
+
+  await evaluate(conn, `(() => { window.__draftSendMode = "fail"; return true; })()`);
+  await setInputValue(conn, '.composer textarea[name="message"]', "draft-retry-A");
+  await waitFor(
+    conn,
+    `document.querySelector('.composer textarea[name="message"]')?.value === "draft-retry-A"`,
+    "draft retry text typed",
+  );
+  await clickSelector(conn, ".composer .send", "send failing room A draft");
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector(".composer .inline-error"))`,
+    "draft send failure error",
+  );
+  const failedState = await evaluate(
+    conn,
+    `({
+      value: document.querySelector('.composer textarea[name="message"]')?.value ?? "",
+      error: document.querySelector(".composer .inline-error")?.textContent.trim() ?? "",
+    })`,
+  );
+  const entriesAfterFailure = await draftEntries();
+  check(
+    "failed send keeps the text and stored draft for retry",
+    failedState.value === "draft-retry-A" &&
+      failedState.error.includes("发送失败") &&
+      failedState.error.includes("草稿已保留") &&
+      entriesAfterFailure.some((entry) => entry.value === "draft-retry-A"),
+    JSON.stringify({ failedState, entriesAfterFailure }),
+  );
+  await capture(state, "06b-draft-failure-retained.png");
+
+  await openRoom(1, "room B after failed draft send");
+  await waitFor(
+    conn,
+    `document.querySelector('.composer textarea[name="message"]')?.value === ""`,
+    "room B composer empty after failed send",
+  );
+  await openRoom(0, "room A after failed draft switch");
+  await waitFor(
+    conn,
+    `document.querySelector('.composer textarea[name="message"]')?.value === "draft-retry-A"`,
+    "failed draft retained across room switch",
+  );
+  check("failed send draft survives switching away and back", true);
+
+  await evaluate(conn, `(() => { window.__draftSendMode = "ok"; return true; })()`);
+  await clickSelector(conn, ".composer .send", "retry room A draft after failure");
+  await waitFor(
+    conn,
+    `document.querySelector('.composer textarea[name="message"]')?.value === "" && window.__draftSendCalls?.length === 3`,
+    "retry send clears retained draft",
+  );
+  const afterRetry = await draftEntries();
+  const retryCalls = await evaluate(conn, `window.__draftSendCalls`);
+  check(
+    "retry success clears the retained draft",
+    afterRetry.length === 0 &&
+      retryCalls[1]?.mode === "fail" &&
+      retryCalls[2]?.mode === "ok" &&
+      retryCalls[2]?.text === "draft-retry-A",
+    JSON.stringify({ afterRetry, retryCalls }),
+  );
+
+  await evaluate(
+    conn,
+    `(() => {
+      if (window.__draftOrigFetch) {
+        window.fetch = window.__draftOrigFetch;
+        delete window.__draftOrigFetch;
+      }
+      delete window.__draftSendMode;
+      delete window.__draftSendCalls;
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith(${draftPrefix})) localStorage.removeItem(key);
+      }
+      return true;
+    })()`,
+  );
+}
+
 async function runHardening(conn, state, context) {
   await waitFor(
     conn,
@@ -8540,6 +8818,8 @@ async function runStep(conn, state, step, context) {
       return runA11y(conn, state, context);
     case "states":
       return runStates(conn, state, context);
+    case "drafts":
+      return runDrafts(conn, state);
     case "hardening":
       return runHardening(conn, state, context);
     case "graph":
@@ -8739,7 +9019,8 @@ async function runVerification({ steps, parsed, overrides, env }) {
         }
       };
       const allowUploadWrites = steps.some((step) => step.type === "multiupload");
-      const allowTypingWrites = allowUploadWrites || steps.some((step) => step.type === "states");
+      const allowTypingWrites =
+        allowUploadWrites || steps.some((step) => step.type === "states" || step.type === "drafts");
       const allowAutomationWrites = steps.some((step) => step.type === "automation-ui");
       const allowAvatarWrites = steps.some((step) => step.type === "avatar");
       const allowed = (item) => {
@@ -8760,7 +9041,7 @@ async function runVerification({ steps, parsed, overrides, env }) {
           }
         }
         // The composer's transient typing heartbeat is emitted while a draft is
-        // typed (states) or while multiupload types its caption.
+        // typed (states/drafts) or while multiupload types its caption.
         if (allowTypingWrites && item.method === "POST" && /^\/api\/rooms\/[^/]+\/typing$/.test(pathname)) {
           return true;
         }

@@ -118,6 +118,7 @@ test("the committed example spec validates as the read-only journey", async () =
       "graph",
       "message-menu",
       "contacts",
+      "drafts",
       "logout",
     ],
   );

@@ -143,6 +143,11 @@ function parseLightSelfCheckOutput(text, candidateById) {
 function selfCheckMessageClass(agentId, room, message, repliedSender = null) {
   if (!message || message.sender === agentId) return null;
   const mentioned = Array.isArray(message.mentions) && message.mentions.includes(agentId);
+  if (message.senderKind === "unknown") {
+    // Reserved localpart outside the signed allowlist: never inherit DM,
+    // reply or task-owner addressing; only an explicit mention counts.
+    return mentioned ? "addressed" : null;
+  }
   if (
     mentioned ||
     room?.kind === "dm" ||
@@ -2426,7 +2431,7 @@ export class Gateway {
     if (ev.senderKind === "human" && mentions.length === 0 && ev.text) {
       mentions = this.#resolveInboundMentions(ev.text, room, ev.sender);
     }
-    if (room.kind === "dm") {
+    if (room.kind === "dm" && ev.senderKind !== "unknown" && ev.senderKind !== "system") {
       for (const m of room.members) {
         if (m !== ev.sender && this.engine.agents.get(m)?.kind === "agent" && !mentions.includes(m))
           mentions.push(m);
@@ -2473,6 +2478,8 @@ export class Gateway {
       taskId: ev.taskId,
       taskOwner: ev.taskOwner,
       artifact: ev.artifact,
+      systemEvent: ev.systemEvent,
+      actor: ev.actor,
       ...(ev.msgtype && ev.msgtype !== "m.text" ? { msgtype: ev.msgtype } : {}),
       ...(ev.url ? { url: ev.url } : {}),
       ...(ev.fileInfo ? { fileInfo: ev.fileInfo } : {}),
@@ -2651,15 +2658,19 @@ export class Gateway {
         for (const message of threadMessages) {
           if (!message) continue;
           const at = Number(message.createdAt) || 0;
+          const mentioned = (message.mentions ?? []).includes(agentId);
+          const unmentionedUnknown = message.senderKind === "unknown" && !mentioned;
           const isInternal =
-            message.senderKind === "system" ||
+            message.sender === "system" ||
             message.intent === "self_check" ||
             message.intent === "automation" ||
             !String(message.text ?? "").trim();
-          if (!isInternal && at > detail.lastMessageAt) detail.lastMessageAt = at;
+          if (!isInternal && !unmentionedUnknown && at > detail.lastMessageAt) {
+            detail.lastMessageAt = at;
+          }
           if (message.redacted) continue;
           if (message.sender === agentId) continue;
-          if (isInternal) continue;
+          if (isInternal || unmentionedUnknown) continue;
           if (at < joinedAt || at <= cutoff) continue;
           count += 1;
           detail.count += 1;
@@ -2668,7 +2679,6 @@ export class Gateway {
             detail.latestAt = at;
             detail.latestId = message.id ?? null;
           }
-          const mentioned = (message.mentions ?? []).includes(agentId);
           if (mentioned) {
             mentions += 1;
             detail.mentions += 1;
@@ -2896,8 +2906,11 @@ export class Gateway {
     };
     if (!room.members.includes(agentId)) return rejectFound("not_member");
     if (room.paused) return rejectFound("room_paused");
+    if (message.senderKind === "unknown" && !(message.mentions ?? []).includes(agentId)) {
+      return rejectFound("not_addressed");
+    }
     const isInternal =
-      message.senderKind === "system" ||
+      message.sender === "system" ||
       message.intent === "self_check" ||
       message.intent === "automation" ||
       !String(message.text ?? "").trim();

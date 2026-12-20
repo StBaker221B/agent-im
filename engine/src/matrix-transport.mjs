@@ -4,6 +4,11 @@
 // No external deps; uses global fetch (Node >= 22).
 
 import { MatrixSendOutbox } from "./matrix-outbox.mjs";
+import {
+  buildControlMetadata,
+  classifySenderKind,
+  parseControlMetadata,
+} from "../../app/system-identity.mjs";
 
 const API = "/_matrix/client/v3";
 
@@ -341,6 +346,13 @@ export class MatrixClient {
     if (payload.schemaVersion) content["com.agentim.schema"] = payload.schemaVersion;
     if (payload.correlationId) content["com.agentim.correlation_id"] = payload.correlationId;
     if (payload.automation) content["com.agentim.automation"] = payload.automation;
+    const metadata = buildControlMetadata({
+      systemEvent: payload.systemEvent,
+      event: payload.event,
+      actor: payload.actor,
+    });
+    if (metadata.systemEvent) content["com.agentim.system_event"] = metadata.systemEvent;
+    if (metadata.actor) content["com.agentim.actor"] = metadata.actor;
     if (payload.threadId && payload.threadId !== "main") {
       content["m.relates_to"] = { rel_type: "m.thread", event_id: payload.threadId };
       if (payload.replyTo) content["m.relates_to"]["m.in_reply_to"] = { event_id: payload.replyTo };
@@ -441,6 +453,7 @@ export class MatrixClient {
   }
 
   #normalize(roomId, ev) {
+    const senderKindFor = (sender) => classifySenderKind({ senderId: sender, kinds: this.kinds });
     if (ev?.type === "m.reaction") {
       const rel = ev.content?.["m.relates_to"];
       if (rel?.rel_type !== "m.annotation" || !rel.event_id || !rel.key) return null;
@@ -449,7 +462,7 @@ export class MatrixClient {
         id: ev.event_id,
         roomId,
         sender: ev.sender,
-        senderKind: this.kinds.get(ev.sender) ?? "human",
+        senderKind: senderKindFor(ev.sender),
         targetId: rel.event_id,
         key: String(rel.key).slice(0, 16),
         createdAt: ev.origin_server_ts ?? Date.now(),
@@ -463,13 +476,14 @@ export class MatrixClient {
         id: ev.event_id,
         roomId,
         sender: ev.sender,
-        senderKind: this.kinds.get(ev.sender) ?? "human",
+        senderKind: senderKindFor(ev.sender),
         targetId,
         createdAt: ev.origin_server_ts ?? Date.now(),
       };
     }
     if (!ev || ev.type !== "m.room.message") return null;
     const content = ev.content ?? {};
+    const senderKind = senderKindFor(ev.sender);
     if (ev.unsigned?.redacted_because) {
       // Redacted events lose content.msgtype; keep a placeholder so clients can
       // still render a "message recalled" tombstone.
@@ -478,7 +492,7 @@ export class MatrixClient {
         roomId,
         threadId: "main",
         sender: ev.sender,
-        senderKind: this.kinds.get(ev.sender) ?? "human",
+        senderKind,
         msgtype: "m.text",
         text: "",
         redacted: true,
@@ -517,12 +531,48 @@ export class MatrixClient {
       replyTo = rel["m.in_reply_to"].event_id;
     }
     const redacted = Boolean(ev.unsigned?.redacted_because);
+    const metadata = parseControlMetadata(content, { senderKind });
+    if (senderKind === "unknown") {
+      // Reserved localpart that is not on the signed allowlist: keep only
+      // display text, explicit mentions and thread display metadata.
+      return {
+        id: ev.event_id,
+        roomId,
+        threadId,
+        sender: ev.sender,
+        senderKind,
+        msgtype: content.msgtype,
+        text: redacted ? "" : (content.body ?? ""),
+        redacted,
+        url: content.url ?? null,
+        fileInfo: content.info ?? null,
+        intent: "chat",
+        mentions: content["m.mentions"]?.user_ids ?? [],
+        replyTo,
+        proposalId: undefined,
+        taskId: undefined,
+        taskOwner: undefined,
+        artifact: undefined,
+        tool: null,
+        room: null,
+        options: null,
+        question: null,
+        turnId: null,
+        schemaVersion: null,
+        correlationId: null,
+        automation: null,
+        systemEvent: null,
+        actor: null,
+        createdAt: ev.origin_server_ts ?? Date.now(),
+        raw: ev,
+      };
+    }
     return {
       id: ev.event_id,
       roomId,
       threadId,
       sender: ev.sender,
-      senderKind: this.kinds.get(ev.sender) ?? "human",
+      senderKind,
       msgtype: content.msgtype,
       text: redacted ? "" : (content.body ?? ""),
       redacted,
@@ -543,6 +593,9 @@ export class MatrixClient {
       schemaVersion: content["com.agentim.schema"] ?? null,
       correlationId: content["com.agentim.correlation_id"] ?? null,
       automation: content["com.agentim.automation"] ?? null,
+      ...(senderKind === "system"
+        ? { systemEvent: metadata.systemEvent, actor: metadata.actor }
+        : { systemEvent: null, actor: null }),
       createdAt: ev.origin_server_ts ?? Date.now(),
       raw: ev,
     };

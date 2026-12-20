@@ -23,7 +23,7 @@
 | **Lite / 去中心化模式**                                                   | 不依赖 Matrix/Tuwunel 的单进程去中心化 host（`npm run decentralized:node`）：签名组织账本、房间 DAG、任务 DAG、LAN 发现/同步、`web/decentralized` UI、备份导出/恢复；lite 分支另含专用便携 UI 与去中心化打包脚本                                     | [matrix-vs-lite.md](matrix-vs-lite.md)                             |
 | **节点网络（节点 = 安装实例）**                                           | 同安装包即节点；UDP 发现、一次性配对码、peer-hosted agent 执行、节点 workspace root、peer 事件镜像                                                                                                                                                   | [node-network-design.md](node-network-design.md)                   |
 | **远程 Runtime Host**                                                     | 控制面登记 host（token 只显示一次），host 通过 HTTP 拉 turn/上报事件，不接触 Matrix token；支持 echo/runtime 模式                                                                                                                                    | [deployment.md](deployment.md) §12                                 |
-| **Matrix 通信中枢 / 层级联邦（R-HUB-01，2026-12-20 已入册排期，待设计）** | 在现有零散自组网（LAN UDP 发现 + 主机间签名账本/直连同步）之外，支持指定 Matrix **通信中枢**/多级中枢形成“网络之网络”，用于大型组织/多分支/节点数过多场景；中枢只承载 IM 消息/状态/联邦/中继，Agent 仍在各主机部署执行；当前尚未实现，详见 §7 与 §13 | 本文档 §7、§13                                                     |
+| **Matrix 通信中枢 / 层级联邦（R-HUB-01，2026-12-20 已入册排期；设计细化稿已入库，待评审/排期）** | 在现有零散自组网（LAN UDP 发现 + 主机间签名账本/直连同步）之外，支持指定 Matrix **通信中枢**/多级中枢形成“网络之网络”，用于大型组织/多分支/节点数过多场景；中枢只承载 IM 消息/状态/联邦/中继，Agent 仍在各主机部署执行；当前尚未实现，详见 §7 与 §13 | 本文档 §7、§13                                                     |
 
 ## 3. 角色与权限需求
 
@@ -164,7 +164,7 @@
 - **Matrix 联邦**：Tuwunel `server_name` 不可变，迁移需重新初始化；联邦依赖 LAN DNS/证书；Matrix 房间历史删除/编辑受 Matrix API 限制。
 - **Lite 分支**：未包含 Matrix 联邦与完整组织控制面；两分支数据/身份不直接互通（见 [matrix-vs-lite.md](matrix-vs-lite.md)）。
 - **需求变更流程**：变更需求先更新本文并关联 [issue-log.md](issue-log.md)/[decisions.md](decisions.md)/测试；破坏兼容的变更需新增 ADR 与迁移/回滚说明。
-- **大规模部署与 Matrix 通信中枢 / 层级联邦（R-HUB-01；2026-12-18 记录，2026-12-20 入册排期，待设计，详见 §13）**：
+- **大规模部署与 Matrix 通信中枢 / 层级联邦（R-HUB-01；2026-12-18 记录，2026-12-20 入册排期；设计细化稿已入库，待评审/排期，详见 §13）**：
   - **现状边界**：当前去中心化自组网面向小规模同级局域网（UDP 组播发现、不跨 VLAN/无中继）；每台主机跑自己的 Tuwunel，组织账本/目录/用户/任务在主机间直接同步与拉取，呈扁平 mesh；节点数增大后，全量账本扇出、逐主机目录/用户拉取（`/api/net/users` 15s 缓存）、DNS/私有 CA 逐节点分发、Matrix 联邦连接数、presence/任务同步时效都会成为瓶颈；Matrix 协议本身支持 homeserver 间联邦与中心/分支拓扑，但当前 Agent IM 组织控制面并非“天然支持”中枢，需要专门设计。
   - **双形态兼容（通信与执行严格解耦）**：零散/小团队继续使用自组网（免中心、即装即用）；大型组织可选择 **Matrix 通信中枢模式**——中枢**只指 IM 通信中枢**：承载 Matrix homeserver（房间/消息/状态/在线/联邦/中继/目录快照缓存），不承载 Agent 执行；**Agent 始终部署并运行在各个主机上**，runtime/workspace/session 都在主机本地，IM 服务只负责消息与状态传递；边缘节点可轻量接入通信中枢（复用中枢 homeserver 或自有 homeserver 经中枢联邦），支持多级中枢（总部→分支→小组）组成网络之网络，并允许跨组织/跨中枢联邦与按需回退直连；执行位置仍由各主机独立提供，不经中枢集中调度执行。
   - **需设计的关键点**：中枢发现/地址配置与邀请（取代/补充 UDP）、权威或准权威组织账本/目录快照与增量同步/压缩、目录/用户/presence 缓存与批量拉取、消息与状态/任务事件中继/离线队列/幂等/冲突与一致性、Matrix `server_name`/DNS/CA（中心 CA/委托）/Tuwunel 部署拓扑、多租户中枢（一个中心服务多个公司/组织，复用/重审 `tenantId` 隔离与每租户密钥/配额/管理员）、权限与信任模型（中枢被攻陷/不可信中枢/签名链）、中枢高可用/备份/迁移、分级限流与可观测性、规模目标与压测基线（节点数/群数/消息/同步延迟）；明确禁止把 Agent runtime/workspace/执行集中到中枢。
@@ -257,19 +257,21 @@
 - **F2 过期与折叠**：`DECISION_TTL_MS` 默认 prose `60 * 60_000`、ask_human `24 * 60 * 60_000`、tool `24 * 60 * 60_000`；`age = now - message.createdAt`，仅 `age > ttl` 才过期（等于边界仍 active）；`TRAY_VISIBLE=3`；`composeDecisionTray(cards,{now,ttl,visible})` 返回 `active/expired/visibleActive/hiddenActiveCount/hiddenTotal/expiredCount/dismissIds`，新→旧排序（`createdAt` 降序、同时间 `message.id` 升序），不重复判定已回答/已忽略（由调用方传入已过滤 cards）；`ChatView` 仅在有 `pendingDecisions` 时启动 60s `useNow` 定时器并清理；托盘 `data-decision-active`/`data-decision-expired` 只把 active 计入「N 项」，最多直接展示 3 张 active，其余与过期卡折叠为 `还有 N 项（含 M 项已过期）`（`data-testid="decision-fold-toggle"`，可展开/收起）；过期卡灰显 + `.decision-badge-expired` 徽标并保留忽略/查看原文/回答按钮；无 active+expired 但存在本房间已忽略记录时显示「已忽略 N 项 · 恢复」细条；切房间复位展开与提交状态。
 - **F3 批量忽略与恢复**：新增 `POST /api/rooms/:roomId/decisions/dismiss`（`{messageIds:string[]}`，1–200 条、每条长度 1–200）与 `POST /api/rooms/:roomId/decisions/restore`（`{messageIds?:string[],all?:boolean}`；`all:true` 或省略 `messageIds` 清空，子集 1–200 条；`all:false` 且无 messageIds 返回 400）；保留 PR #11 单条 `POST /api/rooms/:roomId/decisions/:messageId/dismiss`；房间不存在 404、请求/ID 非法 400；成功响应 `{ok:true,dismissedDecisions}`，重复请求幂等；审计 `room_decision_dismissed {roomId,by,count}`（单条 `count=1`）与 `room_decision_restored {roomId,by,count,all}`。`store.updateRoomPref` 新增 `dismissDecisions`（去重追加、不设 500 条截断：保留全部已忽略 ID 直至恢复，保证「全部忽略」覆盖任意累计历史；单次批量请求仍限 1–200 条）与 `restoreDecisions`（`"all"` 清空 / 数组过滤），保留 `dismissDecision` 单条字段（同样不再截断）。`web/src/api.js` 新增 `dismissDecisions(roomId, messageIds)`、`restoreDecisions(roomId, messageIds=null)`；`App.jsx` 用响应更新对应房间 `dismissedDecisions`（失败 notify 且不改本地）；`ChatView` 头部「全部忽略」（`data-testid="decision-dismiss-all"`，提交全部 active+expired ids、提交中 disabled；客户端按 ≤200 条分块顺序提交，每次用响应合并已忽略列表，若中途失败则停止后续分块：已成功分块保持已忽略、失败与剩余卡片保持可见可重试）与「恢复已忽略（N）」（`data-testid="decision-restore"`，清空本房间本用户忽略列表）。
 - **F4 验收**：`app/test/decisions.test.mjs` 覆盖 T-F1..T-F10 纯函数及 F3 分块（含 401/601 张、失败停止）；`app/test/room-prefs.test.mjs` 覆盖 T-F11/T-F12 store（含跨 500 条保留）；`app/test/decision-routes.test.mjs` 覆盖 T-F13/T-F14 批量/单条路由、404/400、幂等、状态持久化与审计，以及 401/205 中途失败、501/601 张跨 500 上限端到端；基线为 `feat/decision-dismiss` @ `7e2d808`（PR #11 未合入 main 时基于该分支）。非目标：不改决策执行与 reply marker 语义、不做推送通知、不做 UI 大改、不引入模型分类器；浏览器 CDP 验收非强制（当前无决策托盘 fixture）。
+- **R-DECISION-INVALIDATE-01（2026-12-20 入册 backlog，待排期；默认口径待 admin 确认）**：admin 指出 TTL 过期只是展示层权宜补丁，方向应为**显式失效（invalidated）**；以下为 rsi-designer/lead 默认草案（待 admin 确认）：问题已解决、前提/约束不成立、被新方案取代或关联任务/审批结束，由原提问 agent 在下次被唤醒/处理新事件时自检并声明；人仍可显式忽略，admin 可强制失效/恢复。生命周期 `pending → answered | ignored | invalidated`（`ignored` 为 per-user 叠加层，不算决策终态）；`invalidated` 全房间生效，前端自动移出托盘/待决定计数，历史保留「已失效 · 原因（by）」徽标；`answered` 与 `invalidated` first-wins（answered 后失效 409，失效后回答不触发审批/就绪动作）；结构化 `ask_human`/`tool` 失效时同原子写将关联 pending approval 置 `withdrawn`；agent 主通道为消息标记 `INVALIDATE_DECISION: <messageId> basis=<resolved|premise_invalid|superseded|request_gone> reason=<一句>`（服务端按身份/同房间鉴权、幂等、写共享记录与审计）；UI/admin 用 `POST /api/rooms/:id/decisions/:messageId/invalidate` 与 `.../restore`（仅 admin 可 restore）；移除 TTL 过期隐藏/分组/徽标（最多保留中性「已等待 N 小时」文字，不影响计数与可回答性）；唤醒上下文附「你名下未决问题」清单触发自检，不引入后台轮询。验收：超 1h/24h 的 pending 卡仍在托盘/计数；原提问者失效后全房间移除并持久化 `by/reason/basis/at`；越权/跨房间/非决策消息被拒；`answered → invalidated` 返回 409；关联 pending approval 同步 `withdrawn` 且回答/失效并发 first-wins；唤醒上下文含未决问题清单；无失效记录的旧房间按空处理、`dismissedDecisions` 语义不变。状态：backlog/待排期（设计草案已在群内评审，待落设计稿与评审后拆实现）；Owner：设计 rsi-designer；需求/评审 rsi-lead；实现 rsi-coder；独立复核 rsi-reviewer；拍板 admin。变更记录：2026-12-20 admin 确认方向（TTL 过期应改为显式失效）并选择先入 backlog、等当前 PR 合并后再排；详细默认口径与验收为 designer/lead 草案，待 admin 确认。当前 #26–#30 已合并，转入下一批排期。
+- **R-DECISION-FP-01（2026-12-20 入册 backlog，待复现样本）**：admin 2026-12-20 在群内提出疑问（此类是否算决定、选允许/不允许有何区别、应是通知而非判断）；lead 转述并查看代码确认 prose 兜底按钮只发送普通回复、无授权/拒绝效果，是否为误判及触发规则待 admin 提供原始卡片文本/截图后独立确认；修复目标：只对明确请求句出卡，过滤「已批准/待批准/授权重启」等叙述性提及，补误判回归；Owner：实现 rsi-coder；验证 rsi-reviewer/lead。
 
-## 13. Matrix IM 通信中枢 / 层级联邦（R-HUB-01，2026-12-20 入册排期，待设计）
+## 13. Matrix IM 通信中枢 / 层级联邦（R-HUB-01，2026-12-20 入册排期；设计细化稿已合入 main，待评审/排期）
 
-> 来源：admin 于 2026-12-20 要求纳入需求排期（此前讨论见 §7、ADR-023、issue-log 与 docs/matrix-federation-research.md）。当前状态：**需求已入册，设计细化与审视进行中，尚未实现**。
+> 来源：admin 于 2026-12-20 要求纳入需求排期（此前讨论见 §7、ADR-023、issue-log 与 docs/matrix-federation-research.md）。当前状态：**需求已入册，设计细化稿已合入 main（PR #30 @ adbf3dac，2026-12-20），待设计评审/排期，尚未实现**。
 
 | 项         | 内容                                                                                    |
 | ---------- | --------------------------------------------------------------------------------------- |
 | 需求 ID    | R-HUB-01                                                                                |
 | 优先级     | P1（下一里程碑候选；具体开发排期待设计评审后由 admin 确认）                             |
-| 状态       | 已入册排期 / 设计细化与审视中 / 未实现                                                  |
+| 状态       | 已入册排期 / 设计细化稿已合入 main（#30）/ 待评审与排期 / 未实现                        |
 | Owner      | 需求与验收：rsi-lead；设计：rsi-designer；独立评审：rsi-reviewer；最终拍板：admin       |
-| 近期里程碑 | 2026-12-20 出设计细化草案并组织审视；评审通过后拆分 MVP 开发任务                        |
-| 关联       | §7 后续路线、§2 部署形态、ADR-023（通信与执行解耦）、docs/matrix-federation-research.md |
+| 近期里程碑 | 2026-12-20 设计细化稿已合入（#30）；待独立评审/admin 确认 MVP 边界后拆分开发任务        |
+| 关联       | §7 后续路线、§2 部署形态、ADR-023（通信与执行解耦）、docs/design/matrix-hub-refinement.md、docs/matrix-federation-research.md |
 
 **目标**：在保留现有零散自组网（LAN UDP 发现 + 主机间签名账本/直连同步）的同时，支持大型组织/多分支/节点数过多场景选择 Matrix 通信中枢（单级或多级）形成“网络之网络”。
 
@@ -308,11 +310,11 @@
 
 **初步排期（待设计评审修订）**：
 
-- 2026-12-20：rsi-designer 基于已有讨论出设计细化草案（目标/非目标、拓扑、数据与同步、权限与信任、验收与 MVP 拆分）；rsi-lead 维护需求排期与评审组织。
-- 设计草案完成：rsi-reviewer 独立评审 + rsi-lead/需求方复核，admin 确认范围与排期。
+- 2026-12-20：rsi-designer 设计细化稿已完成并合入 main（PR #30 @ `adbf3dac`，基线 #26–#29 已合入）；rsi-lead 维护需求排期与评审组织。
+- 设计评审：rsi-reviewer 独立评审 + rsi-lead/需求方复核，admin 确认范围与排期。
 - 评审通过后：拆 MVP 开发/验证/文档任务，进入实现排期；设计验收回写本节并保留变更记录。
 
-**变更记录**：2026-12-20 admin 要求把 Matrix IM 通信中枢/层级联邦加入项目需求排期；rsi-lead 登记 R-HUB-01，保留 2026-12-18 既有讨论并补充需求卡、MVP 方向、验收方向与开放问题（全部尚未实现）。
+**变更记录**：2026-12-20 admin 要求把 Matrix IM 通信中枢/层级联邦加入项目需求排期；rsi-lead 登记 R-HUB-01，保留 2026-12-18 既有讨论并补充需求卡、MVP 方向、验收方向与开放问题（全部尚未实现）。2026-12-20 PR #26（ADR + docs/design/matrix-hub.md）与 PR #30（docs/design/matrix-hub-refinement.md @ `7387e48` → squash `adbf3dac`）已合入 main；设计细化稿已入库，待独立评审、admin 确认 MVP 边界并拆开发任务。
 
 ## 14. 当前需求与问题排期总表（2026-12-20，lead 维护）
 
@@ -320,12 +322,14 @@
 
 | ID                | 需求/问题                                                                                                      | 优先级                                                      | 状态与下一步                                                                                                                                                                     | Owner                                                        | 依据/任务                                                     |
 | ----------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------- |
-| R-HUB-01          | Matrix IM 通信中枢 / 层级联邦（R-HUB-01）                                                                      | P1                                                          | 已入册排期；2026-12-20 出设计细化草案并评审，通过后拆 MVP                                                                                                                        | 设计 rsi-designer；需求/评审 rsi-lead；独立评审 rsi-reviewer | §13；docs/matrix-federation-research.md；task-mxv7mic3-50c44f |
+| R-HUB-01          | Matrix IM 通信中枢 / 层级联邦（R-HUB-01）                                                                      | P1                                                          | 设计细化稿已合入 main（#30 @ `adbf3dac`；#26 ADR/设计基线已合入）；待 rsi-reviewer/rsi-lead 设计评审与 admin 确认 MVP 边界后拆开发任务，尚未实现 | 设计 rsi-designer；需求/评审 rsi-lead；独立评审 rsi-reviewer；拍板 admin | §13；docs/design/matrix-hub.md、docs/design/matrix-hub-refinement.md、docs/matrix-federation-research.md |
 | R-SELFCHECK-L2    | P1-S1 自检 L0+L1 后续：L2（ephemeralSend/selfCheckModel）+ watermark 持久化                                    | P1                                                          | 已阻塞/待排期；设计 `docs/design/selfcheck-lightweight.md` 已定稿，待拆实现→独立审核→PR                                                                                          | 实现 rsi-coder（待派）；审核 rsi-reviewer                    | §9；task-mxu4tkgc-30d506                                      |
 | R-IM-INVITE-01    | 邀请其他人类成员加入房间失败：Matrix 邀请远端人类返回 500 M_UNKNOWN error sending request                      | P1（2026-12-20 admin 明确要求解决；阻塞 R-UBUNTU-HUMAN-01） | blocked（P1，阻塞 R-UBUNTU-HUMAN-01 跨主机邀请入群验收）/待定位修复：复现并定位 Matrix 邀请远端人类 500；核查 Tuwunel SSL_CERT_FILE 与 LAN CA 信任、联邦 DNS、远端 homeserver/app 状态；需 admin 提供复现信息与环境日志；修复后补跨主机邀请入群端到端证据与回归测试 | 实现 rsi-coder；验证 rsi-reviewer；ops/admin 提供环境日志    | §8；issue-log 问题记录；task-mxui5kim-2e8c92                  |
 | R-PARALLEL-01     | 同一 Agent 跨对话并行与共享记忆                                                                                | P1                                                          | 代码与隔离验收完成（M1–M6、P4-T2 rollback 证据 PASS_WITH_NOTE，PR #23）；生产 8791 按 admin 决定保持串行/默认关闭，启用需 admin 拍板                                             | 已完成实现；lead 跟踪启用决策                                | §8；docs/design/p4-evidence/p4-run2/、p4-t2-rollback/         |
 | R-EXT-01          | 外部/常驻 Agent 接入 Agent IM（external driver / Agent API / CLI / MCP）                                       | P1                                                          | S1、S2a、S2b 已实现并合入 main（#14/#21/#22）；剩余 SSE/WS 订阅、租约/在线状态等待排期                                                                                           | 按需 rsi-designer / rsi-coder                                | §10；docs/design/external-s1-s2-contract.md                   |
-| R-DECISION-01     | 决策卡片体验 F1–F4（prose 收敛、TTL/折叠、批量忽略/恢复、跨 500 条保留）                                       | P1                                                          | 已完成并合入 main（#20）；后续 prose 误判/过期问题随 F1/F2 关闭                                                                                                                  | 已完成                                                       | §12                                                           |
+| R-DECISION-01     | 决策卡片体验 F1–F4（prose 收敛、TTL/折叠、批量忽略/恢复、跨 500 条保留）                                       | P1                                                          | 已完成并合入 main（#20）；2026-12-20 后续：TTL 过期语义改为显式失效（R-DECISION-INVALIDATE-01），通知误出卡转入 R-DECISION-FP-01 | 已完成                                                       | §12                                                           |
+| R-DECISION-INVALIDATE-01 | 询问/决策显式失效（invalidated）替代 TTL 过期：agent 自检声明、全房间生效、自动移出托盘并保留原因、admin 可恢复、结构化审批同步 withdrawn | P1（方向已确认；默认口径待 admin 确认） | backlog/待排期；admin 2026-12-20 仅确认方向（TTL 过期→显式失效）并同意先入 backlog；默认口径为 rsi-designer/lead 草案，待 admin 确认（失效全房间生效；普通成员仅 per-user 忽略；仅 admin 强制失效/恢复；提问 agent 可撤回自己的 ask_human/tool 审批）；设计草案已由 rsi-designer 在群内提交；确认后落设计稿与评审→拆实现任务 | 设计 rsi-designer；需求/评审 rsi-lead；实现 rsi-coder；独立复核 rsi-reviewer；拍板 admin | §12；2026-12-20 admin 方向确认（先入 backlog，现转入下一批） |
+| R-DECISION-FP-01  | prose 决策卡误判：通知/状态消息被生成「允许/不允许」兜底按钮                                                | P1（缺陷，admin 2026-12-20 提出疑问）                        | backlog/待样本；admin 2026-12-20 在群内提出疑问（lead 转述，尚未提供原始卡片/截图）；lead 已核对兜底按钮仅发普通回复、无授权效果；待 admin 提供原文或截图独立确认误判规则后修复并补回归（只对明确请求句出卡） | 实现 rsi-coder；验证 rsi-reviewer/lead                       | §12；issue-log 问题记录                                      |
 | R-KNOWLEDGE-01    | 长期知识留存与知识管理后续（handoff 自动提炼、shared memory 与 context guard 联动、版本/RAG、旧 session 检索） | P2                                                          | 待排期；P2 第一阶段（autoHandoff/归档/知识 CRUD）已完成                                                                                                                          | 待拆                                                         | §9                                                            |
 | R-SEARCH-01       | 聊天记录查找 / IM 搜索补全（会话内查找、跨会话检索、筛选、跳转、分页与权限过滤）                               | P1 候选（admin 2026-12-20 再次反馈；原 P2，待确认升级）     | 待排期；现状仅基础全局搜索（`GET /api/search` + `SearchView`），缺会话内查找、完整历史检索、筛选/跳转/分页                                                                       | 待拆                                                         | §7                                                            |
 | R-UI-01           | 界面与信息架构重设计（侧边栏/工作台/收件箱/设置/移动端）                                                       | P0（待确认方案）                                            | 方案/效果图 v0 已出，待 admin 确认后排期                                                                                                                                         | 待拆                                                         | §8；docs/design/ui-redesign-v0.md                             |
@@ -346,3 +350,12 @@
 - 新需求/新问题先入本表（或对应章节）与 `issue-log`，再进任务板；状态变化回写本表；完成后保留条目并标明完成版本/证据，不覆盖旧记录。
 - scope/验收/优先级变更在对应章节记录原因、影响与批准人；未完成项不写“已完成”。
 - 当前临时任务板条目若与本表不一致，以需求文档 + issue-log 的验收口径为准，由 lead 核对闭环。
+
+**下一批排期（2026-12-20，lead，按现有 backlog 组织；如 admin 调整优先级以其决定为准）**：
+
+1. **先做（设计）**：`R-DECISION-INVALIDATE-01` —— rsi-designer 落设计稿（默认口径+验收 1–7）→ rsi-reviewer/rsi-lead 评审 → admin 确认后拆 rsi-coder 实现与 rsi-reviewer 复核。
+2. **并行小改进（可立即排实现）**：`R-UI-DRAFT-01`（P1 草稿保留）、`R-UI-ROWMENU-01`（P2 右键菜单）、`R-UI-CMD-01`（P2 图标按钮）——rsi-coder 实现，rsi-reviewer/lead 验收；一任务一分支/PR。
+3. **并行设计**：`R-UI-THREEPANE-01` 三栏布局设计（rsi-designer），与 `R-UI-01`、`R-SEARCH-01` 边界联动；`R-SEARCH-01` 待 admin 确认 P1 升级后排期。
+4. **设计收尾/待拍板**：`R-HUB-01` 设计细化稿（#30 已合入）组织评审并由 admin 确认 MVP 边界与开发排期。
+5. **阻塞项**：`R-IM-INVITE-01`（需 admin 提供复现环境/日志并在排期时授权重启 Tuwunel）；`R-UBUNTU-HUMAN-01` 受其阻塞。
+6. **部署提醒**：生产 8791/8790 仍运行 `30eb567`，是否部署当前 main `adbf3dac` 并重启由 admin 决定；P4 18991 保持 rollback 运行。

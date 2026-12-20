@@ -455,6 +455,45 @@ test("T-CI-17: self-check treats Matrix system control notices as addressable bu
   assert.equal(internalReplay.reason, "invalid_event");
 });
 
+test("T-CI-06: replies to a system control message route back to the recorded agent actor", () => {
+  const engine = new Engine({ now: 1000, quietWindowMs: 100, lazyConsensusMs: 100, maxTurnMs: 1000 });
+  engine.addHuman({ id: "human" });
+  engine.addAgent({ id: "agent-a", owner: "human", roles: ["coder"], wakePolicy: "mention_only" });
+  engine.addAgent({ id: "agent-b", owner: "human", roles: ["coder"], wakePolicy: "mention_only" });
+  engine.addRoom({
+    id: "r1",
+    members: ["human", "agent-a", "agent-b"],
+    facilitator: "human",
+    admin: "human",
+  });
+  engine.createThread({ roomId: "r1", threadId: "t1" });
+  const systemMsg = engine.post({
+    id: "sys-control",
+    roomId: "r1",
+    threadId: "t1",
+    sender: "@agentim-system:test",
+    senderKind: "system",
+    systemEvent: "task_notify",
+    actor: { id: "agent-a", kind: "agent", name: "Agent A" },
+    text: "notification",
+    mentions: ["agent-a"],
+  });
+  const reply = engine.post({
+    id: "human-reply",
+    roomId: "r1",
+    threadId: "t1",
+    sender: "human",
+    senderKind: "human",
+    text: "please handle",
+    replyTo: systemMsg.message.id,
+    mentions: [],
+  });
+  assert.equal(engine.attentionFor("agent-a", reply.message), "reply");
+  assert.equal(engine.attentionFor("agent-b", reply.message), "ambient");
+  assert.equal(reply.wake.includes("agent-a"), true);
+  assert.equal(reply.wake.includes("agent-b"), false);
+});
+
 test("gateway ingest keeps unknown DM messages unaddressed and strips forged fields", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "agent-im-ci-gateway-"));
   const bus = new FakeBus({

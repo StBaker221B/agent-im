@@ -268,6 +268,10 @@ export class GatewayClient {
     return await this.request("host.kinds", { id, kind });
   }
 
+  async setSystemIds(ids) {
+    return await this.request("host.systemIds", { ids });
+  }
+
   agentStatus(agentId) {
     return this.#statuses.get(agentId) ?? "offline";
   }

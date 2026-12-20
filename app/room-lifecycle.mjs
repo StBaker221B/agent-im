@@ -84,6 +84,11 @@ export function hasOtherHuman({ room, users = [], leavingMatrixId = null }) {
   );
 }
 
+/** Rooms need the system identity present before the last human leaves. */
+export function needsSystemForLastHumanLeave({ room, users = [], leavingMatrixId = null }) {
+  return Boolean(room) && !hasOtherHuman({ room, users, leavingMatrixId });
+}
+
 /** Apply a human leave: owner transfer, or the humanless auto-pause state. */
 export function roomAfterHumanLeave({ room, users = [], leavingUserId, leavingMatrixId }) {
   const memberIds = (room?.memberIds ?? []).filter((id) => id !== leavingMatrixId);

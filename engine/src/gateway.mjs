@@ -296,6 +296,8 @@ export class Gateway {
     leaseRenewMs = 300_000,
     turnStore = null,
     roomMetaProvider = null,
+    systemIdentity = null,
+    systemIds = null,
     busMode = false,
     parallelismConfig = null,
     laneSchedulerMode = "off",
@@ -401,6 +403,11 @@ export class Gateway {
     );
     this.clients = clients;
     this.runtimes = runtimes;
+    const initialSystemIds = new Set(
+      Array.isArray(systemIds) ? systemIds : systemIds instanceof Set ? [...systemIds] : [],
+    );
+    if (systemIdentity?.id) initialSystemIds.add(systemIdentity.id);
+    this.systemIds = initialSystemIds;
     this.onToolGateTurnEnd = onToolGateTurnEnd;
     this.roomMetaProvider = roomMetaProvider;
     this.rooms = rooms ? [...rooms] : [];
@@ -1962,6 +1969,18 @@ export class Gateway {
     this.log(`[gateway] room member removed ${agentId} from ${roomId}`);
   }
 
+  addSystemId(id) {
+    if (id) this.systemIds.add(id);
+  }
+
+  removeSystemId(id) {
+    if (id) this.systemIds.delete(id);
+  }
+
+  setSystemIds(ids) {
+    this.systemIds = new Set(Array.isArray(ids) ? ids : ids instanceof Set ? [...ids] : []);
+  }
+
   /** Register a room created after startup and hydrate it into the engine. */
   async addRoom(roomId) {
     if (!this.rooms.includes(roomId)) this.rooms.push(roomId);
@@ -1976,7 +1995,7 @@ export class Gateway {
     if (!this.engine.rooms.has(roomId)) return null;
     const client = await this.#clientForRoom(roomId);
     if (!client) return null;
-    const memberIds = await client.members(roomId);
+    const memberIds = (await client.members(roomId)).filter((id) => !this.systemIds.has(id));
     const room = this.engine.rooms.get(roomId);
     if (!room) return null;
     const before = new Set(room.members);
@@ -2300,6 +2319,7 @@ export class Gateway {
       this.log(`[gateway] members ${roomId} failed: ${err.message}`);
       return;
     }
+    memberIds = memberIds.filter((id) => !this.systemIds.has(id));
     if (!memberIds.length) return;
     const admin = memberIds.find((m) => this.engine.agents.get(m)?.kind !== "agent") ?? null;
     const kind = memberIds.length === 2 ? "dm" : "group";
@@ -6226,6 +6246,21 @@ export class Gateway {
         (id) => id !== result.message.sender && this.engine.agents.get(id)?.kind === "agent",
       );
       if (peers.length) return peers;
+    }
+    if (result.message.senderKind === "system") {
+      if (explicitWake.length) return explicitWake;
+      if (mode === "mentions") return [];
+      if (result.message.systemEvent === "automation_message" && mode === "lead") {
+        const members = this.engine.rooms.get(roomId)?.members ?? [];
+        const leader =
+          meta?.leaderId &&
+          members.includes(meta.leaderId) &&
+          this.engine.agents.get(meta.leaderId)?.kind === "agent"
+            ? meta.leaderId
+            : (members.find((id) => this.engine.agents.get(id)?.kind === "agent") ?? null);
+        return leader ? [leader] : [];
+      }
+      return [];
     }
     if (mode === "all") return wake;
     if (mode === "mentions") return explicitWake;

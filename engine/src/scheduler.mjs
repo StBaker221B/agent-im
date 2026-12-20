@@ -959,6 +959,13 @@ export class Engine {
     if (message.replyTo) {
       const replied = this.#findMessage(message.roomId, message.threadId, message.replyTo);
       if (replied?.sender === agentId) return "reply";
+      if (
+        replied?.senderKind === "system" &&
+        replied?.actor?.kind === "agent" &&
+        replied.actor.id === agentId
+      ) {
+        return "reply";
+      }
     }
     if (message.mentions?.length) return "room_mention";
     return "ambient";

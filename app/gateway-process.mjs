@@ -427,6 +427,9 @@ export async function startGatewayProcess({
       case "host.kinds":
         applyKinds([[params.id, params.kind]]);
         return true;
+      case "host.systemIds":
+        host.setSystemIds?.(params.ids ?? []);
+        return true;
       case "gateway.health":
         if (!host.gateway?.health)
           throw Object.assign(new Error("health unavailable"), { code: "unsupported" });

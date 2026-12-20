@@ -113,6 +113,9 @@ export function stripSecrets(state, secretStore) {
   for (const agent of clean.agents ?? []) {
     stripContainer(agent, `agent.${agent.id ?? agent.name ?? "unknown"}`, secretStore);
   }
+  if (clean.systemIdentity && typeof clean.systemIdentity === "object") {
+    stripContainer(clean.systemIdentity, "system", secretStore);
+  }
   if (typeof clean.registrationToken === "string" && clean.registrationToken) {
     secretStore.set(REGISTRATION_REF, clean.registrationToken);
     clean.registrationTokenRef = REGISTRATION_REF;
@@ -131,6 +134,9 @@ export function hydrateState(state, secretStore) {
   hydrateContainer(state.human, secretStore, hydrated, missing);
   for (const agent of state.agents ?? []) {
     hydrateContainer(agent, secretStore, hydrated, missing);
+  }
+  if (state.systemIdentity && typeof state.systemIdentity === "object") {
+    hydrateContainer(state.systemIdentity, secretStore, hydrated, missing);
   }
   if (!state.registrationToken && state.registrationTokenRef) {
     const value = secretStore.get(state.registrationTokenRef);

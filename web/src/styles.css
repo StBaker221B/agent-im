@@ -529,8 +529,7 @@ button {
   display: grid;
   grid-template-columns: 40px minmax(0, 1fr);
   gap: 10px;
-  /* leave a column for the hover menu so it never covers the preview */
-  padding: 10px 38px 10px 10px;
+  padding: 10px;
   border: 0;
   background: transparent;
   text-align: left;
@@ -561,35 +560,10 @@ button {
   position: relative;
 }
 
-.room-more {
-  position: absolute;
-  right: 8px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 26px;
-  height: 26px;
-  display: grid;
-  place-items: center;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 16px;
-  line-height: 1;
-  opacity: 0;
-  z-index: 2;
-}
-
-.room-row:hover .room-more,
-.room-row.active .room-more,
-.room-more:focus-visible {
-  opacity: 1;
-}
-
-.room-more:hover {
-  color: var(--ink);
-  background: var(--panel);
-  border-color: var(--line);
+.sidebar .room-row:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+  border-radius: 10px;
 }
 
 .ctx-menu {
@@ -4922,10 +4896,6 @@ button.reaction-chip {
   .usage-total,
   .usage-cache {
     display: none;
-  }
-
-  .room-more {
-    opacity: 1;
   }
 }
 

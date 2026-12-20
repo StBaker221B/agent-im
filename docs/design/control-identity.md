@@ -1,6 +1,6 @@
 # 系统/控制身份（R-CONTROL-IDENTITY-01）设计稿
 
-- 状态：**设计评审稿 v2（2026-12-20）**；只写设计文档，未改产品代码。v2 回应 @rsi-reviewer 对 v1（固定 SHA `7f495d6b`）的 REQUEST CHANGES：见下方「修订记录」。
+- 状态：**设计评审稿 v3（2026-12-20）**；只写设计文档，未改产品代码。v2 回应 @rsi-reviewer 对 v1（固定 SHA `7f495d6b`）的 REQUEST CHANGES；v3 回应 v2（固定 SHA `20580ef3`）复核的 3 项 P1 + 1 项文档清理：见下方「修订记录」。
 - 角色与任务：architect（@rsi-designer）；需求/评审 @rsi-lead；实现 @rsi-coder；独立复核 @rsi-reviewer；拍板 @admin。
 - 基线：基于 `main` `1e5c1b9`（含 #32 #33 #34）新建分支 `docs/control-identity`，**仅新增本文件**；`R-CONTROL-IDENTITY-01` 由 PR #35 登记到 `docs/requirements.md` §8/§14 与 `docs/en/requirements.md`，本稿按该需求卡与 admin 2026-12-20 的确认口径设计。
 - 依据：`docs/requirements.md` §8/§14 `R-CONTROL-IDENTITY-01`（PR #35）；`docs/decisions.md` ADR-002（每个真人独立 Matrix 身份）、ADR-003（控制面唯一写 state）、ADR-004（JSON 单写者）；`docs/design/matrix-hub.md`（共享 homeserver / 联邦部署）；以及 §2 列出的源码事实。
@@ -14,6 +14,15 @@
 | `rotate` 未真正吊销旧 token | P1 | `rotate`/`reset` 定义完整吊销流程：新 token 校验 → 用旧 token `logout` 吊销旧设备 → 清理其它设备 → **验证旧 token 被拒** → 才落盘新凭据；定义各阶段失败语义（保留旧 secret、不落盘新 token）与管理员重置流程 | §4.2、§6.3、§7.2、§7.3、§10 T-CI-27、§11 |
 | `actor` 契约矛盾（`ownerId`） | 契约 | `actor` 收敛为闭合对象 `{id,kind,name}`（解析时丢弃多余键）；C9 删除 `ownerId`，规则所有者只通过正文与既有 `automation` 元数据表达 | §5.2、§5.3 C9、§7.2、§10 T-CI-15 |
 
+- **v3 修订记录（回应 PR #37 v2 固定 SHA `20580ef3` 复核 REQUEST CHANGES）**：
+
+| 复核项 | 级别 | v3 修订 | 落点 |
+| --- | --- | --- | --- |
+| `unknown` 仍可经 `task_owner` / 系统式 reply 绕过「仅显式 @ 唤醒」 | P1 | `unknown` 发送者：transport 丢弃任务/自动化/提案/系统字段并强制 `intent:"chat"`；`attentionFor` 对 `unknown` 只认 `mentions`（跳过 `task_owner` 与 `reply`）；`#wakeReason` 对 `unknown` 仅 `direct_mention` 放行（含 `wakePolicy:"all"`）；`lead` 兜底/人类直通均不适用；T-CI-25 增反例 | §6.1、§5.4.3、§7.3、§10 T-CI-25 |
+| `AGENT_IM_SYSTEM_LOCALPART` 任意覆盖与保留命名白名单冲突（联邦侧被拒并回落 `human`） | P1 | 统一 `SYSTEM_LOCALPART_RE = ^agentim-system(-[a-z0-9._=-]+)?$`：`init --localpart`/环境变量/启动加载/账本校验/分类器共用；命名空间外一律拒绝（脚本非零退出、启动拒绝启动 + 审计），不进入运行态；T-CI-28 | §4.1、§6.1、§7.2、§7.3、§9.2、§10 T-CI-28、§11 |
+| `rotate --password` 改密后落盘前崩溃会丢失全部有效凭据 | P1 | 引入 staged credential journal：任何破坏性步骤（改密/吊销旧 token/删设备）之前先把新 token+新密码原子写入 `secrets.json` 的 `system.pending`；提交 = 幂等写入新值后最后删除 `system.pending`；新增 `recover` 收敛命令；启动检测到 pending 拒绝启动并提示 recover；T-CI-27 增崩溃注入 | §4.2、§6.2、§6.3、§7.2、§7.3、§10 T-CI-27、§11 |
+| §4.4 标题重复 | 文档 | 删除重复标题 | §4.4 |
+
 ---
 
 ## 0. 结论先行
@@ -25,8 +34,8 @@
 5. **权限与防伪造**：`senderKind` 只由服务端 `kinds` 映射决定（`engine/src/matrix-transport.mjs:452/525`）；`com.agentim.system_event` / `com.agentim.actor` **仅在发送者是已识别系统身份时**被解析和信任，普通人类/Agent 即使通过 Matrix 原生客户端伪造这些字段也按普通消息处理（§6.1）；远端系统身份只信任**已签名 org 账本**（`hosts[].systemMatrixId`）发布的精确矩阵 ID 白名单，无认证的 `/api/net/users` 与命名约定都不作为信任依据，沿用保留命名 `agentim-system*` 但不在白名单的发送者归保守类别 `unknown`（既非 system 也非 human，不解析控制元数据、不享人类唤醒/链语义）；系统 token 仅服务端持有，不进 `state.json` 明文、不进消息/日志/审计/API/文档；系统身份不能 @、不能私聊、不能被邀请进列表、不能通过 HTTP/agent API 指定为发送者（§6）。
 6. **唤醒语义变化是显式的**：今天「admin 发的无 @ 消息」在 `human_all` / `routed` / `lead` 模式下有特殊唤醒与链重置；改成 `senderKind: "system"` 后不再触发这些人类语义，因此**每条控制消息必须在 §5.3 的表里写清唤醒目标**（有明确接收人的保留 `mentions`；纯通知不唤醒任何人）。自动化 `room.message` 保留 `lead` 兜底以免破坏现有规则；operator 通知默认不唤醒 Agent（§5.4）。同时收窄 engine 里「`senderKind === "system"` 即内部消息」的判定，让错过的控制通知仍可被自检重放（§5.4.3）。
 7. **可用性与身份正确性取舍（fail-closed）**：系统身份已配置并启用时，控制发送失败（邀请/加入失败、token 失效）→ **报错 + 审计 + 既有重试/告警，不回退成 admin 代发**；只有「未配置系统身份」或显式 `AGENT_IM_CONTROL_IDENTITY=off` 才走旧路径（启动警告 + 审计 `control_sender_fallback`）。首次发送按房间懒加入（`ensureSystemInRoom`，带缓存、并发去重、一次重试），并在建房、房间发现时主动加入。**最后一名人类退出**时把「系统身份已在房间（实时探测确认，不只看缓存）」作为 `admin.leave` 的原子前置条件：加入失败则中止退出、返回 503 并审计，避免房间失去唯一邀请人而永久无法恢复（§4.3.1、§10 T-CI-26）。
-8. **创建与凭据**：不自动建号；由管理员运行显式脚本 `scripts/system-identity.mjs init`（复用现有 `createMatrixAdmin.register/login/setDisplayName`，随机密码，token/password 写 `secrets.json`，`state.systemIdentity` 只存引用与显示信息），重启后生效；启动时 `whoami` 校验并允许用保存的密码换新 token；损坏/缺失凭据时拒绝启动或降级为「拒绝发送控制消息」并提示，不静默借用 admin（§4.2）；`rotate`/`reset` 先吊销旧设备并验证旧 token 被拒、才落盘新凭据（任一阶段失败保留旧 secret，§4.2）。
-9. **重启 / 多房间 / 联邦 / 共享 homeserver**：配置随 `state.json` 持久化；edge 角色复用现有 outbox；共享 homeserver（hub 模式 S）下每个 host 用唯一 localpart；联邦房间里系统身份是普通联邦 Matrix 用户，对端只按**已签名 org 账本 host 记录发布的 `systemMatrixId` 精确 ID** 识别为系统（白名单之外——包括同域/远端使用 `agentim-system*` 保留命名的普通用户——一律 `unknown`，不获得 system 或 human 语义；账本未同步/不可用时同样降级 `unknown`；只影响归类与路由，正文、显示名与真实 Matrix ID 仍可读，§6.1、§7）。
+8. **创建与凭据**：不自动建号；由管理员运行显式脚本 `scripts/system-identity.mjs init`（复用现有 `createMatrixAdmin.register/login/setDisplayName`，随机密码，token/password 写 `secrets.json`，`state.systemIdentity` 只存引用与显示信息），重启后生效；启动时 `whoami` 校验并允许用保存的密码换新 token；损坏/缺失凭据时拒绝启动或降级为「拒绝发送控制消息」并提示，不静默借用 admin（§4.2）；`rotate`/`reset` 用 staged credential journal：先把新 token+新密码原子落盘到 `secrets.json` 的 `system.pending`，再改密/吊销旧 token/清理设备，提交幂等且最后删 pending，崩溃后由 `recover` 收敛，启动检测到 pending 拒绝启动并提示 recover（§4.2）；系统身份 localpart 强制保留命名空间（`SYSTEM_LOCALPART_RE`），`init --localpart`/`AGENT_IM_SYSTEM_LOCALPART`/state 落在命名空间外一律拒绝（§4.1、T-CI-28）。
+9. **重启 / 多房间 / 联邦 / 共享 homeserver**：配置随 `state.json` 持久化；edge 角色复用现有 outbox；共享 homeserver（hub 模式 S）下每个 host 用唯一 localpart；联邦房间里系统身份是普通联邦 Matrix 用户，对端只按**已签名 org 账本 host 记录发布的 `systemMatrixId` 精确 ID** 识别为系统（白名单之外——包括同域/远端使用 `agentim-system*` 保留命名的普通用户——一律 `unknown`，不获得 system 或 human 语义，且只认显式 `mentions`、忽略任务/回复字段与 `all` 策略；账本未同步/不可用时同样降级 `unknown`；只影响归类与路由，正文、显示名与真实 Matrix ID 仍可读，§6.1、§7）。
 10. **历史与回滚**：不回溯改写旧消息（旧消息仍是 admin 发送，保留原样）；旧客户端忽略新 content 字段、新客户端无 `systemEvent` 时按普通消息展示；回滚只需 `AGENT_IM_CONTROL_IDENTITY=off`（或禁用 `state.systemIdentity`）并重启，无数据迁移、无 schema 变更（§8、§9）。
 
 ---
@@ -186,7 +195,8 @@
 ### 4.1 身份形态与显示
 
 - **形态**：控制面实例级专用本地 Matrix 用户；**不是** `store.agents` 条目、**不是** `auth` 用户、不是 engine 的 agent profile（在 engine 中注册为 `kind: "system"` 的只读成员画像，不参与唤醒/队列）。
-- **命名**：默认 localpart `agentim-system`；以下情况加 host 后缀避免共享 homeserver 冲突：hub/共享 homeserver 模式或 `AGENT_IM_SYSTEM_LOCALPART` 显式配置；后缀取 `nodeIdentity.name` 或 host 标识，做 `matrixLocalpartFor` 同款清洗（`server.mjs:978-986`，小写、允许 `a-z0-9._=-`、截断 ≤32）。示例：`@agentim-system-<host>:<server_name>`。
+- **命名（保留命名空间，硬约束）**：系统身份 localpart **必须**匹配 `SYSTEM_LOCALPART_RE = ^agentim-system(-[a-z0-9._=-]+)?$`（默认 `agentim-system`）。以下情况加 host 后缀避免共享 homeserver 冲突：hub/共享 homeserver 模式或 `AGENT_IM_SYSTEM_LOCALPART`；后缀取 `nodeIdentity.name` 或 host 标识，做 `matrixLocalpartFor` 同款清洗（`server.mjs:978-986`，小写、允许 `a-z0-9._=-`、总长 ≤32），清洗后仍必须匹配该正则。示例：`@agentim-system-<host>:<server_name>`。
+- **命名空间外的名称一律拒绝**（v3）：`init --localpart <name>` 非保留命名 → 报错退出且不建号；`AGENT_IM_SYSTEM_LOCALPART` 非保留命名 → `init` 拒绝、控制面启动拒绝（审计 `control_identity_invalid_localpart`，错误信息给出期望正则）；读取 `state.systemIdentity` 时同样校验 `id`/`localpart` 匹配该正则且 `id` 的 localpart 与 `localpart` 一致，不符合 → **拒绝启动**（fail-closed，不进入运行态、不落回 legacy/human）。本地、脚本、启动校验、org 账本校验与分类器共用同一 `SYSTEM_LOCALPART_RE` 常量（§6.1、§7.2），因此不存在「本地 system、联邦 peer 被拒后回落 human」的分裂状态（T-CI-28）。
 - **显示名**：默认 `系统通知（Agent IM）`；共享 homeserver / 联邦部署默认带 host 名：`系统通知（Agent IM · <host>）`；可由 `AGENT_IM_SYSTEM_DISPLAY_NAME` 或脚本 `--display-name` 覆盖。`setDisplayName` 在创建/修改时写入 Matrix 全局 profile（`matrix-admin.mjs:80-86`）。
 - **头像**：v1 不做专用上传；Web 端用现有 `Avatar` 组件按显示名回退（`web/src/components/Avatar.jsx`），不新增媒体资产。后续可选：用现有 avatar 接口为系统身份上传静态标识（非本任务）。
 - **`kinds` 与显示解析**：`kinds.set(systemId, "system")`；`displayOf(systemId)` 返回 `systemIdentity.displayName`；`nameOf.set(systemId, localpart)`；`avatarUrlFor(systemId)` 可为空；`isHumanId(systemId)` 必须为 false；新增 `isSystemIdentityId(id)` 统一判断。
@@ -213,28 +223,36 @@
 
 - **创建（显式、管理员审批）**：新增脚本 `scripts/system-identity.mjs`，子命令：
   - `init [--localpart <name>] [--display-name <name>]`：读取 `dataDir/state.json` 的 homeserver / registrationToken（复现 `init-instance` 的来源），`createMatrixAdmin.register` 注册；随机 24 字节密码；`setDisplayName`；把 `password`/`accessToken` 写入 `FileSecretStore`；写 `state.systemIdentity`（`enabled: true`）并 `store.save()`；输出只打印 matrix id / displayName，**不打印 token/password**。若 localpart 已存在：用保存的密码 `login` 成功则复用（幂等）；否则报错退出（**绝不接管陌生账号**）。
-  - `rotate [--password]`（维护窗口执行，完成后**必须重启控制面**生效；逐阶段失败语义见下）：
-    1. `login(保存的 system.password)` 换新 token（新 device），`whoami(newToken)` 确认 `user_id === state.systemIdentity.id`；失败 → 中止，不改任何 secret，提示走 `reset`（管理员重置）或检查 homeserver。
-    2. **吊销旧 token**：用**旧 token** 调 `POST /_matrix/client/v3/logout`（吊销旧 token 所在设备）。旧 token 已是 `401 M_UNKNOWN_TOKEN` 视为已吊销；其它错误 → 中止且**不写新 secret**（旧 token 保持可用），审计 `control_identity_rotate_failed{stage:"logout_old"}`。
-    3. **清理其它设备**：用 newToken `GET /_matrix/client/v3/devices`，对每个 `device_id !== 本次登录 device_id` 调 `DELETE /_matrix/client/v3/devices/{deviceId}`（覆盖用泄露密码建立的其它会话）；任一失败 → 写 `control_identity_rotate_partial{stage:"delete_devices", failed:n}` 并以非零退出、**不落盘新 token**（重跑幂等：重新登录并继续清理）。
-    4. **验证旧 token 已被拒**：再用旧 token 调 `whoami`，必须得到 401；仍为 200 → 中止、不落盘新 secret、审计 `control_identity_rotate_failed{stage:"verify_old_token"}`（需人工在 homeserver 侧撤销/重置）。
-    5. 以上全部通过后才**原子落盘**：`--password` 时先用 newToken 调 `POST /_matrix/client/v3/account/password` 把密码换成新的随机密码（`auth` 用旧密码）；再更新 `secrets.json` 的 `system.accessToken`（及 `system.password`）与 `state.systemIdentity.updatedAt`，写审计 `control_identity_rotated{systemId, revokedDevices, passwordRotated}`；只打印 systemId 与吊销设备数。
-    - 顺序原则：**先证明旧凭据失效，再切换本地凭据**；任何阶段失败都保留旧 secret 并报错（fail-closed），不会出现「本地已换新 token 但旧 token 仍有效」的静默窗口。
+  - `rotate [--password]`（维护窗口执行，完成后**必须重启控制面**生效；v3：使用 staged credential journal，崩溃可恢复）：
+    1. `login(保存的 system.password)` 换新 token（新 device `D_new`），`whoami(newToken)` 确认 `user_id === state.systemIdentity.id`；失败 → 中止，不改任何 secret，提示走 `reset`（管理员重置）或检查 homeserver。
+    2. **Stage（落盘先行）**：`--password` 时先生成新随机密码 `P_new`；用**一次原子写**（`FileSecretStore` → `writeFileAtomic`，`app/secrets.mjs:31-39`）把 `system.pending = JSON({ accessToken: T_new, password: P_new?, deviceId: D_new, mode: "rotate", stagedAt })` 以单个 secret ref `system.pending` 写入 `secrets.json`（`state.json` 仍只有引用/不含凭据）。此时当前凭据 `system.accessToken`/`system.password` 仍是旧值。写审计 `control_identity_rotate_staged`。**从这一步起，任何后续失败/崩溃都至少有一组新凭据已持久化。**
+    3. **吊销旧 token**：用**旧 token** 调 `POST /_matrix/client/v3/logout`（旧 token 已是 `401 M_UNKNOWN_TOKEN` 视为已吊销；其它错误 → 非零退出，保留 pending，交给 `recover`/重跑），再用旧 token `whoami` 验证必须 401。
+    4. **清理其它设备**：用 T_new `GET /_matrix/client/v3/devices`，对每个 `device_id !== D_new` 调 `DELETE /_matrix/client/v3/devices/{deviceId}`；失败 → 写 `control_identity_rotate_partial{stage:"delete_devices", failed:n}` 非零退出，保留 pending（`recover` 继续清理）。
+    5. **`--password` 改密**：用 T_new + `auth`（旧密码 `system.password`）调 `POST /_matrix/client/v3/account/password` 把密码改为**第 2 步已落盘的 `P_new`**；失败/结果未知 → 非零退出，保留 pending（`recover` 判定并收敛）。
+    6. **提交（幂等，最后删 pending）**：写 `system.accessToken = T_new`（`--password` 时写 `system.password = P_new`）→ 删除 `system.pending` → 更新 `state.systemIdentity.updatedAt` → 写审计 `control_identity_rotated{systemId, revokedDevices, passwordRotated}`。每步都是原子写；`system.pending` **最后删除**，提交中途崩溃时启动检测会拦截并由 `recover` 以 pending 为事实源重做提交。只打印 systemId 与吊销设备数。
+    - **恢复保证**：破坏性步骤（改密、吊销旧 token、删设备）全部发生在 pending 已落盘之后；任一时刻至少有一组有效凭据已持久化（旧 `system.accessToken/password` 或 `system.pending` 中的新凭据），**不会出现「改密成功但新密码未落盘」的失凭据窗口**（v3）。
     - `rotate` 后**必须重启控制面**（与 `init`/`enable`/`disable` 相同）：运行中进程仍持有内存里的旧 token，旧 token 被吊销后 `sendControlMessage` 会 fail-closed 报错（`control_message_failed` + 401），不回退 admin；重启后 `whoami` 使用新 token。
     - 实现：在 `createMatrixAdmin` 增加 `whoami`、`logout(token)`、`devices(token)`、`deleteDevice(token, deviceId)`、`changePassword(token, { username, oldPassword, newPassword })`；端点用 Matrix C-S v3 标准路径，需在 Tuwunel 隔离实例上以 T-CI-27 实测验证（若某端点行为不同，以实现 PR 的实测为准并回写本稿）。
-  - `reset --password-stdin`（**管理员重置流程**，密码丢失/泄露无法 `login` 时）：管理员先在 homeserver 管理面/控制台重置该系统账号密码；把临时密码经 **stdin 或环境变量**（不走 argv/shell history）传给脚本；脚本用临时密码 `login` → `whoami` 确认 → 按 `rotate` 步骤 2–4（旧 token 若仍有效则 `logout`；清理其它设备）→ `POST /account/password` 设为新的随机密码 → 按步骤 5 落盘，写 `control_identity_reset{systemId, revokedDevices}`。临时密码不写日志、不落盘、不打印。
+  - `recover`（**轮换恢复**，v3，幂等可重复执行）：`system.pending` 不存在 → 无操作退出 0；存在 →
+    1. `whoami(pending.accessToken)`：200 → T_new 有效；401 → 若 `system.accessToken` 仍有效说明尚未发生破坏性步骤，删除 pending 后退出（重新 `rotate` 即可）；两者都无效 → 报错并提示 `reset`。
+    2. 旧 token（`system.accessToken`，若与 pending token 不同）：`whoami` 200 → `logout` 并再验 401；无法吊销 → 报错停止。
+    3. 判定/完成密码：`mode === "rotate"` 时先尝试 `login(pending.password)`（成功 → 密码已是 `P_new`，探测登录产生的设备记入待清理）；失败则尝试 `login(system.password)`（旧密码）：成功 → 用 T_new + `auth` 旧密码完成改密到 `P_new`；两者都失败 → 报错并提示 `reset`。`mode === "reset"` 时 `login(pending.password)` 失败说明改密尚未完成且临时密码不留存 → 报错并提示管理员重跑 `reset`（pending 保留、T_new 仍有效）。
+    4. 用 T_new 清理除 `pending.deviceId` 外的所有设备（含探测设备）。
+    5. 按 `rotate` 第 6 步提交（幂等），写审计 `control_identity_rotate_recovered{systemId, mode, revokedDevices}`；验证旧 token 401、新 token 200。
+  - `reset --password-stdin`（**管理员重置流程**，密码丢失/泄露无法 `login` 时）：管理员先在 homeserver 管理面/控制台重置该系统账号密码；把临时密码经 **stdin 或环境变量**（不走 argv/shell history）传给脚本；脚本用临时密码 `login` 得 T_new → `whoami` 确认 → **先 stage** `system.pending = { accessToken: T_new, password: P_new, deviceId: D_new, mode: "reset", stagedAt }`（新随机密码在改密前已落盘）→ 若旧 token（`system.accessToken`）仍有效则 `logout` 并验 401 → 清理其它设备 → `POST /account/password`（`auth` 用临时密码）设为 `P_new` → 按 `rotate` 第 6 步提交，写 `control_identity_reset{systemId, revokedDevices}`。临时密码不写日志、不落盘、不打印。崩溃恢复：改密前崩溃由 `recover` 报错并提示重跑 `reset`（T_new 已在 pending 中持久化，不会无凭据）；改密后崩溃由 `recover` 提交。
   - `disable` / `enable`：翻 `enabled` 标志（仍需重启生效）。
   - `join --room <roomId>` / `leave --room <roomId>`：运维修复/清理用（内部同样走 §4.3 的邀请+加入逻辑）。
-  - 审计：脚本成功/失败写 `audit.jsonl`（`control_identity_provisioned` / `control_identity_rotated` / `control_identity_rotate_failed` / `control_identity_rotate_partial` / `control_identity_reset` / `control_identity_disabled`，字段仅 systemId/displayName/stage/revokedDevices，不含凭据）。
+  - 审计：脚本成功/失败写 `audit.jsonl`（`control_identity_provisioned` / `control_identity_rotate_staged` / `control_identity_rotated` / `control_identity_rotate_recovered` / `control_identity_rotate_failed` / `control_identity_rotate_partial` / `control_identity_reset` / `control_identity_disabled`，字段仅 systemId/displayName/stage/revokedDevices，不含凭据）。
 - **启动激活（`server.mjs`）**：
-  1. 加载 `store` 后、构造 `kinds` 时：若 `state.systemIdentity?.id` 存在 → `kinds.set(id, "system")`；`nameOf`/`displayOf` 支持该 id。
-  2. 在 `ensureHumanSession` 之后创建**系统 client**（`new MatrixClient({ homeserver, userId: systemId, accessToken, kinds, ...edgeOutboxOptions(systemId) })`）；启动时 `whoami()`：被拒则用 `systemIdentity.password` 调 `admin.login` 换新 token，更新 secret；**不允许**回退到 `human.accessToken`。
-  3. 凭据缺失/登录失败：`enabled` 时**拒绝启动**（与 `store.mjs:218-222` 人类 token 缺失一致，避免带病运行）；或按运维偏好降级为「控制发送一律报错」并写 `control_identity_degraded` 审计（§12 Q5 二选一，默认拒绝启动）。
-  4. 向 host 注册系统成员画像与排除集：`createHost({ systemIdentity })` / `createGatewayClient({ kinds, systemIdentity })`（process 模式经 `host.start({ kinds })` 已有通道）；gateway-host 在 engine 里注册 `kind: "system"` 画像（不加入 runtimes/clients），并传 `systemIds: Set<id>` 给 Gateway；同时 `engine.addHuman` 保持只加 `store.human`。
-  5. 配置开关 `AGENT_IM_CONTROL_IDENTITY`：
+  1. 加载 `store` 后、构造 `kinds` 时：若 `state.systemIdentity?.id` 存在 → 先校验 `state.systemIdentity.id`/`localpart` 匹配 `SYSTEM_LOCALPART_RE` 且 `id` 的 localpart 与 `localpart` 一致；不匹配 → 写审计 `control_identity_invalid_localpart` 并**拒绝启动**（非零退出，不降级 legacy、不回退 admin）；通过则 `kinds.set(id, "system")`；`nameOf`/`displayOf` 支持该 id。
+  2. **未完成轮换检查（v3）**：创建系统 client 前检查 secret store 是否存在 `system.pending`（`secretStore.has("system.pending")` / `secrets.json` 含该 key）→ 存在即**拒绝启动**，错误码 `system_identity_rotation_incomplete`，写审计 `control_identity_pending_rotation{systemId, mode, stagedAt?}`（不含凭据），提示先运行 `scripts/system-identity.mjs recover`；不静默使用 pending 或旧凭据、不回退 admin。
+  3. 在 `ensureHumanSession` 之后创建**系统 client**（`new MatrixClient({ homeserver, userId: systemId, accessToken, kinds, ...edgeOutboxOptions(systemId) })`）；启动时 `whoami()`：被拒则用 `systemIdentity.password` 调 `admin.login` 换新 token，更新 secret；**不允许**回退到 `human.accessToken`。
+  4. 凭据缺失/登录失败：`enabled` 时**拒绝启动**（与 `store.mjs:218-222` 人类 token 缺失一致，避免带病运行）；或按运维偏好降级为「控制发送一律报错」并写 `control_identity_degraded` 审计（§12 Q5 二选一，默认拒绝启动）。
+  5. 向 host 注册系统成员画像与排除集：`createHost({ systemIdentity })` / `createGatewayClient({ kinds, systemIdentity })`（process 模式经 `host.start({ kinds })` 已有通道）；gateway-host 在 engine 里注册 `kind: "system"` 画像（不加入 runtimes/clients），并传 `systemIds: Set<id>` 给 Gateway；同时 `engine.addHuman` 保持只加 `store.human`。
+  6. 配置开关 `AGENT_IM_CONTROL_IDENTITY`：
      - `auto`（默认）：有 `state.systemIdentity` 且 `enabled !== false` → 控制发送必须用系统身份；否则走旧路径并在启动日志/审计标记 `control_sender_fallback`（reason `system_identity_not_configured`）。
      - `off`：忽略系统身份，强制旧路径（回滚开关）。
-  6. `enabled` 切换、token 轮换需重启生效；`whoami` 成功后的 client 复用现有 `ensureHumanSession` 模式，文档（`docs/deployment.md`）实现时补充。
+  7. `enabled` 切换、token 轮换需重启生效；`whoami` 成功后的 client 复用现有 `ensureHumanSession` 模式，文档（`docs/deployment.md`）实现时补充。
 
 ### 4.3 房间成员关系（仅传输层）与加入策略
 
@@ -270,8 +288,6 @@
 6. **`controlIdentityMode() !== "system"`（未配置/`off`）**：保持现状，不加前置条件（无系统身份可加入）。
 7. **无法预检的路径**：`dropStaleRoomMember`（`server.mjs:8461-8496`，Matrix 侧已离开的滞后修复）与 `roomAfterHumanLeave` 触发的 DM 删除无法阻止人类已在 Matrix 离开；保持 best-effort（暂停前尝试 `ensureSystemInRoom`），失败写审计 `control_identity_leave_guard_skipped{roomId, reason:"already_left"}`；该房间后续控制发送按 §5.1 fail-closed 报错，需运维 `join --room`（若已无邀请人，只能重建房间或由管理员在 Matrix 侧邀请系统用户）。
 8. **并发**：两个人类同时退出时用房间级互斥（复用 `systemJoinInflight` + `leaveGuardInflight`）串行化「探测→加入→leave」；后到者重新计算 `after`，若仍为 `lastHuman`，探测已确认系统在房则复用，不重复邀请。
-
-### 4.4 应用层排除规则（硬约束）
 
 ### 4.4 应用层排除规则（硬约束）
 
@@ -380,6 +396,7 @@ attentionFor(agentId, message) {
 - 语义：人对 C1 派发（actor=assigner）点「回复」→ assigner 得到 `reply`（`mention_only` 下也因 `senderKind === "human"` 而唤醒）；Agent 回复系统消息同理走既有 `reply` 规则（`agent` 发送者仅在 `mention_or_reply`/`routed` 等策略生效，与现状一致）。
 - 不改变任何 `wakePolicy` 枚举与人类消息行为；只有「被回复消息是系统消息且记录了 agent actor」时新增命中。
 - C2（actor=assigner）被 assigner 自己回复不会唤醒自己；若要指挥 owner，assigner 需要 @owner（与现状一致）或走 `ASSIGN:` 标记。
+- `senderKind === "unknown"` 的消息不走 `task_owner` 与 `reply` 分支（`attentionFor` 只认 `mentions`，见 §6.1 v3）。
 
 #### 5.4.2 提示词（`engine/src/reply.mjs`）
 
@@ -411,6 +428,7 @@ attentionFor(agentId, message) {
 - `#filterWake` 补充（`gateway.mjs:6219` 之后）：当 `senderKind === "system"` 且 `message.systemEvent === "automation_message"` 且 `!explicitWake.length` 且 `mode === "lead"` → 返回 leader（逻辑复用 6225-6232）；其它系统事件在 `lead` 模式下只走 `explicitWake`（现行为 6219）。
 - **自检（L1/L0）**：`gateway.mjs:2654-2658`、`2899-2904` 的「internal」判定把 `senderKind === "system"` 整体排除；改为仅排除**本地内部系统消息**：`message.sender === "system"`（内部自检/automation 提示）或 `intent === "self_check"`/`intent === "automation"` 或空文本；**不排除**带 Matrix system id 的 control 消息（它们有真实 `systemEvent`、被 @ 的接收人未处理时仍可由 L1 `selfCheckReplay` 重放，且 `selfCheckSignals` 能看到未读控制通知）。对应更新测试（§10 T-CI-17）。
 - `skipAcks`（6058）只对 human：系统消息不会被当 ack 吞掉。
+- **`unknown` 发送者（v3）**：仅 `attention === "direct_mention"` 可唤醒（任何 `wakePolicy` 与 `speakingMode` 均同，含 `wakePolicy:"all"`）；`task_owner`、系统式 `reply`、`lead` 兜底、`human_all`/`routed`/DM 直通均不适用（§6.1）。白名单 `system` 与 `human` 行为不变。
 
 ### 5.5 文本约定
 
@@ -434,10 +452,15 @@ attentionFor(agentId, message) {
   - **唯一信任来源＝精确 ID 白名单**：本地＝`state.systemIdentity.id`（进 `kinds`）；远端＝已签名 org 账本 host 记录中由该 host 自己发布的 `systemMatrixId`（新增可选字段，落在 `matrixHostFields`，`engine/src/decentralized/org-ledger.mjs:156-171`，与 `masterMatrixId` 同属被验签的签名事件 DAG，随 `orgHost.orgState` 验证与共享）。**不信任** `/api/net/users`（无认证普通 HTTP GET，`server.mjs:7531-7565`）、**不信任**显示名、**不信任** localpart 命名规则。
   - **接受条件**（任一不满足即丢弃条目并写审计 `control_identity_ledger_rejected{hostId, systemMatrixId, reason}`）：所在 org 未解散且 host 为 active；`systemMatrixId` 形如 `@<local>:<domain>`；`<domain>` === 该 host 记录的 `matrixServerName`（防 A host 发布 B 域 ID）；`<local>` 匹配保留命名 `^agentim-system(-[a-z0-9._=-]+)?$`；该 ID 未被本地 `kinds` 标为 `human` / `agent`（本地显式身份优先）。
   - **加载与刷新**：org 状态变化/周期刷新时重算 `remoteSystemIds`，写 `kinds`（`kinds.set(id, "system")` / 移除已不在白名单的旧条目），经既有 `host.setKind` / gateway 同步通道下发到 client 与 process 模式子进程（`gateway-client.mjs:267-268`、`gateway-process.mjs:311-318`）；进程重启/账本未同步时远端集合为空（保守）。
-  - **不在白名单的发送者**：
-    - 本地/同域/远端任何发送者，localpart 匹配保留命名 `^agentim-system(-[a-z0-9._=-]+)?$` 但不在白名单 → `senderKind: "unknown"`（**既不是 `system` 也不是 `human`**）：不解析 `com.agentim.*` 元数据（`systemEvent/actor = null`）、不显示系统徽标、不参与 actor reply 路由；不触发任何人类语义（不重置人类链、不享受 `human_all` / `routed` 直通、DM 不自动直通、不计入 `humanCount`、不触发 `lead` 兜底）；只在**被显式 @** 时与普通外部消息一样按 `direct_mention` 处理。展示用其真实显示名与完整 Matrix ID。
-    - 其它未知发送者保持现状默认（`kinds.get(sender) ?? "human"`，既有行为不变；回归基线 T-CI-08/T-CI-24）。
-  - **分类优先级**（`matrix-transport.#normalize` 与 `scheduler.post` 缺省共用 `classifySenderKind`）：`kinds.get(sender)`（本地显式 human/agent/system 与已验签远端 system）→ 保留命名且不在 `kinds` → `"unknown"` → 其它 → `"human"`（现状）。
+  - **不在白名单的发送者**（v3 收紧）：
+    - 本地/同域/远端任何发送者，localpart 匹配保留命名 `SYSTEM_LOCALPART_RE` 但不在白名单 → `senderKind: "unknown"`（**既不是 `system` 也不是 `human`**）：不解析 `com.agentim.system_event` / `actor`（=null）、不显示系统徽标、不参与 actor reply 路由；不触发任何人类语义（不重置人类链、不享受 `human_all` / `routed` 直通、DM 不自动直通、不计入 `humanCount`、不触发 `lead` 兜底）。展示用其真实显示名与完整 Matrix ID。
+    - **`unknown` 只认显式 `mentions`，其它内容字段一律不产生路由/唤醒**（v3）：
+      - transport（`matrix-transport.#normalize`，531-545）：`unknown` 时丢弃 `com.agentim.intent`（强制 `"chat"`）、`task_id`、`task_owner`、`automation`、`proposal_id`、`system_event`、`actor`、`options`/`question`/`tool`/`room`；`replyTo` 仅保留用于线程展示。
+      - `scheduler.attentionFor`：`message.senderKind === "unknown"` 时只判 `mentions.includes(agentId) → "direct_mention"`，否则 `"ambient"`；**跳过** `task_owner` 与 `reply` 分支（伪造 `com.agentim.intent=task`/`task_owner` 或回复某 Agent 消息都不会命中）。
+      - `#wakeReason`：`senderKind === "unknown"` 时仅 `attention === "direct_mention"` 放行，否则返回 `"policy:unknown_sender"`——**`wakePolicy: "all"` 也不例外**；`#filterWake` 的 `lead` 兜底与 mode 直通只对 `human` 或显式 `automation_message` 系统事件生效，`unknown` 不适用。
+    - 其它未知发送者（非保留命名、不在 `kinds`）保持现状默认（`kinds.get(sender) ?? "human"`，既有行为不变；回归基线 T-CI-08/T-CI-24）。
+  - **命名空间一致性（v3）**：`SYSTEM_LOCALPART_RE = ^agentim-system(-[a-z0-9._=-]+)?$` 是唯一正则（§4.1、§7.2），`init`/`--localpart`/`AGENT_IM_SYSTEM_LOCALPART`/启动加载/账本校验/分类器共用；非保留命名的本地系统身份无法进入运行态（启动拒绝），peer 账本中非保留命名的 `systemMatrixId` 被丢弃，因此不会出现「本地 system、peer 回落 human」的分裂（T-CI-28）。
+  - **分类优先级**（`matrix-transport.#normalize` 与 `scheduler.post` 缺省共用 `classifySenderKind`）：`kinds.get(sender)`（本地显式 human/agent/system 与已验签远端 system）→ localpart 匹配 `SYSTEM_LOCALPART_RE` 且不在 `kinds` → `"unknown"` → 其它 → `"human"`（现状）。
   - **边界**：远端系统身份只是归类，不授予任何本地权限（不能是 owner/assigner/mentions 成员、不能触发本地动作）；`com.agentim.actor` 仍只在 `senderKind === "system"` 时解析；对未配对公网联邦不做保证（与 `docs/design/matrix-hub.md`「不做公网跨信任域开放联邦」一致）。共享 homeserver 上的其它 host 同样走 org 账本白名单，同域普通用户注册 `agentim-system*` 不能获得 system。
 - **不可冒充/不可指使**：
   - 系统身份不能作为任何 API 的 `ownerId`/`createdBy`/`assigner`/mentions；`strictAutomationMentionIds` 对非成员抛 `unresolved_mention`（系统 id 不在 `room.memberIds`，自然被拒）。
@@ -464,7 +487,9 @@ attentionFor(agentId, message) {
 | **org 账本未同步/不可用/peer 未发布 `systemMatrixId`** | 合法远端系统消息被归为 `unknown` | 保守降级：不授予 system/human 语义，仍按显示名 + 正文发起人行可读；只影响归类/路由；账本刷新后恢复；不按命名或无认证目录放行 |
 | 账本 host 记录发布越权/错域 `systemMatrixId` | 他人 ID 被标成 system | 只接受 active host 且 domain === `matrixServerName` 且匹配保留命名的 ID；本地 `kinds` 显式身份优先；非法条目丢弃 + 审计 `control_identity_ledger_rejected` |
 | **最后一名人类退出时系统身份加入失败**（v2） | 房间失去唯一邀请人，控制消息永久发不出 | 原子前置条件：`admin.leave` 前实时探测并确保系统在房间，失败则中止退出、不改 store、返回 503（§4.3.1、T-CI-26）；运维 `join --room` 修复后重试 |
-| **`rotate` 阶段失败或轮换后未重启**（v2） | 旧 token 仍有效 / 新 token 未生效 | 逐阶段失败保留旧 secret、不落盘新 token；验证旧 token 401 才提交；`rotate` 后必须重启，运行中旧 token 被吊销后发送 fail-closed 报错、不回退 admin（§4.2、T-CI-27） |
+| **`rotate` 阶段失败或轮换后未重启**（v2/v3） | 旧 token 仍有效 / 新 token 未生效 / 失凭据 | 破坏性步骤前先原子落盘 `system.pending`（新 token+新密码），提交幂等且最后删 pending，崩溃由 `recover` 收敛，启动检测 pending 拒绝启动；`rotate` 后必须重启，运行中旧 token 被吊销后发送 fail-closed 报错、不回退 admin（§4.2、T-CI-27） |
+| **`unknown` 发送者伪造任务/回复字段绕过唤醒限制**（v3） | 普通用户注册保留命名后构造 `intent=task`+`task_owner` 或 reply 唤醒 Agent | `unknown` transport 丢弃任务/自动化/提案字段并强制 `intent:"chat"`；`attentionFor` 只认 `mentions`；`#wakeReason` 仅 `direct_mention`（含 `all` 策略）；T-CI-25 反例 |
+| **自定义 localpart 落在保留命名空间外**（v3） | 本地是 system、peer 账本拒绝后回落 human，身份分裂 | `SYSTEM_LOCALPART_RE` 单一正则；`init`/环境变量/启动/账本全部校验，非保留命名直接拒绝（脚本非零退出、启动拒绝），不进入运行态；T-CI-28 |
 
 ### 6.3 审计事件
 
@@ -476,8 +501,10 @@ attentionFor(agentId, message) {
 | `control_message_failed` | 发送/加入失败 | `roomId, event, actorId, senderId, error(≤500), attempt` |
 | `control_identity_joined` / `control_identity_join_failed` | `ensureSystemInRoom` 成功/失败 | `roomId, systemId, inviterId/attempts, error?` |
 | `control_identity_rejoined` | 被踢/离开后自动重加成功 | `roomId, systemId` |
-| `control_identity_provisioned` / `control_identity_rotated` / `control_identity_disabled` / `control_identity_reset` | 脚本操作成功 | `systemId, displayName, revokedDevices?, passwordRotated?, by:"cli"`（不含凭据） |
-| `control_identity_rotate_failed` / `control_identity_rotate_partial` | 轮换/重置某阶段失败 | `systemId, stage("login"|"whoami"|"logout_old"|"delete_devices"|"verify_old_token"|"change_password"), failed?, error?` |
+| `control_identity_provisioned` / `control_identity_rotate_staged` / `control_identity_rotated` / `control_identity_rotate_recovered` / `control_identity_disabled` / `control_identity_reset` | 脚本操作成功（stage/提交/恢复/重置） | `systemId, displayName, mode?, revokedDevices?, passwordRotated?, by:"cli"`（不含凭据） |
+| `control_identity_rotate_failed` / `control_identity_rotate_partial` | 轮换/重置某阶段失败 | `systemId, stage("login"|"whoami"|"staged"|"logout_old"|"delete_devices"|"verify_old_token"|"change_password"|"commit"), failed?, error?` |
+| `control_identity_pending_rotation` | 启动检测到未完成轮换（`system.pending`）拒绝启动 | `systemId, mode, stagedAt?`（不含凭据） |
+| `control_identity_invalid_localpart` | `init --localpart` 或启动校验发现非保留命名/不一致 | `localpart, expected:"agentim-system(-<suffix>)", by:"cli"|"startup"` |
 | `control_identity_leave_guard_failed` / `control_identity_leave_guard_skipped` | 最后人类退出前置失败 / 无法预检路径 | `roomId, memberId, stage?, error? / reason` |
 | `control_identity_ledger_rejected` | org 账本 host 记录的 `systemMatrixId` 未通过校验 | `hostId, systemMatrixId, reason` |
 | `control_identity_degraded` | 启动校验失败/降级 | `reason`（不含 secret 值） |
@@ -514,9 +541,10 @@ attentionFor(agentId, message) {
 - `SYSTEM_EVENT_TYPES` 闭集、`ACTOR_KINDS`、`ACTOR_KEYS = ["id","kind","name"]`（闭合契约：`build`/`parse` 都只保留这三键，多余键丢弃）；
 - `normalizeSystemIdentity(raw)`（state 字段校验/归一化）、`resolveSystemLocalpart({ nodeName, sharedHomeserver, env })`、`defaultSystemDisplayName({ hostName })`；
 - `buildControlMetadata({ event, actor })`、`parseControlMetadata(content, { senderKind })`（transport 可复用；为避免跨包循环，纯函数可放 `engine/src/control-identity.mjs` 由 app 导入，遵循现有 app→engine 依赖方向，保证单一事实源）；
-- `isSystemLocalpart(localpart)`（保留命名 `^agentim-system(-[a-z0-9._=-]+)?$`）、`isSystemMatrixId(id, systemIds)`、`filterParticipantIds(ids, systemIds)`；
-- `validateLedgerSystemMatrixId({ systemMatrixId, matrixServerName })`（§6.1 接受条件；`org-ledger.mjs` 的 `matrixHostFields` 与 server 侧账本读取共用）；
-- `classifySenderKind({ senderId, kinds })`：`kinds` 命中 → 该值；保留命名未命中 → `"unknown"`；否则 → `"human"`（现状缺省）；transport 与 `scheduler.post` 缺省共用，避免两处漂移；
+- `SYSTEM_LOCALPART_RE = /^agentim-system(-[a-z0-9._=-]+)?$/`（**唯一**保留命名正则）、`isSystemLocalpart(localpart)`、`isSystemMatrixId(id, systemIds)`、`filterParticipantIds(ids, systemIds)`；`resolveSystemLocalpart` / `validateSystemIdentityConfig({ id, localpart })` 对命名空间外或 `id` 与 `localpart` 不一致直接抛错（`init`/启动/账本共用）；
+- `validateLedgerSystemMatrixId({ systemMatrixId, matrixServerName })`（§6.1 接受条件；`org-ledger.mjs` 的 `matrixHostFields` 与 server 侧账本读取共用同一 `SYSTEM_LOCALPART_RE`）；
+- `classifySenderKind({ senderId, kinds })`：`kinds` 命中 → 该值；localpart 匹配 `SYSTEM_LOCALPART_RE` 且未命中 → `"unknown"`；否则 → `"human"`（现状缺省）；transport 与 `scheduler.post` 缺省共用，避免两处漂移；
+- `normalizePendingRotation(raw)`（`system.pending` JSON 校验/归一化：`accessToken/password?/deviceId/mode("rotate"|"reset")/stagedAt`，字段缺失或 `mode` 非法 → 视为损坏的 pending，`recover` 报错不猜测）；`nextRotationCommit(...)`（纯函数给出提交步骤序列，便于 T-CI-27 崩溃注入断言）；
 - `resolveActorFromTask(task, { auth, agents, human })` 等 actor 解析 helper（可留在 server，纯函数部分放本模块）。
 
 ### 7.3 落点清单（按文件）
@@ -524,15 +552,16 @@ attentionFor(agentId, message) {
 | 文件 | 改动 | 说明 |
 | --- | --- | --- |
 | `app/system-identity.mjs`（新） | §7.2 | 纯函数 + 单测 `app/test/system-identity.test.mjs` |
-| `scripts/system-identity.mjs`（新） | `init/rotate/reset/enable/disable/join/leave` | admin 显式执行；复用 `createMatrixAdmin`、`FileSecretStore`、`Store`；`rotate` 吊销旧 token/设备并验证旧 token 401 后才落盘，`reset --password-stdin` 管理员重置流程（§4.2）；脚本文档 `docs/deployment.md`（实现 PR 补） |
+| `scripts/system-identity.mjs`（新） | `init/rotate/recover/reset/enable/disable/join/leave` | admin 显式执行；复用 `createMatrixAdmin`、`FileSecretStore`、`Store`；`init --localpart` 仅接受 `SYSTEM_LOCALPART_RE`；`rotate`/`reset` 先 stage `system.pending` 再执行破坏性步骤，`recover` 幂等收敛（§4.2）；脚本文档 `docs/deployment.md`（实现 PR 补） |
 | `app/matrix-admin.mjs` | 新增 `whoami(token)`、`logout(token)`、`devices(token)`、`deleteDevice(token, deviceId)`、`changePassword(token, { username, oldPassword, newPassword })` | Matrix C-S v3 标准端点；Tuwunel 实测见 T-CI-27 |
 | `app/store.mjs` | 构造时归一化 `state.systemIdentity`；`save()`/`stripSecrets`/`hydrateState` 扩展处理 `systemIdentity` 容器与缺失 secret 检查 | `secrets.mjs:109-145`、`store.mjs:186-340` |
-| `app/server.mjs` | 启动注册 `kinds`/system client/`whoami`；`sendControlMessage`/`ensureSystemInRoom`/`presenceClientForRoom`；迁移 C1–C10；`displayOf`/`nameOf`/`isHumanId`/`isSystemIdentityId`；`messageView` 条件字段；`reconcileRooms`/`discoverJoinedRoomsFor` 过滤系统 id；`intake(body, authUser)`；`removeHumanMember` 最后人类退出原子前置（§4.3.1：实时探测/失败中止 503 + 审计）；org 账本刷新重算 `remoteSystemIds` 并写入 `kinds`/同步 gateway；`sendAsRoom` 只作 legacy；legacy 兜底不再选 agent | 最大改动面；约 16 处 |
+| `app/secrets.mjs` | 无需改 API：`system.pending` 作为单个 string secret ref 存储（`FileSecretStore.set("system.pending", JSON.stringify(pending))`，单次 `writeFileAtomic`）；`stripSecrets`/`hydrateState` 不处理它 | `secrets.mjs:31-39/46-56`；`engine/src/atomic-write.mjs` |
+| `app/server.mjs` | 启动校验 `state.systemIdentity.id/localpart` 匹配 `SYSTEM_LOCALPART_RE`（否则审计+拒绝启动）；启动检测 `secretStore.has("system.pending")` → 拒绝启动并提示 `recover`；启动注册 `kinds`/system client/`whoami`；`sendControlMessage`/`ensureSystemInRoom`/`presenceClientForRoom`；迁移 C1–C10；`displayOf`/`nameOf`/`isHumanId`/`isSystemIdentityId`；`messageView` 条件字段；`reconcileRooms`/`discoverJoinedRoomsFor` 过滤系统 id；`intake(body, authUser)`；`removeHumanMember` 最后人类退出原子前置（§4.3.1：实时探测/失败中止 503 + 审计）；org 账本刷新重算 `remoteSystemIds` 并写入 `kinds`/同步 gateway；`sendAsRoom` 只作 legacy；legacy 兜底不再选 agent | 最大改动面；约 17 处 |
 | `app/notify.mjs` | `sendRoom` 回调带 `{text, actor, event}`（或第 3 参数 ctx），保持字符串兼容 | `OperatorNotifier` 调用方 `server.mjs:2199-2207/2365-2370/5500/5539/5577/7022` 及 `log-patrol` 传 actor/event |
 | `app/automation-runner.mjs` | `#executeRoomMessage` 把 `{rule, run, step}` 透传给 `sendRoom`（目前被丢，832）；payload 增 `actor`/`systemEvent` 或由 server 侧适配器补 | `server.mjs:953` 适配器解析 actor/event |
-| `engine/src/matrix-transport.mjs` | `send()` 写 `com.agentim.system_event`/`com.agentim.actor`（actor 仅三键）；`#normalize()` 按 `classifySenderKind` 定 `senderKind`（白名单外保留命名 → `unknown`），仅在 `system` 时解析并清洗元数据；`kinds` 动态设置（已是传入的 Map，远端 system 白名单增删时同步） | 322-366、443-549 |
-| `engine/src/decentralized/org-ledger.mjs` | `matrixHostFields` 增加可选 `systemMatrixId`（与 `masterMatrixId` 同校验、同签名事件）；旧节点忽略未知字段、签名覆盖整个事件（实现时用 `federation-ledger.test.mjs` 验证新旧互操作） | 156-171、224、264 |
-| `engine/src/scheduler.mjs` | `post()` 透传 `systemEvent`/`actor`（438-456），缺省 `senderKind` 用 `classifySenderKind`；`attentionFor` actor reply（941-950）；`unknown` 与 `system` 都不触发人类链重置 / `human_all` / `routed` 兜底（仅显式 mention/reply/task） | `appendSystemMessage` 不变 |
+| `engine/src/matrix-transport.mjs` | `send()` 写 `com.agentim.system_event`/`com.agentim.actor`（actor 仅三键）；`#normalize()` 按 `classifySenderKind` 定 `senderKind`（匹配 `SYSTEM_LOCALPART_RE` 且不在白名单 → `unknown`）；仅在 `system` 时解析并清洗元数据；`unknown` 时丢弃 `intent`（→`"chat"`）/`task_id`/`task_owner`/`automation`/`proposal_id`/`system_event`/`actor`/`options`/`question`/`tool`/`room`；`kinds` 动态设置（已是传入的 Map，远端 system 白名单增删时同步） | 322-366、443-549 |
+| `engine/src/decentralized/org-ledger.mjs` | `matrixHostFields` 增加可选 `systemMatrixId`（与 `masterMatrixId` 同校验、同签名事件，localpart 用 `SYSTEM_LOCALPART_RE`）；旧节点忽略未知字段、签名覆盖整个事件（实现时用 `federation-ledger.test.mjs` 验证新旧互操作） | 156-171、224、264 |
+| `engine/src/scheduler.mjs` | `post()` 透传 `systemEvent`/`actor`（438-456），缺省 `senderKind` 用 `classifySenderKind`；`attentionFor`：actor reply（941-950）+ **`unknown` 只认 `mentions`**（跳过 task_owner/reply）；`#wakeReason`：`unknown` 仅 `direct_mention` 放行（`"policy:unknown_sender"`，含 `wakePolicy:"all"`）；`unknown` 与 `system` 都不触发人类链重置 / `human_all` / `routed` 兜底 | `appendSystemMessage` 不变 |
 | `engine/src/gateway.mjs` | `#ingest` 透传字段（2462-2482）；`#ensureRoom`/`#syncRoomNow` 过滤 `systemIds`（1974-2016、2293-2308）；`#filterWake` automation leader 兜底（6219 后）；`selfCheckSignals`/`selfCheckReplay` internal 判定收窄（2654-2658、2899-2904）；`Gateway` 构造接收 `systemIds`（或 `systemIdentity`） | 需要 gateway-host 传入 |
 | `app/gateway-host.mjs` | `createHost({ systemIdentity, remoteSystemIds })`：engine 注册 system 画像（`kind:"system"`）、白名单 `systemIds` 传给 Gateway、`memberRecord` 按 `kinds` 识别 system 与 `unknown`（不把未知归 human）、`attachAgent`/`setKind` 保持；process 模式把 `systemIdentity`/远端白名单随 `host.start`/`host.kinds` 传子进程并支持增删同步（`gateway-client.mjs:189-190/267-268`、`gateway-process.mjs:311-318/342`） | 兼容无系统身份 |
 | `app/agent-awareness.mjs` | `normalizeMember` 识别 `kind:"system"` 或直接过滤；`describeId`/`formatMemberLine` 不把 system 当 human/agent（正常路径已被 engine 过滤，这是纵深防御） | 74-86、326-340 |
@@ -549,13 +578,14 @@ attentionFor(agentId, message) {
 - `OperatorNotifier` 回调签名向后兼容（`notify.test.mjs` 用 `(roomId, text) => ...` 仍应能工作）；不改 webhook/email 载荷。
 - `Gateway` 新参数可选默认空集；旧 `gateway` 测试不受影响。
 - 新审计 kind 不改变现有审计消费者（`sanitizeRoomActivity` 白名单/管理台活动可能忽略未知 kind，实现时核对 `app/admin-room-actions.mjs`）。
-- 新 `senderKind: "unknown"` 只出现在「保留命名 `agentim-system*` 但不在白名单」的发送者上；现有测试的 human/agent 分类不变，只认 `"human"` / `"agent"` 的既有分支天然安全（T-CI-25 固定）。
+- 新 `senderKind: "unknown"` 只出现在「匹配 `SYSTEM_LOCALPART_RE` 但不在白名单」的发送者上；现有测试的 human/agent 分类不变，只认 `"human"` / `"agent"` 的既有分支天然安全；`unknown` 的消息经过 transport 字段清理后只保留文本/`mentions`/线程字段（T-CI-25 固定）。
+- `system.pending` 是新增的 secret ref（单值 JSON 字符串）；旧代码/旧脚本不认识它（忽略无害）；存在 pending 时新代码启动会拒绝并提示 `recover`，不会误当正常凭据使用。
 - `org-ledger` host 记录新增可选 `systemMatrixId`：新节点读旧记录 = 无该字段 = 不信任任何远端系统 id（保守）；旧节点读新事件应能验签并忽略未知字段；实现需跑 `federation-ledger.test.mjs` 与新旧混合用例。
 
 ### 7.5 建议实现切片（评审通过后供 @rsi-lead 拆任务）
 
-- **S1 身份与传输（可独立测试）**：`app/system-identity.mjs`（含 `classifySenderKind`、actor 三键闭合）+ `matrix-transport` 字段/解析/`unknown` + `scheduler`/`gateway` 透传 + `org-ledger` `systemMatrixId` + `toEnvelope`/`messageView` 条件字段 + 测试（T-CI-09/17/24/25 等纯逻辑部分）。
-- **S2 发送管线与成员排除（核心）**：`sendAsRoom`→`sendControlMessage`/`ensureSystemInRoom`/`presenceClientForRoom` + C1–C10 迁移 + actor 解析 + `reconcileRooms`/`discoverJoinedRoomsFor` 过滤 + `gateway` 成员过滤 + `gateway-host` system/unknown 画像 + `scripts/system-identity.mjs`（`init/rotate/reset` + `matrix-admin` 新方法）+ `removeHumanMember` 最后人类退出原子前置（§4.3.1）+ 远端 system 白名单刷新。依赖 S1（接口先定可并行）。
+- **S1 身份与传输（可独立测试）**：`app/system-identity.mjs`（含 `SYSTEM_LOCALPART_RE`/`classifySenderKind`/actor 三键闭合/`normalizePendingRotation`）+ `matrix-transport` 字段/解析/`unknown` 字段清理 + `scheduler`（`unknown` 仅 mentions、`attentionFor`/`#wakeReason`）+ `gateway` 透传 + `org-ledger` `systemMatrixId` + `toEnvelope`/`messageView` 条件字段 + 测试（T-CI-09/17/24/25/28 等纯逻辑部分）。
+- **S2 发送管线与成员排除（核心）**：`sendAsRoom`→`sendControlMessage`/`ensureSystemInRoom`/`presenceClientForRoom` + C1–C10 迁移 + actor 解析 + `reconcileRooms`/`discoverJoinedRoomsFor` 过滤 + `gateway` 成员过滤 + `gateway-host` system/unknown 画像 + `scripts/system-identity.mjs`（`init/rotate/recover/reset` + `system.pending` + `matrix-admin` 新方法 + 启动 pending/命名空间校验）+ `removeHumanMember` 最后人类退出原子前置（§4.3.1）+ 远端 system 白名单刷新。依赖 S1（接口先定可并行）。
 - **S3 路由/提示词/自检/UI/管理台**：`attentionFor` actor reply、`#filterWake` automation 兜底、self-check internal 收窄、`reply.mjs` system 说明、`agent-awareness`、`admin-room-detail`、`ChatView` 徽标、`GET /api/admin/system-identity`（可选）。
 - 每片一个 PR（或按 lead 合并为一个 feat PR）；每片自带测试与回归；不得改人工消息路径。
 
@@ -583,7 +613,7 @@ attentionFor(agentId, message) {
 4. 启动自检：日志出现系统身份 `whoami` 成功（不打印 token）；首条控制消息审计 `control_message_sent{senderKind:"system", fallback:false}`；`GET /api/admin/system-identity`（若实现）为 `mode:"system"`。
 5. 功能验证：在测试群触发一次 ASSIGN/任务完成（T-CI-01/02），在 Matrix 客户端确认发送者为「系统通知（Agent IM）」而不是 admin；确认 admin 人工消息仍显示为 admin。
 6. （可选）批量预加入：对现有房间跑 `scripts/system-identity.mjs join --room <id>` 或让首次控制发送自动加入。
-7. 后续凭据轮换/重置：按 §4.2 执行 `rotate [--password]` 或 `reset --password-stdin`（维护窗口），完成后再重启控制面；验证旧 token 被拒（T-CI-27）。
+7. 后续凭据轮换/重置：按 §4.2 执行 `rotate [--password]` 或 `reset --password-stdin`（维护窗口），完成后再重启控制面；验证旧 token 被拒（T-CI-27）。若中途崩溃/中断，先运行 `scripts/system-identity.mjs recover`（`reset` 场景按提示重跑）收敛；启动检测到 `system.pending` 会拒绝并提示，不会带病运行。
 
 ### 9.2 回滚
 
@@ -591,7 +621,7 @@ attentionFor(agentId, message) {
 - **轮换与重置**：`rotate [--password]` / `reset --password-stdin` 见 §4.2；两者都要求随后重启控制面使新 token 生效；未重启时旧 token 被吊销后控制发送 fail-closed 报错（不回退 admin）。
 - **完全回滚**：`scripts/system-identity.mjs disable`（或移除 `state.systemIdentity`）→ 重启；可选 `leave --room` 让系统用户退出房间（或保留为只读成员，无副作用）；`secrets.json` 可选删除 `system.*`；代码回滚安全（旧代码忽略新 state 字段与新 content 字段）。
 - **回滚不含**：已发出的控制消息不改写（§8）；Matrix 账号不能物理删除（同 ADR-002 对 Matrix 账号的约束）。
-- **配置项**：`AGENT_IM_CONTROL_IDENTITY=auto|off`（默认 auto）；`AGENT_IM_SYSTEM_LOCALPART`、`AGENT_IM_SYSTEM_DISPLAY_NAME`（可选覆盖，脚本与启动共用）；均写入部署文档。
+- **配置项**：`AGENT_IM_CONTROL_IDENTITY=auto|off`（默认 auto）；`AGENT_IM_SYSTEM_LOCALPART`（**仅接受 `SYSTEM_LOCALPART_RE` 命名空间内名称**，否则启动/`init` 拒绝，v3）、`AGENT_IM_SYSTEM_DISPLAY_NAME`（可选覆盖，脚本与启动共用）；均写入部署文档。
 
 ---
 
@@ -625,9 +655,10 @@ attentionFor(agentId, message) {
 | T-CI-22 | 多房间 / 并发 / 联邦白名单：多个房间并发首次发送；共享 homeserver localpart 唯一；org 账本 host 记录含 `systemMatrixId` | 同一房间并发只邀请/加入一次；不同房间各自加入；localpart 带 host 后缀；只有账本白名单内的远端系统 id 被标 `senderKind:"system"` 且 `actor` 才解析；非法条目（域不符/非保留命名/本地 kinds 已占）被丢弃并审计；账本刷新后白名单增删同步到 client/gateway（含 process 模式） | app + federation |
 | T-CI-23 | 只读回执/typing | `POST /rooms/:id/read`、`/typing` 仍使用查看者/人类 client，不以系统身份出现；未回归 | app |
 | T-CI-24 | 旧消息兼容 | 旧 admin 发送的控制消息原样展示；旧 `toEnvelope` 形状不变（无新字段时 `deepEqual` 通过）；旧前端读新消息时显示回退到 `message.displayName/avatarUrl` | unit + app |
-| T-CI-25 | **冒充与降级（v2）**：① 同域普通用户用 `@agentim-system:<同域>` 或 `@agentim-system-fake:<同域>`（不在白名单）发带 `system_event`/`actor` 的消息；② 已配对域远端用户用保留命名但账本未发布；③ 合法远端系统 id 但账本未同步/拉取失败；④ 账本记录 `systemMatrixId` 域 ≠ `matrixServerName`、非保留命名、或已被本地 `kinds` 标为 human/agent | ①②③：`senderKind==="unknown"`，`systemEvent/actor` 丢弃为 null，无系统徽标/actor reply/人类唤醒/人类链重置/`humanCount`/lead 兜底，显式 @ 才按 `direct_mention` 唤醒；展示仍用真实显示名+完整 Matrix ID；不按命名、不按 `/api/net/users` 放行；④：条目被丢弃 + 审计 `control_identity_ledger_rejected`；只有合法账本条目为 `system` | engine + app + federation |
+| T-CI-25 | **冒充、降级与 unknown 路由（v2/v3）**：① 同域普通用户用 `@agentim-system:<同域>` 或 `@agentim-system-fake:<同域>`（不在白名单）发带 `system_event`/`actor` 的消息；② 已配对域远端用户用保留命名但账本未发布；③ 合法远端系统 id 但账本未同步/拉取失败；④ 账本记录 `systemMatrixId` 域 ≠ `matrixServerName`、非保留命名、或已被本地 `kinds` 标为 human/agent；⑤ **`unknown` 反例**：伪造 `com.agentim.intent="task"` + `task_owner=<agent>`、`replyTo=<该 agent 的消息>`、`automation` 字段（无 mentions）、`options`/`proposal_id`；⑥ `unknown` 显式 `mentions:[agent]`；⑦ `unknown` 在 `wakePolicy:"all"` 且无 mention | ①②③：`senderKind==="unknown"`，`systemEvent/actor` 为 null，任务/自动化/提案字段被丢弃（`intent==="chat"`，`taskId/taskOwner` 丢弃、`replyTo` 只留线程展示），无系统徽标/actor reply/人类唤醒/人类链重置/`humanCount`/lead 兜底；⑤ 一律不唤醒（`attentionFor`→`ambient`，`#wakeReason`→`policy:unknown_sender`）；⑥ 仅 `direct_mention` 唤醒该 agent；⑦ 不唤醒（`all` 策略对 unknown 不生效）；展示仍用真实显示名+完整 Matrix ID；不按命名、不按 `/api/net/users` 放行；④：条目被丢弃 + 审计 `control_identity_ledger_rejected`；只有合法账本条目为 `system` | engine + app + federation |
 | T-CI-26 | **最后人类退出原子前置（v2）**：注入 `ensureSystemInRoom` 失败（探测失败/邀请失败/加入失败/加入后确认探测不含系统）时最后人类退出；再注入成功；再注入缓存命中但实时探测不含系统 | 失败：`admin.leave` **未调用**（mock 断言 0 次）、`room.memberIds`/`ownerId`/`paused` 不变、无 `store.save`、返回 503 `system_identity_leave_guard_failed`、审计落盘、人类仍在房可重试；成功：探测/加入先于 `admin.leave`，随后暂停且系统仍在房间可发 C7；缓存命中但探测不含系统 → 仍触发加入；非最后人类退出失败只审计不阻断；`off`/未配置不走前置 | app |
-| T-CI-27 | **rotate/reset 吊销（v2，隔离 homeserver 集成）**：`init` → 记旧 token → `rotate`；注入 `logout` 失败；注入设备删除失败；`rotate --password`；`reset --password-stdin` | 成功：旧 token `whoami` 401、新 token 200、其它设备被删、`secrets.json` 更新、审计 `control_identity_rotated`、脚本输出无凭据；`logout` 失败：新 token 不落盘、旧 secret 保留、审计 `rotate_failed`；设备删除失败：`rotate_partial` 非零退出不落盘、重跑幂等清理；`--password`：旧密码不能再 `login`；`reset`：临时密码不落盘/不入日志，旧设备被清、新随机密码生效；轮换后未重启的进程发送遇旧 token 401 → fail-closed 报错、不回退 admin | app（isolated）+ unit |
+| T-CI-27 | **rotate/reset staged 吊销与崩溃恢复（v2/v3，隔离 homeserver 集成）**：`init` → 记旧 token → `rotate`；注入 `logout` 失败；注入设备删除失败；`rotate --password` 及**崩溃点注入**（stage 后 / 改密后 / 旧 token 吊销后 / 提交中已写新 token 未删 pending）；`reset --password-stdin` 及改密前后崩溃；手工伪造 `secrets.json` 含 `system.pending` 后启动服务 | 成功：旧 token `whoami` 401、新 token 200、其它设备被删、`system.pending` 清除、`secrets.json` 更新、审计 `rotate_staged`/`rotated`、脚本输出无凭据；`logout`/删设备失败：非零退出、pending 保留、至少一组有效凭据、`recover` 收敛；**每个崩溃点后 `recover` 收敛**：旧 token 401、新 token 200、`login(P_old)` 失败且 `login(P_new)` 成功、pending 清除、审计 `control_identity_rotate_recovered`——**改密后崩溃时 `P_new` 可从 pending 恢复（无失凭据窗口）**；`reset`：临时密码不落盘/不入日志，旧设备被清、新随机密码生效；改密前崩溃 → `recover` 报错提示重跑 `reset` 且 T_new 仍有效；启动遇 pending：拒绝启动（非零退出）+ `control_identity_pending_rotation` 审计、不回退 admin；轮换后未重启的进程发送遇旧 token 401 → fail-closed 报错、不回退 admin | app（isolated）+ unit |
+| T-CI-28 | **保留命名空间约束（v3）**：`init --localpart notifications`；`AGENT_IM_SYSTEM_LOCALPART=notifications` 下 `init` 与启动；`state.systemIdentity.id/localpart` 被改成 `@notifications:<server>` 或 `id` 与 `localpart` 不一致；`AGENT_IM_SYSTEM_LOCALPART=agentim-system-node-a`（合法）；账本中 `systemMatrixId=@notifications:<peer>` | 非法 `--localpart`/环境变量/state：`init` 非零退出且不注册账号；启动非零退出、不创建 system client、不进入 legacy、不回退 admin、审计 `control_identity_invalid_localpart`；合法自定义后缀：init/启动通过且分类为 `system`；账本非保留命名条目被丢弃并审计 `control_identity_ledger_rejected` | unit + app + federation |
 
 ---
 
@@ -639,13 +670,15 @@ attentionFor(agentId, message) {
 | 系统身份被误当作房间成员/人类 | 漏改某处成员汇总 | DM 判成 group、人类计数错、`@系统` 出现、UI 多成员 | §4.4 排除表 + 不变量测试（T-CI-18/19）+ `isSystemIdentityId` 单点 |
 | 唤醒行为变化导致自动化/Goal 失联 | 系统消息不再走 human 兜底 | 无 @ 的旧规则消息/提醒没人处理 | §5.4.3 唤醒矩阵；C9 保留 lead 兜底；C6 补 owner/leader mention；T-CI-13/15 |
 | 系统消息被 internal 判定吞掉 | self-check 逻辑沿用旧 `senderKind==="system"` | 错过的控制通知无法重放 | 收窄 internal 判定（§5.4.3）+ T-CI-17 |
-| 凭据泄露/误用 | 日志打印、state 明文、脚本输出 | 伪造系统通知 | 只存 `secrets.json`；脚本只打印 id；审计脱敏；`rotate`/`reset` 吊销旧 token 并验证 401 后才落盘；评审检查点（T-CI-21/27） |
+| 凭据泄露/误用 | 日志打印、state 明文、脚本输出 | 伪造系统通知 | 只存 `secrets.json`；脚本只打印 id；审计脱敏；`rotate`/`reset` 经 staged `system.pending` 落盘后吊销旧 token/设备并验证 401，`recover` 收敛；评审检查点（T-CI-21/27） |
 | 旧部署升级后行为变化 | `state.systemIdentity` 缺失走 legacy、或 `off` | 仍由 admin 发送（问题回归） | 启动警告+审计；文档明确初始化步骤；管理接口可查状态 |
 | 回滚不彻底 | 只改 env 不改 state | 系统用户仍留在房间（无副作用） | 回滚步骤 `optional leave`；文档说明 Matrix 账号不可删除 |
 | 外部 Matrix 客户端显示多一个系统成员 | 设计成本 | 用户询问/外部 DM 显示 3 人 | 发布说明/文档说明；应用内全部过滤；未来如升 AS（方案 C）再优化 |
 | 远端系统身份识别失败/被滥用（v2） | 账本未同步 / 保留命名被普通用户使用 / 伪造账本条目 | 归类错误或误授 system 语义 | 只信任已验签 org 账本精确 id + 域/命名校验；白名单外保留命名一律 `unknown`（非 system/非 human）；账本不可用也不按命名/无认证目录放行；展示仍可读；不保证公网联邦（T-CI-25） |
 | 最后人类退出时系统身份加入失败（v2） | 邀请/加入临时失败 | 房间失去唯一邀请人、永久不可恢复 | 原子前置条件：`admin.leave` 前实时探测确认系统在房间，失败则中止退出 + 503 + 审计，不改 store（§4.3.1、T-CI-26）；`dropStaleRoomMember` 等无法预检路径记审计 + 运维 `join --room` 兜底 |
-| `rotate`/`reset` 部分失败或轮换后未重启（v2） | 网络/HS 异常、忘重启 | 旧 token 仍有效或控制发送中断 | 先证明旧 token 401 再原子落盘；失败保留旧 secret、非零退出、重跑幂等；轮换后必须重启，未重启发送 fail-closed 报错不回退 admin（§4.2、T-CI-27） |
+| `rotate`/`reset` 部分失败或轮换后未重启（v2/v3） | 网络/HS 异常、进程崩溃、忘重启 | 旧 token 仍有效 / 控制发送中断 / 失凭据 | 破坏性步骤前先原子落盘 `system.pending`（新 token+新密码）；提交幂等且最后删 pending；崩溃后 `recover` 收敛；启动遇 pending 拒绝启动并提示 recover；轮换后必须重启，未重启发送 fail-closed 报错不回退 admin（§4.2、T-CI-27） |
+| `unknown` 发送者经任务/回复字段绕过「仅显式 @」（v3） | 普通用户注册保留命名后伪造 `intent=task`+`task_owner` 或回复代理消息 | 目标 Agent 被无 @ 唤醒 | transport 对 `unknown` 丢弃任务/自动化/提案/系统字段并强制 `intent:"chat"`；`attentionFor` 只认 `mentions`；`#wakeReason` 仅 `direct_mention`（含 `wakePolicy:"all"`）；T-CI-25 ⑤⑥⑦ |
+| 自定义 localpart 落在保留命名空间外（v3） | `AGENT_IM_SYSTEM_LOCALPART`/`--localpart`/手工改 state | 本地 system、联邦 peer 拒绝并回落 human，身份分裂与人工唤醒 | `SYSTEM_LOCALPART_RE` 单一正则；`init`/环境变量/启动/账本校验统一拒绝命名空间外名称（脚本非零退出、启动拒绝、审计）；T-CI-28 |
 | 大量房间首次发送延迟 | 每房间一次 invite+join | 首条通知略慢 | 建房/发现时主动加入；缓存；并发去重；仅首次成本 |
 | 引入新字段破坏旧测试/旧前端 | `toEnvelope` deepEqual、前端未知 kind | 测试失败/DM peer 选择错 | 条件字段；服务端先上线；members 过滤；T-CI-24 |
 
@@ -673,4 +706,4 @@ attentionFor(agentId, message) {
 
 - 需求：`docs/requirements.md` §8/§14 `R-CONTROL-IDENTITY-01`（PR #35 登记）；`docs/en/requirements.md` 同步条目；`docs/issue-log.md` 2026-12-20 条目。
 - 既有设计/ADR：`docs/decisions.md` ADR-002（每个真人独立 Matrix 身份）、ADR-003（控制面唯一写 state）、ADR-004（JSON 单写者）；`docs/design/matrix-hub.md`（共享 homeserver / hub 模式 S/F、联邦约束）；`docs/design/decision-invalidation.md` §5.3.1（`approve-tool` 与 `agent_tool_granted` 审计的后续联动，本稿不重叠）。
-- 代码事实（行号以 main `1e5c1b9` 为准）：`app/server.mjs` 953/970-975/1032-1103/1145-1211/14356-14403/15350-15415；`engine/src/matrix-transport.mjs` 322-366/443-549；`engine/src/scheduler.mjs` 438-535/543-564/941-950/958-1032/1082-1114；`engine/src/gateway.mjs` 1968-2017/2287-2352/2421-2482/2654-2658/2778-2796/2899-2904/6185-6233；`engine/src/reply.mjs` 167-180/226-296；`app/gateway-host.mjs` 114-134/176-222/432-530/738-757/806-831；`app/gateway-client.mjs` 189-190/267-268；`app/gateway-process.mjs` 311-318/342/427-428；`app/agent-awareness.mjs` 74-86/326-340；`app/admin-room-detail.mjs` 57-64；`app/notify.mjs` 6-29；`app/automation-runner.mjs` 791-834；`app/room-lifecycle.mjs` 76-102；`app/store.mjs` 186-340；`app/secrets.mjs` 74-145；`app/matrix-admin.mjs` 38-161；`app/test/message-envelope.test.mjs`；`web/src/components/ChatView.jsx` 639/1382-1467；v2 新增事实引用：`app/server.mjs` 7531-7565（`/api/net/users` 无认证 HTTP）、15608-15615（`currentFederationHosts`）、14795/14805（人类退出路由）、8422-8440；`app/room-lifecycle.mjs` 88-102（`roomAfterHumanLeave`）；`engine/src/decentralized/org-ledger.mjs` 156-171/224/264（`matrixHostFields`）。
+- 代码事实（行号以 main `1e5c1b9` 为准）：`app/server.mjs` 953/970-975/1032-1103/1145-1211/14356-14403/15350-15415；`engine/src/matrix-transport.mjs` 322-366/443-549；`engine/src/scheduler.mjs` 438-535/543-564/941-950/958-1032/1082-1114；`engine/src/gateway.mjs` 1968-2017/2287-2352/2421-2482/2654-2658/2778-2796/2899-2904/6185-6233；`engine/src/reply.mjs` 167-180/226-296；`app/gateway-host.mjs` 114-134/176-222/432-530/738-757/806-831；`app/gateway-client.mjs` 189-190/267-268；`app/gateway-process.mjs` 311-318/342/427-428；`app/agent-awareness.mjs` 74-86/326-340；`app/admin-room-detail.mjs` 57-64；`app/notify.mjs` 6-29；`app/automation-runner.mjs` 791-834；`app/room-lifecycle.mjs` 76-102；`app/store.mjs` 186-340；`app/secrets.mjs` 31-39/46-56/74-145；`engine/src/atomic-write.mjs`；`app/matrix-admin.mjs` 38-161；`app/test/message-envelope.test.mjs`；`web/src/components/ChatView.jsx` 639/1382-1467；v2 新增事实引用：`app/server.mjs` 7531-7565（`/api/net/users` 无认证 HTTP）、15608-15615（`currentFederationHosts`）、14795/14805（人类退出路由）、8422-8440；`app/room-lifecycle.mjs` 88-102（`roomAfterHumanLeave`）；`engine/src/decentralized/org-ledger.mjs` 156-171/224/264（`matrixHostFields`）。

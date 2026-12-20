@@ -76,6 +76,89 @@ test("T-F5 addressed asks are ask while descriptive prefixes stay descriptive", 
   assert.equal(descriptive.matched.includes("@Admin"), true);
 });
 
+// R-DECISION-FP-01: synthetic sanitized fixture modeled on the historical
+// status post (PR #20 era) that still triggered an allow/disallow prose card.
+// No local paths, real room ids or private conversation data are included.
+const FP01_STATUS_FIXTURE = [
+  "已接手并核对现场：",
+  "- 已完成：检查项 A / B",
+  "- 待本人确认：检查项 C",
+  "- 风险（待 @Admin 决定）：请 @Admin 决定是否修复后续项",
+].join("\n");
+
+test("T-FP01 status/plan narrative mentions do not create prose decision cards", () => {
+  const samples = [
+    FP01_STATUS_FIXTURE,
+    "风险（待 @Admin 决定）\n请 @Admin 决定是否修复后续项",
+    "@Admin\n风险（待 @Admin 决定）\n请 @Admin 决定是否修复后续项",
+    "风险（待 @Admin 决定）/ 请 @Admin 决定是否修复后续项",
+    "风险（待 @Admin 决定）：请 @Admin 决定是否修复后续项",
+    "风险（待 admin 决定）/请 admin 决定是否修复后续项",
+    "待确认事项尚未清零，请 @Admin 决定是否上线",
+    "待确认事项还未处理完毕，请 @Admin 决定是否上线",
+    "待确认事项未完成，请 @Admin 决定是否上线",
+    "待确认事项仍待确认，请 @Admin 决定是否上线",
+    "风险待 @Admin 决定，已到最后阶段，请 @Admin 决定是否修复后续项",
+    "风险待 @Admin 决定，已记录但尚未处理，请 @Admin 决定是否修复后续项",
+    "待 @Admin 决定，已收到部分回复，请 @Admin 决定是否继续",
+    "待确认事项已部分完成，请 @Admin 决定是否上线",
+    "待确认事项已完成部分检查，请 @Admin 决定是否上线",
+    "计划：\n- 已核对\n- 待本人确认\n- 风险（待 @Admin 决定）/ 请 @Admin 决定是否修复后续项",
+    "计划：\n1. 已核对现状\n2. 风险（待 @Admin 决定）\n3. 暂不合并，请 @Admin 决定是否修复",
+    "当前处理：\n- 风险（待 @Admin 决定）/ 请 @Admin 决定是否修复后续项",
+  ];
+  for (const text of samples) {
+    const result = classifyProseDecision(text);
+    assert.notEqual(result.kind, "ask", text);
+    assert.equal(looksLikeDecision(text), false, text);
+    assert.equal(
+      proseDecisionVerdict(
+        { text, mentions: ["@Admin:localhost"] },
+        { humanId: "@Admin:localhost", agentIds: ["@rsi-lead:localhost"] },
+      ).show,
+      false,
+      text,
+    );
+  }
+});
+
+test("T-FP01 direct requests to humans still ask after the narrative filter", () => {
+  for (const text of [
+    "请 @Admin 决定是否修复这个缺陷",
+    "请 @Admin 确认是否合并",
+    "@Admin 请确认是否合并",
+    "更新：请 @Admin 决定是否合并",
+    "风险：数据库可能损坏，需要你决定 A/B",
+    "风险项已经解除，需要你决定是否继续 A/B",
+    "待确认事项已全部解决。\n请 @Admin 决定是否上线",
+    "需要确认已经完成。\n请 @Admin 决定是否合并",
+    "风险已经决定不继续。\n请 @Admin 确认是否恢复",
+    "待确认事项已全部解决，请 @Admin 决定是否上线",
+    "待确认事项已清零，请 @Admin 决定是否上线",
+    "待确认事项已处理完毕，请 @Admin 决定是否上线",
+    "待确认事项已处理完，请 @Admin 决定是否上线",
+    "待确认事项已经清零，请 @Admin 决定是否上线",
+    "待确认事项已办结，请 @Admin 决定是否上线",
+    "需要确认已经完成，请 @Admin 决定是否合并",
+    "风险：是否允许我执行修复",
+    "如果实际指图片缩放，请 @erin 纠正。",
+    "请 @Admin 确认是否采用以下方案：\nA. 方案一\nB. 方案二",
+    "需要你批准我执行这个命令。",
+    "需要你决定 A/B",
+  ]) {
+    assert.equal(classifyProseDecision(text).kind, "ask", text);
+    assert.equal(looksLikeDecision(text), true, text);
+    assert.equal(
+      proseDecisionVerdict(
+        { text, mentions: ["@Admin:localhost"] },
+        { humanId: "@Admin:localhost", agentIds: ["@rsi-lead:localhost"] },
+      ).show,
+      true,
+      text,
+    );
+  }
+});
+
 test("T-F6 mention gate reports to-agent and reply-to-agent", () => {
   const humanId = "@admin:localhost";
   const agentIds = ["@rsi-lead:localhost", "@rsi-coder:localhost"];

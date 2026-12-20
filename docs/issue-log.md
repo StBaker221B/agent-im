@@ -513,3 +513,5 @@
 
 - **问题记录（2026-12-20）邀请远端人类加入房间失败（Matrix 500 M_UNKNOWN error sending request）**：已记入项目需求排期总表 R-IM-INVITE-01（任务 task-mxui5kim-2e8c92，blocked，待排期；不阻塞当前稳定版）。现象：邀请其他人类成员加入房间时，Matrix 邀请远端 homeserver 人类失败并返回 500 M_UNKNOWN error sending request。后续排查方向：Tuwunel 的 SSL_CERT_FILE 与 AgentIM LAN CA 信任、联邦 DNS 解析、远端 homeserver 与远端 app 在线状态；验收：复现环境修复后给出跨主机邀请加入成功的端到端证据与回归测试。尚未定位修复。
 
+- **问题记录（2026-12-20）输入框草稿切换会话丢失**：admin 反馈在输入框输入未发送内容后切到其他对话框再切回，内容丢失。初步定位：`ChatView` 以 `key={activeRoom.id}` 挂载、输入 `value` 为组件内 state，切房卸载即清空；现有发送失败保留草稿只在当前会话内有效。已登记为 R-UI-DRAFT-01（requirements §8/§14，P1 待排期）：按会话保存并恢复文本草稿、发送成功后清空、失败保留、不同会话互不串，建议 localStorage 持久化；首版不含未发送附件/回复对象。尚未修复。
+

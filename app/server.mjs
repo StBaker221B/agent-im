@@ -63,6 +63,8 @@ import {
 } from "./auth.mjs";
 import { AVATAR_MAX_BYTES, AvatarStore, normalizeAvatarContentType } from "./avatars.mjs";
 import { AgentTokenStore } from "./agent-tokens.mjs";
+import { parseAgentImRole } from "./hub-role.mjs";
+import { runHubServer } from "./hub-server.mjs";
 import { validateAgentModel } from "./model-policy.mjs";
 import {
   coerceAgentParallelism,
@@ -265,6 +267,20 @@ const portArg = process.argv.indexOf("--port");
 const port = Number(portArg >= 0 ? process.argv[portArg + 1] : (process.env.PORT ?? 8790));
 const hostName = String(process.env.AGENT_IM_HOST ?? "").trim() || "127.0.0.1";
 const log = (...args) => console.log(...args);
+let agentImRole;
+try {
+  agentImRole = parseAgentImRole(process.env.AGENT_IM_ROLE);
+} catch (err) {
+  console.error(`[app] ${err.message}`);
+  process.exit(1);
+}
+if (agentImRole === "hub") {
+  // P1 hub role runs a standalone communication-only server: no Store,
+  // gateway host, runtime, turn store, workspace or peer/exec path is created.
+  await runHubServer({ port, hostName, dataDir, log, env: process.env });
+  process.exit(0);
+}
+if (agentImRole !== "mesh") log(`[app] role=${agentImRole}`);
 // The control plane owns child-runtime env policy; adapters do not.
 const sanitizedEnvKeys = applyAgentEnvPolicy(process.env);
 if (sanitizedEnvKeys.length) {

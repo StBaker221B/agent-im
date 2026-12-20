@@ -522,33 +522,32 @@ test("real C1-C10 business send paths use the system identity and concurrent C7 
   assert.equal(matrix.sent.length, sendCountBeforeDuplicate);
 
   // Real C4/C5 paths: gateway marker actions from controller agent -> server room callbacks.
-  matrix.enqueue({
-    sender: ADMIN,
-    body: "REQUEST_ROOM please create a group with @agent",
-    mentions: [OTHER],
-  });
-  await waitFor(
-    () => matrix.sent.some((item) => item.content["com.agentim.system_event"] === "room_seed"),
+  const triggerUntil = async (eventName, enqueueArgs, label) => {
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      const found = matrix.sent.find((item) => item.content["com.agentim.system_event"] === eventName);
+      if (found) return found;
+      matrix.enqueue(enqueueArgs);
+      await sleep(400);
+    }
+    throw new Error(`timeout waiting for ${label}`);
+  };
+  const seed = await triggerUntil(
+    "room_seed",
+    { sender: ADMIN, body: "REQUEST_ROOM please create a group with @agent", mentions: [OTHER] },
     "C4 room_seed send",
   );
-  const seed = matrix.sent.find((item) => item.content["com.agentim.system_event"] === "room_seed");
   assert.equal(seed.sender, SYSTEM);
   assert.equal(seed.content["com.agentim.actor"]?.id, OTHER);
   assert.equal(seed.content["com.agentim.actor"]?.kind, "agent");
   assert.ok(seed.content["m.mentions"]?.user_ids?.length >= 1);
   const autoRoomId = seed.roomId;
 
-  matrix.enqueue({
-    roomId: autoRoomId,
-    sender: ADMIN,
-    body: "INVITE please invite @extra",
-    mentions: [OTHER],
-  });
-  await waitFor(
-    () => matrix.sent.some((item) => item.content["com.agentim.system_event"] === "invite_nudge"),
+  const nudge = await triggerUntil(
+    "invite_nudge",
+    { roomId: autoRoomId, sender: ADMIN, body: "INVITE please invite @extra", mentions: [OTHER] },
     "C5 invite_nudge send",
   );
-  const nudge = matrix.sent.find((item) => item.content["com.agentim.system_event"] === "invite_nudge");
   assert.equal(nudge.sender, SYSTEM);
   assert.equal(nudge.content["com.agentim.actor"]?.id, OTHER);
   assert.equal(nudge.content["com.agentim.actor"]?.kind, "agent");

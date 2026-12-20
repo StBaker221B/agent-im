@@ -3196,8 +3196,27 @@ export class Gateway {
     const correlation =
       String(correlationId ?? "").trim() ||
       `ext-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    // Preflight read-only reaction target resolution before acquiring the
+    // final authorization lock or applying any side-effect markers. A driver
+    // switch / lease takeover during the slow read then aborts with 409 before
+    // TASK/CLAIM/ARTIFACT/etc. can mutate state.
+    let reactionTarget = null;
+    if (client && typeof client.getEvent === "function") {
+      const sideTypes = new Set(["task", "assign", "claim", "release", "artifact"]);
+      const preflightActions = parseReplyAllDetailed(String(text ?? "")).actions;
+      const terminalAction = preflightActions.find((item) => !sideTypes.has(item.type)) ?? null;
+      if (terminalAction?.type === "reaction") {
+        try {
+          const target = await client.getEvent(rid, terminalAction.messageId);
+          if (target?.text) reactionTarget = target;
+        } catch {
+          // #applyReplyText keeps its normal reaction error fallback.
+        }
+      }
+    }
     let releaseCommit = null;
     try {
+      if (typeof authorize === "function") releaseCommit = await authorize();
       const { outbound, mentions } = await this.#applyReplyText({
         agentId,
         roomId: rid,
@@ -3210,9 +3229,8 @@ export class Gateway {
         requester: null,
         requesterKind: null,
         client,
-        authorize,
+        reactionTarget,
       });
-      if (typeof authorize === "function") releaseCommit = await authorize();
       const result = {
         action: outbound.type,
         sent: false,
@@ -4653,7 +4671,7 @@ export class Gateway {
     requester = null,
     requesterKind = null,
     client = null,
-    authorize = null,
+    reactionTarget = null,
   }) {
     const { actions, dropped } = parseReplyAllDetailed(text);
     // Side-effect markers (TASK/ASSIGN/CLAIM/RELEASE/ARTIFACT) are applied in
@@ -4695,11 +4713,9 @@ export class Gateway {
     } else if (action.type === "pass" || (action.type === "message" && !action.text.trim())) {
       outbound = { type: "pass" };
     } else if (action.type === "reaction") {
-      let releaseReaction = null;
       try {
-        const target = await client.getEvent(roomId, action.messageId);
+        const target = reactionTarget ?? (await client.getEvent(roomId, action.messageId));
         if (!target?.text) throw new Error("target message not found");
-        if (typeof authorize === "function") releaseReaction = await authorize();
         await client.sendReaction(roomId, action.messageId, action.key);
         this.audit.write({
           kind: "reaction",
@@ -4710,17 +4726,12 @@ export class Gateway {
         });
         outbound = { type: "pass" };
       } catch (err) {
-        if (err?.code === "agent_driven_by_gateway" || err?.code === "lease_held") {
-          throw err;
-        }
         this.audit.write({ kind: "reaction_error", agentId, error: String(err) });
         outbound = {
           type: "message",
           text: `Reaction 失败：${err.message}`,
           intent: "chat",
         };
-      } finally {
-        if (typeof releaseReaction === "function") releaseReaction();
       }
     } else if (action.type === "ack") {
       outbound = { type: "ack", messageId: action.messageId };

@@ -1084,9 +1084,43 @@ test("external S2d: lease gate, persistent idempotency, stale/restart/switch and
   // Late async window inside #applyReplyText: reaction GET event delay with
   // concurrent driver switch / lease acquisition must abort before any side effect.
   const reactionTargetId = await sendHuman("@alpha slow-race-reaction target");
+  const tasksPath = join(dataDir, "tasks.json");
+  const artifactsPath = join(dataDir, "artifacts.json");
+  const readTaskRows = () => JSON.parse(readFileSync(tasksPath, "utf8")).tasks ?? [];
+  const readArtifactRows = () =>
+    existsSync(artifactsPath) ? (JSON.parse(readFileSync(artifactsPath, "utf8")).artifacts ?? []) : [];
+  const tasksBeforeReaction = readTaskRows();
+  const artifactsBeforeReaction = readArtifactRows();
+  const claimBeforeReaction = tasksBeforeReaction.find((task) => task.id === "task-owner")?.claim ?? null;
+  const assertNoSideMarkerResiduals = (suffix) => {
+    const rows = readTaskRows();
+    assert.equal(
+      rows.some((task) => String(task.title ?? "").startsWith(`must-not-remain-${suffix}`)),
+      false,
+      `TASK marker ${suffix} must not remain after 409`,
+    );
+    assert.equal(
+      rows.some((task) => task.id === `must-not-remain-${suffix}`),
+      false,
+    );
+    const claimAfter = rows.find((task) => task.id === "task-owner")?.claim ?? null;
+    assert.deepEqual(claimAfter, claimBeforeReaction, "CLAIM marker must not remain after 409");
+    assert.equal(
+      readArtifactRows().some((artifact) => String(artifact.ref ?? "").includes(`must-not-remain-${suffix}`)),
+      false,
+      `ARTIFACT marker ${suffix} must not remain after 409`,
+    );
+  };
+  const mixedMarkerText = (suffix) =>
+    [
+      `TASK: must-not-remain-${suffix}`,
+      "CLAIM: task-owner",
+      `ARTIFACT: pr https://example.invalid/must-not-remain-${suffix} | Must not remain ${suffix}`,
+      `REACT: ${reactionTargetId} 👍`,
+    ].join("\n");
   const reactionCount = () => matrix.roomEvents(ROOM_A).filter((ev) => ev.type === "m.reaction").length;
   const reactionsBefore = reactionCount();
-  const slowReactionByDriver = send(alphaFull, {}, { text: `REACT: ${reactionTargetId} 👍` });
+  const slowReactionByDriver = send(alphaFull, {}, { text: mixedMarkerText("driver") });
   await sleep(100);
   const switchDuringReaction = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
     method: "PATCH",
@@ -1097,12 +1131,15 @@ test("external S2d: lease gate, persistent idempotency, stale/restart/switch and
   assert.equal(lateDriverReaction.status, 409, JSON.stringify(lateDriverReaction.data));
   assert.equal(lateDriverReaction.data.code, "agent_driven_by_gateway");
   assert.equal(reactionCount(), reactionsBefore, "no reaction after driver switch");
+  assert.equal(readTaskRows().length, tasksBeforeReaction.length);
+  assert.equal(readArtifactRows().length, artifactsBeforeReaction.length);
+  assertNoSideMarkerResiduals("driver");
   const backFromReaction = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
     method: "PATCH",
     body: { driver: "external" },
   });
   assert.equal(backFromReaction.status, 200, JSON.stringify(backFromReaction.data));
-  const slowReactionByLease = send(alphaFull, {}, { text: `REACT: ${reactionTargetId} 👍` });
+  const slowReactionByLease = send(alphaFull, {}, { text: mixedMarkerText("lease") });
   await sleep(100);
   const reactionLease = await leasePost(alphaRead, {
     clientId: "client-race-reaction",
@@ -1113,6 +1150,9 @@ test("external S2d: lease gate, persistent idempotency, stale/restart/switch and
   assert.equal(lateLeaseReaction.status, 409, JSON.stringify(lateLeaseReaction.data));
   assert.equal(lateLeaseReaction.data.code, "lease_held");
   assert.equal(reactionCount(), reactionsBefore, "no reaction after lease acquisition");
+  assert.equal(readTaskRows().length, tasksBeforeReaction.length);
+  assert.equal(readArtifactRows().length, artifactsBeforeReaction.length);
+  assertNoSideMarkerResiduals("lease");
   const releaseReactionLease = await leaseDelete(alphaRead, {
     leaseId: reactionLease.data.leaseId,
   });

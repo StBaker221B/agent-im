@@ -255,6 +255,13 @@ export class Store {
       });
     }
     this.state.human.tenantId = this.state.human.tenantId ?? "default";
+    if (this.state.systemIdentity && typeof this.state.systemIdentity === "object") {
+      const system = this.state.systemIdentity;
+      system.version = 1;
+      if (system.enabled === undefined) system.enabled = true;
+      if (!system.displayName) system.displayName = "系统通知（Agent IM）";
+      if (system.secrets && typeof system.secrets !== "object") delete system.secrets;
+    }
     this.state.tenants = ensureTenants(this.state.tenants, {
       defaultId: this.state.human.tenantId,
       env: process.env,

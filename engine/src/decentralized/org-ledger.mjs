@@ -290,6 +290,58 @@ export function createBindHostEvent(
   );
 }
 
+/** Update an already-bound host's advertised endpoint/name/Matrix metadata. */
+export function createHostUpdateEvent(
+  master,
+  state,
+  host,
+  {
+    endpoint = "",
+    endpoints = [],
+    hostName = "",
+    ts,
+    matrixServerName = "",
+    matrixPort = 0,
+    matrixCaCert = "",
+    masterMatrixId = "",
+    systemMatrixId = "",
+  } = {},
+) {
+  const member = state?.members?.[master.id];
+  if (!member || member.status !== "active") throw new Error("active member required");
+  if (!verifyIdentityKey(host) || !host.id.startsWith("host_")) throw new Error("host identity required");
+  const existing = state?.hosts?.[host.id];
+  if (!existing || existing.status !== "active") throw new Error("host not bound");
+  if (existing.masterId !== master.id || existing.publicKey !== host.publicKey) {
+    throw new Error("host belongs to another member");
+  }
+  const hostCert = createHostCert(master, host, { endpoint, name: hostName, issuedAt: ts ?? Date.now() });
+  return createOrgEvent(
+    master,
+    state,
+    "org.host.update",
+    {
+      memberId: master.id,
+      host: {
+        hostId: host.id,
+        publicKey: host.publicKey,
+        endpoint: String(endpoint ?? ""),
+        endpoints: endpointList(endpoint, endpoints),
+        name: String(hostName ?? ""),
+        ...matrixHostFields({
+          matrixServerName,
+          matrixPort,
+          matrixCaCert,
+          masterMatrixId,
+          systemMatrixId,
+        }),
+      },
+      hostCert,
+    },
+    { ts },
+  );
+}
+
 /** Update the acting member's public profile (displayName / username) in the ledger. */
 export function createMemberUpdateEvent(master, state, { displayName, name, ts } = {}) {
   const member = state?.members?.[master.id];
@@ -671,6 +723,44 @@ function applyEvent(state, event) {
         ...matrixHostFields(host),
       };
       member.hosts = [...new Set([...(member.hosts ?? []), host.hostId])];
+      break;
+    }
+    case "org.host.update": {
+      const member = memberLookup(state, event.actor);
+      if (!member) throw new Error("active member required");
+      const host = event.data?.host;
+      const cert = event.data?.hostCert;
+      if (!host?.hostId || !host?.publicKey || host.hostId !== idForKey(host.publicKey, "host")) {
+        throw new Error("invalid host");
+      }
+      if (!verifyHostCert(cert, member.publicKey)) throw new Error("invalid host certificate");
+      if (cert.hostId !== host.hostId || cert.masterId !== member.id)
+        throw new Error("host certificate mismatch");
+      const existing = state.hosts?.[host.hostId];
+      if (!existing || existing.status !== "active") throw new Error("host not bound");
+      if (existing.masterId !== member.id || existing.publicKey !== host.publicKey) {
+        throw new Error("host belongs to another member");
+      }
+      const nextHost = {
+        ...existing,
+        name: String(host.name ?? existing.name ?? ""),
+        endpoint: String(host.endpoint ?? existing.endpoint ?? ""),
+        endpoints: endpointList(host.endpoint ?? existing.endpoint, host.endpoints ?? existing.endpoints),
+        ...matrixHostFields(host),
+      };
+      // host.update carries the complete advertised metadata snapshot: fields
+      // omitted by the new event (e.g. a cleared systemMatrixId) must not be
+      // inherited from the previous record.
+      for (const key of [
+        "matrixServerName",
+        "matrixPort",
+        "matrixCaCert",
+        "masterMatrixId",
+        "systemMatrixId",
+      ]) {
+        if (!Object.prototype.hasOwnProperty.call(matrixHostFields(host), key)) delete nextHost[key];
+      }
+      state.hosts[host.hostId] = nextHost;
       break;
     }
     case "org.member.update": {

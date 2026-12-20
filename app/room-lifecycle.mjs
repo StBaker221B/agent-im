@@ -84,6 +84,29 @@ export function hasOtherHuman({ room, users = [], leavingMatrixId = null }) {
   );
 }
 
+/** Rooms need the system identity present before the last human leaves. */
+export function needsSystemForLastHumanLeave({ room, users = [], leavingMatrixId = null }) {
+  return Boolean(room) && !hasOtherHuman({ room, users, leavingMatrixId });
+}
+
+/**
+ * Serialize async critical sections per key (room). Callers that re-read the
+ * room/user state inside the section see the previous holder's committed
+ * changes, which closes last-human leave races.
+ */
+export function createKeyedSerialQueue() {
+  const tails = new Map();
+  return function run(key, fn) {
+    const previous = tails.get(key) ?? Promise.resolve();
+    const current = previous.catch(() => {}).then(fn);
+    const tail = current.catch(() => {});
+    tails.set(key, tail);
+    return current.finally(() => {
+      if (tails.get(key) === tail) tails.delete(key);
+    });
+  };
+}
+
 /** Apply a human leave: owner transfer, or the humanless auto-pause state. */
 export function roomAfterHumanLeave({ room, users = [], leavingUserId, leavingMatrixId }) {
   const memberIds = (room?.memberIds ?? []).filter((id) => id !== leavingMatrixId);

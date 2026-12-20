@@ -16,13 +16,13 @@ export class OperatorNotifier {
     return this.getPolicy()?.operator ?? {};
   }
 
-  async notify({ title, text, severity = "medium", issueId = null }) {
+  async notify({ title, text, severity = "medium", issueId = null, actor = null, event = null }) {
     const cfg = this.config();
     const at = new Date(this.now()).toISOString();
     const attempts = [];
     if (cfg.roomId && this.sendRoom) {
       try {
-        await this.sendRoom(cfg.roomId, `[${severity}] ${title}\n${text}`);
+        await this.sendRoom(cfg.roomId, `[${severity}] ${title}\n${text}`, { actor, event });
         attempts.push("room");
       } catch {
         attempts.push("room:error");

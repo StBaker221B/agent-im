@@ -1,11 +1,11 @@
 // Matrix account/room administration for the control plane.
 // Uses the client-server API directly; no SDK.
 
-export function createMatrixAdmin({ homeserver, registrationToken = "" }) {
+export function createMatrixAdmin({ homeserver, registrationToken = "", fetchImpl = fetch }) {
   const base = String(homeserver).replace(/\/+$/, "");
 
   async function request(method, path, { body, token } = {}) {
-    const res = await fetch(base + path, {
+    const res = await fetchImpl(base + path, {
       method,
       headers: {
         "Content-Type": "application/json",
@@ -147,6 +147,56 @@ export function createMatrixAdmin({ homeserver, registrationToken = "" }) {
     return (res.body?.chunk ?? []).map((e) => e.state_key);
   }
 
+  async function whoami(token) {
+    const res = await request("GET", "/_matrix/client/v3/account/whoami", { token });
+    if (res.ok) return res.body;
+    if (res.status === 401 && res.body?.errcode === "M_UNKNOWN_TOKEN") return null;
+    throw Object.assign(new Error(`whoami failed: ${res.status} ${JSON.stringify(res.body ?? null)}`), {
+      status: res.status,
+      errcode: res.body?.errcode ?? null,
+      body: res.body ?? null,
+    });
+  }
+
+  async function logout(token) {
+    const res = await request("POST", "/_matrix/client/v3/logout", { token, body: {} });
+    if (res.ok || res.body?.errcode === "M_UNKNOWN_TOKEN") return { ok: true, alreadyRevoked: !res.ok };
+    throw new Error(`logout failed: ${res.status} ${JSON.stringify(res.body)}`);
+  }
+
+  async function devices(token) {
+    const res = await request("GET", "/_matrix/client/v3/devices", { token });
+    if (!res.ok) throw new Error(`devices failed: ${res.status} ${JSON.stringify(res.body)}`);
+    return res.body?.devices ?? [];
+  }
+
+  async function deleteDevice(token, deviceId) {
+    const res = await request("DELETE", `/_matrix/client/v3/devices/${encodeURIComponent(deviceId)}`, {
+      token,
+      body: {},
+    });
+    if (!res.ok && res.body?.errcode !== "M_NOT_FOUND") {
+      throw new Error(`deleteDevice ${deviceId} failed: ${res.status} ${JSON.stringify(res.body)}`);
+    }
+    return true;
+  }
+
+  async function changePassword(token, { username, oldPassword, newPassword }) {
+    const res = await request("POST", "/_matrix/client/v3/account/password", {
+      token,
+      body: {
+        auth: {
+          type: "m.login.password",
+          identifier: { type: "m.id.user", user: username },
+          password: oldPassword,
+        },
+        new_password: newPassword,
+      },
+    });
+    if (!res.ok) throw new Error(`changePassword failed: ${res.status} ${JSON.stringify(res.body)}`);
+    return true;
+  }
+
   return {
     request,
     login,
@@ -158,5 +208,10 @@ export function createMatrixAdmin({ homeserver, registrationToken = "" }) {
     join,
     leave,
     members,
+    whoami,
+    logout,
+    devices,
+    deleteDevice,
+    changePassword,
   };
 }

@@ -25,6 +25,7 @@ import { OrgHostRuntime } from "./org-host-runtime.mjs";
 import { budgetStatus } from "./budget.mjs";
 import { readParallelismConfig } from "./agent-parallelism.mjs";
 import { MemoryBroker } from "./agent-shared-memory.mjs";
+import { isSystemLocalpart, parseMatrixId } from "./system-identity.mjs";
 
 /**
  * Wrap an audit sink so every event persists a tenantId at write time. The
@@ -112,6 +113,16 @@ function remoteAgentConfig(agent) {
 }
 
 function memberRecord(store, id) {
+  if (store.systemIdentity?.id && id === store.systemIdentity.id) {
+    return {
+      id,
+      displayName: store.systemIdentity.displayName || "系统通知",
+      localpart: localpart(id),
+      kind: "system",
+      role: null,
+      status: "active",
+    };
+  }
   const agent = store.agent(id);
   if (agent && agent.status !== "deleted") {
     return {
@@ -121,6 +132,17 @@ function memberRecord(store, id) {
       kind: "agent",
       role: agent.role,
       status: agent.status ?? "active",
+    };
+  }
+  const parsed = parseMatrixId(id);
+  if (parsed && isSystemLocalpart(parsed.localpart)) {
+    return {
+      id,
+      displayName: localpart(id),
+      localpart: localpart(id),
+      kind: "unknown",
+      role: null,
+      status: "active",
     };
   }
   return {
@@ -180,6 +202,7 @@ export function buildRoomContext({
   agentId,
   memberIds = null,
   membershipChanges = [],
+  systemIds = null,
   tasks = null,
   goals = null,
   artifacts = null,
@@ -189,11 +212,15 @@ export function buildRoomContext({
   const self = store.agent(agentId);
   if (!room || !self) return null;
   const engineRoom = engine?.rooms?.get?.(roomId) ?? null;
-  const currentMemberIds = Array.isArray(memberIds)
+  let currentMemberIds = Array.isArray(memberIds)
     ? memberIds
     : Array.isArray(engineRoom?.members)
       ? engineRoom.members
       : (room.memberIds ?? []);
+  const excluded = new Set(
+    [store.systemIdentity?.id, ...(systemIds instanceof Set ? systemIds : (systemIds ?? []))].filter(Boolean),
+  );
+  currentMemberIds = currentMemberIds.filter((id) => !excluded.has(id));
   const members = currentMemberIds.map((id) => memberRecord(store, id));
   const directory = (store.agents ?? []).filter((agent) => agent && agent.status !== "deleted");
   return buildAgentAwareness({
@@ -433,6 +460,8 @@ export async function createHost({
   store,
   dataDir,
   kinds: sharedKinds = null,
+  systemIdentity = null,
+  systemIds = null,
   onEvent = null,
   onTurnEnd = null,
   onToolGateTurnEnd = null,
@@ -477,6 +506,10 @@ export async function createHost({
     if (agent.status === "deleted") continue;
     kinds.set(agent.id, "agent");
   }
+  const effectiveSystem = systemIdentity ?? store.systemIdentity ?? null;
+  if (effectiveSystem?.id) kinds.set(effectiveSystem.id, "system");
+  const remoteSystemIds = new Set(Array.isArray(systemIds) ? systemIds : (systemIds ?? []));
+  if (effectiveSystem?.id) remoteSystemIds.add(effectiveSystem.id);
 
   let engine = null;
   const roomContextProvider = ({ roomId, agentId, memberIds = null, membershipChanges = [] }) =>
@@ -487,6 +520,7 @@ export async function createHost({
       agentId,
       memberIds,
       membershipChanges,
+      systemIds: remoteSystemIds,
       tasks: resolveAwarenessProvider(taskProvider, { roomId, agentId }, "task", log),
       goals: resolveAwarenessProvider(goalProvider, { roomId, agentId }, "goal", log),
       artifacts: resolveAwarenessProvider(artifactProvider, { roomId, agentId }, "artifact", log),
@@ -686,6 +720,8 @@ export async function createHost({
     leaseRenewMs,
     turnStore,
     roomMetaProvider,
+    systemIdentity: effectiveSystem,
+    systemIds: remoteSystemIds,
     busMode,
     parallelismConfig,
     laneSchedulerMode,
@@ -754,6 +790,16 @@ export async function createHost({
 
     setKind(id, kind) {
       kinds.set(id, kind);
+      if (kind === "system") gateway.addSystemId?.(id);
+      else gateway.removeSystemId?.(id);
+    },
+
+    setSystemIds(ids) {
+      const next = new Set(Array.isArray(ids) ? ids : (ids ?? []));
+      if (effectiveSystem?.id) next.add(effectiveSystem.id);
+      remoteSystemIds.clear();
+      for (const id of next) remoteSystemIds.add(id);
+      gateway.setSystemIds?.(next);
     },
 
     async stop() {

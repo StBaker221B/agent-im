@@ -39,6 +39,20 @@ import {
   worktreesDir,
 } from "./store.mjs";
 import { FileSecretStore } from "./secrets.mjs";
+import { createControlPipeline } from "./control-pipeline.mjs";
+import {
+  actorFromAgent,
+  actorFromTask,
+  actorFromUser,
+  controlActorLine,
+  collectOrgSystemIds,
+  filterParticipantIds,
+  normalizeActor,
+  normalizePendingRotation,
+  resolveControlIdentityMode,
+  validateSystemIdentityConfig,
+  validateSystemLocalpart,
+} from "./system-identity.mjs";
 import {
   canAccessRoom,
   canDiscoverRoom,
@@ -161,7 +175,9 @@ import {
   assignedTaskDueAt,
 } from "./task-wiring.mjs";
 import {
+  createKeyedSerialQueue,
   dmSeedText,
+  needsSystemForLastHumanLeave,
   resolveRoomInitiator,
   roomAfterHumanLeave,
   roomRequestMembers,
@@ -304,6 +320,84 @@ const parallelismConfig = readParallelismConfig(process.env);
 let parallelismGateSnapshot = null;
 const store = new Store({ dataDir, secretStore, parallelismConfig });
 if (secretStore) log("[app] secrets enabled; state.json stores references only");
+
+function earlyAudit(entry = {}) {
+  try {
+    writeFileSync(
+      join(dataDir, "audit.jsonl"),
+      `${JSON.stringify({ ts: new Date().toISOString(), tenantId: "default", ...entry })}\n`,
+      { flag: "a" },
+    );
+  } catch {
+    // startup audit best-effort; refusal still fails closed
+  }
+}
+
+let systemIdentity = store.state.systemIdentity ?? null;
+const envSystemLocalpart = String(process.env.AGENT_IM_SYSTEM_LOCALPART ?? "").trim();
+if (envSystemLocalpart) {
+  try {
+    validateSystemLocalpart(envSystemLocalpart);
+    if (systemIdentity?.localpart && systemIdentity.localpart !== envSystemLocalpart) {
+      throw Object.assign(
+        new Error("AGENT_IM_SYSTEM_LOCALPART does not match state.systemIdentity.localpart"),
+        { code: "invalid_system_localpart" },
+      );
+    }
+  } catch (err) {
+    earlyAudit({
+      kind: "control_identity_invalid_localpart",
+      systemId: systemIdentity?.id ?? null,
+      reason: String(err.message).slice(0, 500),
+    });
+    console.error(`[app] invalid system identity configuration: ${err.message}`);
+    process.exit(1);
+  }
+}
+if (systemIdentity) {
+  try {
+    validateSystemIdentityConfig({ id: systemIdentity.id, localpart: systemIdentity.localpart });
+  } catch (err) {
+    earlyAudit({
+      kind: "control_identity_invalid_localpart",
+      systemId: systemIdentity.id ?? null,
+      reason: String(err.message).slice(0, 500),
+    });
+    console.error(`[app] invalid system identity configuration: ${err.message}`);
+    process.exit(1);
+  }
+}
+if (secretStore?.has("system.pending")) {
+  let pendingMeta;
+  try {
+    const pending = normalizePendingRotation(secretStore.get("system.pending"));
+    pendingMeta = { mode: pending.mode, stagedAt: pending.stagedAt ?? null };
+  } catch (err) {
+    pendingMeta = { mode: null, error: String(err.message).slice(0, 200) };
+  }
+  earlyAudit({
+    kind: "control_identity_pending_rotation",
+    systemId: systemIdentity?.id ?? null,
+    ...pendingMeta,
+  });
+  console.error(
+    "[app] system identity rotation incomplete (system_identity_rotation_incomplete); run scripts/system-identity.mjs recover before starting",
+  );
+  process.exit(1);
+}
+let controlIdentityMode = "legacy";
+let controlIdentityFallbackReason = null;
+try {
+  const resolvedMode = resolveControlIdentityMode({ env: process.env, systemIdentity });
+  controlIdentityMode = resolvedMode.mode;
+  controlIdentityFallbackReason = resolvedMode.reason;
+} catch (err) {
+  console.error(`[app] ${err.message}`);
+  process.exit(1);
+}
+if (controlIdentityMode === "legacy") {
+  earlyAudit({ kind: "control_sender_fallback", reason: controlIdentityFallbackReason });
+}
 
 // Auth is on by default. Set AGENT_IM_AUTH=disabled for local single-user
 // loopback mode. When auth is enabled and no user exists yet, the first admin
@@ -950,7 +1044,15 @@ const automations = new AutomationStore(join(dataDir, "automations.json"), {
 automationEngine = new AutomationEngine({
   rules: automations,
   runs: automationRuns,
-  sendRoom: (roomId, payload) => sendAsRoom(roomId, payload),
+  sendRoom: (roomId, payload, meta = {}) => {
+    const rule = meta?.rule ?? null;
+    const actor = normalizeActor({
+      id: `automation:${rule?.id ?? "automation"}`,
+      kind: "automation",
+      name: rule?.name || rule?.id || "自动化规则",
+    });
+    return sendControlMessage(roomId, payload, { event: "automation_message", actor });
+  },
   resolveRoom: (rule, roomId) => resolveAutomationRoom(rule, roomId),
   resolveMentions: (text, room, explicit) => strictAutomationMentionIds(text, room, explicit),
   createTask: (rule, run, step, input) => automationCreateTask(rule, run, step, input),
@@ -969,9 +1071,15 @@ const admin = createMatrixAdmin({
 
 const kinds = new Map([[store.human.id, "human"]]);
 for (const agent of store.agents) kinds.set(agent.id, "agent");
+if (systemIdentity?.id) kinds.set(systemIdentity.id, "system");
 for (const user of auth.listUsers()) {
   if (!user.matrixId && String(user.id).startsWith("@")) auth.setMatrixId(user.id, user.id);
   if (user.matrixId) kinds.set(user.matrixId, "human");
+}
+const systemIds = new Set();
+if (systemIdentity?.id) systemIds.add(systemIdentity.id);
+function isSystemIdentityId(id) {
+  return Boolean(id) && systemIds.has(String(id));
 }
 const userClients = new Map();
 
@@ -1093,13 +1201,94 @@ async function controlClientForRoom(roomId, preferredUser = null) {
       log(`[app] control sender ${pick.username} failed: ${err.message}`);
     }
   }
-  const agent = store.agents.find((item) => members.has(item.id) && item.accessToken);
-  return agent ? agentReadClient(agent) : human;
+  return human;
 }
 
-async function sendAsRoom(roomId, payload, preferredUser = null) {
-  const client = await controlClientForRoom(roomId, preferredUser);
-  return client.send(roomId, payload);
+let systemClient = null;
+let controlPipeline = null;
+
+function ensureSystemInRoom(roomId, options = {}) {
+  if (!controlPipeline) {
+    return Promise.reject(
+      Object.assign(new Error("system identity is not active"), { code: "control_sender_unavailable" }),
+    );
+  }
+  return controlPipeline.ensureSystemInRoom(roomId, options);
+}
+
+async function sendControlMessage(roomId, payload = {}, meta = {}) {
+  if (!controlPipeline) {
+    throw Object.assign(new Error("control pipeline unavailable"), {
+      code: "control_sender_unavailable",
+    });
+  }
+  return controlPipeline.sendControlMessage(roomId, payload, meta);
+}
+
+function taskActor(task) {
+  return actorFromTask(task, {
+    authUsers: auth.listUsers(),
+    agents: store.agents,
+    human: store.human,
+    automationRules: automations.list(),
+  });
+}
+
+function withActorLine(text, actor, label = "发起人") {
+  const line = controlActorLine(actor, { label });
+  return line ? `${text}\n${line}` : text;
+}
+
+let orgHost = null;
+let lastRemoteSystemIds = new Set();
+function refreshRemoteSystemIds() {
+  if (!orgHost) return [];
+  const orgs = orgHost
+    .listOrgs()
+    .map((org) => publicOrgState(orgHost.orgState(org.orgId)))
+    .filter(Boolean);
+  const { systemIds: remote } = collectOrgSystemIds(orgs, {
+    kinds,
+    onRejected: (entry) =>
+      writeAudit({
+        kind: "control_identity_ledger_rejected",
+        ...entry,
+        at: new Date().toISOString(),
+      }),
+  });
+  const nextRemote = new Set(remote);
+  for (const id of RemoteChanged(remote)) {
+    if (nextRemote.has(id)) {
+      systemIds.add(id);
+      kinds.set(id, "system");
+      if (typeof host?.setKind === "function") {
+        Promise.resolve(host.setKind(id, "system")).catch((err) =>
+          log(`[app] system kind sync failed: ${err.message}`),
+        );
+      }
+    } else {
+      systemIds.delete(id);
+      if (!systemIdentity?.id || systemIdentity.id !== id) {
+        kinds.set(id, "unknown");
+        if (typeof host?.setKind === "function") {
+          Promise.resolve(host.setKind(id, "unknown")).catch((err) =>
+            log(`[app] system kind sync failed: ${err.message}`),
+          );
+        }
+      }
+    }
+  }
+  lastRemoteSystemIds = nextRemote;
+  if (typeof host?.setSystemIds === "function") {
+    Promise.resolve(host.setSystemIds([...systemIds])).catch((err) =>
+      log(`[app] system id sync failed: ${err.message}`),
+    );
+  }
+  return remote;
+}
+
+function RemoteChanged(nextIds) {
+  return [...new Set([...lastRemoteSystemIds, ...nextIds])];
 }
 
 function displayNameOfUser(user) {
@@ -1177,6 +1366,77 @@ async function ensureHumanSession() {
 
 const human = await ensureHumanSession();
 
+async function ensureSystemSession() {
+  if (!systemIdentity?.id) {
+    throw Object.assign(new Error("system identity is not configured"), {
+      code: "system_identity_not_configured",
+    });
+  }
+  const makeClient = (accessToken) =>
+    new MatrixClient({
+      homeserver: store.homeserver,
+      userId: systemIdentity.id,
+      accessToken,
+      kinds,
+      ...(agentImRole === "edge" ? { log: (msg) => log(`[matrix:system] ${msg}`) } : {}),
+      ...edgeOutboxOptions(systemIdentity.id),
+    });
+  if (systemIdentity.accessToken) {
+    const client = makeClient(systemIdentity.accessToken);
+    try {
+      const who = await client.whoami();
+      if (!who?.user_id || who.user_id === systemIdentity.id) return client;
+    } catch (err) {
+      log(`[app] system identity token rejected (${err.message}); trying password login`);
+    }
+  }
+  if (systemIdentity.password) {
+    const session = await admin.login({
+      username: systemIdentity.localpart,
+      password: systemIdentity.password,
+    });
+    if (session?.access_token && session.user_id === systemIdentity.id) {
+      systemIdentity.accessToken = session.access_token;
+      store.save();
+      return makeClient(session.access_token);
+    }
+  }
+  throw Object.assign(
+    new Error(
+      "system identity credentials are missing or rejected; run scripts/system-identity.mjs recover/reset",
+    ),
+    { code: "system_identity_credentials_missing" },
+  );
+}
+
+if (controlIdentityMode === "system") {
+  try {
+    systemClient = await ensureSystemSession();
+  } catch (err) {
+    earlyAudit({
+      kind: "control_identity_degraded",
+      systemId: systemIdentity?.id ?? null,
+      error: String(err.message).slice(0, 500),
+    });
+    console.error(`[app] system identity unavailable: ${err.message}`);
+    process.exit(1);
+  }
+}
+
+controlPipeline = createControlPipeline({
+  store,
+  admin,
+  auth,
+  human,
+  clientForUser,
+  legacyClientForRoom: controlClientForRoom,
+  matrixTokenFor,
+  getSystemIdentity: () => systemIdentity,
+  getSystemClient: () => systemClient,
+  getMode: () => controlIdentityMode,
+  writeAudit,
+});
+
 async function reconcileRooms() {
   const mainId = store.human.matrixId ?? store.human.id;
   for (const room of store.rooms) {
@@ -1194,7 +1454,7 @@ async function reconcileRooms() {
           continue;
         }
       }
-      const members = await client.members(room.id);
+      const members = filterParticipantIds(await client.members(room.id), systemIds);
       if (!members.length) continue;
       const viewerId = client.userId ?? mainId;
       const others = members.filter((member) => member !== viewerId && member !== mainId);
@@ -1901,6 +2161,8 @@ const host =
         dataDir,
         parallelismConfig,
         kinds,
+        systemIdentity,
+        systemIds,
         ...hostHandlers,
         onInviteReceived: ({ sender }) => federatedInviterAllowed(sender),
         executionProvider: hostExecutionProvider,
@@ -1920,6 +2182,11 @@ const host =
         log,
       });
 await host.start();
+if (typeof host.setSystemIds === "function") {
+  await Promise.resolve(host.setSystemIds([...systemIds])).catch((err) =>
+    log(`[app] system id sync failed: ${err.message}`),
+  );
+}
 await refreshParallelismGateCache();
 applyAutoRecoveryPolicy(host.gateway, store.policy);
 for (const room of store.rooms) {
@@ -2196,19 +2463,25 @@ function withHostApprovalMeta(approval) {
 const smtpConfig = smtpConfigFromEnv();
 const smtpClient = smtpConfig ? new SmtpClient(smtpConfig) : null;
 if (smtpClient) log(`[app] operator email enabled via ${smtpConfig.host}:${smtpConfig.port}`);
+const operatorSystemActor = () => normalizeActor({ id: "operator", kind: "system", name: "operator" });
 const notifier = new OperatorNotifier({
   getPolicy: () => store.policy,
-  sendRoom: async (roomId, text) => {
+  sendRoom: async (roomId, text, meta = {}) => {
     const room = store.room(roomId);
     if (!room) throw new Error("operator room not found");
-    await sendAsRoom(roomId, { threadId: "main", text });
+    const payload = typeof text === "string" ? { threadId: "main", text, intent: "system_notice" } : text;
+    await sendControlMessage(roomId, payload, {
+      event: meta?.event ?? "operator_notify",
+      actor: normalizeActor(meta?.actor) ?? operatorSystemActor(),
+    });
   },
   sendEmail: smtpClient ? ({ to, subject, text }) => smtpClient.send({ to, subject, text }) : null,
 });
 const logPatrol = new LogPatrol({
   issueStore: issues,
   logsSummary: () => logsSummary(),
-  notify: (payload) => notifier.notify(payload),
+  notify: (payload) =>
+    notifier.notify({ ...payload, actor: operatorSystemActor(), event: "operator_notify" }),
   log,
 });
 logPatrol.start();
@@ -2367,7 +2640,15 @@ const hostTimer = setInterval(() => {
       hostId: transition.host.id,
       status: transition.to,
     });
-    notifier.notify({ title, text, severity }).catch(() => {});
+    notifier
+      .notify({
+        title,
+        text,
+        severity,
+        actor: operatorSystemActor(),
+        event: "operator_notify",
+      })
+      .catch(() => {});
   }
 }, 30_000);
 hostTimer.unref?.();
@@ -2416,12 +2697,16 @@ async function readRawBody(req, limit = 1024 * 1024) {
 }
 
 const nameOf = new Map([store.human.id, ...store.agents.map((a) => a.id)].map((id) => [id, localpart(id)]));
+if (systemIdentity?.id) nameOf.set(systemIdentity.id, systemIdentity.localpart);
 for (const user of auth.listUsers()) {
   if (user.matrixId) nameOf.set(user.matrixId, user.username);
 }
 
 function displayOf(id) {
   if (id === store.human.id) return store.human.displayName;
+  if (systemIdentity?.id && id === systemIdentity.id) {
+    return systemIdentity.displayName || "系统通知（Agent IM）";
+  }
   const agent = store.agent(id);
   if (agent) return agent.displayName;
   const user = auth.listUsers().find((item) => item.matrixId === id);
@@ -2468,6 +2753,7 @@ function withAvatar(user) {
 }
 
 function isHumanId(id) {
+  if (isSystemIdentityId(id)) return false;
   return id === store.human.id || kinds.get(id) === "human" || remoteUserDirectory.has(id) || false;
 }
 
@@ -2496,7 +2782,7 @@ function strictAutomationMentionIds(text, room, explicit = []) {
   const memberSet = new Set(members);
   const out = [];
   const add = (id) => {
-    if (!memberSet.has(id)) {
+    if (!memberSet.has(id) || isSystemIdentityId(id)) {
       throw Object.assign(new Error(`mention is not a room member: ${id}`), {
         code: "unresolved_mention",
       });
@@ -3947,7 +4233,7 @@ async function updateAgent(agentId, body, actor = null) {
   };
 }
 
-async function approveTool(agentId, body) {
+async function approveTool(agentId, body, authUser = null) {
   const agent = store.agent(agentId);
   if (!agent) throw Object.assign(new Error("agent not found"), { status: 404 });
   const room = store.room(String(body.roomId ?? ""));
@@ -3961,11 +4247,16 @@ async function approveTool(agentId, body) {
   store.save();
   await host.updateAgent(agent);
   store.markRead(room.id, Date.now());
-  const sent = await sendAsRoom(room.id, {
-    threadId: "main",
-    text: `已批准使用 ${addedTool}，请继续完成刚才的任务。`,
-    mentions: [agent.id],
-  });
+  const actor = actorFromUser(authUser ?? store.human);
+  const sent = await sendControlMessage(
+    room.id,
+    {
+      threadId: "main",
+      text: `已批准使用 ${addedTool}，请继续完成刚才的任务。（操作人：${actor?.name ?? displayOf(store.human.id)}）`,
+      mentions: [agent.id],
+    },
+    { event: "tool_approved", actor },
+  );
   log(`[app] tool approved ${agent.id} ${tool}`);
   return { ok: true, eventId: sent.eventId, toolsMode: agent.toolsMode, approvedTools: agent.approvedTools };
 }
@@ -4803,8 +5094,9 @@ async function roomRequestedByAgent({ agentId, roomKind, roomName, targets, reas
       };
     } else if (!result.existing) {
       const leaderName = store.agent(leader)?.displayName ?? leader;
+      const actor = actorFromAgent(requesterAgent);
       try {
-        await sendAsRoom(
+        await sendControlMessage(
           result.room.id,
           {
             threadId: "main",
@@ -4812,7 +5104,7 @@ async function roomRequestedByAgent({ agentId, roomKind, roomName, targets, reas
             mentions: [leader],
             intent: "status",
           },
-          initiator,
+          { event: "room_seed", actor },
         );
         log(`[app] agent room seeded ${result.room.id} by ${leader}`);
       } catch (err) {
@@ -4878,13 +5170,18 @@ async function roomInvitedByAgent({ agentId, roomId, targets = [] }) {
     // gives it a new turn to assign tasks or continue the plan.
     const names = added.map((id) => store.agent(id)?.displayName ?? localpart(id));
     const inviterName = requester.displayName ?? localpart(agentId);
+    const actor = actorFromAgent(requester);
     try {
-      await sendAsRoom(roomId, {
-        threadId: "main",
-        text: `已邀请 ${names.join("、")}。@${inviterName} 请继续推进下一步：分工、任务或当前阻塞。`,
-        mentions: [agentId],
-        intent: "status",
-      });
+      await sendControlMessage(
+        roomId,
+        {
+          threadId: "main",
+          text: `已邀请 ${names.join("、")}。@${inviterName} 请继续推进下一步：分工、任务或当前阻塞。`,
+          mentions: [agentId],
+          intent: "status",
+        },
+        { event: "invite_nudge", actor },
+      );
     } catch (err) {
       log(`[app] invite continuation nudge failed ${roomId}: ${err.message}`);
     }
@@ -5374,11 +5671,15 @@ async function notifyTaskAssigner(task, ownerId, summary, status = "done") {
   const text =
     `@${displayOf(assigner)} 任务 ${task.id}「${task.title}」${label}（${displayOf(ownerId)}）：` +
     `${String(summary ?? "").trim() || "无摘要"}。${next}`;
-  await sendAsRoom(room.id, {
-    threadId: "main",
-    text,
-    mentions: [assigner],
-  });
+  await sendControlMessage(
+    room.id,
+    {
+      threadId: "main",
+      text,
+      mentions: [assigner],
+    },
+    { event: "task_notify", actor: taskActor(task) },
+  );
   writeAudit({
     kind: status === "done" ? "task_done_notify" : "task_status_notify",
     status,
@@ -5504,6 +5805,8 @@ async function setTaskStatusByAgent({
         title: `任务阻塞：${updated.title}`,
         text: `${agentId}: ${summary}`,
         severity: "medium",
+        actor: taskActor(updated),
+        event: "operator_notify",
       })
       .catch(() => {});
   }
@@ -5543,6 +5846,8 @@ async function taskAwaitingByAgent({ taskId, agentId, summary }) {
       title: `任务等待人类：${task.title}`,
       text: `${agentId}: ${summary}`,
       severity: "medium",
+      actor: taskActor(task),
+      event: "operator_notify",
     })
     .catch(() => {});
   return taskView(tasks.get(task.id));
@@ -5581,6 +5886,8 @@ async function taskFailedByAgent({
         title: `任务失败：${updated.title}`,
         text: `${agentId}: ${summary}`,
         severity: "high",
+        actor: taskActor(updated),
+        event: "operator_notify",
       })
       .catch(() => {});
   }
@@ -6282,9 +6589,10 @@ async function dispatchTask(task, by = "human") {
   }
   tasks.dispatch(task.id, by);
   try {
+    const actor = taskActor(task);
     const payload = {
       threadId: "main",
-      text,
+      text: withActorLine(text, actor),
       mentions: owner ? [owner.id] : [],
     };
     // Recurring tasks must not carry taskId: the prompt would tell the agent
@@ -6293,7 +6601,10 @@ async function dispatchTask(task, by = "human") {
       payload.taskId = task.id;
       payload.taskOwner = task.owner;
     }
-    const sent = await sendAsRoom(room.id, payload);
+    const sent = await sendControlMessage(room.id, payload, {
+      event: "task_dispatch",
+      actor,
+    });
     log(`[app] task dispatched ${task.id} room=${room.id}`);
     writeAudit({
       kind: "task_dispatch",
@@ -7013,16 +7324,49 @@ async function checkGoalAttention() {
       reason,
       by: "scheduler",
     });
+    const ownerAgent = goal.ownerId ? store.agent(goal.ownerId) : null;
+    const ownerUser =
+      auth.listUsers().find((item) => item.id === goal.ownerId || item.matrixId === goal.ownerId) ??
+      (goal.ownerId === store.human.id || goal.ownerId === store.human.matrixId ? store.human : null);
+    const actor = ownerAgent
+      ? actorFromAgent(ownerAgent)
+      : ownerUser
+        ? actorFromUser(ownerUser)
+        : normalizeActor({
+            id: typeof goal.ownerId === "string" && goal.ownerId.includes("@") ? goal.ownerId : "scheduler",
+            kind: typeof goal.ownerId === "string" && goal.ownerId.includes("@") ? "human" : "system",
+            name:
+              (typeof goal.ownerId === "string" && goal.ownerId.includes("@")
+                ? goalOwnerName(goal)
+                : "scheduler") || "scheduler",
+          });
     if (goal.roomId && store.room(goal.roomId)) {
-      const mentionId = goalOwnerMentionId(goal);
-      void sendAsRoom(goal.roomId, {
-        text: `目标提醒：${message}`,
-        mentions: mentionId ? [mentionId] : [],
-        intent: "chat",
-      }).catch((err) => log(`[app] goal room reminder failed ${goal.id}: ${err.message}`));
+      const room = store.room(goal.roomId);
+      const ownerMention = goalOwnerMentionId(goal);
+      const mentionId =
+        ownerMention && !isSystemIdentityId(ownerMention)
+          ? ownerMention
+          : room.leaderId && store.agent(room.leaderId) && room.memberIds?.includes(room.leaderId)
+            ? room.leaderId
+            : null;
+      void sendControlMessage(
+        goal.roomId,
+        {
+          text: `目标提醒：${message}`,
+          mentions: mentionId ? [mentionId] : [],
+          intent: "chat",
+        },
+        { event: "goal_attention", actor },
+      ).catch((err) => log(`[app] goal room reminder failed ${goal.id}: ${err.message}`));
     }
     void notifier
-      .notify({ title: "Goal 需要关注", text: message, severity: "high" })
+      .notify({
+        title: "Goal 需要关注",
+        text: message,
+        severity: "high",
+        actor,
+        event: "operator_notify",
+      })
       .catch((err) => log(`[app] goal operator reminder failed ${goal.id}: ${err.message}`));
   }
 }
@@ -7036,6 +7380,11 @@ async function tickTasks() {
     const expired = expireTaskLeases();
     if (expired) log(`[app] expired workspace leases: ${expired}`);
     await checkGoalAttention();
+    try {
+      refreshRemoteSystemIds();
+    } catch (err) {
+      log(`[app] remote system identity refresh failed: ${err.message}`);
+    }
     automationEngine.synchronizeOwners();
     automationEngine.tickSchedule(Date.now());
     // The ledger remains the dispatcher: due() owns dueAt/recurrence and
@@ -7353,7 +7702,7 @@ async function tickTasks() {
   }
 }
 
-async function intake(body) {
+async function intake(body, authUser = null) {
   const problem = String(body.problem ?? "").trim();
   if (problem.length < 5) throw Object.assign(new Error("请把问题描述得具体一点"), { status: 400 });
   if (problem.length > 8000)
@@ -7373,11 +7722,15 @@ async function intake(body) {
     `问题：\n${problem}\n\n` +
     `现有 agent 候选池（优先复用；没有合适能力才建议新建）：\n${candidates || "- 暂无"}\n\n` +
     `请按你的 intake 结构输出，最后给出 RECOMMEND 标签。`;
-  await human.send(dm.room.id, {
-    threadId: "main",
-    text: prompt,
-    mentions: [agent.id],
-  });
+  await sendControlMessage(
+    dm.room.id,
+    {
+      threadId: "main",
+      text: prompt,
+      mentions: [agent.id],
+    },
+    { event: "intake_prompt", actor: actorFromUser(authUser ?? store.human) },
+  );
   store.markRead(dm.room.id, Date.now());
   log(`[app] intake ${agent.id} room=${dm.room.id}`);
   return { room: dm.room, agent: { id: agent.id, displayName: agent.displayName } };
@@ -7687,6 +8040,9 @@ async function createRemoteDm({ kind, target, name, peerId = null, peerHumanId =
 }
 
 async function createDm(body, user = null) {
+  if (isSystemIdentityId(body.humanId) || isSystemIdentityId(body.agentId)) {
+    throw Object.assign(new Error("system identity is not a DM target"), { status: 404 });
+  }
   if (body.humanId) {
     const wanted = String(body.humanId);
     const target = auth.listUsers().find((item) => item.id === wanted || item.matrixId === wanted);
@@ -7786,6 +8142,9 @@ async function createGroup(body, user = null) {
   const rawIds = Array.isArray(body.agentIds) ? body.agentIds : [];
   const ids = [...new Set(rawIds.map(String))];
   const rawHumans = Array.isArray(body.userIds) ? body.userIds : [];
+  if (ids.some((id) => isSystemIdentityId(id)) || rawHumans.some((id) => isSystemIdentityId(id))) {
+    throw Object.assign(new Error("system identity cannot be added as a room member"), { status: 400 });
+  }
   if (!name) throw Object.assign(new Error("群聊需要一个名字"), { status: 400 });
   if (!ids.length && !rawHumans.length) {
     throw Object.assign(new Error("至少选择一个人或 agent"), { status: 400 });
@@ -8095,7 +8454,9 @@ async function addMembers(roomId, body, user = undefined) {
     throw Object.assign(new Error("当前房间的邀请策略不允许你邀请成员"), { status: 403 });
   }
   const raw = Array.isArray(body.agentIds) ? body.agentIds : [];
-  const ids = [...new Set(raw.map(String))].filter((id) => !room.memberIds.includes(id));
+  const ids = [...new Set(raw.map(String))].filter(
+    (id) => !room.memberIds.includes(id) && !isSystemIdentityId(id),
+  );
   const agents = [];
   for (const id of ids) {
     const local = store.agent(id);
@@ -8108,7 +8469,9 @@ async function addMembers(roomId, body, user = undefined) {
     const remote = orgDmTargets().agents.get(id);
     if (remote) agents.push(remote);
   }
-  const humanIds = [...new Set((Array.isArray(body.userIds) ? body.userIds : []).map(String))];
+  const humanIds = [...new Set((Array.isArray(body.userIds) ? body.userIds : []).map(String))].filter(
+    (id) => !isSystemIdentityId(id),
+  );
   if (authEnabled && user !== undefined) {
     const forbidden = agents.filter((agent) => !canInviteAgent(user, agent));
     if (forbidden.length) {
@@ -8373,7 +8736,13 @@ async function adminAddMembers({ room, body, adminUser, actorUser }) {
   };
 }
 
+const roomLeaveQueue = createKeyedSerialQueue();
+
 async function removeHumanMember(roomId, memberId, actor) {
+  return roomLeaveQueue(roomId, () => removeHumanMemberLocked(roomId, memberId, actor));
+}
+
+async function removeHumanMemberLocked(roomId, memberId, actor) {
   const room = store.room(roomId);
   if (!room) throw Object.assign(new Error("room not found"), { status: 404 });
   if (memberId === store.human.id) {
@@ -8391,6 +8760,47 @@ async function removeHumanMember(roomId, memberId, actor) {
   }
   const token = await matrixTokenFor(target);
   if (!token) throw Object.assign(new Error("cannot get Matrix token for member"), { status: 502 });
+  if (controlIdentityMode === "system") {
+    const lastHuman = needsSystemForLastHumanLeave({
+      room,
+      users: auth.listUsers(),
+      leavingMatrixId: memberId,
+    });
+    if (lastHuman) {
+      let stage = "probe";
+      try {
+        await ensureSystemInRoom(roomId, {
+          force: true,
+          inviterPreference: [{ id: memberId, token }],
+        });
+        stage = "confirm";
+      } catch (err) {
+        writeAudit({
+          kind: "control_identity_leave_guard_failed",
+          roomId,
+          memberId,
+          stage,
+          error: String(err?.message ?? err).slice(0, 500),
+        });
+        throw Object.assign(
+          new Error(`cannot ensure system identity before last human leaves: ${err?.message ?? err}`),
+          { status: 503, code: "system_identity_leave_guard_failed" },
+        );
+      }
+    } else {
+      try {
+        await ensureSystemInRoom(roomId, { inviterPreference: [{ id: memberId, token }] });
+      } catch (err) {
+        writeAudit({
+          kind: "control_identity_join_failed",
+          roomId,
+          systemId: systemIdentity?.id ?? null,
+          error: String(err?.message ?? err).slice(0, 500),
+          stage: "human_leave_best_effort",
+        });
+      }
+    }
+  }
   await admin.leave(token, roomId);
   const after = roomAfterHumanLeave({
     room,
@@ -8409,10 +8819,17 @@ async function removeHumanMember(roomId, memberId, actor) {
   store.save();
   await host.syncRoom(roomId);
   if (nextOwner) {
-    await sendAsRoom(roomId, {
-      threadId: "main",
-      text: `系统：owner 已转给 ${displayNameOfUser(nextOwner)}`,
-    }).catch(() => {});
+    const leavingActor = actorFromUser(target);
+    const nextOwnerId = nextOwner.matrixId ?? nextOwner.id;
+    await sendControlMessage(
+      roomId,
+      {
+        threadId: "main",
+        text: `owner 已转给 ${displayNameOfUser(nextOwner)}`,
+        mentions: nextOwnerId ? [nextOwnerId] : [],
+      },
+      { event: "room_notice", actor: leavingActor },
+    ).catch(() => {});
     writeAudit({
       kind: "room_owner_transfer",
       roomId,
@@ -8425,20 +8842,28 @@ async function removeHumanMember(roomId, memberId, actor) {
     await host
       .setRoomPaused({ roomId, paused: true, by: actor?.id ?? "local" })
       .catch((err) => log(`[app] auto-pause ${roomId} failed: ${err.message}`));
-    await sendAsRoom(roomId, {
-      threadId: "main",
-      text: `系统：${displayNameOfUser(target)} 已退出房间；没有人类成员，房间已自动暂停。`,
-    }).catch(() => {});
+    await sendControlMessage(
+      roomId,
+      {
+        threadId: "main",
+        text: `${displayNameOfUser(target)} 已退出房间；没有人类成员，房间已自动暂停。`,
+      },
+      { event: "room_notice", actor: actorFromUser(target) },
+    ).catch(() => {});
     writeAudit({
       kind: "room_auto_pause_humanless",
       roomId,
       by: actor?.id ?? "local",
     });
   } else {
-    await sendAsRoom(roomId, {
-      threadId: "main",
-      text: `系统：${displayNameOfUser(target)} 已退出房间`,
-    }).catch(() => {});
+    await sendControlMessage(
+      roomId,
+      {
+        threadId: "main",
+        text: `${displayNameOfUser(target)} 已退出房间`,
+      },
+      { event: "room_notice", actor: actorFromUser(target) },
+    ).catch(() => {});
   }
   writeAudit({
     kind: "room_member_remove",
@@ -9719,7 +10144,6 @@ function turnVisible(user, turn) {
   return Boolean(room && canAccessRoom(user, room));
 }
 
-let orgHost = null;
 let orgInternalUrl = null;
 let federationState = null;
 let federationDns = null;
@@ -11465,6 +11889,8 @@ async function handleApi(req, res, url) {
 详情：${details.context || details.stack || "—"}`,
           severity: issue.severity,
           issueId: issue.id,
+          actor: operatorSystemActor(),
+          event: "operator_notify",
         })
         .catch(() => {});
     }
@@ -12610,7 +13036,7 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && url.pathname === "/api/intake") {
     requireAdminOrLocal(authUser);
     const body = await readBody(req);
-    return json(res, 200, await intake(body));
+    return json(res, 200, await intake(body, authUser));
   }
 
   if (req.method === "GET" && url.pathname === "/api/usage") {
@@ -14974,7 +15400,7 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && parts[1] === "agents" && parts[3] === "approve-tool" && parts.length === 4) {
     const agentId = decodeURIComponent(parts[2]);
     const body = await readBody(req);
-    return json(res, 200, await approveTool(agentId, body));
+    return json(res, 200, await approveTool(agentId, body, authUser));
   }
 
   if (req.method === "GET" && parts[1] === "agents" && parts[3] === "knowledge" && parts.length === 4) {
@@ -15363,7 +15789,7 @@ async function discoverJoinedRoomsFor(viewer) {
     const existing = store.room(roomId);
     if (existing) {
       try {
-        const members = await client.members(roomId);
+        const members = filterParticipantIds(await client.members(roomId), systemIds);
         if (members.length && members.join("\u0000") !== (existing.memberIds ?? []).join("\u0000")) {
           const others = members.filter((m) => !selfIds.has(m));
           const patch = { memberIds: members };
@@ -15377,12 +15803,12 @@ async function discoverJoinedRoomsFor(viewer) {
     }
     let members;
     try {
-      members = await client.members(roomId);
+      members = filterParticipantIds(await client.members(roomId), systemIds);
     } catch {
       continue;
     }
     if (!members?.length) continue;
-    const others = members.filter((m) => !selfIds.has(m));
+    const others = members.filter((m) => !selfIds.has(m) && !isSystemIdentityId(m));
     // Skip the homeserver's own service/admin room (Tuwunel's @conduit bot).
     if (others.every((id) => /^@(conduit|server):/i.test(id))) continue;
     const kind = members.length === 2 ? "dm" : "group";
@@ -15799,6 +16225,7 @@ async function startFederation(prep, endpoints) {
       port: prep.port,
       caCert: prep.assets.caCertPem,
       masterMatrixId: store.human.matrixId ?? store.human.id,
+      systemMatrixId: systemIdentity?.id ?? "",
     });
     refreshFederationCaBundle();
     const dnsBind = String(process.env.AGENT_IM_FEDERATION_DNS_BIND ?? "").trim();
@@ -15857,6 +16284,7 @@ async function initOrgNetwork() {
               port: fedPrep.port,
               caCert: fedPrep.assets.caCertPem,
               masterMatrixId: store.human.matrixId ?? store.human.id,
+              systemMatrixId: systemIdentity?.id ?? "",
             },
           }
         : {}),
@@ -15888,6 +16316,11 @@ async function initOrgNetwork() {
       });
     }
     log(`[org-network] host=${orgHost.hostId} master=${orgHost.masterId} endpoints=${endpoints.join(",")}`);
+    try {
+      refreshRemoteSystemIds();
+    } catch (refreshErr) {
+      log(`[app] remote system identity refresh failed: ${refreshErr.message}`);
+    }
     syncOrgDirectory();
     const directoryTimer = setInterval(syncOrgDirectory, 5000);
     directoryTimer.unref?.();

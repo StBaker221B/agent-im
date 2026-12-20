@@ -230,3 +230,167 @@ export function collectRemoteSystemIds(hosts = [], { kinds = null, onRejected = 
   }
   return { systemIds, rejected };
 }
+
+const SYSTEM_LOCALPART_MAX = 32;
+const SYSTEM_DISPLAY_NAME_MAX = 80;
+const CONTROL_MODES = new Set(["auto", "off"]);
+
+function configError(message, code = "invalid_system_localpart") {
+  return Object.assign(new Error(message), { code });
+}
+
+export function collectOrgSystemIds(orgs = [], { kinds = null, onRejected = null } = {}) {
+  const hosts = [];
+  for (const org of Array.isArray(orgs) ? orgs : []) {
+    if (!org || org.dissolved) continue;
+    for (const host of org.hosts ?? []) hosts.push(host);
+  }
+  return collectRemoteSystemIds(hosts, { kinds, onRejected });
+}
+
+export function validateSystemLocalpart(localpart) {
+  const value = typeof localpart === "string" ? localpart.trim() : "";
+  if (!value) throw configError("system localpart is required");
+  if (value.length > SYSTEM_LOCALPART_MAX) {
+    throw configError(`system localpart must be at most ${SYSTEM_LOCALPART_MAX} characters`);
+  }
+  if (!isSystemLocalpart(value)) {
+    throw configError("system localpart must stay inside the reserved agentim-system namespace");
+  }
+  return value;
+}
+
+export function validateSystemIdentityConfig({ id, localpart } = {}) {
+  const parsed = parseMatrixId(id);
+  if (!parsed) throw configError("system identity id must be a Matrix user id");
+  const local = validateSystemLocalpart(localpart ?? parsed.localpart);
+  if (parsed.localpart !== local) {
+    throw configError("system identity id localpart does not match configured localpart");
+  }
+  return { id: String(id).trim(), localpart: local, domain: parsed.domain };
+}
+
+function sanitizeSystemSuffix(value) {
+  return (
+    String(value ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._=-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, SYSTEM_LOCALPART_MAX - "agentim-system-".length) || "node"
+  );
+}
+
+export function resolveSystemLocalpart({ nodeName = "", sharedHomeserver = false, env = {} } = {}) {
+  const explicit = String(env?.AGENT_IM_SYSTEM_LOCALPART ?? "").trim();
+  if (explicit) return validateSystemLocalpart(explicit);
+  if (sharedHomeserver && nodeName) {
+    const local = `agentim-system-${sanitizeSystemSuffix(nodeName)}`.slice(0, SYSTEM_LOCALPART_MAX);
+    return validateSystemLocalpart(local);
+  }
+  return "agentim-system";
+}
+
+export function defaultSystemDisplayName({ hostName = "", env = {} } = {}) {
+  const explicit = String(env?.AGENT_IM_SYSTEM_DISPLAY_NAME ?? "").trim();
+  if (explicit) return explicit.slice(0, SYSTEM_DISPLAY_NAME_MAX);
+  const host = String(hostName ?? "").trim();
+  return (host ? `系统通知（Agent IM · ${host}）` : "系统通知（Agent IM）").slice(0, SYSTEM_DISPLAY_NAME_MAX);
+}
+
+export function resolveControlIdentityMode({ env = {}, systemIdentity = null } = {}) {
+  const raw = String(env?.AGENT_IM_CONTROL_IDENTITY ?? "auto")
+    .trim()
+    .toLowerCase();
+  if (!CONTROL_MODES.has(raw)) {
+    throw configError(
+      `invalid AGENT_IM_CONTROL_IDENTITY mode: ${raw || "(empty)"}`,
+      "invalid_control_identity_mode",
+    );
+  }
+  if (raw === "off") return { mode: "legacy", reason: "disabled" };
+  if (systemIdentity && systemIdentity.enabled !== false) return { mode: "system", reason: "configured" };
+  return { mode: "legacy", reason: "system_identity_not_configured" };
+}
+
+export function normalizeSystemIdentity(raw, { env = {} } = {}) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const validated = validateSystemIdentityConfig({ id: raw.id, localpart: raw.localpart });
+  const displayName =
+    String(raw.displayName ?? "")
+      .trim()
+      .slice(0, SYSTEM_DISPLAY_NAME_MAX) || defaultSystemDisplayName({ env });
+  const clean = {
+    version: 1,
+    id: validated.id,
+    localpart: validated.localpart,
+    displayName,
+    enabled: raw.enabled !== false,
+  };
+  if (typeof raw.createdAt === "string" && raw.createdAt) clean.createdAt = raw.createdAt;
+  if (typeof raw.updatedAt === "string" && raw.updatedAt) clean.updatedAt = raw.updatedAt;
+  if (raw.secrets && typeof raw.secrets === "object" && !Array.isArray(raw.secrets)) {
+    clean.secrets = { ...raw.secrets };
+  }
+  return clean;
+}
+
+export function actorFromUser(user, fallbackName = "") {
+  if (!user) return null;
+  const id = user.matrixId ?? user.id ?? "";
+  const name = user.displayName || user.username || fallbackName || id;
+  return normalizeActor({ id, kind: "human", name });
+}
+
+export function actorFromAgent(agent) {
+  if (!agent) return null;
+  return normalizeActor({
+    id: agent.id,
+    kind: "agent",
+    name: agent.displayName || agent.name || agent.id,
+  });
+}
+
+export function actorFromAutomation(rule, fallbackId = "") {
+  const id = rule?.id ?? fallbackId;
+  if (!id) return null;
+  return normalizeActor({
+    id: `automation:${id}`,
+    kind: "automation",
+    name: rule?.name || String(id),
+  });
+}
+
+export function actorFromTask(
+  task,
+  { authUsers = [], agents = [], human = null, automationRules = [] } = {},
+) {
+  const origin = task?.origin ?? null;
+  if (
+    origin &&
+    (origin.kind === "automation" || origin.source === "automation" || origin.source === "automation_effect")
+  ) {
+    const ruleId = origin.ruleId ?? origin.automationId ?? null;
+    const rule = (ruleId && automationRules.find((item) => item?.id === ruleId)) || null;
+    return actorFromAutomation(
+      rule ?? { id: ruleId ?? "automation", name: rule?.name },
+      ruleId ?? "automation",
+    );
+  }
+  const createdBy = task?.createdBy ?? null;
+  if (!createdBy) return null;
+  const user =
+    authUsers.find((item) => item?.id === createdBy || item?.matrixId === createdBy) ??
+    (human && (human.id === createdBy || human.matrixId === createdBy) ? human : null);
+  if (user) return actorFromUser(user);
+  const agent = agents.find((item) => item?.id === createdBy || item?.matrixId === createdBy);
+  if (agent) return actorFromAgent(agent);
+  return normalizeActor({ id: String(createdBy), kind: "human", name: String(createdBy) });
+}
+
+export function controlActorLine(actor, { label = "发起人" } = {}) {
+  const clean = normalizeActor(actor);
+  if (!clean) return "";
+  const prefix = clean.kind === "automation" ? "自动化规则" : label;
+  return `${prefix}：${clean.name || clean.id}`;
+}

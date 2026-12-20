@@ -26,6 +26,7 @@ import {
 import {
   createAdminSetEvent,
   createBindHostEvent,
+  createHostUpdateEvent,
   createDissolveEvent,
   createHostCert,
   createInviteEvent,
@@ -299,6 +300,7 @@ export class DecentralizedHost {
       port: Number(matrixInput.port) || 0,
       caCert: String(matrixInput.caCert ?? "").trim(),
       masterMatrixId: String(matrixInput.masterMatrixId ?? "").trim(),
+      systemMatrixId: String(matrixInput.systemMatrixId ?? "").trim(),
     };
     this.endpoint = String(endpoint ?? "").replace(/\/+$/, "");
     this.endpoints =
@@ -406,6 +408,7 @@ export class DecentralizedHost {
     }
     if (persisted) this.#loadState(persisted);
     this.#pruneDirectories();
+    this.publishHostMatrixToOrgs();
     this.#save();
   }
 
@@ -534,12 +537,14 @@ export class DecentralizedHost {
       ...(Number(m.port) > 0 ? { matrixPort: Number(m.port) } : {}),
       ...(m.caCert ? { matrixCaCert: m.caCert } : {}),
       ...(m.masterMatrixId ? { masterMatrixId: m.masterMatrixId } : {}),
+      ...(m.systemMatrixId ? { systemMatrixId: m.systemMatrixId } : {}),
     };
   }
 
   /** Update the Matrix federation details advertised in public info and org events. */
   setMatrixInfo(matrix = {}) {
     const prev = this.matrix;
+    const before = JSON.stringify(this.#matrixFields());
     this.matrix = {
       serverName: String(matrix.serverName ?? prev.serverName ?? "")
         .trim()
@@ -547,8 +552,51 @@ export class DecentralizedHost {
       port: Number(matrix.port ?? prev.port) || 0,
       caCert: String(matrix.caCert ?? prev.caCert ?? "").trim(),
       masterMatrixId: String(matrix.masterMatrixId ?? prev.masterMatrixId ?? "").trim(),
+      systemMatrixId: String(matrix.systemMatrixId ?? prev.systemMatrixId ?? "").trim(),
     };
+    if (JSON.stringify(this.#matrixFields()) !== before && this.orgEvents) {
+      this.publishHostMatrixToOrgs();
+    }
     return { ...this.matrix };
+  }
+
+  /** Publish changed Matrix metadata (incl. systemMatrixId) to existing active orgs. */
+  publishHostMatrixToOrgs() {
+    if (!this.orgEvents) return 0;
+    const matrix = this.#matrixFields();
+    let published = 0;
+    for (const orgId of [...this.orgEvents.keys()]) {
+      const state = this.#orgState(orgId);
+      if (!state || state.dissolved) continue;
+      const existing = state.hosts?.[this.host.id];
+      if (!existing || existing.status !== "active") continue;
+      const changed = [
+        "matrixServerName",
+        "matrixPort",
+        "matrixCaCert",
+        "masterMatrixId",
+        "systemMatrixId",
+      ].some((key) => (existing[key] ?? null) !== (matrix[key] ?? null));
+      if (!changed) continue;
+      try {
+        const event = createHostUpdateEvent(this.master, state, this.host, {
+          endpoint: this.endpoint,
+          endpoints: this.endpoints,
+          hostName: this.name,
+          ts: this.now(),
+          ...matrix,
+        });
+        const result = this.#mergeOrgEvent([], event);
+        if (!result.rejected?.length) published += 1;
+      } catch {
+        // Never block local startup/profile updates on a single org ledger.
+      }
+    }
+    if (published) {
+      this.#audit("org_host_updated", { orgs: published });
+      if (this.dir) this.#save();
+    }
+    return published;
   }
 
   /** Push local master profile changes into every joined org ledger. */
@@ -1965,6 +2013,7 @@ export class DecentralizedHost {
           endpoints: [],
           matrixServerName: host.matrixServerName || "",
           masterMatrixId: host.masterMatrixId || "",
+          systemMatrixId: host.systemMatrixId || "",
           orgIds: [],
           orgNames: [],
         };
@@ -1978,6 +2027,7 @@ export class DecentralizedHost {
         if (host.name && (entry.name === hostId || !entry.name)) entry.name = host.name;
         if (!entry.matrixServerName && host.matrixServerName) entry.matrixServerName = host.matrixServerName;
         if (!entry.masterMatrixId && host.masterMatrixId) entry.masterMatrixId = host.masterMatrixId;
+        if (!entry.systemMatrixId && host.systemMatrixId) entry.systemMatrixId = host.systemMatrixId;
         if (!entry.orgIds.includes(orgId)) {
           entry.orgIds.push(orgId);
           entry.orgNames.push(state.name || orgId);

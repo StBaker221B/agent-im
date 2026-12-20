@@ -88,3 +88,38 @@ test("matrix client send queues during outage and retries the same txnId once", 
   assert.equal(puts[0].url.includes(encodeURIComponent(queued.txnId)), true);
   client.outbox.stop();
 });
+
+test("matrix outbox retries HTTP 408 instead of dropping the entry", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agentim-outbox-408-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = matrixOutboxPath(dir, "@a:localhost", "http://127.0.0.1:1");
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    if (calls <= 2) {
+      return new Response(JSON.stringify({ errcode: "M_UNKNOWN", error: "timeout" }), {
+        status: 408,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ event_id: "$event-408" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const client = new MatrixClient({
+    homeserver: "http://127.0.0.1:1",
+    userId: "@a:localhost",
+    accessToken: "secret-token",
+    fetchImpl,
+    outboxPath: path,
+    outboxRetryMinMs: 10,
+    outboxRetryMaxMs: 20,
+  });
+  const queued = await client.send("!r:localhost", { text: "retry 408" });
+  assert.equal(queued.queued, true);
+  assert.equal(client.outbox.size(), 1);
+  await waitFor(() => client.outbox.size() === 0, "408 entry retried and delivered");
+  assert.equal(calls, 3);
+  client.outbox.stop();
+});

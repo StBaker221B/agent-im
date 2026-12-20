@@ -76,7 +76,7 @@ curl http://127.0.0.1:18000/api/hub/v1/info
 curl -i http://127.0.0.1:18000/api/agents   # 期望 403 hub_role_forbidden
 ```
 
-模式 S 的边缘节点把 `state.json.homeserver` 指向 hub 的 `AGENT_IM_HUB_HOMESERVER`（共享 homeserver），用 `AGENT_IM_ROLE=edge` 启动即可通过同一 homeserver 收发；真实 Tuwunel 与完整 attach 消费流程在 P2 联调。
+模式 S 的边缘节点把 `state.json.homeserver` 指向 hub 的 `AGENT_IM_HUB_HOMESERVER`（共享 homeserver），用 `AGENT_IM_ROLE=edge` 启动即可通过同一 homeserver 收发；完整 attach 消费流程在 P2 联调。
 
 ## 6. 已知边界 / 未覆盖（P1 时间盒）
 

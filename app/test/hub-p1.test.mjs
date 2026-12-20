@@ -811,6 +811,39 @@ test("hub role P1: redline guard, invite/attach, signed sync skeleton, redaction
   });
   assert.equal(derivedSpoofRes.status, 403);
   assert.equal((await derivedSpoofRes.json()).code, "host_id_mismatch");
+  const missingHostInvite = await invite({
+    orgId: "org-p1",
+    inviteId: "inv-missing-host",
+    code: "invite-code-missing-host",
+    ttlMs: 60_000,
+  });
+  assert.equal(missingHostInvite.status, 200);
+  const missingHostIdentity = createIdentity("host", { name: "edge-missing-host" });
+  const missingHostBody = JSON.stringify({
+    orgId: "org-p1",
+    publicKey: missingHostIdentity.publicKey,
+    inviteId: "inv-missing-host",
+    code: "invite-code-missing-host",
+    certFingerprint: "fingerprint-missing-host",
+    serverName: "edge-missing-host.p1.test",
+    mode: "S",
+  });
+  const missingHostHeaders = {
+    ...hubSignedHeaders({
+      identity: missingHostIdentity,
+      method: "POST",
+      path: "/api/hub/v1/attach",
+      bodyText: missingHostBody,
+    }),
+    "Content-Type": "application/json",
+  };
+  const missingHostRes = await fetch(base + "/api/hub/v1/attach", {
+    method: "POST",
+    headers: missingHostHeaders,
+    body: missingHostBody,
+  });
+  assert.equal(missingHostRes.status, 400);
+  assert.equal((await missingHostRes.json()).code, "invalid_request");
 
   // Signed push/pull/heartbeat skeleton with idempotency and rollback detection.
   const pushBody1 = {
@@ -1023,6 +1056,7 @@ test("hub role P1: redline guard, invite/attach, signed sync skeleton, redaction
     "invite-code-restart",
     "invite-code-spoof-1",
     "invite-code-spoof-2",
+    "invite-code-missing-host",
     "payload-secret-one",
     "payload-secret-two",
   ];

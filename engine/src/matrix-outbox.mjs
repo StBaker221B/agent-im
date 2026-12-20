@@ -151,7 +151,7 @@ export class MatrixSendOutbox {
           this.log(`outbox delivered txn=${entry.txnId}`);
         } catch (err) {
           const status = Number(err?.status);
-          if (Number.isFinite(status) && status >= 400 && status < 500 && status !== 429) {
+          if (Number.isFinite(status) && status >= 400 && status < 500 && status !== 408 && status !== 429) {
             this.entries.shift();
             this.save();
             this.log(`outbox dropped txn=${entry.txnId} code=${err?.errcode || status}`);

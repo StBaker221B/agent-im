@@ -425,7 +425,12 @@ export async function runHubServer({
       return;
     }
     const derivedHostId = hostIdForPublicKey(publicKey);
-    if (body.hostId !== undefined && body.hostId !== null && String(body.hostId).trim() !== hostId) {
+    const bodyHostId = typeof body.hostId === "string" ? body.hostId.trim() : "";
+    if (!bodyHostId) {
+      failAttach(400, "hostId is required", "invalid_request", { hostId });
+      return;
+    }
+    if (bodyHostId !== hostId) {
       failAttach(403, "signed host does not match hostId", "host_id_mismatch", { hostId });
       return;
     }

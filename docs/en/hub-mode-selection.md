@@ -76,7 +76,7 @@ curl http://127.0.0.1:18000/api/hub/v1/info
 curl -i http://127.0.0.1:18000/api/agents   # expect 403 hub_role_forbidden
 ```
 
-A Mode S edge points its `state.json.homeserver` at the hub's `AGENT_IM_HUB_HOMESERVER` (shared homeserver) and runs with `AGENT_IM_ROLE=edge` to send/receive through the same homeserver; real Tuwunel and full attach consumption are P2 integration.
+A Mode S edge points its `state.json.homeserver` at the hub's `AGENT_IM_HUB_HOMESERVER` (shared homeserver) and runs with `AGENT_IM_ROLE=edge` to send/receive through the same homeserver; full attach consumption is P2 integration.
 
 ## 6. Known Boundaries / Not Covered (P1 Timebox)
 

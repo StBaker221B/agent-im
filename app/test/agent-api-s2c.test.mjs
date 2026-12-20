@@ -717,6 +717,28 @@ test("external S2c: SSE events cursors, replay, concurrency, CLI/MCP events", as
   assert.equal(badHeader.data.code, "invalid_cursor");
   assert.match(badHeader.headers.get("content-type"), /application\/json/i);
 
+  // Strict cursor validation: trailing junk or padding is rejected as JSON 400.
+  for (const badValue of [`${backlogCursors[0]}!`, `${backlogCursors[0]}=`]) {
+    const strictEvents = await api(base, `/api/agent/v1/events?after=${encodeURIComponent(badValue)}`, {
+      token: tInvalid,
+    });
+    assert.equal(strictEvents.status, 400, JSON.stringify(strictEvents.data));
+    assert.equal(strictEvents.data.code, "invalid_cursor");
+    assert.match(strictEvents.headers.get("content-type"), /application\/json/i);
+    assert.equal(strictEvents.text.includes("text/event-stream"), false);
+    const strictWait = await api(base, `/api/agent/v1/wait?timeout=0&after=${encodeURIComponent(badValue)}`, {
+      token: tInvalid,
+    });
+    assert.equal(strictWait.status, 400, JSON.stringify(strictWait.data));
+    assert.equal(strictWait.data.code, "invalid_cursor");
+    const strictHeader = await api(base, "/api/agent/v1/events", {
+      token: tInvalid,
+      headers: { "Last-Event-ID": badValue },
+    });
+    assert.equal(strictHeader.status, 400);
+    assert.equal(strictHeader.data.code, "invalid_cursor");
+  }
+
   // Events cursor -> wait after; wait nextCursor -> events after.
   const waitAfterSse = await api(
     base,
@@ -793,6 +815,111 @@ test("external S2c: SSE events cursors, replay, concurrency, CLI/MCP events", as
   const seenIds = new Set([...backlogIds, liveEventId]);
   assert.equal(seenIds.size, 4);
   sseReconnect.close();
+
+  // Same createdAt pair: sorting and cursor filtering must use one comparator,
+  // otherwise the second event is lost after the first event's cursor.
+  const sameTs = Date.now() + 1000;
+  matrix.seedEvent(ROOM_A, {
+    event_id: "$case-a",
+    sender: ADMIN,
+    origin_server_ts: sameTs,
+    type: "m.room.message",
+    content: {
+      msgtype: "m.text",
+      body: "@alpha same timestamp a",
+      "m.mentions": { user_ids: [ALPHA] },
+    },
+  });
+  matrix.seedEvent(ROOM_A, {
+    event_id: "$case-B",
+    sender: ADMIN,
+    origin_server_ts: sameTs,
+    type: "m.room.message",
+    content: {
+      msgtype: "m.text",
+      body: "@alpha same timestamp b",
+      "m.mentions": { user_ids: [ALPHA] },
+    },
+  });
+  const sameWait = await waitFor(
+    async () => {
+      const res = await api(base, `/api/agent/v1/wait?timeout=0&after=${encodeURIComponent(liveInbox.id)}`, {
+        token: tInterop,
+      });
+      if (res.status !== 200) return null;
+      const events = res.data.events ?? [];
+      const ids = events.map((evt) => evt.eventId);
+      return ids.includes("$case-a") && ids.includes("$case-B") ? events : null;
+    },
+    "same-timestamp inbox pair",
+    15_000,
+    150,
+  );
+  const sameWaitIds = sameWait.map((evt) => evt.eventId);
+  assert.equal(sameWait.find((evt) => evt.eventId === "$case-a").createdAt, sameTs);
+  assert.equal(sameWait.find((evt) => evt.eventId === "$case-B").createdAt, sameTs);
+  const sseSame = openSse(base, `/api/agent/v1/events?after=${encodeURIComponent(liveInbox.id)}`, {
+    token: tHeader,
+  });
+  assert.equal((await sseSame.responsePromise).status, 200);
+  await sseSame.waitFor((state) => state.events.find((evt) => evt.event === "ready"), "same-ts ready");
+  const sameInbox = await sseSame.waitFor((state) => {
+    const inbox = state.events.filter((evt) => evt.event === "inbox");
+    return inbox.length >= 2 ? inbox : null;
+  }, "same-ts replay");
+  assert.deepEqual(
+    sameInbox.slice(0, 2).map((evt) => evt.data.eventId),
+    sameWaitIds,
+  );
+  const firstSame = sameInbox[0];
+  const secondSame = sameInbox[1];
+  assert.notEqual(firstSame.data.eventId, secondSame.data.eventId);
+  const sseSameAfter = openSse(base, `/api/agent/v1/events?after=${encodeURIComponent(firstSame.id)}`, {
+    token: tPriority,
+  });
+  assert.equal((await sseSameAfter.responsePromise).status, 200);
+  await sseSameAfter.waitFor(
+    (state) => state.events.find((evt) => evt.event === "ready"),
+    "same-ts after ready",
+  );
+  const sameAfterInbox = await sseSameAfter.waitFor((state) => {
+    const inbox = state.events.filter((evt) => evt.event === "inbox");
+    return inbox.length >= 1 ? inbox : null;
+  }, "same-ts after replay");
+  assert.equal(sameAfterInbox[0].data.eventId, secondSame.data.eventId);
+  assert.equal(sameAfterInbox[0].id, secondSame.id);
+  sseSameAfter.close();
+  const waitSameAfter = await api(
+    base,
+    `/api/agent/v1/wait?timeout=0&after=${encodeURIComponent(firstSame.id)}`,
+    { token: tInterop },
+  );
+  assert.equal(waitSameAfter.status, 200, JSON.stringify(waitSameAfter.data));
+  assert.ok(
+    waitSameAfter.data.events.some((evt) => evt.eventId === secondSame.data.eventId),
+    "wait after first same-timestamp event must include the second",
+  );
+  assert.equal(
+    waitSameAfter.data.events.some((evt) => evt.eventId === firstSame.data.eventId),
+    false,
+  );
+  sseSame.close();
+  const sseSameHeader = openSse(base, "/api/agent/v1/events", {
+    token: tPriority,
+    headers: { "Last-Event-ID": firstSame.id },
+  });
+  assert.equal((await sseSameHeader.responsePromise).status, 200);
+  await sseSameHeader.waitFor(
+    (state) => state.events.find((evt) => evt.event === "ready"),
+    "same-ts header ready",
+  );
+  const sameHeaderInbox = await sseSameHeader.waitFor((state) => {
+    const inbox = state.events.filter((evt) => evt.event === "inbox");
+    return inbox.length >= 1 ? inbox : null;
+  }, "same-ts header replay");
+  assert.equal(sameHeaderInbox[0].data.eventId, secondSame.data.eventId);
+  sseSameHeader.close();
+  await new Promise((resolveWait) => setTimeout(resolveWait, 150));
 
   // T-S2-10: concurrency limit per token, Retry-After, independent wait quota, release on close.
   const sseA = openSse(base, "/api/agent/v1/events", { token: tConcurrency });

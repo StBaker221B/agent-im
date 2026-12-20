@@ -9544,21 +9544,31 @@ function encodeAgentCursor(record) {
 }
 
 function decodeAgentCursor(value) {
+  const text = String(value ?? "");
+  // Strict canonical base64url: reject padding, trailing junk and non-canonical
+  // encodings that Buffer.from would otherwise accept leniently.
+  if (!/^[A-Za-z0-9_-]+$/.test(text)) return null;
   try {
-    const raw = Buffer.from(String(value), "base64url").toString("utf8");
+    const raw = Buffer.from(text, "base64url").toString("utf8");
     const match = /^v1:(\d+):(.+)$/s.exec(raw);
     if (!match) return null;
     const createdAt = Number(match[1]);
     if (!Number.isFinite(createdAt)) return null;
-    return { createdAt, eventId: match[2] };
+    const eventId = match[2];
+    if (encodeAgentCursor({ createdAt, eventId }) !== text) return null;
+    return { createdAt, eventId };
   } catch {
     return null;
   }
 }
 
+function compareInboxEventIds(left, right) {
+  return String(left ?? "").localeCompare(String(right ?? ""));
+}
+
 function compareInboxOrder(left, right) {
   const at = (Number(left.createdAt) || 0) - (Number(right.createdAt) || 0);
-  return at !== 0 ? at : String(left.eventId).localeCompare(String(right.eventId));
+  return at !== 0 ? at : compareInboxEventIds(left.eventId, right.eventId);
 }
 
 function inboxEventsForAgent(agentId) {
@@ -9569,7 +9579,9 @@ function afterAgentCursor(record, cursor) {
   if (!cursor) return true;
   const at = Number(record.createdAt) || 0;
   if (at !== cursor.createdAt) return at > cursor.createdAt;
-  return String(record.eventId) > cursor.eventId;
+  // Must use the same comparator as compareInboxOrder, otherwise events with
+  // equal createdAt can be sorted before the cursor yet filtered out (lost).
+  return compareInboxEventIds(record.eventId, cursor.eventId) > 0;
 }
 
 function agentInboxEventView(record) {

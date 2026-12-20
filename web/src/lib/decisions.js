@@ -16,7 +16,37 @@ const STATUS_OPENER =
   /^(?:继续中|状态如下|已生效|已完成|现状|进度|进展|状态|结果|汇报|回报|总结|执行完毕|自测通过|测试通过|已提交|已推送|已合并|已部署|已修复|已收到|已确认|收到|完毕|完成了|DONE\b|BLOCK\b|FAIL\b|Done\b|Completed\b|Status\b)/iu;
 
 const DESCRIPTIVE_MENTION =
-  /(?:待|等待|等|由|交由|留给|需|需要|要等|仍待|尚待|还需|风险|阻塞)\s*(?:@?[\p{L}\p{N}._=-]+(?::[A-Za-z0-9.-]+)?\s*)?(?:确认|决定|拍板|批准|授权|放行)/u;
+  /(?:待|等待|等|由|交由|留给|需|需要|要等|仍待|尚待|还需|风险|阻塞)\s*(?:@[\p{L}\p{N}._=-]+(?::[A-Za-z0-9.-]+)?|[A-Za-z][A-Za-z0-9._=-]*)?\s*(?:确认|决定|拍板|批准|授权|放行)/u;
+
+const CLAUSE_BOUNDARY = /[。！？!?；;]|(?<![0-9])\.(?=\s|$)/g;
+const COMPLETED_AFTER_MENTION =
+  /^(?:[事项工作流程检查任务进度内容问题]{0,8})?[，,\s]*(?:已经|已)(?:全部|都)?(?:完成|解决|解除|结束|取消|关闭)|^[，,\s]*不继续/u;
+
+function clauseBefore(text, index) {
+  const prior = text.slice(0, index);
+  let start = 0;
+  CLAUSE_BOUNDARY.lastIndex = 0;
+  let match;
+  while ((match = CLAUSE_BOUNDARY.exec(prior))) {
+    start = match.index + match[0].length;
+  }
+  return prior.slice(start);
+}
+
+function hasPriorNarrativeMention(text, index) {
+  const clause = clauseBefore(text, index);
+  const regex = new RegExp(DESCRIPTIVE_MENTION.source, "gu");
+  let match;
+  while ((match = regex.exec(clause))) {
+    const after = clause.slice(match.index + match[0].length);
+    if (COMPLETED_AFTER_MENTION.test(after)) {
+      if (match.index === regex.lastIndex) regex.lastIndex += 1;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
 
 const STRONG_REQUEST_BODIES = [
   "需要你(?:放行|批准|决定|确认|授权|许可|拍板)",
@@ -121,7 +151,7 @@ function findAddressedRequests(text) {
       entry.descriptive = true;
       continue;
     }
-    if (DESCRIPTIVE_MENTION.test(text.slice(0, entry.index))) entry.descriptive = true;
+    if (hasPriorNarrativeMention(text, entry.index)) entry.descriptive = true;
   }
   return matches;
 }

@@ -6,6 +6,7 @@
 // certificate, and ordinary organization changes are signed by a current
 // admin at the active epoch.
 
+import { validateLedgerSystemMatrixId } from "../../../app/system-identity.mjs";
 import {
   canonicalJson,
   compareEvents,
@@ -159,6 +160,11 @@ function matrixHostFields(source = {}) {
     .toLowerCase();
   const caCert = String(source?.matrixCaCert ?? "").trim();
   const masterMatrixId = String(source?.masterMatrixId ?? "").trim();
+  const systemMatrixId = String(source?.systemMatrixId ?? "").trim();
+  const validSystemMatrixId = validateLedgerSystemMatrixId({
+    systemMatrixId,
+    matrixServerName: serverName,
+  });
   const port = Number(source?.matrixPort);
   return {
     ...(serverName && /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/.test(serverName)
@@ -169,6 +175,7 @@ function matrixHostFields(source = {}) {
       ? { matrixCaCert: caCert }
       : {}),
     ...(/^@[^:]+:[^:]+$/.test(masterMatrixId) ? { masterMatrixId } : {}),
+    ...(validSystemMatrixId.ok ? { systemMatrixId: validSystemMatrixId.systemMatrixId } : {}),
   };
 }
 
@@ -187,6 +194,7 @@ export function createJoinEvent(
     matrixPort = 0,
     matrixCaCert = "",
     masterMatrixId = "",
+    systemMatrixId = "",
   } = {},
 ) {
   if (!state?.orgId) throw new Error("org state required");
@@ -221,7 +229,13 @@ export function createJoinEvent(
           endpoint: String(endpoint ?? ""),
           endpoints: endpointList(endpoint, endpoints),
           name: String(hostName ?? ""),
-          ...matrixHostFields({ matrixServerName, matrixPort, matrixCaCert, masterMatrixId }),
+          ...matrixHostFields({
+            matrixServerName,
+            matrixPort,
+            matrixCaCert,
+            masterMatrixId,
+            systemMatrixId,
+          }),
         },
         hostCert,
       },
@@ -243,6 +257,7 @@ export function createBindHostEvent(
     matrixPort = 0,
     matrixCaCert = "",
     masterMatrixId = "",
+    systemMatrixId = "",
   } = {},
 ) {
   const member = state?.members?.[master.id];
@@ -261,7 +276,13 @@ export function createBindHostEvent(
         endpoint: String(endpoint ?? ""),
         endpoints: endpointList(endpoint, endpoints),
         name: String(hostName ?? ""),
-        ...matrixHostFields({ matrixServerName, matrixPort, matrixCaCert, masterMatrixId }),
+        ...matrixHostFields({
+          matrixServerName,
+          matrixPort,
+          matrixCaCert,
+          masterMatrixId,
+          systemMatrixId,
+        }),
       },
       hostCert,
     },
@@ -773,12 +794,27 @@ function applyEvent(state, event) {
   }
 }
 
+function rejectedHostSystemMatrix(event) {
+  if (event.type !== "org.member.join" && event.type !== "org.host.bind") return null;
+  const host = event.data?.host;
+  const raw = typeof host?.systemMatrixId === "string" ? host.systemMatrixId.trim() : "";
+  if (!raw) return null;
+  const result = validateLedgerSystemMatrixId({
+    systemMatrixId: raw,
+    matrixServerName: host.matrixServerName,
+  });
+  if (result.ok) return null;
+  return { hostId: host.hostId ?? null, systemMatrixId: raw, reason: result.reason };
+}
+
 /**
  * Derive organization state from a set of signed events. Unknown/out-of-order
  * events whose parents are missing are returned in `pending` instead of being
  * applied. Invalid events are listed in `rejected` and do not affect state.
+ * `onHostSystemMatrixRejected` lets the caller audit invalid `systemMatrixId`
+ * ledger metadata (the host record itself drops the field).
  */
-export function reduceOrg(events = []) {
+export function reduceOrg(events = [], { onHostSystemMatrixRejected = null } = {}) {
   const list = Array.isArray(events) ? events.filter(Boolean) : [];
   const genesis = list.find((event) => event.type === "org.genesis");
   if (!genesis) throw new Error("org genesis event required");
@@ -797,6 +833,8 @@ export function reduceOrg(events = []) {
     state.events.push(event);
     try {
       applyEvent(state, event);
+      const hostRejection = rejectedHostSystemMatrix(event);
+      if (hostRejection) onHostSystemMatrixRejected?.(hostRejection);
       state.lamport = Math.max(Number(state.lamport ?? 0), Number(event.lamport ?? 0));
       recomputeHeads(state);
     } catch (err) {

@@ -5529,14 +5529,17 @@ async function runDrafts(conn, state) {
   await clickSelector(conn, ".composer .send", "retry room A draft after failure");
   await waitFor(
     conn,
-    `document.querySelector('.composer textarea[name="message"]')?.value === "" && window.__draftSendCalls?.length === 2`,
+    `document.querySelector('.composer textarea[name="message"]')?.value === "" && window.__draftSendCalls?.length === 3`,
     "retry send clears retained draft",
   );
   const afterRetry = await draftEntries();
   const retryCalls = await evaluate(conn, `window.__draftSendCalls`);
   check(
     "retry success clears the retained draft",
-    afterRetry.length === 0 && retryCalls[1]?.mode === "ok" && retryCalls[1]?.text === "draft-retry-A",
+    afterRetry.length === 0 &&
+      retryCalls[1]?.mode === "fail" &&
+      retryCalls[2]?.mode === "ok" &&
+      retryCalls[2]?.text === "draft-retry-A",
     JSON.stringify({ afterRetry, retryCalls }),
   );
 

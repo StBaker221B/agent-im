@@ -122,6 +122,7 @@ export class GatewayClient {
       parallelismGateState: () => client.request("gateway.parallelismGateState"),
       drainForFallback: (params) => client.request("gateway.drainForFallback", params ?? {}),
       resolveToolGateTurn: (params) => client.request("gateway.resolveToolGateTurn", params ?? {}),
+      setDriver: (agentId, driver) => client.request("gateway.setDriver", { agentId, driver }),
       externalSend: (agentId, params = {}) => {
         const { authorize = null, ...rest } = params;
         const token = client.#registerExternalAuthorize(authorize);
@@ -525,6 +526,7 @@ export class GatewayClient {
         roles: [...(agent.roles ?? [])],
         wakePolicy: agent.wakePolicy ?? null,
         role: agent.role ?? null,
+        ...(agent.driver ? { driver: agent.driver === "external" ? "external" : "gateway" } : {}),
       });
     }
     for (const id of [...this.#engineAgents.keys()]) {

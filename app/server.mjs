@@ -3795,10 +3795,10 @@ async function updateAgent(agentId, body, actor = null) {
     if (!["gateway", "external"].includes(body.driver)) {
       throw Object.assign(new Error("invalid driver"), { status: 400, code: "invalid_driver" });
     }
-    await withAgentWriteLock(agent.id, () => {
+    await withAgentWriteLock(agent.id, async () => {
       const currentDriver = agentDriver(agent);
       if (body.driver === currentDriver) return;
-      const switched = host.gateway?.setDriver?.(agent.id, body.driver);
+      const switched = await host.gateway?.setDriver?.(agent.id, body.driver);
       if (switched && switched.ok === false) {
         if (switched.reason === "active_turn") {
           throw Object.assign(new Error("agent has active turn"), {

@@ -1382,6 +1382,81 @@ test("external S2d: lease gate, persistent idempotency, stale/restart/switch and
   }
   assert.equal(auditText.includes(alphaFull), false);
   assert.equal(logText.includes(alphaFull), false);
+
+  // Process-mode driver switch regression: PATCH driver must traverse IPC to
+  // the real gateway child (observable via child audit + external write path).
+  await stopApp(app.child);
+  const processPort = await freePort();
+  base = `http://127.0.0.1:${processPort}`;
+  app = spawnApp(dataDir, processPort, {
+    AGENT_IM_AGENT_API_READ_RPM: "1000",
+    AGENT_IM_AGENT_API_WRITE_RPM: "1000",
+    AGENT_IM_GATEWAY: "process",
+  });
+  await waitFor(
+    async () => {
+      try {
+        const res = await fetch(`${base}/api/health`);
+        return res.ok;
+      } catch {
+        return false;
+      }
+    },
+    "process-mode server ready",
+    20_000,
+  ).catch((err) => {
+    throw new Error(`${err.message}\n${app.logs()}`);
+  });
+  const procWho = await api(base, "/api/agent/v1/whoami", { token: alphaFull });
+  assert.equal(procWho.status, 200, JSON.stringify(procWho.data));
+  assert.equal(procWho.data.agent.driver, "external");
+  const auditBeforeProcGateway = readJsonLines(auditPath).length;
+  const procSwitchGateway = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
+    method: "PATCH",
+    body: { driver: "gateway" },
+  });
+  assert.equal(procSwitchGateway.status, 200, `${JSON.stringify(procSwitchGateway.data)}\n${app.logs()}`);
+  assert.equal(procSwitchGateway.data.driver, "gateway");
+  const childGatewaySwitchAudit = await waitFor(
+    async () => {
+      const entries = readJsonLines(auditPath).slice(auditBeforeProcGateway);
+      return (
+        entries.find(
+          (entry) =>
+            entry.kind === "external_driver_switch" && entry.agentId === ALPHA && entry.to === "gateway",
+        ) ?? null
+      );
+    },
+    `process child driver switch to gateway\n${app.logs()}`,
+    8000,
+  );
+  assert.ok(childGatewaySwitchAudit, "child gateway must actually execute setDriver(gateway)");
+  const auditBeforeProcBack = readJsonLines(auditPath).length;
+  const procSwitchBack = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
+    method: "PATCH",
+    body: { driver: "external" },
+  });
+  assert.equal(procSwitchBack.status, 200, `${JSON.stringify(procSwitchBack.data)}\n${app.logs()}`);
+  assert.equal(procSwitchBack.data.driver, "external");
+  const childExternalSwitchAudit = await waitFor(
+    async () => {
+      const entries = readJsonLines(auditPath).slice(auditBeforeProcBack);
+      return (
+        entries.find(
+          (entry) =>
+            entry.kind === "external_driver_switch" && entry.agentId === ALPHA && entry.to === "external",
+        ) ?? null
+      );
+    },
+    `process child driver switch back to external\n${app.logs()}`,
+    8000,
+  );
+  assert.ok(childExternalSwitchAudit, "child gateway must actually execute setDriver(external)");
+  // Child profile is external again, so external write succeeds through it.
+  const procSend = await send(alphaFull, {}, { text: "process driver roundtrip" });
+  assert.equal(procSend.status, 201, `${JSON.stringify(procSend.data)}\n${app.logs()}`);
+  assert.equal(procSwitchBack.data.driver, "external");
+  assert.equal(app.logs().includes(alphaFull), false);
 });
 
 test("AgentIdempotencyStore TTL, cap eviction and reload", async () => {

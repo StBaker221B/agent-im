@@ -521,39 +521,32 @@ test("real C1-C10 business send paths use the system identity and concurrent C7 
   await sleep(150);
   assert.equal(matrix.sent.length, sendCountBeforeDuplicate);
 
-  // Real C4/C5 paths: gateway marker actions from controller agent -> server room callbacks.
-  const triggerUntil = async (eventName, enqueueArgs, label) => {
-    const deadline = Date.now() + 30_000;
-    while (Date.now() < deadline) {
-      const found = matrix.sent.find((item) => item.content["com.agentim.system_event"] === eventName);
-      if (found) return found;
-      matrix.enqueue(enqueueArgs);
-      await sleep(400);
-    }
-    throw new Error(
-      `timeout waiting for ${label}\nSENT=${matrix.sent.map((item) => item.content["com.agentim.system_event"] ?? item.content.body).join(",")}\n${logs.slice(-1500)}`,
+  // Real C4/C5 paths: approve-tool messages drive the worker marker actions through the real gateway.
+  const approveFor = async (tool, eventName, label) => {
+    const res = await fetch(`${base}/api/agents/${encodeURIComponent(AGENT)}/approve-tool`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ roomId: ROOM, tool }),
+    });
+    assert.equal(res.status, 200);
+    await waitFor(
+      () => matrix.sent.some((item) => item.content["com.agentim.system_event"] === eventName),
+      label,
+      30_000,
     );
+    return matrix.sent.find((item) => item.content["com.agentim.system_event"] === eventName);
   };
-  const seed = await triggerUntil(
-    "room_seed",
-    { sender: ADMIN, body: "REQUEST_ROOM please create a group with @agent", mentions: [OTHER] },
-    "C4 room_seed send",
-  );
+  const seed = await approveFor("REQUEST_ROOM", "room_seed", "C4 room_seed send");
   assert.equal(seed.sender, SYSTEM);
-  assert.equal(seed.content["com.agentim.actor"]?.id, OTHER);
+  assert.equal(seed.content["com.agentim.actor"]?.id, AGENT);
   assert.equal(seed.content["com.agentim.actor"]?.kind, "agent");
   assert.ok(seed.content["m.mentions"]?.user_ids?.length >= 1);
-  const autoRoomId = seed.roomId;
 
-  const nudge = await triggerUntil(
-    "invite_nudge",
-    { roomId: autoRoomId, sender: ADMIN, body: "INVITE please invite @extra", mentions: [OTHER] },
-    "C5 invite_nudge send",
-  );
+  const nudge = await approveFor("INVITE", "invite_nudge", "C5 invite_nudge send");
   assert.equal(nudge.sender, SYSTEM);
-  assert.equal(nudge.content["com.agentim.actor"]?.id, OTHER);
+  assert.equal(nudge.content["com.agentim.actor"]?.id, AGENT);
   assert.equal(nudge.content["com.agentim.actor"]?.kind, "agent");
-  assert.equal(nudge.content["m.mentions"]?.user_ids?.includes(OTHER), true);
+  assert.equal(nudge.content["m.mentions"]?.user_ids?.includes(AGENT), true);
 
   // Real C9 path: HTTP automation webhook trigger -> automation room.message.
   const autoRes = await fetch(`${base}/api/automations`, {

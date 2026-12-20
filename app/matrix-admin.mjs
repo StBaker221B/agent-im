@@ -150,7 +150,7 @@ export function createMatrixAdmin({ homeserver, registrationToken = "", fetchImp
   async function whoami(token) {
     const res = await request("GET", "/_matrix/client/v3/account/whoami", { token });
     if (res.ok) return res.body;
-    if (res.status === 401 || res.body?.errcode === "M_UNKNOWN_TOKEN") return null;
+    if (res.status === 401 && res.body?.errcode === "M_UNKNOWN_TOKEN") return null;
     throw Object.assign(new Error(`whoami failed: ${res.status} ${JSON.stringify(res.body ?? null)}`), {
       status: res.status,
       errcode: res.body?.errcode ?? null,

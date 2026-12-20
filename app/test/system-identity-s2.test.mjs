@@ -493,13 +493,19 @@ test("S2 last-human leave guard detects when no other active human remains", () 
   );
 });
 
-test("matrix-admin whoami only treats 401/M_UNKNOWN_TOKEN as revoked and throws on 500", async () => {
-  const fetchImpl = async (url) =>
-    url.includes("/whoami")
-      ? new Response(JSON.stringify({ errcode: "M_UNKNOWN", error: "boom" }), { status: 500 })
-      : new Response("{}", { status: 200 });
-  const admin = createMatrixAdmin({ homeserver: "http://matrix.test", fetchImpl });
-  await assert.rejects(() => admin.whoami("tok"), /whoami failed: 500/);
+test("matrix-admin whoami requires 401 AND M_UNKNOWN_TOKEN to treat a token as revoked", async () => {
+  for (const [status, errcode] of [
+    [500, "M_UNKNOWN_TOKEN"],
+    [401, "M_FORBIDDEN"],
+    [403, "M_FORBIDDEN"],
+    [500, "M_UNKNOWN"],
+  ]) {
+    const admin = createMatrixAdmin({
+      homeserver: "http://matrix.test",
+      fetchImpl: async () => new Response(JSON.stringify({ errcode, error: "boom" }), { status }),
+    });
+    await assert.rejects(() => admin.whoami("tok"), /whoami failed/);
+  }
   const revoked = createMatrixAdmin({
     homeserver: "http://matrix.test",
     fetchImpl: async () => new Response(JSON.stringify({ errcode: "M_UNKNOWN_TOKEN" }), { status: 401 }),
@@ -749,6 +755,44 @@ test("decentralized host publishes configured systemMatrixId into org host recor
     const state = host.orgState(orgId);
     assert.equal(state.hosts[host.host.id].systemMatrixId, "@agentim-system:node-a.test");
     assert.equal(state.hosts[host.host.id].matrixServerName, "node-a.test");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("existing active orgs receive a signed host.update event when systemMatrixId is enabled later", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agentim-org-system-matrix-upgrade-"));
+  try {
+    const master = createIdentity("user", { name: "admin" });
+    const host = new DecentralizedHost({
+      dataDir: dir,
+      name: "Host A",
+      master,
+      matrix: {
+        serverName: "node-a.test",
+        port: 8448,
+        masterMatrixId: "@admin:node-a.test",
+      },
+    });
+    const orgId = host.createOrganization("Org A");
+    assert.equal(host.orgState(orgId).hosts[host.host.id].systemMatrixId ?? null, null);
+    host.setMatrixInfo({ systemMatrixId: "@agentim-system:node-a.test" });
+    assert.equal(host.orgState(orgId).hosts[host.host.id].systemMatrixId, "@agentim-system:node-a.test");
+    const events = host.orgEventsFor(orgId);
+    const update = events.find((event) => event.type === "org.host.update");
+    assert.equal(update?.data?.host?.systemMatrixId, "@agentim-system:node-a.test");
+    // A separate peer reducer accepts the signed update event.
+    const peer = new DecentralizedHost({
+      dataDir: join(dir, "peer"),
+      name: "Host B",
+      master: createIdentity("user", { name: "peer-admin" }),
+    });
+    peer.receiveOrgEvents(events);
+    const peerOrg = [...peer.listOrgs()].find((org) => org.orgId === orgId);
+    assert.equal(
+      peer.orgState(peerOrg.orgId).hosts[host.host.id].systemMatrixId,
+      "@agentim-system:node-a.test",
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

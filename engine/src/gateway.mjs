@@ -3198,7 +3198,6 @@ export class Gateway {
       `ext-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     let releaseCommit = null;
     try {
-      if (typeof authorize === "function") releaseCommit = await authorize();
       const { outbound, mentions } = await this.#applyReplyText({
         agentId,
         roomId: rid,
@@ -3211,7 +3210,9 @@ export class Gateway {
         requester: null,
         requesterKind: null,
         client,
+        authorize,
       });
+      if (typeof authorize === "function") releaseCommit = await authorize();
       const result = {
         action: outbound.type,
         sent: false,
@@ -4652,6 +4653,7 @@ export class Gateway {
     requester = null,
     requesterKind = null,
     client = null,
+    authorize = null,
   }) {
     const { actions, dropped } = parseReplyAllDetailed(text);
     // Side-effect markers (TASK/ASSIGN/CLAIM/RELEASE/ARTIFACT) are applied in
@@ -4693,9 +4695,11 @@ export class Gateway {
     } else if (action.type === "pass" || (action.type === "message" && !action.text.trim())) {
       outbound = { type: "pass" };
     } else if (action.type === "reaction") {
+      let releaseReaction = null;
       try {
         const target = await client.getEvent(roomId, action.messageId);
         if (!target?.text) throw new Error("target message not found");
+        if (typeof authorize === "function") releaseReaction = await authorize();
         await client.sendReaction(roomId, action.messageId, action.key);
         this.audit.write({
           kind: "reaction",
@@ -4706,12 +4710,17 @@ export class Gateway {
         });
         outbound = { type: "pass" };
       } catch (err) {
+        if (err?.code === "agent_driven_by_gateway" || err?.code === "lease_held") {
+          throw err;
+        }
         this.audit.write({ kind: "reaction_error", agentId, error: String(err) });
         outbound = {
           type: "message",
           text: `Reaction 失败：${err.message}`,
           intent: "chat",
         };
+      } finally {
+        if (typeof releaseReaction === "function") releaseReaction();
       }
     } else if (action.type === "ack") {
       outbound = { type: "ack", messageId: action.messageId };

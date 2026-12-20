@@ -144,6 +144,9 @@ async function startFakeMatrix() {
       const eventId = decodeURIComponent(parts[4]);
       const ev = roomFor(roomId).events.find((item) => item.event_id === eventId);
       if (!ev) return reply(404, { errcode: "M_NOT_FOUND", error: "not found" });
+      if (JSON.stringify(ev.content ?? "").includes("slow-race-reaction")) {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 400));
+      }
       return reply(200, ev);
     }
     if (method === "GET" && /^\/rooms\/[^/]+\/relations\//.test(path)) {
@@ -1078,6 +1081,70 @@ test("external S2d: lease gate, persistent idempotency, stale/restart/switch and
     body: { driver: "external" },
   });
   assert.equal(backFromSendLock.status, 200, JSON.stringify(backFromSendLock.data));
+  // Late async window inside #applyReplyText: reaction GET event delay with
+  // concurrent driver switch / lease acquisition must abort before any side effect.
+  const reactionTargetId = await sendHuman("@alpha slow-race-reaction target");
+  const reactionCount = () => matrix.roomEvents(ROOM_A).filter((ev) => ev.type === "m.reaction").length;
+  const reactionsBefore = reactionCount();
+  const slowReactionByDriver = send(alphaFull, {}, { text: `REACT: ${reactionTargetId} 👍` });
+  await sleep(100);
+  const switchDuringReaction = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
+    method: "PATCH",
+    body: { driver: "gateway" },
+  });
+  assert.equal(switchDuringReaction.status, 200, JSON.stringify(switchDuringReaction.data));
+  const lateDriverReaction = await slowReactionByDriver;
+  assert.equal(lateDriverReaction.status, 409, JSON.stringify(lateDriverReaction.data));
+  assert.equal(lateDriverReaction.data.code, "agent_driven_by_gateway");
+  assert.equal(reactionCount(), reactionsBefore, "no reaction after driver switch");
+  const backFromReaction = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
+    method: "PATCH",
+    body: { driver: "external" },
+  });
+  assert.equal(backFromReaction.status, 200, JSON.stringify(backFromReaction.data));
+  const slowReactionByLease = send(alphaFull, {}, { text: `REACT: ${reactionTargetId} 👍` });
+  await sleep(100);
+  const reactionLease = await leasePost(alphaRead, {
+    clientId: "client-race-reaction",
+    ttlMs: 5000,
+  });
+  assert.equal(reactionLease.status, 200, JSON.stringify(reactionLease.data));
+  const lateLeaseReaction = await slowReactionByLease;
+  assert.equal(lateLeaseReaction.status, 409, JSON.stringify(lateLeaseReaction.data));
+  assert.equal(lateLeaseReaction.data.code, "lease_held");
+  assert.equal(reactionCount(), reactionsBefore, "no reaction after lease acquisition");
+  const releaseReactionLease = await leaseDelete(alphaRead, {
+    leaseId: reactionLease.data.leaseId,
+  });
+  assert.equal(releaseReactionLease.status, 200);
+  assert.equal(releaseReactionLease.data.released, true);
+  // Slow ack body + concurrent driver switch must reject without changing inbox.
+  const ackStatusBefore = (await waitInbox(alphaRead)).data.events.find(
+    (evt) => evt.eventId === firstEventId,
+  )?.status;
+  const slowAckDriver = await slowJsonPost(
+    `/api/agent/v1/inbox/${encodeURIComponent(firstEventId)}/ack`,
+    alphaFull,
+    { status: "read" },
+    async () => {
+      const patch = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
+        method: "PATCH",
+        body: { driver: "gateway" },
+      });
+      assert.equal(patch.status, 200, JSON.stringify(patch.data));
+    },
+  );
+  assert.equal(slowAckDriver.status, 409, JSON.stringify(slowAckDriver.data));
+  assert.equal(slowAckDriver.data.code, "agent_driven_by_gateway");
+  const backFromAck = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
+    method: "PATCH",
+    body: { driver: "external" },
+  });
+  assert.equal(backFromAck.status, 200, JSON.stringify(backFromAck.data));
+  const ackStatusAfter = (await waitInbox(alphaRead)).data.events.find(
+    (evt) => evt.eventId === firstEventId,
+  )?.status;
+  assert.equal(ackStatusAfter, ackStatusBefore, "rejected ack must not change inbox");
 
   // CLI/MCP: tasks/task/task-events/knowledge/media-get/media-upload/lease.
   const cliScript = resolve(repoRoot, "scripts", "agent-im-client.mjs");

@@ -13,13 +13,10 @@ export const DECISION_DISMISS_CHUNK_SIZE = 200;
 const MENTION_TOKEN = "@[\\p{L}\\p{N}._=-]+(?::[A-Za-z0-9.-]+)?";
 
 const STATUS_OPENER =
-  /^(?:继续中|执行中|处理中|运行中|进行中|状态如下|状态更新|状态|现状|现状如下|当前状态|当前进展|当前进度|进度|进度如下|进展|进展如下|结果|结果如下|汇报|回报|汇报如下|总结|结论|执行完毕|自测通过|测试通过|已生效|已完成|已提交|已推送|已合并|已部署|已修复|已收到|已确认|已接手|已核对|已复查|已复核|已同步|收到|完毕|完成了|计划|计划如下|安排|待办|下一步|后续|通知|同步|更新|说明|备注|背景|复核结果|核对结果|测试结果|以下为|以下是|如下|待确认|待决定|待本人确认|DONE\b|BLOCK\b|FAIL\b|Done\b|Completed\b|Status\b)/iu;
-
-const REPORT_LINE_PREFIX =
-  /^(?:风险(?:\s*[（(：:]|项|点)|阻塞(?:项|[：:]|$)|问题(?:项|[：:]|$)|待确认(?:[：:]|$)|待决定(?:[：:]|$)|待本人确认(?:[：:]|$)|当前状态(?:[：:]|$)|当前进展(?:[：:]|$)|整体状态(?:[：:]|$)|分析(?:[：:]|$)|评估(?:[：:]|$))/u;
+  /^(?:继续中|状态如下|已生效|已完成|现状|进度|进展|状态|结果|汇报|回报|总结|执行完毕|自测通过|测试通过|已提交|已推送|已合并|已部署|已修复|已收到|已确认|收到|完毕|完成了|DONE\b|BLOCK\b|FAIL\b|Done\b|Completed\b|Status\b)/iu;
 
 const DESCRIPTIVE_MENTION =
-  /(?:待|等待|等|由|交由|留给|需|需要|要等|仍待|尚待|还需|风险|阻塞)\s*(?:@[\p{L}\p{N}._=-]+(?::[A-Za-z0-9.-]+)?\s*)?(?:确认|决定|拍板|批准|授权|放行)/u;
+  /(?:待|等待|等|由|交由|留给|需|需要|要等|仍待|尚待|还需|风险|阻塞)\s*(?:@?[\p{L}\p{N}._=-]+(?::[A-Za-z0-9.-]+)?\s*)?(?:确认|决定|拍板|批准|授权|放行)/u;
 
 const STRONG_REQUEST_BODIES = [
   "需要你(?:放行|批准|决定|确认|授权|许可|拍板)",
@@ -76,37 +73,21 @@ function stripOpenerMarkers(line) {
   return value.replace(/\*\*\s*$/, "").trim();
 }
 
-function lineBounds(text, index) {
-  const start = text.lastIndexOf("\n", Math.max(0, index - 1)) + 1;
-  const next = text.indexOf("\n", index);
-  const end = next === -1 ? text.length : next;
-  return { start, end, line: text.slice(start, end) };
-}
-
-function isNarrativeLineOrContext(text, index) {
-  const { start, line } = lineBounds(text, index);
-  if (REPORT_LINE_PREFIX.test(stripOpenerMarkers(line))) return true;
-  return DESCRIPTIVE_MENTION.test(text.slice(start, index));
-}
-
 function findStrongRequest(text) {
   for (const body of STRONG_REQUEST_BODIES) {
-    const regex = new RegExp(body, "giu");
-    let match;
-    while ((match = regex.exec(text))) {
-      if (body.startsWith("允许")) {
+    const flags = "iu";
+    if (body.startsWith("允许")) {
+      const regex = new RegExp(body, `${flags}g`);
+      let match;
+      while ((match = regex.exec(text))) {
         const before = text.slice(Math.max(0, match.index - 2), match.index);
-        if (/(?:已|已经)$/.test(before)) {
-          if (match.index === regex.lastIndex) regex.lastIndex += 1;
-          continue;
-        }
-      }
-      if (isNarrativeLineOrContext(text, match.index)) {
+        if (!/(?:已|已经)$/.test(before)) return match[0];
         if (match.index === regex.lastIndex) regex.lastIndex += 1;
-        continue;
       }
-      return match[0];
+      continue;
     }
+    const match = new RegExp(body, flags).exec(text);
+    if (match) return match[0];
   }
   return null;
 }
@@ -133,12 +114,14 @@ function findAddressedRequests(text) {
     }
   }
   matches.sort((a, b) => a.index - b.index);
-  const narrativeLines = new Set();
   for (const entry of matches) {
-    const { start, line } = lineBounds(text, entry.index);
-    if (REPORT_LINE_PREFIX.test(stripOpenerMarkers(line))) narrativeLines.add(start);
-    if (narrativeLines.has(start)) entry.descriptive = true;
-    if (entry.descriptive) narrativeLines.add(start);
+    if (entry.descriptive) continue;
+    const before = text.slice(Math.max(0, entry.index - 8), entry.index);
+    if (DESCRIPTIVE_PREFIX.test(before)) {
+      entry.descriptive = true;
+      continue;
+    }
+    if (DESCRIPTIVE_MENTION.test(text.slice(0, entry.index))) entry.descriptive = true;
   }
   return matches;
 }
@@ -193,15 +176,11 @@ export function classifyProseDecision(text) {
   if (opener && STATUS_OPENER.test(opener)) {
     return { kind: "status", matched: opener };
   }
-  const addressed = findAddressedRequests(cleaned);
-  if (opener && REPORT_LINE_PREFIX.test(opener)) {
-    const descriptive = addressed.find((entry) => entry.descriptive);
-    return { kind: "descriptive", matched: descriptive?.text ?? opener };
-  }
 
   const strong = findStrongRequest(cleaned);
   if (strong) return { kind: "ask", matched: strong };
 
+  const addressed = findAddressedRequests(cleaned);
   const askMatches = addressed.filter((entry) => !entry.descriptive);
   if (askMatches.length) {
     const withMention = askMatches.find((entry) => entry.text.includes("@"));

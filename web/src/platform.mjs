@@ -16,3 +16,11 @@ export function commandShortcutLabel(nav = typeof navigator === "undefined" ? nu
 export function commandShortcutFooter(nav = typeof navigator === "undefined" ? null : navigator) {
   return `${commandShortcutLabel(nav)} 随时打开`;
 }
+
+export function commandTriggerTitle(nav = typeof navigator === "undefined" ? null : navigator) {
+  return `命令栏（${commandShortcutLabel(nav)}）`;
+}
+
+export function commandTriggerAriaLabel(nav = typeof navigator === "undefined" ? null : navigator) {
+  return `打开命令栏（${commandShortcutLabel(nav)}）`;
+}

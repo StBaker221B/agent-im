@@ -410,6 +410,14 @@ test("real C1-C10 business send paths use the system identity and concurrent C7 
   assert.equal(toolApproved.sender, SYSTEM);
   assert.equal(toolApproved.content["com.agentim.actor"]?.kind, "human");
   assert.match(String(toolApproved.content.body), /（操作人：Admin）/);
+  await waitFor(
+    () =>
+      matrix.sent.some(
+        (item) => item.sender === AGENT && String(item.content.body).includes("已批准使用 Bash"),
+      ),
+    "agent turn response to C3",
+    30_000,
+  );
 
   // Real C6/C8 paths: active due goal triggers checkGoalAttention -> room reminder + operator notify room message.
   const goalRes = await fetch(`${base}/api/goals`, {

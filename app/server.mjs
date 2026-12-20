@@ -39,16 +39,16 @@ import {
   worktreesDir,
 } from "./store.mjs";
 import { FileSecretStore } from "./secrets.mjs";
+import { createControlPipeline } from "./control-pipeline.mjs";
 import {
   actorFromAgent,
   actorFromTask,
   actorFromUser,
   controlActorLine,
-  collectRemoteSystemIds,
+  collectOrgSystemIds,
   filterParticipantIds,
   normalizeActor,
   normalizePendingRotation,
-  normalizeSystemEvent,
   resolveControlIdentityMode,
   validateSystemIdentityConfig,
   validateSystemLocalpart,
@@ -175,6 +175,7 @@ import {
   assignedTaskDueAt,
 } from "./task-wiring.mjs";
 import {
+  createKeyedSerialQueue,
   dmSeedText,
   needsSystemForLastHumanLeave,
   resolveRoomInitiator,
@@ -1204,207 +1205,24 @@ async function controlClientForRoom(roomId, preferredUser = null) {
 }
 
 let systemClient = null;
-const systemJoinedRooms = new Set();
-const systemJoinInflight = new Map();
+let controlPipeline = null;
 
-async function ensureSystemInRoom(roomId, { force = false, inviterPreference = [] } = {}) {
-  if (!systemClient || !systemIdentity?.id) {
-    throw Object.assign(new Error("system identity is not active"), {
-      code: "control_sender_unavailable",
-    });
+function ensureSystemInRoom(roomId, options = {}) {
+  if (!controlPipeline) {
+    return Promise.reject(
+      Object.assign(new Error("system identity is not active"), { code: "control_sender_unavailable" }),
+    );
   }
-  if (!force && systemJoinedRooms.has(roomId)) return systemClient;
-  if (systemJoinInflight.has(roomId)) return systemJoinInflight.get(roomId);
-  const room = store.room(roomId);
-  if (!room) throw Object.assign(new Error("room not found"), { status: 404 });
-  const promise = (async () => {
-    let attempts = 0;
-    let lastError = null;
-    const probeJoined = async () => {
-      try {
-        const members = await admin.members(systemIdentity.accessToken, roomId);
-        return members.includes(systemIdentity.id);
-      } catch {
-        return false;
-      }
-    };
-    try {
-      if (force) systemJoinedRooms.delete(roomId);
-      if (await probeJoined()) {
-        systemJoinedRooms.add(roomId);
-        return systemClient;
-      }
-      const members = new Set(room.memberIds ?? []);
-      const candidates = [];
-      const addCandidate = (id, token) => {
-        if (!id || !token || !members.has(id)) return;
-        if (candidates.some((item) => item.id === id)) return;
-        candidates.push({ id, token });
-      };
-      for (const preferred of Array.isArray(inviterPreference) ? inviterPreference : []) {
-        if (preferred && typeof preferred === "object" && preferred.id && preferred.token) {
-          addCandidate(preferred.id, preferred.token);
-          if (members.has(preferred.id)) {
-            members.add(preferred.id);
-          }
-        }
-      }
-      const ownerUser =
-        auth.listUsers().find((user) => user.id === room.ownerId || user.matrixId === room.ownerId) ??
-        (room.ownerId === store.human.id ? store.human : null);
-      if (ownerUser) {
-        try {
-          const client = await clientForUser(ownerUser);
-          addCandidate(ownerUser.matrixId ?? store.human.id, client.accessToken);
-        } catch {
-          // try next inviter
-        }
-      }
-      const ownerAgent = room.ownerId ? store.agent(room.ownerId) : null;
-      if (ownerAgent?.accessToken) addCandidate(ownerAgent.id, ownerAgent.accessToken);
-      if (members.has(store.human.id) && store.human.accessToken) {
-        addCandidate(store.human.id, store.human.accessToken);
-      }
-      for (const user of auth.listUsers()) {
-        if (user.status !== "active" || !user.matrixId || !members.has(user.matrixId)) continue;
-        try {
-          const token = await matrixTokenFor(user);
-          if (token) addCandidate(user.matrixId, token);
-        } catch {
-          // try next inviter
-        }
-      }
-      for (const id of [room.leaderId, ...store.agents.map((agent) => agent.id)]) {
-        if (!id || !members.has(id)) continue;
-        const agent = store.agent(id);
-        if (agent?.accessToken) addCandidate(id, agent.accessToken);
-      }
-      for (const candidate of candidates) {
-        attempts++;
-        try {
-          await admin.invite(candidate.token, roomId, systemIdentity.id);
-          await admin.join(systemIdentity.accessToken, roomId);
-          if (!(await probeJoined())) {
-            throw new Error("join succeeded but membership probe does not include system identity");
-          }
-          systemJoinedRooms.add(roomId);
-          writeAudit({
-            kind: "control_identity_joined",
-            roomId,
-            systemId: systemIdentity.id,
-            inviterId: candidate.id,
-          });
-          return systemClient;
-        } catch (err) {
-          lastError = err;
-        }
-      }
-      throw Object.assign(
-        new Error(
-          `cannot add system identity to room ${roomId}${lastError ? `: ${lastError.message}` : "; no inviter candidate"}`,
-        ),
-        { code: "control_identity_join_failed" },
-      );
-    } catch (err) {
-      writeAudit({
-        kind: "control_identity_join_failed",
-        roomId,
-        systemId: systemIdentity.id,
-        attempts,
-        error: String(err.message).slice(0, 500),
-      });
-      throw err;
-    } finally {
-      systemJoinInflight.delete(roomId);
-    }
-  })();
-  systemJoinInflight.set(roomId, promise);
-  return promise;
+  return controlPipeline.ensureSystemInRoom(roomId, options);
 }
 
 async function sendControlMessage(roomId, payload = {}, meta = {}) {
-  const event = normalizeSystemEvent(meta.event ?? payload.event ?? payload.systemEvent);
-  const actor = normalizeActor(meta.actor ?? payload.actor);
-  const rest = { ...payload };
-  delete rest.event;
-  delete rest.systemEvent;
-  delete rest.actor;
-  const taskId = rest.taskId ?? null;
-  if (controlIdentityMode === "system" && systemClient) {
-    const content = {
-      ...rest,
-      ...(event ? { systemEvent: event } : {}),
-      ...(actor ? { actor } : {}),
-    };
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        await ensureSystemInRoom(roomId);
-        const sent = await systemClient.send(roomId, content);
-        writeAudit({
-          kind: "control_message_sent",
-          roomId,
-          event,
-          actorId: actor?.id ?? null,
-          actorKind: actor?.kind ?? null,
-          senderId: systemIdentity.id,
-          senderKind: "system",
-          fallback: false,
-          eventId: sent?.eventId ?? null,
-          ...(taskId ? { taskId } : {}),
-        });
-        return sent;
-      } catch (err) {
-        const retryable =
-          attempt === 1 &&
-          err?.code !== "control_identity_join_failed" &&
-          err?.code !== "control_sender_unavailable" &&
-          (err?.status === 403 ||
-            /forbidden|not in room|not joined|M_FORBIDDEN|M_NOT_FOUND/i.test(String(err?.message ?? "")));
-        if (retryable) {
-          systemJoinedRooms.delete(roomId);
-          try {
-            await ensureSystemInRoom(roomId, { force: true });
-            writeAudit({
-              kind: "control_identity_rejoined",
-              roomId,
-              systemId: systemIdentity.id,
-            });
-          } catch {
-            // the final failure below records the authoritative error
-          }
-          continue;
-        }
-        writeAudit({
-          kind: "control_message_failed",
-          roomId,
-          event,
-          actorId: actor?.id ?? null,
-          senderId: systemIdentity?.id ?? null,
-          error: String(err?.message ?? err).slice(0, 500),
-          attempt,
-        });
-        throw Object.assign(new Error(`control message failed: ${err.message}`), {
-          code: "control_message_failed",
-          cause: err,
-        });
-      }
-    }
+  if (!controlPipeline) {
+    throw Object.assign(new Error("control pipeline unavailable"), {
+      code: "control_sender_unavailable",
+    });
   }
-  const client = await controlClientForRoom(roomId);
-  const sent = await client.send(roomId, rest);
-  writeAudit({
-    kind: "control_message_sent",
-    roomId,
-    event,
-    actorId: actor?.id ?? null,
-    actorKind: actor?.kind ?? null,
-    senderId: client.userId ?? store.human.id,
-    senderKind: "legacy",
-    fallback: true,
-    eventId: sent?.eventId ?? null,
-    ...(taskId ? { taskId } : {}),
-  });
-  return sent;
+  return controlPipeline.sendControlMessage(roomId, payload, meta);
 }
 
 function taskActor(task) {
@@ -1425,12 +1243,11 @@ let orgHost = null;
 let lastRemoteSystemIds = new Set();
 function refreshRemoteSystemIds() {
   if (!orgHost) return [];
-  const hostRecords = [];
-  for (const org of orgHost.listOrgs()) {
-    const pub = publicOrgState(orgHost.orgState(org.orgId));
-    for (const host of pub.hosts ?? []) hostRecords.push(host);
-  }
-  const { systemIds: remote } = collectRemoteSystemIds(hostRecords, {
+  const orgs = orgHost
+    .listOrgs()
+    .map((org) => publicOrgState(orgHost.orgState(org.orgId)))
+    .filter(Boolean);
+  const { systemIds: remote } = collectOrgSystemIds(orgs, {
     kinds,
     onRejected: (entry) =>
       writeAudit({
@@ -1605,6 +1422,20 @@ if (controlIdentityMode === "system") {
     process.exit(1);
   }
 }
+
+controlPipeline = createControlPipeline({
+  store,
+  admin,
+  auth,
+  human,
+  clientForUser,
+  legacyClientForRoom: controlClientForRoom,
+  matrixTokenFor,
+  getSystemIdentity: () => systemIdentity,
+  getSystemClient: () => systemClient,
+  getMode: () => controlIdentityMode,
+  writeAudit,
+});
 
 async function reconcileRooms() {
   const mainId = store.human.matrixId ?? store.human.id;
@@ -2632,15 +2463,16 @@ function withHostApprovalMeta(approval) {
 const smtpConfig = smtpConfigFromEnv();
 const smtpClient = smtpConfig ? new SmtpClient(smtpConfig) : null;
 if (smtpClient) log(`[app] operator email enabled via ${smtpConfig.host}:${smtpConfig.port}`);
+const operatorSystemActor = () => normalizeActor({ id: "operator", kind: "system", name: "operator" });
 const notifier = new OperatorNotifier({
   getPolicy: () => store.policy,
-  sendRoom: async (roomId, text) => {
+  sendRoom: async (roomId, text, meta = {}) => {
     const room = store.room(roomId);
     if (!room) throw new Error("operator room not found");
     const payload = typeof text === "string" ? { threadId: "main", text, intent: "system_notice" } : text;
     await sendControlMessage(roomId, payload, {
-      event: "operator_notify",
-      actor: normalizeActor({ id: "operator", kind: "system", name: "operator" }),
+      event: meta?.event ?? "operator_notify",
+      actor: normalizeActor(meta?.actor) ?? operatorSystemActor(),
     });
   },
   sendEmail: smtpClient ? ({ to, subject, text }) => smtpClient.send({ to, subject, text }) : null,
@@ -2648,7 +2480,8 @@ const notifier = new OperatorNotifier({
 const logPatrol = new LogPatrol({
   issueStore: issues,
   logsSummary: () => logsSummary(),
-  notify: (payload) => notifier.notify(payload),
+  notify: (payload) =>
+    notifier.notify({ ...payload, actor: operatorSystemActor(), event: "operator_notify" }),
   log,
 });
 logPatrol.start();
@@ -2807,7 +2640,15 @@ const hostTimer = setInterval(() => {
       hostId: transition.host.id,
       status: transition.to,
     });
-    notifier.notify({ title, text, severity }).catch(() => {});
+    notifier
+      .notify({
+        title,
+        text,
+        severity,
+        actor: operatorSystemActor(),
+        event: "operator_notify",
+      })
+      .catch(() => {});
   }
 }, 30_000);
 hostTimer.unref?.();
@@ -5964,6 +5805,8 @@ async function setTaskStatusByAgent({
         title: `任务阻塞：${updated.title}`,
         text: `${agentId}: ${summary}`,
         severity: "medium",
+        actor: taskActor(updated),
+        event: "operator_notify",
       })
       .catch(() => {});
   }
@@ -6003,6 +5846,8 @@ async function taskAwaitingByAgent({ taskId, agentId, summary }) {
       title: `任务等待人类：${task.title}`,
       text: `${agentId}: ${summary}`,
       severity: "medium",
+      actor: taskActor(task),
+      event: "operator_notify",
     })
     .catch(() => {});
   return taskView(tasks.get(task.id));
@@ -6041,6 +5886,8 @@ async function taskFailedByAgent({
         title: `任务失败：${updated.title}`,
         text: `${agentId}: ${summary}`,
         severity: "high",
+        actor: taskActor(updated),
+        event: "operator_notify",
       })
       .catch(() => {});
   }
@@ -7477,6 +7324,22 @@ async function checkGoalAttention() {
       reason,
       by: "scheduler",
     });
+    const ownerAgent = goal.ownerId ? store.agent(goal.ownerId) : null;
+    const ownerUser =
+      auth.listUsers().find((item) => item.id === goal.ownerId || item.matrixId === goal.ownerId) ??
+      (goal.ownerId === store.human.id || goal.ownerId === store.human.matrixId ? store.human : null);
+    const actor = ownerAgent
+      ? actorFromAgent(ownerAgent)
+      : ownerUser
+        ? actorFromUser(ownerUser)
+        : normalizeActor({
+            id: typeof goal.ownerId === "string" && goal.ownerId.includes("@") ? goal.ownerId : "scheduler",
+            kind: typeof goal.ownerId === "string" && goal.ownerId.includes("@") ? "human" : "system",
+            name:
+              (typeof goal.ownerId === "string" && goal.ownerId.includes("@")
+                ? goalOwnerName(goal)
+                : "scheduler") || "scheduler",
+          });
     if (goal.roomId && store.room(goal.roomId)) {
       const room = store.room(goal.roomId);
       const ownerMention = goalOwnerMentionId(goal);
@@ -7486,22 +7349,6 @@ async function checkGoalAttention() {
           : room.leaderId && store.agent(room.leaderId) && room.memberIds?.includes(room.leaderId)
             ? room.leaderId
             : null;
-      const ownerAgent = goal.ownerId ? store.agent(goal.ownerId) : null;
-      const ownerUser =
-        auth.listUsers().find((item) => item.id === goal.ownerId || item.matrixId === goal.ownerId) ??
-        (goal.ownerId === store.human.id || goal.ownerId === store.human.matrixId ? store.human : null);
-      const actor = ownerAgent
-        ? actorFromAgent(ownerAgent)
-        : ownerUser
-          ? actorFromUser(ownerUser)
-          : normalizeActor({
-              id: typeof goal.ownerId === "string" && goal.ownerId.includes("@") ? goal.ownerId : "scheduler",
-              kind: typeof goal.ownerId === "string" && goal.ownerId.includes("@") ? "human" : "system",
-              name:
-                (typeof goal.ownerId === "string" && goal.ownerId.includes("@")
-                  ? goalOwnerName(goal)
-                  : "scheduler") || "scheduler",
-            });
       void sendControlMessage(
         goal.roomId,
         {
@@ -7513,7 +7360,13 @@ async function checkGoalAttention() {
       ).catch((err) => log(`[app] goal room reminder failed ${goal.id}: ${err.message}`));
     }
     void notifier
-      .notify({ title: "Goal 需要关注", text: message, severity: "high" })
+      .notify({
+        title: "Goal 需要关注",
+        text: message,
+        severity: "high",
+        actor,
+        event: "operator_notify",
+      })
       .catch((err) => log(`[app] goal operator reminder failed ${goal.id}: ${err.message}`));
   }
 }
@@ -8883,7 +8736,13 @@ async function adminAddMembers({ room, body, adminUser, actorUser }) {
   };
 }
 
+const roomLeaveQueue = createKeyedSerialQueue();
+
 async function removeHumanMember(roomId, memberId, actor) {
+  return roomLeaveQueue(roomId, () => removeHumanMemberLocked(roomId, memberId, actor));
+}
+
+async function removeHumanMemberLocked(roomId, memberId, actor) {
   const room = store.room(roomId);
   if (!room) throw Object.assign(new Error("room not found"), { status: 404 });
   if (memberId === store.human.id) {
@@ -12030,6 +11889,8 @@ async function handleApi(req, res, url) {
 详情：${details.context || details.stack || "—"}`,
           severity: issue.severity,
           issueId: issue.id,
+          actor: operatorSystemActor(),
+          event: "operator_notify",
         })
         .catch(() => {});
     }
@@ -16364,6 +16225,7 @@ async function startFederation(prep, endpoints) {
       port: prep.port,
       caCert: prep.assets.caCertPem,
       masterMatrixId: store.human.matrixId ?? store.human.id,
+      systemMatrixId: systemIdentity?.id ?? "",
     });
     refreshFederationCaBundle();
     const dnsBind = String(process.env.AGENT_IM_FEDERATION_DNS_BIND ?? "").trim();
@@ -16422,6 +16284,7 @@ async function initOrgNetwork() {
               port: fedPrep.port,
               caCert: fedPrep.assets.caCertPem,
               masterMatrixId: store.human.matrixId ?? store.human.id,
+              systemMatrixId: systemIdentity?.id ?? "",
             },
           }
         : {}),

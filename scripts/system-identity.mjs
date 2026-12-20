@@ -198,7 +198,18 @@ async function runRotate({ store, secretStore, admin, args, log, audit }) {
     appendAudit(audit, { kind: "control_identity_rotate_failed", systemId: system.id, stage: "login" });
     throw new Error("system login failed; aborting rotate without changing credentials");
   }
-  const who = await admin.whoami(session.access_token);
+  let who;
+  try {
+    who = await admin.whoami(session.access_token);
+  } catch (err) {
+    appendAudit(audit, {
+      kind: "control_identity_rotate_failed",
+      systemId: system.id,
+      stage: "whoami",
+      error: String(err.message).slice(0, 200),
+    });
+    throw err;
+  }
   if (who?.user_id !== system.id) {
     appendAudit(audit, { kind: "control_identity_rotate_failed", systemId: system.id, stage: "whoami" });
     throw new Error("new token identity does not match system identity; aborting rotate");

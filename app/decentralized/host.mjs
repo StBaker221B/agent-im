@@ -299,6 +299,7 @@ export class DecentralizedHost {
       port: Number(matrixInput.port) || 0,
       caCert: String(matrixInput.caCert ?? "").trim(),
       masterMatrixId: String(matrixInput.masterMatrixId ?? "").trim(),
+      systemMatrixId: String(matrixInput.systemMatrixId ?? "").trim(),
     };
     this.endpoint = String(endpoint ?? "").replace(/\/+$/, "");
     this.endpoints =
@@ -534,6 +535,7 @@ export class DecentralizedHost {
       ...(Number(m.port) > 0 ? { matrixPort: Number(m.port) } : {}),
       ...(m.caCert ? { matrixCaCert: m.caCert } : {}),
       ...(m.masterMatrixId ? { masterMatrixId: m.masterMatrixId } : {}),
+      ...(m.systemMatrixId ? { systemMatrixId: m.systemMatrixId } : {}),
     };
   }
 
@@ -547,6 +549,7 @@ export class DecentralizedHost {
       port: Number(matrix.port ?? prev.port) || 0,
       caCert: String(matrix.caCert ?? prev.caCert ?? "").trim(),
       masterMatrixId: String(matrix.masterMatrixId ?? prev.masterMatrixId ?? "").trim(),
+      systemMatrixId: String(matrix.systemMatrixId ?? prev.systemMatrixId ?? "").trim(),
     };
     return { ...this.matrix };
   }
@@ -1965,6 +1968,7 @@ export class DecentralizedHost {
           endpoints: [],
           matrixServerName: host.matrixServerName || "",
           masterMatrixId: host.masterMatrixId || "",
+          systemMatrixId: host.systemMatrixId || "",
           orgIds: [],
           orgNames: [],
         };
@@ -1978,6 +1982,7 @@ export class DecentralizedHost {
         if (host.name && (entry.name === hostId || !entry.name)) entry.name = host.name;
         if (!entry.matrixServerName && host.matrixServerName) entry.matrixServerName = host.matrixServerName;
         if (!entry.masterMatrixId && host.masterMatrixId) entry.masterMatrixId = host.masterMatrixId;
+        if (!entry.systemMatrixId && host.systemMatrixId) entry.systemMatrixId = host.systemMatrixId;
         if (!entry.orgIds.includes(orgId)) {
           entry.orgIds.push(orgId);
           entry.orgNames.push(state.name || orgId);

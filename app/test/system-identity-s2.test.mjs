@@ -1,10 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createKeyedSerialQueue, needsSystemForLastHumanLeave } from "../room-lifecycle.mjs";
+import { OperatorNotifier } from "../notify.mjs";
+import { DecentralizedHost } from "../decentralized/host.mjs";
+import { createIdentity } from "../../engine/src/decentralized/crypto.mjs";
 import {
   actorFromAgent,
   actorFromAutomation,
   actorFromTask,
   actorFromUser,
+  collectOrgSystemIds,
   controlActorLine,
   defaultSystemDisplayName,
   normalizeSystemIdentity,
@@ -14,7 +22,6 @@ import {
 } from "../system-identity.mjs";
 import { stripSecrets, hydrateState } from "../secrets.mjs";
 import { createMatrixAdmin } from "../matrix-admin.mjs";
-import { needsSystemForLastHumanLeave } from "../room-lifecycle.mjs";
 import { runSystemIdentityCommand } from "../../scripts/system-identity.mjs";
 
 function memorySecretStore(initial = {}) {
@@ -484,4 +491,265 @@ test("S2 last-human leave guard detects when no other active human remains", () 
     }),
     true,
   );
+});
+
+test("matrix-admin whoami only treats 401/M_UNKNOWN_TOKEN as revoked and throws on 500", async () => {
+  const fetchImpl = async (url) =>
+    url.includes("/whoami")
+      ? new Response(JSON.stringify({ errcode: "M_UNKNOWN", error: "boom" }), { status: 500 })
+      : new Response("{}", { status: 200 });
+  const admin = createMatrixAdmin({ homeserver: "http://matrix.test", fetchImpl });
+  await assert.rejects(() => admin.whoami("tok"), /whoami failed: 500/);
+  const revoked = createMatrixAdmin({
+    homeserver: "http://matrix.test",
+    fetchImpl: async () => new Response(JSON.stringify({ errcode: "M_UNKNOWN_TOKEN" }), { status: 401 }),
+  });
+  assert.equal(await revoked.whoami("tok"), null);
+});
+
+function rotationFixture() {
+  const sys = {
+    version: 1,
+    id: "@agentim-system:matrix.test",
+    localpart: "agentim-system",
+    displayName: "系统通知",
+    enabled: true,
+    password: "old-pw",
+    secrets: { accessToken: "system.accessToken", password: "system.password" },
+  };
+  const store = memoryStore(sys);
+  const secrets = memorySecretStore({
+    "system.accessToken": "old-token",
+    "system.password": "old-pw",
+  });
+  const admin = fakeAdmin();
+  admin.tokens.set("old-token", { userId: sys.id, devices: new Set(["old-device"]) });
+  const audits = [];
+  const logs = [];
+  return {
+    store,
+    secrets,
+    admin,
+    audits,
+    logs,
+    run: (argv, extra = {}) =>
+      runSystemIdentityCommand({
+        argv,
+        store,
+        secretStore: secrets,
+        admin,
+        audit: (entry) => audits.push(entry),
+        log: (line) => logs.push(line),
+        ...extra,
+      }),
+  };
+}
+
+test("rotate failure injection keeps pending and old credentials on logout/device/whoami errors", async () => {
+  {
+    const fx = rotationFixture();
+    fx.admin.logout = async () => {
+      throw new Error("logout HTTP 500");
+    };
+    await assert.rejects(() => fx.run(["rotate"]), /logout HTTP 500/);
+    assert.equal(fx.secrets.has("system.pending"), true);
+    assert.equal(fx.secrets.get("system.accessToken"), "old-token");
+    assert.equal(fx.secrets.get("system.password"), "old-pw");
+    assert.equal(
+      fx.audits.some((e) => e.kind === "control_identity_rotate_failed"),
+      true,
+    );
+  }
+  {
+    const fx = rotationFixture();
+    fx.admin.devices = async () => [{ device_id: "keep" }, { device_id: "extra" }];
+    fx.admin.deleteDevice = async () => {
+      throw new Error("delete device failed");
+    };
+    await assert.rejects(() => fx.run(["rotate"]), /delete device failed/);
+    assert.equal(fx.secrets.has("system.pending"), true);
+    assert.equal(fx.secrets.get("system.accessToken"), "old-token");
+    const partial = fx.audits.find((e) => e.kind === "control_identity_rotate_partial");
+    assert.equal(partial?.stage, "delete_devices");
+  }
+  {
+    const fx = rotationFixture();
+    const originalWhoami = fx.admin.whoami.bind(fx.admin);
+    fx.admin.whoami = async (token) => {
+      if (token === "old-token") throw new Error("whoami HTTP 500");
+      return originalWhoami(token);
+    };
+    await assert.rejects(() => fx.run(["rotate"]), /whoami HTTP 500/);
+    assert.equal(fx.secrets.has("system.pending"), true);
+    assert.equal(fx.secrets.get("system.accessToken"), "old-token");
+    assert.equal(
+      fx.audits.some((e) => e.kind === "control_identity_rotate_failed"),
+      true,
+    );
+  }
+});
+
+test("recover rejects invalid or unverifiable pending rotation without committing", async () => {
+  {
+    const fx = rotationFixture();
+    fx.secrets.set(
+      "system.pending",
+      JSON.stringify({
+        mode: "rotate_token",
+        accessToken: "pending-token",
+        password: "must-not-exist",
+        deviceId: "D1",
+      }),
+    );
+    await assert.rejects(() => fx.run(["recover"]), /invalid pending rotation/);
+    assert.equal(fx.secrets.has("system.pending"), true);
+    assert.equal(fx.secrets.get("system.accessToken"), "old-token");
+  }
+  {
+    const fx = rotationFixture();
+    fx.secrets.set(
+      "system.pending",
+      JSON.stringify({
+        mode: "rotate_token",
+        accessToken: "pending-token",
+        deviceId: "D1",
+      }),
+    );
+    fx.admin.whoami = async () => {
+      throw new Error("whoami HTTP 500");
+    };
+    await assert.rejects(() => fx.run(["recover"]), /whoami HTTP 500/);
+    assert.equal(fx.secrets.has("system.pending"), true);
+    assert.equal(fx.secrets.get("system.accessToken"), "old-token");
+  }
+});
+
+test("reset consumes stdin temp password, stages new credential, and never stores/logs the temp password", async () => {
+  const fx = rotationFixture();
+  const result = await fx.run(["reset", "--password-stdin"], { stdin: "temp-pw\n" });
+  assert.equal(result.systemId, "@agentim-system:matrix.test");
+  assert.equal(fx.secrets.has("system.pending"), false);
+  assert.notEqual(fx.secrets.get("system.password"), "temp-pw");
+  assert.notEqual(fx.secrets.get("system.password"), "old-pw");
+  assert.equal(
+    fx.admin.calls.some((c) => c.method === "changePassword"),
+    true,
+  );
+  assert.equal(
+    fx.audits.some((e) => e.kind === "control_identity_reset"),
+    true,
+  );
+  const serialized = JSON.stringify({
+    state: fx.store.state,
+    secrets: fx.secrets.data,
+    audits: fx.audits,
+    logs: fx.logs,
+  });
+  assert.equal(serialized.includes("temp-pw"), false);
+});
+
+test("operator notifier forwards actor/event context via third arg without breaking string callbacks", async () => {
+  const seen = [];
+  const notifier = new OperatorNotifier({
+    getPolicy: () => ({ operator: { roomId: "!ops:test" } }),
+    sendRoom: async (roomId, text, meta) => seen.push({ roomId, text, meta }),
+  });
+  await notifier.notify({
+    title: "T",
+    text: "B",
+    actor: { id: "@agent:test", kind: "agent", name: "Agent" },
+    event: "operator_notify",
+  });
+  assert.equal(seen[0].text, "[medium] T\nB");
+  assert.deepEqual(seen[0].meta, {
+    actor: { id: "@agent:test", kind: "agent", name: "Agent" },
+    event: "operator_notify",
+  });
+});
+
+test("keyed serial queue closes concurrent last-human leave races", async () => {
+  const queue = createKeyedSerialQueue();
+  const state = { humans: ["u1", "u2"], systemInRoom: false };
+  const guardCalls = [];
+  const leave = (id, failGuard = false) =>
+    queue("room", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const remaining = state.humans.filter((item) => item !== id);
+      if (remaining.length === 0 && !state.systemInRoom) {
+        guardCalls.push(id);
+        if (failGuard) throw new Error("system identity join failed");
+        state.systemInRoom = true;
+      }
+      state.humans = remaining;
+    });
+  const results = await Promise.allSettled([leave("u1"), leave("u2", true)]);
+  assert.equal(results[0].status, "fulfilled");
+  assert.equal(results[1].status, "rejected");
+  assert.deepEqual(guardCalls, ["u2"]);
+  assert.deepEqual(state.humans, ["u2"]);
+  assert.equal(state.systemInRoom, false);
+});
+
+test("remote system whitelist skips dissolved organizations and rejects invalid entries", () => {
+  const activeHost = {
+    hostId: "host-a",
+    status: "active",
+    matrixServerName: "node-a.test",
+    systemMatrixId: "@agentim-system:node-a.test",
+  };
+  const dissolvedOrgHost = {
+    hostId: "host-b",
+    status: "active",
+    matrixServerName: "node-b.test",
+    systemMatrixId: "@agentim-system:node-b.test",
+  };
+  const badHost = {
+    hostId: "host-c",
+    status: "active",
+    matrixServerName: "node-c.test",
+    systemMatrixId: "@agentim-system:node-c.test",
+    // deliberately overridden below with a wrong domain
+  };
+  badHost.systemMatrixId = "@agentim-system:node-other.test";
+  const rejected = [];
+  const collected = collectOrgSystemIds(
+    [
+      { dissolved: true, hosts: [dissolvedOrgHost] },
+      { dissolved: false, hosts: [activeHost] },
+      { hosts: [badHost] },
+    ],
+    { onRejected: (entry) => rejected.push(entry) },
+  );
+  assert.deepEqual(collected.systemIds, ["@agentim-system:node-a.test"]);
+  assert.deepEqual(rejected, [
+    {
+      hostId: "host-c",
+      systemMatrixId: "@agentim-system:node-other.test",
+      reason: "domain_mismatch",
+    },
+  ]);
+});
+
+test("decentralized host publishes configured systemMatrixId into org host records", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agentim-org-system-matrix-"));
+  try {
+    const master = createIdentity("user", { name: "admin" });
+    const host = new DecentralizedHost({
+      dataDir: dir,
+      name: "Host A",
+      master,
+      matrix: {
+        serverName: "node-a.test",
+        port: 8448,
+        masterMatrixId: "@admin:node-a.test",
+        systemMatrixId: "@agentim-system:node-a.test",
+      },
+    });
+    const orgId = host.createOrganization("Org A");
+    const state = host.orgState(orgId);
+    assert.equal(state.hosts[host.host.id].systemMatrixId, "@agentim-system:node-a.test");
+    assert.equal(state.hosts[host.host.id].matrixServerName, "node-a.test");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

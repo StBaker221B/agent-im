@@ -239,6 +239,15 @@ function configError(message, code = "invalid_system_localpart") {
   return Object.assign(new Error(message), { code });
 }
 
+export function collectOrgSystemIds(orgs = [], { kinds = null, onRejected = null } = {}) {
+  const hosts = [];
+  for (const org of Array.isArray(orgs) ? orgs : []) {
+    if (!org || org.dissolved) continue;
+    for (const host of org.hosts ?? []) hosts.push(host);
+  }
+  return collectRemoteSystemIds(hosts, { kinds, onRejected });
+}
+
 export function validateSystemLocalpart(localpart) {
   const value = typeof localpart === "string" ? localpart.trim() : "";
   if (!value) throw configError("system localpart is required");

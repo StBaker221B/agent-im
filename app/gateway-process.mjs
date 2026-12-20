@@ -32,7 +32,7 @@ import {
   responseFrame,
 } from "./gateway-protocol.mjs";
 
-const ENGINE_AGENT_FIELDS = new Set(["paused", "displayName", "roles", "wakePolicy", "role"]);
+const ENGINE_AGENT_FIELDS = new Set(["paused", "displayName", "roles", "wakePolicy", "role", "driver"]);
 
 function readAwarenessRecords(dataDir, file, key) {
   const path = join(dataDir, file);
@@ -145,6 +145,23 @@ export async function startGatewayProcess({
     send(eventFrame(name, payload));
   };
 
+  const externalWriteAuthorize = (token) => {
+    if (!token) return null;
+    return async () => {
+      await callParent("externalWriteAuthorize", { token });
+      let released = false;
+      return async () => {
+        if (released) return;
+        released = true;
+        try {
+          await callParent("externalWriteRelease", { token });
+        } catch (err) {
+          log(`external write release failed: ${err.message}`);
+        }
+      };
+    };
+  };
+
   const captureHost = async () => {
     store = createStoreFn ? await createStoreFn() : null;
     host = await createHostFn({
@@ -229,6 +246,7 @@ export async function startGatewayProcess({
           roles: [...(agent.roles ?? [])],
           wakePolicy: agent.wakePolicy ?? null,
           role: agent.role ?? null,
+          driver: agent.driver === "external" ? "external" : "gateway",
         });
         statuses[agent.id] = host.agentStatus?.(agent.id) ?? "offline";
         capabilities[agent.id] = host.runtimes?.get?.(agent.id)?.capabilities?.() ?? null;
@@ -434,6 +452,15 @@ export async function startGatewayProcess({
           });
         }
         return await host.gateway.resolveToolGateTurn(params);
+      case "gateway.setDriver": {
+        if (!params.agentId) throw Object.assign(new Error("agentId required"), { code: "bad_request" });
+        if (typeof host.gateway?.setDriver !== "function") {
+          throw Object.assign(new Error("driver switch unavailable"), { code: "unsupported" });
+        }
+        const result = host.gateway.setDriver(params.agentId, params.driver);
+        sendStatus();
+        return result;
+      }
       case "gateway.externalSend":
         if (typeof host.gateway?.externalSend !== "function") {
           throw Object.assign(new Error("agent unavailable"), {
@@ -447,6 +474,7 @@ export async function startGatewayProcess({
           text: params.text,
           taskId: params.taskId,
           correlationId: params.correlationId,
+          authorize: externalWriteAuthorize(params.authorizeToken),
         });
       case "gateway.externalSendMedia": {
         if (typeof host.gateway?.externalSendMedia !== "function") {
@@ -464,6 +492,7 @@ export async function startGatewayProcess({
           caption: params.caption,
           mentions: params.mentions,
           correlationId: params.correlationId,
+          authorize: externalWriteAuthorize(params.authorizeToken),
         });
       }
       case "gateway.auditWrite":

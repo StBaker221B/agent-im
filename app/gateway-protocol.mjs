@@ -119,9 +119,10 @@ export function serializeError(error) {
     name: error.name ?? "Error",
     message: error.message ?? String(error),
   };
-  for (const key of ["code", "status", "errno"]) {
+  for (const key of ["code", "status", "errno", "retryAfter"]) {
     if (error[key] !== undefined) payload[key] = error[key];
   }
+  if (error.extra && typeof error.extra === "object") payload.extra = error.extra;
   return payload;
 }
 
@@ -129,8 +130,9 @@ export function deserializeError(payload) {
   const message = payload?.message ?? "gateway ipc error";
   const error = new Error(message);
   if (payload?.name) error.name = payload.name;
-  for (const key of ["code", "status", "errno"]) {
+  for (const key of ["code", "status", "errno", "retryAfter"]) {
     if (payload?.[key] !== undefined) error[key] = payload[key];
   }
+  if (payload?.extra && typeof payload.extra === "object") error.extra = payload.extra;
   return error;
 }

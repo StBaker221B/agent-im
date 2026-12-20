@@ -1,8 +1,9 @@
 # 决策显式失效（R-DECISION-INVALIDATE-01）设计稿
 
-- 状态：**设计评审稿 v3（已按 @rsi-reviewer 2026-12-20 两轮复核意见修订：v2 修 4 项原阻断；v3 修 `approve-tool` 新契约的 3 项缺口）**；只写设计文档，未改产品代码。
+- 状态：**设计评审稿 v4（已按 @rsi-reviewer 2026-12-20 三轮复核意见修订：v2 修 4 项原阻断；v3 修 `approve-tool` 3 项缺口；v4 修 runtime 并发与 PATCH 入口 2 项阻断）**；只写设计文档，未改产品代码。
 - v2 修订摘要（回应 REQUEST CHANGES 第 1 轮）：① 移除 500 条裁剪，记录保留期与源消息一致（§4.4）；② `approve-tool` 纳入同一回答状态机、解析目标 `messageId`，覆盖两种先后顺序（§5.3.1）；③ 用「单提交点 + 事务 outbox + 读侧守卫」取代「两次写 + 启动对账」（§5.4）；④ `answered` 作为脱敏共享状态随消息返回，多人类房间一致且不可再操作（§4.5、§8）。
 - v3 修订摘要（回应 REQUEST CHANGES 第 2 轮，均落在 `approve-tool` 契约）：⑤ `messageId` 改为**必填**，删除窗口扫描/「找不到候选=无卡片」的隐式授权；无卡片授权走现有 admin 配置入口 `PATCH /api/agents/:id` 的 `approvedTools`（§5.3.1）；⑥ 幂等重试改为**纯回放**，不再回补 `approvedTools`，不复活已被撤销的工具权限；⑦ 新增 `decisionOutbox.runtimeSync` 持久待办 + 幂等 reconcile，确保 `host.updateAgent` 最终与账本/`approvedTools` 一致；确认消息与授权持久化解耦（§4.1、§5.3.1、§5.4.2）。
+- v4 修订摘要（回应 REQUEST CHANGES 第 3 轮，runtime 一致性）：⑧ 新增 `RuntimeSyncQueue`：**全部** runtime 配置更新按 agent FIFO 串行、队列内读取最新 store 并传不可变快照，`await host.updateAgent` 后校验 `agent.runtimeRevision`、不一致则重读再同步直到收敛；旧快照不会覆盖较新的撤销/授权（§5.3.2、§7.2）。⑨ `PATCH /api/agents/:id`（唯一无卡片入口）与 `approve-tool` 共用 `runtimeSync` 持久待办（条目带 `minRevision`）与 reconcile；`agent_tool_granted` 审计改为**必选**，T-DI-29 改为必选验收（§5.3.3、§6.5、§10）。
 - 角色与任务：architect（@rsi-designer）；任务 `task-mxvnxeww-cfd42e`；需求/评审 @rsi-lead；实现 @rsi-coder；独立复核 @rsi-reviewer；拍板 @admin。
 - 基线：基于最新 `main` `a171eac8860777c649d5cda7a8ca8dfa6d1644c8`（含 #26–#31）新建分支 `docs/decision-invalidation`，**仅新增本文件**。
 - 依据：admin 2026-12-20 确认的口径与 6 点补强（群内由 @rsi-lead 转述，见 §1.2）；`docs/requirements.md` §12 `R-DECISION-INVALIDATE-01` / `R-DECISION-FP-01`；现有决策卡片设计 `docs/design/decision-card-followup.md`；以及 §2 列出的源码事实。
@@ -17,7 +18,7 @@
 3. **失效入口只有两个、核心模块只有一个**：新增 `app/decision-invalidation.mjs` 负责判定、权限、first-wins、关联审批撤回与审计；失效入口 = Agent 回复里的 `INVALIDATE_DECISION` 标记（主通道）和 admin 的 HTTP invalidate/restore（§6、§7）。
 4. **权限**：原提问 agent 只能失效**自己名下、同房间、主线程**的 `ask_human` / prose 决策 / `tool_request`；admin 可强制失效或恢复；普通成员只能 per-user 忽略；跨房间、非决策消息、他提问者的卡片一律拒绝（§5.2）。
 5. **first-wins 与幂等（三个回答入口，一个终态账本）**：`answered` 与 `invalidated` 是互斥终态；回答入口 = 人类 `replyTo` 回复、`approve-tool`（v2 纳入；v3 起 `messageId` **必填**，幂等重试为**纯回放**、不改权限）、`ApprovalStore.decide`（经 outbox 镜像）。任一入口先同步落终态即赢：`answered` 后 invalidate 返回 409；`invalidated` 后 reply 只当普通消息、`approve-tool` 返回 409 且**不改 `approvedTools`**、`decide` 返回 409 且不投递 host；重复 invalidate / approve-tool 幂等返回原记录且不产生新的状态变更（§5.3、§5.3.1）。
-6. **结构化卡片联动 `ApprovalStore`**：新增 `withdrawn` 终态与 `outbox`；失效把关联的 pending/paused 审批置 `withdrawn`、不再投递给 host；已批准/已拒绝的关联审批使失效返回 409。跨 `state.json` 与 `approvals.json` 采用**单提交点（`state.json` 一次原子写：记录 + `decisionOutbox`）+ 幂等 apply + 读侧守卫**；崩溃后启动重放 outbox，第二次写失败时审批仍不可被执行。v3 起 `decisionOutbox` 还承载 `runtimeSync`（`host.updateAgent` 最终一致），确认消息是提交后的通知性副作用、失败只审计不重试（§5.4）。
+6. **结构化卡片联动 `ApprovalStore`**：新增 `withdrawn` 终态与 `outbox`；失效把关联的 pending/paused 审批置 `withdrawn`、不再投递给 host；已批准/已拒绝的关联审批使失效返回 409。跨 `state.json` 与 `approvals.json` 采用**单提交点（`state.json` 一次原子写：记录 + `decisionOutbox`）+ 幂等 apply + 读侧守卫**；崩溃后启动重放 outbox，第二次写失败时审批仍不可被执行。`decisionOutbox.runtimeSync` 承载 runtime 收敛待办：**全部 runtime 配置更新按 agent FIFO 串行**（`RuntimeSyncQueue`），队列内读最新 store + 不可变快照，`await host.updateAgent` 后校验 `agent.runtimeRevision` 并循环收敛；`approve-tool` 与 `PATCH /api/agents/:id` 共用该机制（§5.3.2–5.3.3、§5.4）。确认消息是提交后的通知性副作用、失败只审计不重试。`PATCH` 改 `approvedTools` 的 `agent_tool_granted` 审计为必选（§6.5）。
 7. **唤醒上下文触发自检，不引入后台轮询或自动 LLM 请求**：`agent-awareness` 新增可选的 `pendingDecisions` 区块，只列当前 agent 名下（`sender === self`）仍 pending 的卡片，最多 5 条、最久优先；数据取自当前回合已有的 thread 消息 + 房间终态账本（§9）。
 8. **Agent 标记不产生噪音**：`INVALIDATE_DECISION: <messageId> basis=<...> reason=<一句>` 作为 side-effect marker 处理，既不发送房间消息、也不额外唤醒任何 agent；成功/拒绝只写共享记录与审计（§6.1–§6.2）。
 9. **终态不可裁剪 + 共享 answered（v2）**：移除每房间 500 条裁剪；记录保留期 = 房间生命周期（与源消息一致，源消息仍可见时不得淘汰）。`answered`/`invalidated` 对所有成员显示为不可操作状态（`message.decision`），多人类房间不再出现「A 已回答、B 仍见卡片可点」（§4.4、§4.5）。
@@ -41,7 +42,7 @@
 | R3 | `answered` 与 `invalidated` 原子 first-wins；answered 后 invalidate 409；invalidated 后回答无副作用；重复 invalidate 幂等；结构化 `ask_human`/`tool` 失效同原子写将关联 pending approval 置 `withdrawn` | store 同步检查 + 单提交点（记录 + `decisionOutbox` 同一次写）；`ApprovalStore.withdrawn` + outbox apply + 读侧守卫；回答入口含 `approve-tool`；§5.3–§5.4 |
 | R4 | `INVALIDATE_DECISION` 不产生房间消息、不额外唤醒；写共享记录+审计；唤醒上下文只列当前 agent 名下未决问题且有上限；不引入后台轮询或新的自动 LLM 请求 | side-effect marker 返回 `null`（无 outbound）；不再 `agentAct`/唤醒；`agent-awareness.pendingDecisions` 上限 5；outbox apply 复用启动/请求路径，不新增定时器；§6、§9、§5.4.2 |
 | R5 | 移除 TTL 隐藏/分组/过期徽标（最多中性「已等待 N 小时」）；超 1h/24h 仍可回答 | `decisions.js` 删除 TTL/expired；`ChatView` 移除过期渲染；§8 |
-| R6 | 不引入新的自动 LLM 请求；测试覆盖未授权/跨房间/非决策/重复/answered→409/失效后回答无动作/approval withdrawn/重启与旧房间兼容/并发 answer 与 invalidate | 无新调度/后台任务；验收矩阵 §10（v2 增加 T-DI-21..26；v3 增加 T-DI-27..29：重放不复活、runtimeSync 失败/崩溃/撤销跳过、无卡片走 PATCH） |
+| R6 | 不引入新的自动 LLM 请求；测试覆盖未授权/跨房间/非决策/重复/answered→409/失效后回答无动作/approval withdrawn/重启与旧房间兼容/并发 answer 与 invalidate | 无新调度/后台任务；验收矩阵 §10（v2 增加 T-DI-21..26；v3 增加 T-DI-27..29：重放不复活、runtimeSync 失败/崩溃/撤销跳过、无卡片走 PATCH；v4 增加 T-DI-30 与 PATCH/runtime 同步必选验收） |
 
 ### 1.3 非目标（本任务不做）
 
@@ -52,7 +53,8 @@
 - **不改变 `dismissedDecisions` 的 per-user 语义和接口**；不把忽略升级为共享状态。
 - **不撤销已批准的 `approvedTools`**，不撤销 `approved`/`denied` 的审批；admin restore 只恢复卡片显示，不复活已 `withdrawn` 的审批。
 - **不改变 `approve-tool` 的调用方鉴权模型与 `ApprovalStore` 既有审批语义**：只新增目标解析（`messageId` 必填）、终态校验、`withdrawn`/outbox/守卫。`approve-tool` 不自动 `decide()` 关联审批（现有行为，§5.3.1）。
-- **不新增无卡片授权入口**：管理员在设置里直接给 agent 开/撤工具，沿用现有 `PATCH /api/agents/:id` 的 `approvedTools` 字段（§2.4/§5.3.1），不写决策账本。
+- **不新增无卡片授权入口**：管理员在设置里直接给 agent 开/撤工具，沿用现有 `PATCH /api/agents/:id` 的 `approvedTools` 字段（§2.4/§5.3.1、§5.3.3），不写决策账本。
+- **不改变 agent 配置项语义与既有路由权限**：v4 只把 runtime 配置更新统一收口到 `RuntimeSyncQueue`（串行 + revision 收敛 + outbox 重试），不新增配置项、不改变各字段的校验与生效条件。
 - **不覆盖 `room_request`**（现有 UI 也不把它放进决策托盘），不覆盖跨租户/跨房间。
 - **不做外部 Matrix 客户端直发回答的强保证**：不经过 `/api/rooms/:id/messages` 的人类回复只能在当前可见消息窗口内作为兼容回退（§5.1、§4.5、§11）。
 
@@ -90,7 +92,8 @@
 - **缺口**：`ApprovalStore` 记录没有 messageId，消息级卡片也没有 approvalId；两头目前靠 `(agentId, roomId, tool, turnId)` 可以推断同一回合，但没有显式关联。§5.4 定义显式 + 隐式关联规则。
 - **`approve-tool` 目前完全绕过终态判定**（`app/server.mjs:3948-3969`，路由 14972-14976）：只接收 `{roomId, tool}`，直接 `agent.approvedTools += tool` → `store.save()` → `host.updateAgent` → 发「已批准使用 …」；不解析目标 `tool_request` 消息的 `messageId`、不查失效/回答账本、不触碰 `ApprovalStore`。所以「先失效工具卡、再调 approve-tool」仍会授权工具（reviewer 复现成立），失效与批准并发也可能都成功；v2 在 §5.3.1 收敛。
 - **所有 `approve-tool` 调用方都在卡片上下文中**（v3 核对）：`api.approveTool`（`web/src/api.js:397-399`）只被 `App.jsx:1230-1238` 包装；`onApproveTool` 只传给 `ChatView`（`App.jsx:2101`，卡片按钮 `ChatView.jsx:1082`）与 `InboxView`（`App.jsx:1988`，alerts 列表 `InboxView.jsx:302`）；`AlertsView.jsx:553` 同样来自消息项。`AgentSettings.jsx` 的 `approve-tool` 按钮样式不调用该 API。因此 `messageId` 可无条件必填，不存在需要「无卡片 approve-tool」的合法调用方。
-- **无卡片授权/撤权已有独立入口**：`PATCH /api/agents/:id`（路由 14920 → `updateAgent` 3580；`body.approvedTools` 分支 3650-3655；`toolsChanged` 时重算 `extraArgs` 3661-3665、`store.save()` 3872、`await host.updateAgent(agent)` 3895-3906）。该路径是显式配置操作（管理权限沿用现有路由），不经过决策账本；v3 建议在该分支补审计 `agent_tool_granted`（当前只有 `agent_driver_changed` 等零星审计）。
+- **无卡片授权/撤权已有独立入口**：`PATCH /api/agents/:id`（路由 14920 → `updateAgent` 3580；`body.approvedTools` 分支 3650-3655；`toolsChanged` 时重算 `extraArgs` 3661-3665、`store.save()` 3872、`await host.updateAgent(agent)` 3895-3906）。该路径是显式配置操作（管理权限沿用现有路由），不经过决策账本；当前**没有**成功/失败后的重试或 outbox（`store.save()` 后直接 `await host.updateAgent`，抛错向上冒泡），也**没有** `agent_tool_granted` 审计（只有 `agent_driver_changed` 等零星审计）。
+- **`host.updateAgent` 是异步整量替换、无串行化**（`app/gateway-host.mjs:834-855`）：每次用传入的 `agent` 重建 runtime（`createRuntime`）并 `await gateway.replaceRuntime(id, runtime, old)`；`server.mjs` 有约 10 处调用（1420、2253、3906、4030、4038、4144、4942、4965、11883 等），各调用点各自 `await`，互相之间没有 per-agent 队列或版本检查——两个并发更新可能乱序完成，后完成的旧快照会覆盖新状态（reviewer 第 3 轮指出的失配）。v4 由 §5.3.2 的 `RuntimeSyncQueue` 统一收口。
 - **`ApprovalStore` 写路径**：`decide()`（`app/approvals.mjs:107-138`）与 `tick()`（266-280）各自只在 `pending`/`paused` 上跃迁并一次 `#save()`（`writeFileAtomic`，33-35）；`deliverHostApproval`（`app/server.mjs:2032-2103`）仅映射 `HOST_APPROVAL_ACTIONS`（1674：approved/denied/paused）。构造时 `ApprovalStore` 会立刻 `tick()`（21），且 `list/get/statusCounts` 也惰性 `tick()`（42、52、283）——outbox 守卫必须覆盖这些入口（§5.4）。
 - **任务问题**：`ASK_HUMAN` 带 `taskId` 时 gateway 调 `onTaskAwaiting`（`gateway.mjs:4738-4746`）→ `taskAwaitingByAgent`（`app/server.mjs:5528-5538`）→ `tasks.addQuestion`（`app/tasks.mjs:625-642`），问题条目没有 messageId，也不属于 `ApprovalStore`。
 
@@ -182,13 +185,15 @@
         "reason": "问题已解决：PR 已合并"
       }
     ],
-    "runtimeSync": [                    // 已授权、待同步到运行中 host 的派生效果（v3，§5.3.1 / §5.4.2）
+    "runtimeSync": [                    // 待收敛到运行中 host 的 runtime 待办（v4：按 agent 记录 minRevision；§5.3.2 / §5.4.2）
       {
         "id": "out_...",
         "agentId": "agent-id",
-        "tool": "Bash",
-        "roomId": "$room",
-        "messageId": "$evt-1",
+        "minRevision": 7,               // 提交时该 agent 的 runtimeRevision；host 收敛到 >= 此版本后可清理
+        "reason": "approve_tool",       // "approve_tool" | "agent_patch" | "agent_config"
+        "tool": "Bash",                 // 可选：approve_tool / PATCH 工具变更时记录，用于审计与 skipped 判定
+        "roomId": "$room",              // 可选
+        "messageId": "$evt-1",          // 可选
         "at": 1797756000000
       }
     ]
@@ -198,6 +203,8 @@
 
 字段约束：
 
+- `agent.runtimeRevision`（v4，新增于 agent 实体）：非负整数，旧数据归一化为 `0`；任何会改变该 agent runtime 配置的 store 提交（`approvedTools`、`extraArgs`、模板/提示词/模型/驱动/host 等）在**同一次 `save()`** 里把它 `+1`。它是 runtime 收敛的单调版本号（§5.3.2）。
+- `runtimeSync` 条目 `minRevision`：提交后的新 revision；`host` 一旦确认收敛到 `>= minRevision` 的版本，该条目即可清理；`tool` 仅用于审计与「已撤销」判定，不参与驱动同步（同步总是把 host 拉到**最新** store 状态）。
 - `messageId`：1..200 字符（与 `parseDecisionMessageIds` 上限一致），不含空白。
 - `basis`：四值枚举；UI 文案映射：`resolved→已解决`、`premise_invalid→前提不成立`、`superseded→被取代`、`request_gone→请求已结束`。
 - `reason`：`trim` 后 1..200 字符；**必填**（保证「保留原因」可解释）。
@@ -212,6 +219,7 @@
 - 旧 `state.json` 没有这三个字段：`Store` 构造时归一化为 `decisionInvalidations: {}`、`decisionAnswers: {}`、`decisionOutbox: { approvalWithdraw: [], runtimeSync: [] }`（与 `roomPrefs` 同样处理，`app/store.mjs:281-282` 附近），`store.save()` 会在下一次写入时补上；**旧房间按空处理**，不需要迁移脚本；旧 state 的 `decisionOutbox` 只有 `approvalWithdraw` 时补 `runtimeSync: []`。
 - `removeRoom`（`app/store.mjs:646-654`）同时删除三个结构中该 `roomId` 的条目（含 `decisionOutbox.approvalWithdraw` 与 `runtimeSync` 里 `roomId` 匹配的条目）。
 - `approvals.json`：旧文件没有 `outbox` 字段时归一化为 `[]`（`#read`，`app/approvals.mjs:24-31`）；旧审批记录缺 `decisionMessageId` 视为 `null`。
+- agent 实体旧数据没有 `runtimeRevision`：`Store` 归一化时补 `0`（`app/store.mjs:242` 附近的 agent 归一化处，与 `approvedTools` 同款：`if (!Number.isFinite(agent.runtimeRevision)) agent.runtimeRevision = 0`）；旧 state 的 `decisionOutbox.runtimeSync` 条目（若有）按 `minRevision: 0` 兼容。
 - 备份/恢复/导出：两字段属于普通 `state.json`，随现有备份链路走；`stripSecrets` 不受影响（无凭据字段）。不改变现有导出契约。
 - `...room` 不包含这两个字段（它们是顶层 map），避免房间列表/详情接口意外外泄内部记账。
 
@@ -222,13 +230,15 @@
 | `decisionStateOf(roomId, messageId)` | 纯读：失效记录优先返回 `invalidated`，否则回答记录返回 `answered`，否则 `null`（字段按 §4.5 脱敏） | `DecisionState \| null` |
 | `invalidateDecision(roomId, messageId, record, { withdrawApprovalIds = [] })` | **同步**检查 `decisionAnswers[roomId][messageId]` 与已有 `decisionInvalidations`：answered → 不写；已有 → 不覆盖；否则写入失效记录 **并**向 `decisionOutbox.approvalWithdraw` 追加 `withdrawApprovalIds` 条目，**一次 `save()`**（唯一提交点） | `{ ok, existing?, answered? }` |
 | `recordDecisionAnswer(roomId, messageId, record)` | **同步**检查失效记录：已失效 → 不写；已有回答 → 不覆盖；否则写入并 `save()` | `{ ok, existing?, invalidated? }` |
-| `recordDecisionAnswerAndApproveTool(roomId, messageId, record, { agentId, tool, extraArgs, outboxId })` | **同步**做 first-wins 检查（已失效 → 不写；已有回答 → 不覆盖；否则写入），并在**同一次 `save()`** 内写 `decisionAnswers`、追加 `agent.approvedTools`、写 `agent.extraArgs`、`markRead`、向 `decisionOutbox.runtimeSync` 追加 `{ id: outboxId, agentId, tool, roomId, messageId, at }`；`extraArgs` 由调用方用 `toolArgsFor` 预计算传入 | `{ ok, existing?, invalidated?, added? }` |
+| `recordDecisionAnswerAndApproveTool(roomId, messageId, record, { agentId, tool, extraArgs, outboxId })` | **同步**做 first-wins 检查（已失效 → 不写；已有回答 → 不覆盖；否则写入），并在**同一次 `save()`** 内写 `decisionAnswers`、追加 `agent.approvedTools`、写 `agent.extraArgs`、`agent.runtimeRevision += 1`、`markRead`、向 `decisionOutbox.runtimeSync` 追加 `{ id: outboxId, agentId, minRevision: agent.runtimeRevision, reason: "approve_tool", tool, roomId, messageId, at }`；`extraArgs` 由调用方用 `toolArgsFor` 预计算传入 | `{ ok, existing?, invalidated?, added?, runtimeRevision? }` |
+| `bumpAgentRuntime(agentId, { reason, tool?, roomId?, messageId?, outboxId? })` | 供 `PATCH /api/agents/:id` 等配置写路径调用：当 runtime 相关字段变化时在同一事务里 `agent.runtimeRevision += 1` 并追加 `runtimeSync` 条目（`minRevision`=新版本；已由调用方修改的字段随后由调用方 `save()`，或本方法负责 `save()` 一次） | `{ runtimeRevision, outboxId } \| null` |
+| `runtimeSyncEntriesFor(agentId)` | 纯读：当前某 agent 的 `runtimeSync` 条目（按 `minRevision` 升序） | `Entry[]` |
 | `finalizeDecisionAnswer(roomId, messageId, replyMessageId)` | 回填预留记录的 `replyMessageId` 并 `save()` | `{ ok }` |
 | `clearDecisionAnswerReservation(roomId, messageId)` | 发送失败时撤销本次预留（仅当 `replyMessageId === null`） | `{ ok }` |
 | `clearDecisionOutbox(ids)` | 按 `id` 移除已应用的 outbox 条目（`approvalWithdraw` 与 `runtimeSync` 通用）并 `save()`；不存在则 no-op（§5.4） | `boolean` |
 | `restoreDecisionInvalidation(roomId, messageId)` | 删除失效记录并 `save()`（若存在） | `{ ok, removed: boolean }` |
 
-> 所有判定与写入在同一个同步调用内完成，Node 单进程事件循环中不会被其它请求插入；这就是「原子 first-wins」的实现基础（§5.3）。**v2 不再有 `pruneDecisionInvalidation`**（§4.4）；跨文件副作用不假设两次写原子，而由 §5.4 的 outbox 协议保证可恢复与不可被执行。
+> 所有判定与写入在同一个同步调用内完成，Node 单进程事件循环中不会被其它请求插入；这就是「原子 first-wins」的实现基础（§5.3）。**v2 不再有 `pruneDecisionInvalidation`**（§4.4）；跨文件副作用不假设两次写原子，而由 §5.4 的 outbox 协议保证可恢复与不可被执行。**v4**：runtime 相关提交必须同时推进 `agent.runtimeRevision` 并写 `runtimeSync` 条目（同一 `save()`），后续由 §5.3.2 的队列收敛。
 
 ### 4.4 容量与保留期（v2：取消裁剪，终态不可淘汰）
 
@@ -347,6 +357,7 @@ pending（派生） ──────┼──────────── in
 | `approve-tool` 重复点击（同 `messageId`） | 首次写 `decisionAnswers{channel:"approve_tool"}` + `approvedTools` + `decisionOutbox.runtimeSync`；后续 200 `idempotent:true`，**纯回放**：不改 `approvedTools`、不调用 `host.updateAgent`、不重发消息（§5.3.1） |
 | `approve-tool` 后管理员撤销工具，再重放旧批准请求（同 `messageId`） | 200 `idempotent:true` 纯回放；`approvedTools` 保持已撤销、不复活；需要重新授权时走新的显式操作（v3） |
 | `approve-tool` 提交后 `host.updateAgent` 失败 / 进程崩溃 | `decisionOutbox.runtimeSync` 条目保留；drain / 重启重放时同步 host；若期间工具已被撤销则跳过并清条目（§5.3.1、§5.4.2） |
+| 批准 T 的 host 更新在途时管理员 PATCH 撤销 T（或再授权 T2） | per-agent FIFO + `runtimeRevision` 收敛：在途旧快照完成后队列以最新状态再同步，host 最终为最新 `[]`（含 T2 场景为 `[T2]`），outbox 清空；旧快照不会最后覆盖（§5.3.2、T-DI-30） |
 | `approve-tool` 与另一人类的拒绝回复并发 | 同一临界区先写者赢；后者得到 409 `decision_answered` 或按普通消息发送 |
 | 重复 invalidate（agent 重试 / admin 双击） | 第一次写；后续 200 `idempotent: true`，`by/reason/basis/at` 不变 |
 | invalidate 与 `ApprovalStore.decide` 同时 | 两者同步；decide 先 → 审批已决 → invalidate 409 `approval_already_decided`；invalidate 先 → 守卫（outbox 待撤回 ∨ 失效记录）使 decide 409 `approval_withdrawn`，不投递 host |
@@ -374,13 +385,68 @@ pending（派生） ──────┼──────────── in
      - `answered`：`channel === "approve_tool"` → **200 幂等纯回放**：返回 `{ ok:true, idempotent:true, messageId, decision, approvedTools: 当前值, eventId: 首条 replyMessageId }`；**不修改任何状态**（不回补 `approvedTools`、不调用 `host.updateAgent`、不发消息）。若管理员之后撤销了该工具，重放保持撤销；需要重新授权时走 `PATCH /api/agents/:id` 或新的 `tool_request` 卡片。其他 channel（人类先回复拒绝/确认、或审批先决）→ 409 `decision_answered`。
   2. 否则在一次 `store.save()` 中调用 `store.recordDecisionAnswerAndApproveTool(...)`：写 `decisionAnswers[roomId][target.id] = { by, byKind, at, channel:"approve_tool", replyMessageId:null }`；追加 `agent.approvedTools`、写 `agent.extraArgs`（`toolArgsFor` 预计算）、`store.markRead`；并追加 `decisionOutbox.runtimeSync` 条目 `{ id: outboxId, agentId, tool, roomId, messageId: target.id, at }`。← **唯一提交点**
   3. **提交后副作用（三类，互不混淆）**：
-     - **runtime 同步（可恢复，outbox 驱动）**：同一回合调 `applyDecisionEffects()` → `applyRuntimeSync`：重读 `store.agent(agentId)`；若 agent 不存在/已删除，或 `approvedTools` 已不含该 `tool`（期间被 PATCH 撤销）→ 移除条目并审计 `decision_runtime_sync_skipped`（`reason:"agent_missing"|"tool_revoked"`），不调用 host；否则 `await host.updateAgent(agent)`（整量重建 runtime，幂等）→ 成功清条目；失败保留条目 + 审计 `decision_outbox_apply_failed{ op:"runtime_sync" }`，由 §5.4.2 的触发点（启动 / 后续操作 / 读路径惰性 drain）重试，直到成功或撤销跳过。**不会再出现「账本已授权但运行中 agent 未得到工具且无人重试」**。
+     - **runtime 同步（可恢复，outbox 驱动，v4 经 `RuntimeSyncQueue`）**：同一回合调 `applyDecisionEffects()` → 对每个有待办的 agent 调 `runtimeSync.schedule(agentId)`（§5.3.2）：队列 job 始终把 host 拉到**最新** store 状态（`runtimeRevision` 收敛），不直接使用提交时的快照。收敛到版本 `R` 后按 `minRevision <= R` 清理条目；若 agent 不存在/已删除 → 清条目 + 审计 `decision_runtime_sync_skipped{reason:"agent_missing"}`；若收敛后的最新 `approvedTools` 已不含该 `tool`（期间被 PATCH 撤销）→ 清条目 + 审计 `decision_runtime_sync_skipped{reason:"tool_revoked"}`（host 得到的是最新 `[]`，不会装回）；`host.updateAgent` 抛错 → 保留条目 + 审计 `decision_outbox_apply_failed{ op:"runtime_sync" }`，由 §5.4.2 触发点重试。**不会出现「账本已授权但运行中 agent 未得到工具且无人重试」，也不会出现旧快照覆盖新撤销**。
      - **确认消息（通知性，尽力而为）**：runtime 同步之后 `sendAsRoom("已批准使用 …")`，成功回填 `replyMessageId`；失败只审计 `decision_answer_reply_failed`（不进入 outbox、不重试、重放请求也不重发）。授权是否持久化看账本/`approvedTools`，确认消息是否送达看审计与房间消息，二者解耦。
-  4. 由于 `host.updateAgent` 是 async，提交-应用之间可能有并发请求插入：终态在提交时已定；`runtimeSync` 条目按 `id` 清理、host 更新整量幂等，重复 drain 不会重复授权（工具只在提交时加一次）。
+  4. 并发安全见 §5.3.2：`runtimeRevision` 在提交时已随 `store.save()` 单调推进；`host.updateAgent` 虽为 async，但同一 agent 的 runtime 更新由队列串行执行并在 `await` 后校验 revision，旧快照不可能最后覆盖新状态；`runtimeSync` 条目按 `id` 清理、重复 drain 幂等（工具只在提交时加一次）。
 - **与 `ApprovalStore` 的关系**：`approve-tool` 不自动 `decide()` 关联审批（保持现有行为）；目标记为 `answered` 后任何 invalidate 都返回 409 `decision_answered`。关联审批之后被 `decide` 时，镜像发现 `decisionAnswers` 已存在 → 保留首条并审计 `decision_answer_exists`；审批先 `decide`（且被判为关联回答）时 `approve-tool` 返回 409 `decision_answered`。审批决定到 host 的投递沿用既有 `HostApprovalStore` 持久幂等与 sweep（`app/server.mjs:2028-2031` 注释），不在本设计改动。
-- **覆盖（T-DI-21..29）**：带 `messageId` 同意；invalidate→approve-tool（含窗口外已失效卡）；approve-tool→invalidate；并发；重复点击纯回放；省略 `messageId` 400；撤销后重放不复活；`runtimeSync` 失败/崩溃/撤销跳过/重放；无卡片走 PATCH。
+- **覆盖（T-DI-21..29、T-DI-30）**：带 `messageId` 同意；invalidate→approve-tool（含窗口外已失效卡）；approve-tool→invalidate；并发；重复点击纯回放；省略 `messageId` 400；撤销后重放不复活；`runtimeSync` 失败/崩溃/撤销跳过/重放；无卡片走 PATCH；per-agent 串行与乱序收敛（§5.3.2）。
 
-### 5.4 关联 `ApprovalStore` 审批：`withdrawn`、outbox 提交协议与守卫（v2 重写；v3 增加 `runtimeSync`）
+### 5.3.2 `RuntimeSyncQueue`：per-agent 串行 + revision 收敛（v4，解决异步整量覆盖）
+
+**问题（reviewer 第 3 轮，可复现）**：`host.updateAgent` 是异步整量替换且没有串行化（§2.4）。现有 `runtimeSync` 直接 `await host.updateAgent(agent)` 的失配：
+
+- 交错：approve-tool 批准 T（rev 1）→ drain 读到 `[T]` 并 await host；管理员随后 PATCH 撤销 T（rev 2，`[]`）且该次 host 更新完成；最早的 `[T]` 更新最后完成 → 运行中 agent 又拿到 T；此时 outbox 已清、store 仍是 `[]`，不会再纠正。
+- 两个工具连续批准 T1、T2 也可能因两次 `updateAgent` 乱序完成而丢掉后一个。
+
+**设计**：新增模块 **`app/runtime-sync.mjs`**（`RuntimeSyncQueue`），作为控制面**唯一**的 runtime 配置同步入口：
+
+- **接口**：`schedule(agentId, { source }) → Promise<{ state: "converged"|"agent_missing"|"still_dirty"|"error", revision? }>`；测试可注入 fake `host` 与 `maxRounds`。调用方不再自己 `await host.updateAgent(agent)`。
+- **per-agent FIFO 队列**：`Map<agentId, Promise chain>`；同一 agent 任意时刻**至多一个** `host.updateAgent` 在途，后来的 `schedule` 排在其后（可合并/链式，但不得并行）；不同 agent 互不阻塞。
+- **job 内的收敛循环**（快照在队列内读取，不在调用方）：
+
+  ```text
+  async drainAgent(agentId):
+    for round in 1..MAX_CONVERGE_ROUNDS (默认 8):
+      agent = store.agent(agentId)
+      if !agent or agent.status === "deleted": return { state: "agent_missing" }
+      rev = agent.runtimeRevision
+      snapshot = 深拷贝/不可变化的 host 视图（approvedTools、extraArgs、template、systemPrompt、model、runtime、hostId、driver…）
+      await host.updateAgent(snapshot)          // 同一 agent 串行，无并发在途
+      latest = store.agent(agentId)
+      if !latest: return { state: "agent_missing" }
+      if latest.runtimeRevision === rev: return { state: "converged", revision: rev }
+      // await 期间 store 又变了（撤销 / 再授权 / 其它配置）→ 用最新状态再同步一轮
+    return { state: "still_dirty" }             // 保留待办，下次触发再试
+  ```
+
+- **为什么同时要「串行」与「revision 校验」**：串行保证任意两次 host 更新不并发、不会乱序；`await` 之后校验 `runtimeRevision` 并在不一致时重读再同步，保证「已经发出但尚未完成的旧快照」不会成为最后一次生效的更新——循环结束时 host 一定等于最新已提交状态。`host.updateAgent` 抛错由 job 捕获并返回 `{state:"error"}`（不向请求抛错）。
+- **快照不可变**：`host.updateAgent` 收到 job 开始时深拷贝的对象；之后 store 对 agent 的原地修改不会影响在途调用（取消直接传 live `agent` 对象）。
+- **`runtimeRevision` 推进点**（必须与对应状态修改在**同一次 `store.save()`**）：`approve-tool` 提交（`recordDecisionAnswerAndApproveTool`）；`PATCH /api/agents/:id` 的 runtime 相关字段变化（`approvedTools`/`toolsMode`/`toolsEnabled`/`fullAccess`/`toolGate`/模板/`systemPrompt`/`model`/`runtime`/`hostId`/`driver` 等，在 `updateAgent` 的 `patch` 构造处统一 `bumpAgentRuntime`，§5.3.3）；其余 `server.mjs` 的 `host.updateAgent(` 调用点（1420、2253、4030、4038、4144、4942、4965、11883 等）凡改变 runtime 配置的，同样改为 `bumpAgentRuntime + save + runtimeSync.schedule(agentId)`，不再直接 `await host.updateAgent(agent)`。`gateway-host.updateAgent` 本身保持原语义（整量替换），变的只是控制面调用方式。
+- **待办与清理**：每次 runtime 相关提交都在同一次 `save()` 追加 `decisionOutbox.runtimeSync` 条目（`minRevision`=新 revision）。job 返回 `{state:"converged", revision:R}` 后，重新读取 `runtimeSyncEntriesFor(agentId)`，清掉 `minRevision <= R` 的 id；返回 `agent_missing` 清掉该 agent 全部条目；`still_dirty`/`error` 则**不清**，保留条目等下一触发点。并发触发的多个 `schedule` 只有一个在途 job；job 完成后若期间又有新条目，本次提交里的 `schedule` 已把它排在下一个 job。
+- **重试 / 崩溃**：条目持久化在 `state.json`；启动时 `applyDecisionEffects` 对所有 `runtimeSync` 条目的 agent 调 `schedule`；进程在 `host.updateAgent` 完成后、清条目前崩溃 → 重启再跑一遍相同收敛（幂等、结果一致）；`host.updateAgent` 抛错 → 条目保留、审计 `decision_outbox_apply_failed{op:"runtime_sync"}`；`MAX_CONVERGE_ROUNDS` 用尽 → 条目保留、审计 `decision_runtime_sync_still_dirty`，下一触发点继续。
+- **验收（T-DI-30，fake host 延迟/乱序注入）**：① 撤销交错：job1 读 rev1 `[T]` 并挂起 → PATCH 撤销 rev2 `[]` → 释放 job1 → 队列以 rev2 快照完成，host 最终 `[]`、outbox 清空、host 不再含 T；② 连续授权 T1、T2：两次 commit 后释放 host，断言同一 agent 在途数 ≤ 1、最终 host 同时含 T1/T2、outbox 清空；③ `host.updateAgent` 抛错：条目保留，下一次 `schedule` 成功后清空；④ 多 agent 互不阻塞（A 挂起时 B 可完成）。
+
+### 5.3.3 无卡片入口 `PATCH /api/agents/:id` 共用 `runtimeSync` 与必选审计（v4）
+
+**问题（reviewer 第 3 轮）**：v3 把 `PATCH` 定为唯一无卡片授权/撤权入口，但该路径仍是 `store.save()` 后直接 `await host.updateAgent(agent)`（`app/server.mjs:3872-3906`），失败后没有 outbox/重试；撤权时持久状态已移除工具，运行中的 agent 可能继续持有权限；`agent_tool_granted` 审计只是「建议补」。
+
+**设计**：
+
+- **共用 `runtimeSync` 通道**：`updateAgent`（PATCH）当 runtime 相关字段变化（至少 `approvedTools` 增删）时：
+  1. 在既有 `store.save()` 之前调 `store.bumpAgentRuntime(agent.id, { reason:"agent_patch", tool })`：同一事务里 `agent.runtimeRevision += 1` 并追加 `decisionOutbox.runtimeSync` 条目（`minRevision`=新版本、`reason:"agent_patch"`、`tool` 记首个变更工具名；完整变更集合以审计 `agent_tool_granted` 的 `added/removed` 为准）。
+  2. `store.save()`（现有 3872）落盘（含 revision 与条目）。
+  3. 不再直接 `await host.updateAgent(agent)`；改为 `await runtimeSync.schedule(agent.id, { source:"agent_patch" })`：经 §5.3.2 队列读最新 store、收敛、清条目。失败/崩溃 → 条目保留，启动或下一次触发点重试；**撤权最终一定到达 host**（即使首次 `updateAgent` 失败）。
+  4. 其它 runtime 相关 PATCH 字段（模板/提示词/模型等）沿用同一机制（`reason:"agent_config"`）；与 `approve-tool`、其它调用点共用 per-agent 队列，因此「批准 ↔ 撤销」交错同样收敛到最新。
+- **必选审计 `agent_tool_granted`**：当 `body.approvedTools` 与当前规范化结果不同（有新增或移除）时，**必须**写审计（不再是“建议补”）：
+
+  ```jsonc
+  { "kind": "agent_tool_granted", "agentId": "...", "added": ["Bash"], "removed": [], "by": "<actor.id | local>", "source": "agent_patch" }
+  ```
+
+  无变化的重复 PATCH 不写审计、不 bump revision。审计写失败不阻塞状态写入，但测试断言其必写。
+- **验收（T-DI-29 改为必选）**：PATCH 增/删 `approvedTools` → 同一次 save 内 revision +1 且追加 `runtimeSync` 条目、写 `agent_tool_granted`（`added/removed/by/source`）；`runtimeSync.schedule` 被调用；fake host 首次抛错 → 条目保留 + 审计 `decision_outbox_apply_failed{op:"runtime_sync"}`，drain/重启后 host 更新为最新、条目清空；撤权不因 host 失败而残留权限。
+
+### 5.4 关联 `ApprovalStore` 审批：`withdrawn`、outbox 提交协议与守卫（v2 重写；v3 增加 `runtimeSync`；v4 由 `RuntimeSyncQueue` 收敛）
 
 #### 5.4.1 `app/approvals.mjs` 变更
 
@@ -414,19 +480,22 @@ v1 明确 `state.json` 与 `approvals.json` 是两次原子写、只在启动时
   apply  : 解析关联决策消息 → store.recordDecisionAnswer(..., channel:"approval_decide") → 清 approvals.outbox 条目
   守卫   : 失效入口先查关联审批是否已 approved/denied → 409 `approval_already_decided`
 
-授权 → 运行中 host 同步（state.json → host runtime；v3，仅 approve_tool）
-  commit : 与 decisionAnswers + approvedTools 同一次 store.save() = + decisionOutbox.runtimeSync[]
-  apply  : 重读 agent：tool 仍在 approvedTools → await host.updateAgent(agent)（整量重建，幂等）→ clearDecisionOutbox([id])
-           若 tool 已被撤销 / agent 不存在 → 跳过并清条目（不调用 host，不复活权限）
-  重试   : 与下方 applyDecisionEffects 同一触发点；失败保留条目 + 审计，直到成功或撤销跳过
+runtime 配置 → 运行中 host 同步（state.json → host runtime；v4：approve_tool / agent_patch / agent_config）
+  commit : 任何 runtime 相关 store 提交（同一 save）= 配置字段 + agent.runtimeRevision+1 + decisionOutbox.runtimeSync[{ minRevision, reason, ... }]
+  apply  : runtimeSync.schedule(agentId) → per-agent FIFO job（§5.3.2）
+             job 内：读最新 agent + revision → 深拷贝快照 → await host.updateAgent(snapshot)
+                     → 重读 agent：revision 未变 → converged；变了 → 用最新快照再同步（最多 8 轮）
+  clear  : converged R → 清该 agent 的 runtimeSync 中 minRevision <= R 的条目；agent_missing → 清该 agent 全部条目
+  失败   : host 抛错 / still_dirty → 条目保留 + 审计；下一触发点（启动 / 操作 / 读路径 / 新提交）重试
+  不变量 : 同一 agent 任一时刻至多 1 个 host.updateAgent 在途；循环结束时 host == 最新已提交状态
 ```
 
 - **正常路径**：commit 与 apply 在同一个同步回合背靠背执行（无 await、无请求插入）——对外可观察的状态跳变是原子的；失效提交成功后关联审批立即为 `withdrawn`。
 - **崩溃**：commit 前崩溃 = 什么都没发生（重试即可）；commit 后、apply 前崩溃 = 重启时 `applyDecisionEffects` 在 HTTP 监听前重放 outbox——失效对应的审批必为 `withdrawn`，审批决定的镜像必写入 `decisionAnswers`（若尚未存在）。
 - **第二次写失败（运行时）**：提交已成立；outbox 条目保留；失效请求返回 200 + `approvalWithdrawPending: true`；审计 `decision_outbox_apply_failed`；读侧守卫保证该审批**仍不可被 decide / 投递 / tool-gate 放行**、也不会被 timeout 改写；outbox 在下一个触发点或重启时补写。失效记录含 `approvalWithdrawPending` 仅在响应中提示，不落库（由 outbox 派生）。
 - **幂等**：`withdraw` 对已 `withdrawn`/`stale` 是 no-op；outbox 以「apply 后移除」清理，重放任意次结果一致；重放发现审批已 `approved`/`denied`（只可能来自非正常路径，如手工改文件）→ 保留已决结果、写审计 `decision_invalidation_reconcile_conflict`、移除条目、不回滚。
-- **apply 触发点**（`applyDecisionEffects({ store, approvals, host, writeAudit, now })`，core 模块；三个 outbox 均为空时 O(1) 返回）：① 启动（store、approvals 构造完成后、HTTP 监听前）；② invalidate / approve-tool / `decide` 提交之后；③ `roomSummary`、`GET /api/rooms/:id/messages`、`GET /api/approvals*` 处理器开头惰性 drain。drain 先做同步部分（`approvals.withdraw`、outbox 镜像、清条目），再逐条 `await` `runtimeSync` 的 `host.updateAgent`（失败只 catch + 审计 + 保留条目，绝不向请求抛错）。**不新增定时器/后台任务**。
-- **`runtimeSync` 的崩溃/撤销语义（v3）**：提交后、apply 前崩溃 → 重启 drain 时重读 agent：工具仍在 `approvedTools` → 同步 host，已撤销 → 跳过并清条目；`host.updateAgent` 抛错/超时 → 条目保留，下一次触发点重试，重复调用幂等；确认消息发送失败不进入 outbox、不重试（审计 `decision_answer_reply_failed`）。审批决定（`approval_decide` allow）到 host 的投递沿用现有 `HostApprovalStore` 持久幂等与 sweep，不重复造机制。
+- **apply 触发点**（`applyDecisionEffects({ store, approvals, runtimeSync, writeAudit, now })`，core 模块；三个 outbox 均为空时 O(1) 返回）：① 启动（store、approvals、runtimeSync 构造完成后、HTTP 监听前）；② invalidate / approve-tool / `decide` / `PATCH /api/agents/:id` 提交之后；③ `roomSummary`、`GET /api/rooms/:id/messages`、`GET /api/approvals*` 处理器开头惰性 drain。drain 先做同步部分（`approvals.withdraw`、决定 outbox 镜像、清条目），再对 `runtimeSync` 中出现的 agentId 调 `runtimeSync.schedule(agentId)`（队列内串行 + 收敛，失败只 catch + 审计 + 保留条目，绝不向请求抛错）。**不新增定时器/后台任务**。
+- **`runtimeSync` 的崩溃 / 撤销 / 乱序语义（v4）**：提交后、apply 前崩溃 → 重启 drain 调 `schedule`：队列按最新 store 收敛（撤销过则同步为最新 `[]`，不会装回）；`host.updateAgent` 抛错/超时 → 条目保留，下一次触发点重试，重复调用幂等；在途旧快照完成时若 revision 已变，队列以最新快照再同步（§5.3.2）；确认消息发送失败不进入 outbox、不重试（审计 `decision_answer_reply_failed`）。审批决定（`approval_decide` allow）到 host 的投递沿用现有 `HostApprovalStore` 持久幂等与 sweep，不重复造机制。
 - **审批决定的镜像规则**：apply 时对每条 `decision_answer` 条目解析关联决策消息（§5.4.3 反向规则）；找不到（该审批不是从决策卡片发起）→ 直接清条目；找到且 `decisionAnswers` 不存在 → `store.recordDecisionAnswer(roomId, msgId, { by: approval.decidedBy ?? "timeout", byKind: "admin", at, channel: "approval_decide", replyMessageId: null })`；已有回答 → 若已有记录就是同一 `channel:"approval_decide"`（崩溃后重放）直接清条目；否则保留首条并审计 `decision_answer_exists`；目标已失效 → 保留失效、审计 `decision_invalidation_reconcile_conflict`。
 
 #### 5.4.3 关联匹配规则（`app/decision-invalidation.mjs`）
@@ -529,8 +598,8 @@ INVALIDATE_DECISION: <messageId> basis=<resolved|premise_invalid|superseded|requ
 - 成功：`200 { ok:true, eventId, toolsMode, approvedTools, messageId, decision:{state:"answered",channel:"approve_tool",...}, idempotent:false }`；幂等重试 `200 { ok:true, idempotent:true, messageId, decision, approvedTools:<当前值>, eventId:<首条 replyMessageId> }`，**纯回放**：不改 `approvedTools`、不调用 `host.updateAgent`、不重发消息（管理员撤销后重放不复活，§5.3.1）。
 - 错误：保留 `404 agent not found | room not found`；`400 invalid_request`（缺 `tool`）| `message_id_required`；`404 message_not_found`（`getEvent` 取不到，按 id 查历史，不受消息窗口限制）；`409 { code: "decision_invalidated" | "decision_answered" | "not_a_decision_card" | "decision_target_mismatch", messageId }`。
 - 拒绝审计：`decision_answer_rejected`（`source:"approve_tool", roomId, messageId, agentId, tool, code, by`）。
-- 运行时同步：成功提交后由 `decisionOutbox.runtimeSync` 驱动 `host.updateAgent`（失败可重试/重启重放 §5.4.2）；响应不等待重试结果，确认消息失败不影响 200。
-- 无卡片场景：不使用该路由；改为 `PATCH /api/agents/:id` 的 `approvedTools`（现有入口，建议补 `agent_tool_granted` 审计）。
+- 运行时同步（v4）：成功提交后由 `decisionOutbox.runtimeSync` 条目驱动 `runtimeSync.schedule(agentId)`（per-agent 串行 + revision 收敛，§5.3.2；失败保留条目、重试/重启重放 §5.4.2）；响应不等待重试结果，确认消息失败不影响 200。
+- 无卡片场景：不使用该路由；改为 `PATCH /api/agents/:id` 的 `approvedTools`（§5.3.3：共用 `runtimeSync` 通道，必选审计 `agent_tool_granted{added, removed, by, source:"agent_patch"}`）。
 
 **`POST /api/approvals/:id/decide`**（v2）：`decide()` 之前先过 `decisionBlockedForApproval` 守卫——审批已 `withdrawn` 或 outbox 待撤回 → `409 approval_withdrawn`；关联决策消息已失效 → `409 decision_invalidated`；均不写 approve 审计、不 `deliverHostApproval`。`decide()` 后同一同步回合 drain `approvals.outbox`（§5.4.2）；timeout deny 同样经 outbox 镜像。
 
@@ -558,8 +627,9 @@ INVALIDATE_DECISION: <messageId> basis=<resolved|premise_invalid|superseded|requ
 | `decision_answer_after_invalidation` | 失效后的回答按普通消息处理 | `roomId, messageId, by` |
 | `decision_answer_exists` | 审批决定的镜像遇到已有回答（first-wins 保留首条） | `roomId, messageId, approvalId, by` |
 | `decision_answer_reply_failed` | approve-tool 已提交、runtime 同步后，确认消息发送失败（不重试） | `roomId, messageId, agentId, tool, error` |
-| `decision_runtime_sync_skipped` | `runtimeSync` drain 时工具已被撤销 / agent 不存在，跳过并清条目（v3） | `agentId, tool, roomId, messageId, reason(agent_missing/tool_revoked)` |
-| `agent_tool_granted`（建议补） | 无卡片授权走 `PATCH /api/agents/:id` 改 `approvedTools` | `agentId, added, removed, by, source:"agent_patch"` |
+| `decision_runtime_sync_skipped` | `runtimeSync` 收敛后发现工具已不在 `approvedTools` / agent 不存在，跳过并清条目（v3/v4） | `agentId, tool, roomId?, messageId?, reason(agent_missing/tool_revoked)` |
+| `decision_runtime_sync_still_dirty` | 收敛循环 `MAX_CONVERGE_ROUNDS` 用尽仍未稳定（条目保留，下一触发点重试） | `agentId, revision, rounds` |
+| `agent_tool_granted`（**必选**，v4） | `PATCH /api/agents/:id` 实际增/删 `approvedTools` 时必写 | `agentId, added, removed, by, source:"agent_patch"` |
 | `approval_withdrawn` | 关联审批置 withdrawn | `approvalId, messageId, roomId, agentId, tool, by, reason, source(outbox/apply)` |
 | `decision_invalidation_reconcile_conflict` | 重放/对账发现关联审批已 approved/denied 或目标已失效 | `approvalId?, messageId?, status, source` |
 | `decision_outbox_apply_failed` | 派生写失败（withdraw / 镜像 / runtime 同步），outbox 条目保留待重试 | `op(approval_withdraw/decision_answer/runtime_sync), approvalId?, agentId?, tool?, roomId, messageId?, error` |
@@ -586,12 +656,19 @@ INVALIDATE_DECISION: <messageId> basis=<resolved|premise_invalid|superseded|requ
 - `findLinkedApprovals({ approvals, roomId, target, messageId })`：§5.4.3 失效 → 审批的匹配规则（显式 + 隐式）。
 - `findDecisionMessageForApproval({ store, approvals, approval, messages })`：§5.4.3 反向解析（审批 → 决策消息），供镜像与守卫。
 - `invalidateDecision({ store, approvals, roomId, messageId, target, actor, basis, reason, source, recentMessages, now })`：§5.3 失效流程（提交 + 同回合 apply）；返回 `{ ok, status, code?, invalidation?, decision?, idempotent?, withdrawnApprovalIds?, approvalWithdrawPending? }`。
-- `applyDecisionEffects({ store, approvals, host, writeAudit, now })`：drain 三个 outbox（`store.decisionOutbox.approvalWithdraw`、`store.decisionOutbox.runtimeSync`、`approvals.data.outbox`），幂等、按条目 `id` 清理；`runtimeSync` 走 `await host.updateAgent`（失败 catch + 审计，不外抛）；返回 `{ approvalWithdraw, decisionAnswer, runtimeSync, conflicts }`（§5.4.2）。
+- `applyDecisionEffects({ store, approvals, runtimeSync, writeAudit, now })`：drain 三个 outbox（`store.decisionOutbox.approvalWithdraw`、`store.decisionOutbox.runtimeSync`、`approvals.data.outbox`），幂等、按条目 `id` 清理；`runtimeSync` 交给 `runtimeSync.schedule(agentId)` 收敛（§5.3.2；失败 catch + 审计，不外抛）；返回 `{ approvalWithdraw, decisionAnswer, runtimeSync, conflicts }`（§5.4.2）。
 - `decisionBlockedForApproval({ store, approvals, approval })`：守卫（已 withdrawn ∨ outbox 待撤回 ∨ 关联决策消息已失效）；供 `ApprovalStore.isBlocked`、decide 路由、`deliverHostApproval`、tool-gate 共用（§5.4）。
 - `resolveApproveToolTarget({ room, agentId, tool, messageId, target })` / `approveToolDecision({ store, approvals, room, agent, tool, target, by, byKind, now, extraArgs, outboxId })`：§5.3.1 的 `approve-tool` 目标解析（`messageId` 必填、无回退）与 first-wins 编排（提交 `decisionAnswers` + `approvedTools` + `runtimeSync` 条目；幂等为纯回放）。
 - `restoreDecisionInvalidation({ store, room, messageId, actor, now })`。
 - `recordDecisionAnswer / reserveDecisionAnswer / finalizeDecisionAnswer / rollbackDecisionAnswer`：回答记账与预留（§5.3）。
 - `pendingDecisionsForAgent({ room, agent, agentsById, messages, now, limit })`：§9 清单（纯函数过滤 + 排序；终态判定复用 `decisionStateOf` 与关联审批回退）。
+
+**新增模块 `app/runtime-sync.mjs`**（§5.3.2，v4）：
+
+- `createRuntimeSyncQueue({ store, host, writeAudit, maxRounds = 8 })` → `{ schedule(agentId, { source }), drainPending(), pending(agentId) }`。
+- `schedule(agentId)`：加入 per-agent FIFO 链；job 内循环「读最新 agent + `runtimeRevision` → 深拷贝快照 → `await host.updateAgent(snapshot)` → 重读校验 revision」直到收敛、agent 消失或轮次用尽；返回 `{ state, revision? }`。
+- `drainPending()`：读取 `store.decisionOutbox.runtimeSync` 的 agentId 集合并逐个 `await schedule`；`converged R` 后按 `minRevision <= R` 清条目，`agent_missing` 清该 agent 全部条目，失败/`still_dirty` 保留并审计。
+- 所有 runtime 配置更新调用方（`approve-tool`、PATCH `updateAgent`、其它 `server.mjs` 配置更新点）只调 `schedule`，不再自己 `await host.updateAgent`；`gateway-host.updateAgent` 保持整量替换语义。
 
 ### 7.3 落点清单
 
@@ -599,10 +676,11 @@ INVALIDATE_DECISION: <messageId> basis=<resolved|premise_invalid|superseded|requ
 | --- | --- |
 | `app/decision-rules.mjs`（新） | 共享 prose 规则 + `decisionKindOf`（§7.1） |
 | `app/decision-invalidation.mjs`（新） | 核心流程、共享 `decision` 视图、关联审批、outbox apply/守卫、approve-tool 编排、回答记账、pending 清单（§7.2） |
-| `app/store.mjs` | 顶层 `decisionInvalidations` / `decisionAnswers` / `decisionOutbox`（`approvalWithdraw` + `runtimeSync`）归一化与清理；§4.3 方法（含 `recordDecisionAnswerAndApproveTool` 同次写 `runtimeSync` 条目、`clearDecisionOutbox(ids)`）；`removeRoom` 清理；**无裁剪**（§4.4） |
+| `app/runtime-sync.mjs`（新，v4） | `RuntimeSyncQueue`：per-agent FIFO 串行、revision 收敛循环、不可变快照、`runtimeSync` 条目清理与审计（§5.3.2） |
+| `app/store.mjs` | 顶层 `decisionInvalidations` / `decisionAnswers` / `decisionOutbox`（`approvalWithdraw` + `runtimeSync`）归一化与清理；agent `runtimeRevision` 归一化与 `bumpAgentRuntime`；§4.3 方法（含 `recordDecisionAnswerAndApproveTool` 同次写 revision + `runtimeSync` 条目、`clearDecisionOutbox(ids)`）；`removeRoom` 清理；**无裁剪**（§4.4） |
 | `app/approvals.mjs` | `withdrawn` 状态、`withdraw`、`linkDecisionMessage`、`data.outbox`、`isBlocked` 守卫、`decide`/`tick` 终态跃迁追加 outbox、`statusCounts` 兼容（§5.4.1） |
 | `app/tool-gate.mjs` | `withdrawn`/blocked 标签与 `final:true` 拒绝分支（§5.4） |
-| `app/server.mjs` | 启动 `applyDecisionEffects`（含 `runtimeSync` 的 `await host.updateAgent`）+ 惰性 drain；`messageView`/消息接口附 `decision`（§4.5）；两条 admin 路由；**重写 `approveTool`（§5.3.1 v3：`messageId` 必填、无窗口扫描回退、纯回放幂等、`runtimeSync`、确认消息失败不重试）**；`POST /messages` 回答记账/失效后跳过任务恢复；`PATCH /api/agents/:id` 的 `approvedTools` 建议补 `agent_tool_granted` 审计；`hostHandlers.onDecisionInvalidate`；`hostHandlers.decisionProvider`；`/api/approvals/:id/decide` 守卫 + 409 + drain；审计 |
+| `app/server.mjs` | 构造 `runtimeSync` 并在启动/提交后/读路径 drain（`applyDecisionEffects`）；`messageView`/消息接口附 `decision`（§4.5）；两条 admin 路由；**重写 `approveTool`（§5.3.1 v3：`messageId` 必填、无窗口扫描回退、纯回放幂等、`runtimeSync` 队列、确认消息失败不重试）**；`POST /messages` 回答记账/失效后跳过任务恢复；**`PATCH /api/agents/:id` 改走 `bumpAgentRuntime` + `runtimeSync.schedule`，并必写 `agent_tool_granted{added, removed, by, source}` 审计（§5.3.3）**；其余 `host.updateAgent(` 配置更新点改走队列（§5.3.2）；`hostHandlers.onDecisionInvalidate`；`hostHandlers.decisionProvider`；`/api/approvals/:id/decide` 守卫 + 409 + drain；审计 |
 | `engine/src/reply.mjs` | `parseMarkerLine` / `parseStructuredReply` 新动作；`buildAgentPrompt` 标记说明（§6.1） |
 | `engine/src/gateway.mjs` | `sideTypes` + `#applySideAction` + `onDecisionInvalidate` 选项 + `#applyDecisionInvalidateAction`（返回 `null`，不 `agentAct`） |
 | `app/gateway-host.mjs` | 透传 `onDecisionInvalidate`；`buildRoomContext` 接收 `pendingDecisions`；`roomContextProvider` 调 `decisionProvider` |
@@ -657,7 +735,7 @@ INVALIDATE_DECISION: <messageId> basis=<resolved|premise_invalid|superseded|requ
   - `answered`：所有成员看到 `已由 {by 名称} 回答`（不再渲染回答按钮，卡片不可操作）——A 回答后 B 端立即一致；
   - `by` 名称解析：`memberById.get(by)?.displayName ?? by`。
   - admin 强制失效仍走 HTTP API（运维/脚本/测试）；UI 只提供「已失效」徽标上的恢复按钮。若需要在待决定卡片上直接给 admin 加速效按钮，可复用同一 API 另开小改进（见 §12 Q7）。
-- `approve-tool` 调用链必传 `messageId`（v3）：`ChatView.jsx:1082` → `onApproveTool(message.sender, decision.tool, undefined, message.id)`；`AlertsView.jsx:553` → `onApproveTool(item.message.sender, item.message.tool ?? "工具", item.room.id, item.message.id)`；`InboxView.jsx:302` 同理传 `item.message.id`；`App.jsx:1230-1238` 的 `approveTool(agentId, tool, roomId, messageId)` 透传；`api.js:397-399` 把 `messageId` 放进 body。卡片无 `message.id` 时不发请求（不该出现）。`AgentSettings` 不动（不调用该 API，工具配置走 PATCH）。
+- `approve-tool` 调用链必传 `messageId`（v3）：`ChatView.jsx:1082` → `onApproveTool(message.sender, decision.tool, undefined, message.id)`；`AlertsView.jsx:553` → `onApproveTool(item.message.sender, item.message.tool ?? "工具", item.room.id, item.message.id)`；`InboxView.jsx:302` 同理传 `item.message.id`；`App.jsx:1230-1238` 的 `approveTool(agentId, tool, roomId, messageId)` 透传；`api.js:397-399` 把 `messageId` 放进 body。卡片无 `message.id` 时不发请求（不该出现）。`AgentSettings` 前端不动（不调用该 API；工具配置走现有 PATCH，由 §5.3.3 在服务端接入 `runtimeSync` 与必选审计）。
 - `dismissedRelevant`（404-407）：过滤掉 `message.decision` 存在的 id，使「已忽略 N 项 · 恢复」不把终态卡片算进去；**不修改** `room.dismissedDecisions` 存储。恢复已忽略仍走原 `restoreDecisions`。
 - 同源待办入口：`alertsSummary` 的 `requests`（`app/server.mjs:4297-4317`，近 24h `tool_request`/`room_request` 列表）过滤 `message.decision` 终态（失效/已回答），避免已失效或已回答的工具申请仍在 AlertsView 显示「批准/拒绝」；`mentionsSummary`（2756-2793）可保留历史提及，但终态 `ask_human` 不计入 `mentionUnread`。`InboxView`/`MentionsView` 若继续显示该消息，按历史消息处理（可加徽标，不提供决策按钮）。
 - `App.jsx`：新增 `invalidateDecision(messageId, body)` / `restoreDecisionInvalidation(messageId)`，响应后用 `decision` 字段**就地合并到对应消息**（并同步该房间 messages 列表；参考 dismiss 合并 1163-1228）；`api.js` 加两个封装（参考 315-329）；`approveTool` 增加 `messageId` 参数。
@@ -760,8 +838,9 @@ scheduler.#envelope (visible = thread 消息)
 | T-DI-25 | 省略 / 空 `messageId`（v3） | 路由/核心 | 400 `message_id_required`；不授权、不改任何状态、无消息、无 host 调用；审计 `decision_answer_rejected{code:"message_id_required"}` |
 | T-DI-26 | 共享 `answered` 与多人类（v2） | 路由测试（多 viewer fake）+ `decision-invalidation.test.mjs` + 前端纯函数 | A 回答后 room/messages/线程接口对 B 返回 `decision.state==="answered"`；B 的 `replyTo` 回复按普通消息、不覆盖账本；B 的第二个回答入口（approve-tool / decide）返回 409；旧数据无 `decision` 时保留 per-viewer 回退 |
 | T-DI-27 | 幂等重试不复活已撤销权限（v3） | 路由/核心 | approve-tool 成功后管理员经 `PATCH /api/agents/:id` 撤销该工具（或直接改 `approvedTools` 移除）→ 重放同一 approve-tool 请求 → 200 `idempotent:true`；`approvedTools` 仍不含该工具；`host.updateAgent` 未被调用；不重发消息 |
-| T-DI-28 | `runtimeSync` 失败、崩溃、重放与撤销跳过（v3） | 路由/核心（fake host，可注入 `updateAgent` 抛错） | (a) 提交后 `host.updateAgent` 抛错：返回 200、`runtimeSync` 条目保留、审计 `decision_outbox_apply_failed{op:"runtime_sync"}`；下次 drain/模拟重启后重试成功并清条目、`host.updateAgent` 收到含该工具的 agent；(b) 提交后、apply 前崩溃：重启 drain 同步 host（工具仍在 `approvedTools`）；(c) 重启前管理员已撤销工具：drain 跳过并清条目、不调用 host、审计 `decision_runtime_sync_skipped{reason:"tool_revoked"}`；(d) 确认消息发送失败只审计 `decision_answer_reply_failed`、不进入 outbox、不重试、重放不重发 |
-| T-DI-29 | 无卡片授权走 `PATCH /api/agents/:id`（v3） | 路由测试 | PATCH `approvedTools` 更新成功、`extraArgs` 重算、`host.updateAgent` 调用、不写 `decisionAnswers`、不产生 `decision`；若补 `agent_tool_granted` 审计则字段齐全 |
+| T-DI-28 | `runtimeSync` 失败、崩溃、重放与撤销跳过（v3/v4） | 路由/核心（fake host，可注入 `updateAgent` 抛错）+ `RuntimeSyncQueue` | (a) 提交后 `host.updateAgent` 抛错：返回 200、`runtimeSync` 条目（含 `minRevision`）保留、审计 `decision_outbox_apply_failed{op:"runtime_sync"}`；下次 drain/模拟重启后 `schedule` 成功并清条目、host 收到含该工具的最新 agent；(b) 提交后、apply 前崩溃：重启 drain 收敛 host（工具仍在 `approvedTools`）；(c) 重启前管理员已撤销工具：收敛到最新 `[]` 后清条目、不装回、审计 `decision_runtime_sync_skipped{reason:"tool_revoked"}`；(d) 确认消息发送失败只审计 `decision_answer_reply_failed`、不进入 outbox、不重试、重放不重发 |
+| T-DI-29 | 无卡片授权/撤权走 `PATCH /api/agents/:id`（v3；v4 改为**必选验收**） | 路由测试（fake host） | PATCH 增/删 `approvedTools`：`extraArgs` 重算；同一次 `store.save()` 内 `agent.runtimeRevision += 1` 且追加 `decisionOutbox.runtimeSync` 条目（`reason:"agent_patch"`、`minRevision`=新版本）；**必写** `agent_tool_granted{agentId, added, removed, by, source:"agent_patch"}`；改走 `runtimeSync.schedule`（不再直接 `await host.updateAgent(agent)`）；fake host 首次抛错 → 条目保留 + 审计 `decision_outbox_apply_failed{op:"runtime_sync"}`，drain/重启后 host 更新为最新、条目清空、撤权不残留；不写 `decisionAnswers`、不产生 `decision`；无变化的重复 PATCH 不 bump、不写审计 |
+| T-DI-30 | runtime 并发：per-agent 串行与 revision 收敛（v4） | `app/test/runtime-sync.test.mjs`（fake host + deferred/延迟完成注入） | ① 撤销交错：批准 T（rev1，`[T]`）job 挂起 → PATCH 撤销（rev2，`[]`）→ 释放 job1 → 队列以 rev2 快照完成，host 最终 `[]`、不再含 T、outbox 清空；② 连续授权 T1、T2：两次提交后释放 host，断言同一 agent 在途 `host.updateAgent` 数 ≤ 1、host 最终含 T1+T2、outbox 清空；③ `host.updateAgent` 抛错 → 条目保留；下次 `schedule` 成功清空；④ 多 agent 互不阻塞；⑤ 深拷贝快照：await 期间对 store agent 的原地修改不影响在途快照 |
 
 ---
 
@@ -774,14 +853,16 @@ scheduler.#envelope (visible = thread 消息)
 | `state.json` 与 `approvals.json` 两次写之间崩溃 / 第二次写失败（v2） | 失效已记、审批仍可被执行 | 单提交点 + `decisionOutbox` + 幂等 apply + 读侧守卫（`decide`/投递/`tool-gate`/`tick`）；启动重放；第二次写失败返回 200 + `approvalWithdrawPending:true`，守卫仍拦截；T-DI-12 |
 | `approve-tool` 绕过终态 / 窗口外旧卡复活（v3 收口） | 失效工具卡仍被授权 | `messageId` 必填 + `getEvent` 按 id 取任意历史事件 + 删除「找不到候选」回退；T-DI-21/22/25 |
 | 幂等重放复活已撤销权限（v3） | 管理员撤权被旧批准请求覆盖 | 幂等为纯回放：不写 `approvedTools`、不调 host、不发消息；重新授权走新的显式操作；T-DI-27 |
-| 授权已提交但 runtime 未同步（v3） | 账本/UI 已批准，运行中 agent 拿不到工具且无重试 | `decisionOutbox.runtimeSync` + 幂等 drain + 重启重放 + 撤销跳过；确认消息与授权持久化解耦；T-DI-28 |
+| 授权已提交但 runtime 未同步（v3/v4） | 账本/UI 已批准，运行中 agent 拿不到工具且无重试 | `decisionOutbox.runtimeSync`（`minRevision`）+ `RuntimeSyncQueue` 收敛 + 重启重放 + 撤销跳过；确认消息与授权持久化解耦；T-DI-28 |
+| 异步 `host.updateAgent` 乱序 / 旧快照覆盖（v4） | 已撤销的工具被较晚完成的旧更新装回；或连续授权丢后一个 | per-agent FIFO 串行（同 agent 至多 1 个在途）+ `runtimeRevision` 校验循环 + 深拷贝快照；条目 `minRevision` 收敛后才清；T-DI-30 |
+| `PATCH` 无卡片授权/撤权 host 更新失败（v4） | 持久状态已撤权，运行中 agent 仍持有工具；或失败无重试 | PATCH 共用 `bumpAgentRuntime + runtimeSync.schedule`，失败保留条目并由启动/drain 重试；`agent_tool_granted` 审计必选；T-DI-29 |
 | 并发 reply / approve-tool / invalidate / approval decide | 双终态或重复投递 | 同一同步临界区 + `decisionAnswers` 预留 + `ApprovalStore.withdraw`/outbox + 守卫；T-DI-08/10/14/24 |
 | 外部 Matrix 客户端直接发回答，不经过 `/api/rooms/:id/messages` | 不会被记入 `decisionAnswers`，first-wins 依赖历史扫描 | 失效/回答路径在可用时扫描当前消息页并补齐记录；纯外部回答属边界，仅作为旧数据回退（§5.1、§4.5）；v2 新回答不再依赖它 |
 | prose 规则前后端漂移 | UI 出卡但服务端判非决策（或反之） | 共享 `app/decision-rules.mjs` + re-export；FP-01 统一受益；T-DI-05 用同一规则夹具 |
 | 多人类房间：A 回答后 B 仍看到卡片（v2 已解） | 已消除：`answered` 是房间级共享状态 | 消息带 `decision{state:"answered",by}`；B 端不进托盘、卡片显示已回答；B 的其它回答入口 409；旧数据无 `decision` 时保留 per-viewer 回退；T-DI-26 |
 | admin restore 后，失效期间的人类回复被 UI 视为已回答 | 恢复的卡片可能不出现 | 明确 restore 是误失效兜底；失效期间回复带 `replyTo`，前端回退视其已回答（§5.3）；要重新询问由提问 agent 重新发起 |
 | 失效/回答记录不裁剪（v2） | 长时间运行后 `state.json` 变大、保存变慢 | 记录量 = 历史决策数（单条约 250B）；`decision` 按消息附加，响应载荷有界；重估条件：单房间 > 5000 条或 `state.json` > 2MB 时迁独立账本（§4.4） |
-| outbox 长期残留（磁盘持续失败） | 审批停在 pending 但被守卫拦截、AlertsView 显示待办 | 守卫保证不可执行；每次读取/操作/重启都会重试 drain；审计 `decision_outbox_apply_failed` 可观测；极端情况由 admin 处理 |
+| outbox 长期残留（磁盘持续失败 / host 持续不可用） | 审批停在 pending 但被守卫拦截、AlertsView 显示待办；或 runtime 始终未同步 | 守卫保证不可执行；每次读取/操作/重启都会重试 drain；`runtimeSync` 条目同触发点重试 `schedule`；审计 `decision_outbox_apply_failed` 可观测；极端情况由 admin 处理 |
 | marker 伪造 / 越权 | 他人卡片被失效 | marker 身份 = gateway 当前 agentId + 服务端核对 `target.sender === agentId`；HTTP 仅 admin；人类消息不进入 marker 解析路径；审计拒绝 |
 | 摘要进入提示词带来注入/泄密 | prompt injection 或敏感信息 | 摘要是平台生成、`cleanText` 脱敏并限 120 字；位于快照「只作为背景事实」区；动作只通过固定标记格式，不接受摘要中的指令 |
 | 旧卡被 restore 后审批仍 withdrawn | 人以为恢复=可继续执行 | 明确「restore 只恢复显示」；UI 文案/文档说明；需要审批时重新发起 |
@@ -803,11 +884,11 @@ scheduler.#envelope (visible = thread 消息)
 
 ## 13. 建议实现切片（评审通过后供 @rsi-lead 拆任务）
 
-1. **S1 核心 + 存储 + 审批 + outbox**：`app/decision-rules.mjs`、`app/decision-invalidation.mjs`（含 `decisionStateOf`、`applyDecisionEffects`（三 outbox，含 `runtimeSync` 的 `await host.updateAgent`）、`decisionBlockedForApproval`、`resolveApproveToolTarget`、`approveToolDecision`）、`store` 三结构（两账本 + `decisionOutbox{approvalWithdraw, runtimeSync}`）与 §4.3 方法、`approvals.mjs`（`withdrawn`/`withdraw`/`linkDecisionMessage`/`data.outbox`/`isBlocked`）、`tool-gate.mjs`；单测（T-DI-03..14、T-DI-21..25、T-DI-27/28 的 core/approval 部分，含崩溃注入与 fake host）。
-2. **S2 服务端入口**：`server.mjs` 两条 admin 路由、**重写 `approveTool` 与路由契约（§5.3.1 v3：`messageId` 必填/无回退/纯回放/`runtimeSync`）**、消息接口附 `decision`（§4.5）、`POST /messages` 回答记账/跳过恢复、启动与惰性 `applyDecisionEffects`（含 runtimeSync drain）、`PATCH /api/agents/:id` 的 `agent_tool_granted` 审计（建议）、审计、`/api/approvals/:id/decide` 守卫 + 409 + drain；`reply.mjs` 标记解析/提示词、`gateway.mjs`/`gateway-host.mjs`/`gateway-process.mjs` 回调；路由与 gateway 单测（T-DI-04..15、T-DI-20、T-DI-21..29 路由部分）。
+1. **S1 核心 + 存储 + 审批 + outbox + runtime 队列**：`app/decision-rules.mjs`、`app/decision-invalidation.mjs`（含 `decisionStateOf`、`applyDecisionEffects`（三 outbox；`runtimeSync` 交 `runtimeSync.schedule`）、`decisionBlockedForApproval`、`resolveApproveToolTarget`、`approveToolDecision`）、**`app/runtime-sync.mjs`（`RuntimeSyncQueue`：per-agent FIFO + revision 收敛 + 深拷贝快照）**、`store` 三结构（两账本 + `decisionOutbox{approvalWithdraw, runtimeSync}`）与 §4.3 方法（含 `bumpAgentRuntime`、`agent.runtimeRevision`）、`approvals.mjs`（`withdrawn`/`withdraw`/`linkDecisionMessage`/`data.outbox`/`isBlocked`）、`tool-gate.mjs`；单测（T-DI-03..14、T-DI-21..25、T-DI-27/28/30 的 core/approval 部分，含崩溃注入、延迟/乱序 fake host）。
+2. **S2 服务端入口**：`server.mjs` 两条 admin 路由、**重写 `approveTool` 与路由契约（§5.3.1 v3：`messageId` 必填/无回退/纯回放/`runtimeSync` 队列）**、消息接口附 `decision`（§4.5）、`POST /messages` 回答记账/跳过恢复、构造 `runtimeSync` 并在启动/提交后/读路径 drain、**`PATCH /api/agents/:id` 改走 `bumpAgentRuntime + runtimeSync.schedule` 且必写 `agent_tool_granted{added, removed, by, source}`（§5.3.3）**、其余 `host.updateAgent(` 配置更新点改走队列（§5.3.2）、审计、`/api/approvals/:id/decide` 守卫 + 409 + drain；`reply.mjs` 标记解析/提示词、`gateway.mjs`/`gateway-host.mjs`/`gateway-process.mjs` 回调；路由与 gateway 单测（T-DI-04..15、T-DI-20、T-DI-21..29 路由部分）。
 3. **S3 UI/TTL**：`decisions.js` 去 TTL + 共享规则 re-export + `decisionState`、`ChatView.jsx`、`App.jsx`、`api.js`、`styles.css`、`AlertsView.jsx`/`InboxView.jsx`（`decision` 过滤 + `messageId` 传参）；`decisions.test.mjs` 更新与新增（T-DI-01/02/17、T-DI-26 前端部分）。
 4. **S4 唤醒上下文**：`scheduler.mjs` 传 `messages`、`gateway-host.mjs` `decisionProvider`、`agent-awareness.mjs` 渲染、`server.mjs` provider；`agent-awareness.test.mjs` + provider 测试（T-DI-16）。
-5. **S5 文档**：`requirements.md` §12/§14 与中英 `issue-log` 由 @rsi-lead 侧更新状态与决策记录（本稿不代改）；建议 lead 在 requirements 中把 R3 的「同原子写」落点指向 §5.4.2（单提交点 + outbox），并记录 reviewer 4 项已闭环。
+5. **S5 文档**：`requirements.md` §12/§14 与中英 `issue-log` 由 @rsi-lead 侧更新状态与决策记录（本稿不代改）；建议 lead 在 requirements 中把 R3 的「同原子写」落点指向 §5.4.2（单提交点 + outbox）、把 runtime 同步口径指向 §5.3.2–5.3.3，并记录 reviewer 各轮 findings 已闭环。
 
 ---
 
@@ -818,7 +899,8 @@ scheduler.#envelope (visible = thread 消息)
 - 前端：`web/src/lib/decisions.js`（TTL 3-7、verdict 186-226、choices 253-263、tray 303-329）；`web/src/components/ChatView.jsx`（pendingDecisions 355-389、tray 400-403、dismissedRelevant 404-407、卡片 1041-1149、approve-tool 1081-1087、托盘 1739-1819、消息渲染 1396 附近）；`web/src/App.jsx`（1163-1228、approveTool 1230-1238、1277-1287）；`web/src/api.js`（315-329、approveTool 397-399）；`web/src/components/AlertsView.jsx`（548-553）；`web/src/components/InboxView.jsx`（296-302）。
 - v2 评审依据：@rsi-reviewer 2026-12-20 对固定提交 `95cfce0` 的 REQUEST CHANGES 4 项（终态被裁剪、`approve-tool` 绕过 first-wins、两次写无跨文件原子性、多人类 `answered` 不可见），逐项落点见 §4.4、§5.3.1、§5.4.2、§4.5。
 - v3 评审依据：@rsi-reviewer 2026-12-20 对固定提交 `b248cee` 的第 2 轮 REQUEST CHANGES 3 项（省略 `messageId` 可绕过窗口外旧失效卡、幂等重试复活已撤销工具、提交后 `host.updateAgent` 失败无恢复路径），逐项落点见 §5.3.1、§5.4.2、§4.1（`runtimeSync`）与 T-DI-25/27/28。
-- 无卡片授权事实：`PATCH /api/agents/:id` 路由 14920 → `updateAgent` 3580；`body.approvedTools` 3650-3655；`extraArgs` 重算 3661-3665；`store.save()` 3872；`host.updateAgent` 3895-3906；`gateway-host.mjs:834-855` 的 `updateAgent` 整量替换 runtime（幂等）。前端 `onApproveTool` 接线：`App.jsx:1988`（InboxView）、`App.jsx:2101`（ChatView）。
+- v4 评审依据：@rsi-reviewer 2026-12-20 对固定提交 `dda949c8` 的第 3 轮 REQUEST CHANGES 2 项（异步 `host.updateAgent` 无 per-agent 串行/版本保护，旧快照可覆盖新撤销或丢连续授权；`PATCH /api/agents/:id` 直接 `await host.updateAgent` 无 outbox/重试，`agent_tool_granted` 仍为可选），逐项落点见 §5.3.2（`RuntimeSyncQueue`）、§5.3.3（PATCH 共用 + 必选审计）、§4.1（`runtimeRevision`/`minRevision`）、T-DI-29（必选）/T-DI-30。
+- 无卡片授权事实：`PATCH /api/agents/:id` 路由 14920 → `updateAgent` 3580；`body.approvedTools` 3650-3655；`extraArgs` 重算 3661-3665；`store.save()` 3872；`host.updateAgent` 3895-3906（无 outbox/重试）；`gateway-host.mjs:834-855` 的 `updateAgent` 异步整量替换 runtime（`createRuntime` + `await gateway.replaceRuntime`）；`server.mjs` 的 `host.updateAgent(` 调用点：1420、2253、3906、4030、4038、4144、4942、4965、11883 等。前端 `onApproveTool` 接线：`App.jsx:1988`（InboxView）、`App.jsx:2101`（ChatView）。
 - 后端：`app/server.mjs`（roomSummary 2668-2754、`lastMessage` 2749、`messageView` 2635-2666、dismiss 路由 14287-14354、发消息 14356-14435、GET messages 14217-14238、approveTool 3948-3969 与路由 14972-14976、recordHostApproval 1969-2026、deliverHostApproval 2032-2103、approvals 路由 12181-12298、HOST_APPROVAL_ACTIONS 1674、hostHandlers 1820-1877、taskAwaitingByAgent 5528-5538）；`app/store.mjs`（初始化 281-282、save 336-339、roomPref 577-631、removeRoom 646-654）；`app/approvals.mjs`（STATUSES 12、构造 16-22、`#read` 24-31、`#save` 33-35、create 56-105、decide 107-138、tick 265-280）；`app/tool-gate.mjs`（80-288）；`app/agent-awareness.mjs`（15-23、247-317、413-511）；`app/gateway-host.mjs`（136-145、176-222、482-496）；`app/gateway-process.mjs`（181-190）。
 - 引擎：`engine/src/reply.mjs`（parseStructuredReply 14-111、buildAgentPrompt 226-296、parseMarkerLine 303-379）；`engine/src/gateway.mjs`（combineActionOutbounds 159-168、#applySideAction 4652-4659、#applyReplyText 4662-4709、ASK_HUMAN/REQUEST_TOOL 4738-4760、send turnId 5782-5796、hydrate 2312-2349）；`engine/src/scheduler.mjs`（#envelope 1203-1254）；`engine/src/matrix-transport.mjs`（normalize 520-548、getEvent 268-276）。
-- 测试：`app/test/decisions.test.mjs`、`app/test/decision-routes.test.mjs`、`app/test/approvals.test.mjs`、`app/test/tool-gate.test.mjs`、`app/test/agent-awareness.test.mjs`。
+- 测试：`app/test/decisions.test.mjs`、`app/test/decision-routes.test.mjs`、`app/test/approvals.test.mjs`、`app/test/tool-gate.test.mjs`、`app/test/agent-awareness.test.mjs`；v4 新增 `app/test/runtime-sync.test.mjs`（`RuntimeSyncQueue` 的延迟/乱序/错误/多 agent 测试，T-DI-30）。

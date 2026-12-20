@@ -9019,7 +9019,8 @@ async function runVerification({ steps, parsed, overrides, env }) {
         }
       };
       const allowUploadWrites = steps.some((step) => step.type === "multiupload");
-      const allowTypingWrites = allowUploadWrites || steps.some((step) => step.type === "states");
+      const allowTypingWrites =
+        allowUploadWrites || steps.some((step) => step.type === "states" || step.type === "drafts");
       const allowAutomationWrites = steps.some((step) => step.type === "automation-ui");
       const allowAvatarWrites = steps.some((step) => step.type === "avatar");
       const allowed = (item) => {
@@ -9040,7 +9041,7 @@ async function runVerification({ steps, parsed, overrides, env }) {
           }
         }
         // The composer's transient typing heartbeat is emitted while a draft is
-        // typed (states) or while multiupload types its caption.
+        // typed (states/drafts) or while multiupload types its caption.
         if (allowTypingWrites && item.method === "POST" && /^\/api\/rooms\/[^/]+\/typing$/.test(pathname)) {
           return true;
         }

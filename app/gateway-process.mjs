@@ -145,6 +145,23 @@ export async function startGatewayProcess({
     send(eventFrame(name, payload));
   };
 
+  const externalWriteAuthorize = (token) => {
+    if (!token) return null;
+    return async () => {
+      await callParent("externalWriteAuthorize", { token });
+      let released = false;
+      return async () => {
+        if (released) return;
+        released = true;
+        try {
+          await callParent("externalWriteRelease", { token });
+        } catch (err) {
+          log(`external write release failed: ${err.message}`);
+        }
+      };
+    };
+  };
+
   const captureHost = async () => {
     store = createStoreFn ? await createStoreFn() : null;
     host = await createHostFn({
@@ -447,6 +464,7 @@ export async function startGatewayProcess({
           text: params.text,
           taskId: params.taskId,
           correlationId: params.correlationId,
+          authorize: externalWriteAuthorize(params.authorizeToken),
         });
       case "gateway.externalSendMedia": {
         if (typeof host.gateway?.externalSendMedia !== "function") {
@@ -464,6 +482,7 @@ export async function startGatewayProcess({
           caption: params.caption,
           mentions: params.mentions,
           correlationId: params.correlationId,
+          authorize: externalWriteAuthorize(params.authorizeToken),
         });
       }
       case "gateway.auditWrite":

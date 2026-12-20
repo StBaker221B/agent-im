@@ -349,6 +349,7 @@ const agentLeases = new AgentLeaseStore({
 });
 const agentLeaseSweepTimer = setInterval(() => agentLeases.sweep(), 500);
 agentLeaseSweepTimer.unref?.();
+const agentWriteLocks = new Map();
 const approvals = new ApprovalStore({ path: join(dataDir, "approvals.json") });
 const backups = new BackupManager({ dataDir, key: process.env.AGENT_IM_BACKUP_KEY ?? null });
 const hosts = new HostStore({ path: join(dataDir, "hosts.json") });
@@ -3794,8 +3795,9 @@ async function updateAgent(agentId, body, actor = null) {
     if (!["gateway", "external"].includes(body.driver)) {
       throw Object.assign(new Error("invalid driver"), { status: 400, code: "invalid_driver" });
     }
-    const currentDriver = agentDriver(agent);
-    if (body.driver !== currentDriver) {
+    await withAgentWriteLock(agent.id, () => {
+      const currentDriver = agentDriver(agent);
+      if (body.driver === currentDriver) return;
       const switched = host.gateway?.setDriver?.(agent.id, body.driver);
       if (switched && switched.ok === false) {
         if (switched.reason === "active_turn") {
@@ -3810,8 +3812,10 @@ async function updateAgent(agentId, body, actor = null) {
         });
       }
       patch.driver = body.driver;
+      agent.driver = body.driver;
       driverSwitch = { from: currentDriver, to: body.driver };
-    }
+      if (body.driver === "gateway") agentLeases.clear(agent.id, "driver_switch");
+    });
   }
   if (body.triage !== undefined) {
     patch.triage = { ...(agent.triage ?? {}), ...normalizeTriage(body.triage) };
@@ -3846,7 +3850,6 @@ async function updateAgent(agentId, body, actor = null) {
       to: driverSwitch.to,
       by: actor?.id ?? "local",
     });
-    if (driverSwitch.to === "gateway") agentLeases.clear(agent.id, "driver_switch");
   }
   if (patch.status === "paused") releaseAgentLeases(agent.id, "agent_paused");
   const engineAgent = host.engine.agents.get(agent.id);
@@ -10021,23 +10024,81 @@ function agentTaskArtifactView(artifact) {
   };
 }
 
-function rejectAgentWriteGate(res, req, agent) {
+async function acquireAgentWriteLock(agentId) {
+  const previous = agentWriteLocks.get(agentId) ?? Promise.resolve();
+  let releaseGate;
+  const gate = new Promise((resolveGate) => {
+    releaseGate = resolveGate;
+  });
+  const tail = previous.then(() => gate);
+  agentWriteLocks.set(agentId, tail);
+  await previous;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    releaseGate();
+    tail.finally(() => {
+      if (agentWriteLocks.get(agentId) === tail) agentWriteLocks.delete(agentId);
+    });
+  };
+}
+
+async function withAgentWriteLock(agentId, task) {
+  const release = await acquireAgentWriteLock(agentId);
+  try {
+    return await task();
+  } finally {
+    release();
+  }
+}
+
+function agentWriteGateFailure(req, agent) {
   if (agentDriver(agent) !== "external") {
-    agentApiError(res, 409, "agent is driven by gateway", "agent_driven_by_gateway");
-    return true;
+    return {
+      status: 409,
+      error: "agent is driven by gateway",
+      code: "agent_driven_by_gateway",
+    };
   }
   const current = agentLeases.active(agent.id);
-  if (!current) return false;
+  if (!current) return null;
   const suppliedHeader = req.headers["x-agent-lease"];
   const supplied = Array.isArray(suppliedHeader) ? suppliedHeader[0] : suppliedHeader;
-  if (typeof supplied !== "string" || supplied !== current.leaseId) {
-    res.setHeader("Retry-After", String(Math.max(1, Math.ceil((current.expiresAt - Date.now()) / 1000))));
-    agentApiError(res, 409, "agent lease required", "lease_held", {
-      expiresAt: current.expiresAt,
-    });
-    return true;
-  }
-  return false;
+  if (typeof supplied === "string" && supplied === current.leaseId) return null;
+  const retryAfter = Math.max(1, Math.ceil((current.expiresAt - Date.now()) / 1000));
+  return {
+    status: 409,
+    error: "agent lease required",
+    code: "lease_held",
+    retryAfter,
+    extra: { expiresAt: current.expiresAt },
+  };
+}
+
+function rejectAgentWriteGate(res, req, agent) {
+  const failure = agentWriteGateFailure(req, agent);
+  if (!failure) return false;
+  if (failure.retryAfter) res.setHeader("Retry-After", String(failure.retryAfter));
+  agentApiError(res, failure.status, failure.error, failure.code, failure.extra ?? {});
+  return true;
+}
+
+function agentWriteAuthorizer(agent, req) {
+  return async () => {
+    const release = await acquireAgentWriteLock(agent.id);
+    const failure = agentWriteGateFailure(req, agent);
+    if (failure) {
+      release();
+      throw Object.assign(new Error(failure.error), {
+        status: failure.status,
+        code: failure.code,
+        ...(failure.retryAfter ? { retryAfter: failure.retryAfter } : {}),
+        ...(failure.extra ? { extra: failure.extra } : {}),
+      });
+    }
+    return release;
+  };
 }
 
 async function handleAgentApi(req, res, url, parts) {
@@ -10143,11 +10204,6 @@ async function handleAgentApi(req, res, url, parts) {
     if (!parsedBody.ok) {
       return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
     }
-    // Re-check after the async body read: a concurrent PATCH can switch the
-    // driver to gateway while the request body is still streaming in.
-    if (agentDriver(agent) !== "external") {
-      return agentApiError(res, 409, "agent is driven by gateway", "agent_driven_by_gateway");
-    }
     const body = parsedBody.body;
     if (typeof body.clientId !== "string" || !LEASE_CLIENT_ID_RE.test(body.clientId)) {
       return agentApiError(res, 400, "invalid clientId", "invalid_client_id");
@@ -10161,7 +10217,14 @@ async function handleAgentApi(req, res, url, parts) {
     ) {
       return agentApiError(res, 400, "invalid lease ttl", "invalid_ttl");
     }
-    const acquired = agentLeases.acquire(agent.id, { clientId: body.clientId, ttlMs });
+    const outcome = await withAgentWriteLock(agent.id, () => {
+      if (agentDriver(agent) !== "external") return { gateway: true };
+      return { acquired: agentLeases.acquire(agent.id, { clientId: body.clientId, ttlMs }) };
+    });
+    if (outcome.gateway) {
+      return agentApiError(res, 409, "agent is driven by gateway", "agent_driven_by_gateway");
+    }
+    const acquired = outcome.acquired;
     if (!acquired.ok) {
       res.setHeader("Retry-After", String(Math.max(1, Math.ceil((acquired.expiresAt - Date.now()) / 1000))));
       return agentApiError(res, 409, "lease held by another client", "lease_held", {
@@ -10181,7 +10244,7 @@ async function handleAgentApi(req, res, url, parts) {
       return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
     }
     const leaseId = typeof parsedBody.body.leaseId === "string" ? parsedBody.body.leaseId : null;
-    const renewed = agentLeases.renew(agent.id, { leaseId });
+    const renewed = await withAgentWriteLock(agent.id, () => agentLeases.renew(agent.id, { leaseId }));
     if (!renewed.ok) return agentApiError(res, 409, "lease lost", "lease_lost");
     return json(res, 200, { leaseId: renewed.leaseId, expiresAt: renewed.expiresAt });
   }
@@ -10191,7 +10254,7 @@ async function handleAgentApi(req, res, url, parts) {
       return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
     }
     const leaseId = typeof parsedBody.body.leaseId === "string" ? parsedBody.body.leaseId : null;
-    const released = agentLeases.release(agent.id, { leaseId });
+    const released = await withAgentWriteLock(agent.id, () => agentLeases.release(agent.id, { leaseId }));
     return json(res, 200, { ok: true, released: released.released });
   }
   if (
@@ -10481,6 +10544,7 @@ async function handleAgentApi(req, res, url, parts) {
         text,
         taskId,
         correlationId: randomUUID(),
+        authorize: agentWriteAuthorizer(agent, req),
       });
       const status = sent.sent ? 201 : 200;
       const result = {
@@ -10521,7 +10585,8 @@ async function handleAgentApi(req, res, url, parts) {
         eventId: null,
         status,
       });
-      return agentApiError(res, status, err.message ?? "send failed", code);
+      if (err.retryAfter) res.setHeader("Retry-After", String(err.retryAfter));
+      return agentApiError(res, status, err.message ?? "send failed", code, err.extra ?? {});
     }
   }
   if (isMediaUpload) {
@@ -10626,6 +10691,7 @@ async function handleAgentApi(req, res, url, parts) {
         caption,
         mentions,
         correlationId: randomUUID(),
+        authorize: agentWriteAuthorizer(agent, req),
       });
       mediaIndex.add(result.url, room.id);
       if (mediaIdemKey) {
@@ -10660,7 +10726,8 @@ async function handleAgentApi(req, res, url, parts) {
         eventId: null,
         status,
       });
-      return agentApiError(res, status, err.message ?? "upload failed", code);
+      if (err.retryAfter) res.setHeader("Retry-After", String(err.retryAfter));
+      return agentApiError(res, status, err.message ?? "upload failed", code, err.extra ?? {});
     }
   }
   if (isAck) {

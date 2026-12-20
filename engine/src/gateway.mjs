@@ -3161,7 +3161,7 @@ export class Gateway {
    */
   async externalSend(
     agentId,
-    { roomId, threadId = "main", text = "", taskId = null, correlationId = null } = {},
+    { roomId, threadId = "main", text = "", taskId = null, correlationId = null, authorize = null } = {},
   ) {
     if (!this.running) {
       throw Object.assign(new Error("gateway not running"), { status: 503, code: "agent_unavailable" });
@@ -3196,93 +3196,99 @@ export class Gateway {
     const correlation =
       String(correlationId ?? "").trim() ||
       `ext-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-    const { outbound, mentions } = await this.#applyReplyText({
-      agentId,
-      roomId: rid,
-      threadId: tid,
-      text: String(text ?? ""),
-      taskId: taskId ?? null,
-      turnId: null,
-      claimEpoch: null,
-      automation: null,
-      requester: null,
-      requesterKind: null,
-      client,
-    });
-    const result = {
-      action: outbound.type,
-      sent: false,
-      eventId: null,
-      roomId: rid,
-      threadId: tid,
-      createdAt: Date.now(),
-    };
-    if (outbound.type === "ack") {
-      const ack = this.#acknowledgeMessage({
+    let releaseCommit = null;
+    try {
+      if (typeof authorize === "function") releaseCommit = await authorize();
+      const { outbound, mentions } = await this.#applyReplyText({
         agentId,
         roomId: rid,
         threadId: tid,
-        messageId: outbound.messageId,
-        mentions,
-        fence: { bus: true },
+        text: String(text ?? ""),
+        taskId: taskId ?? null,
         turnId: null,
-        actKey: correlation,
-        deliveryEventId: outbound.messageId,
+        claimEpoch: null,
+        automation: null,
+        requester: null,
+        requesterKind: null,
+        client,
       });
-      if (ack.ok && this.inbox.has(this.#inboxKey(agentId, ack.ackId))) {
-        this.#setInboxStatus(agentId, ack.ackId, "processed");
-      }
-      return result;
-    }
-    const body = String(outbound.text ?? "").trim();
-    let messageId = `local-${fnv1a(agentId + ":" + correlation)}`;
-    if (outbound.type !== "pass" && body) {
-      const sent = await client.send(rid, {
+      const result = {
+        action: outbound.type,
+        sent: false,
+        eventId: null,
+        roomId: rid,
         threadId: tid,
-        text: body,
-        intent: outbound.intent,
-        tool: outbound.tool,
-        room: outbound.room,
-        options: outbound.options,
-        question: outbound.question,
-        schemaVersion: "1",
-        correlationId: correlation,
+        createdAt: Date.now(),
+      };
+      if (outbound.type === "ack") {
+        const ack = this.#acknowledgeMessage({
+          agentId,
+          roomId: rid,
+          threadId: tid,
+          messageId: outbound.messageId,
+          mentions,
+          fence: { bus: true },
+          turnId: null,
+          actKey: correlation,
+          deliveryEventId: outbound.messageId,
+        });
+        if (ack.ok && this.inbox.has(this.#inboxKey(agentId, ack.ackId))) {
+          this.#setInboxStatus(agentId, ack.ackId, "processed");
+        }
+        return result;
+      }
+      const body = String(outbound.text ?? "").trim();
+      let messageId = `local-${fnv1a(agentId + ":" + correlation)}`;
+      if (outbound.type !== "pass" && body) {
+        const sent = await client.send(rid, {
+          threadId: tid,
+          text: body,
+          intent: outbound.intent,
+          tool: outbound.tool,
+          room: outbound.room,
+          options: outbound.options,
+          question: outbound.question,
+          schemaVersion: "1",
+          correlationId: correlation,
+          mentions,
+          txnId: `ext-${fnv1a(agentId + ":" + correlation)}`,
+        });
+        messageId = sent.eventId;
+        this.processed.add(sent.eventId);
+        result.sent = true;
+        result.eventId = sent.eventId;
+        result.createdAt = Date.now();
+      }
+      const act = this.engine.agentAct(rid, tid, agentId, {
+        id: messageId,
+        ...outbound,
         mentions,
-        txnId: `ext-${fnv1a(agentId + ":" + correlation)}`,
+        bus: true,
       });
-      messageId = sent.eventId;
-      this.processed.add(sent.eventId);
-      result.sent = true;
-      result.eventId = sent.eventId;
-      result.createdAt = Date.now();
-    }
-    const act = this.engine.agentAct(rid, tid, agentId, {
-      id: messageId,
-      ...outbound,
-      mentions,
-      bus: true,
-    });
-    if (act?.duplicate) return result;
-    if (act?.message) {
-      this.#initDelivery(act.message);
-      if (act.wake?.length) {
-        const targets = this.#filterWake(rid, { wake: act.wake, message: act.message });
-        for (const target of new Set(targets)) {
-          this.#scheduleBusTurn(target, rid, tid, act.message);
+      if (act?.duplicate) return result;
+      if (act?.message) {
+        this.#initDelivery(act.message);
+        if (act.wake?.length) {
+          const targets = this.#filterWake(rid, { wake: act.wake, message: act.message });
+          for (const target of new Set(targets)) {
+            this.#scheduleBusTurn(target, rid, tid, act.message);
+          }
         }
       }
+      this.audit.write({
+        kind: "external_send",
+        agentId,
+        roomId: rid,
+        threadId: tid,
+        action: outbound.type,
+        sent: result.sent,
+        eventId: result.eventId,
+        correlationId: correlation,
+      });
+      return result;
+    } finally {
+      if (typeof releaseCommit === "function") releaseCommit();
     }
-    this.audit.write({
-      kind: "external_send",
-      agentId,
-      roomId: rid,
-      threadId: tid,
-      action: outbound.type,
-      sent: result.sent,
-      eventId: result.eventId,
-      correlationId: correlation,
-    });
-    return result;
   }
 
   /**
@@ -3301,6 +3307,7 @@ export class Gateway {
       caption = "",
       mentions = [],
       correlationId = null,
+      authorize = null,
     } = {},
   ) {
     if (!this.running) {
@@ -3355,58 +3362,64 @@ export class Gateway {
     const info = { mimetype: contentType, size: payload.length, name: filename };
     const text = caption || filename;
     const mxc = await client.uploadMedia(payload, { contentType, filename });
-    const sent = await client.send(rid, {
-      threadId: "main",
-      msgtype,
-      text,
-      mentions: [...mentions],
-      url: mxc,
-      info,
-      schemaVersion: "1",
-      correlationId: correlation,
-      txnId: `ext-media-${fnv1a(agentId + ":" + correlation)}`,
-    });
-    this.processed.add(sent.eventId);
-    const act = this.engine.agentAct(rid, "main", agentId, {
-      id: sent.eventId,
-      type: "message",
-      text,
-      intent: "chat",
-      mentions: [...mentions],
-      msgtype,
-      url: mxc,
-      fileInfo: info,
-      bus: true,
-    });
-    if (act?.message) {
-      this.#initDelivery(act.message);
-      if (act.wake?.length) {
-        const targets = this.#filterWake(rid, { wake: act.wake, message: act.message });
-        for (const target of new Set(targets)) {
-          this.#scheduleBusTurn(target, rid, "main", act.message);
+    let releaseCommit = null;
+    try {
+      if (typeof authorize === "function") releaseCommit = await authorize();
+      const sent = await client.send(rid, {
+        threadId: "main",
+        msgtype,
+        text,
+        mentions: [...mentions],
+        url: mxc,
+        info,
+        schemaVersion: "1",
+        correlationId: correlation,
+        txnId: `ext-media-${fnv1a(agentId + ":" + correlation)}`,
+      });
+      this.processed.add(sent.eventId);
+      const act = this.engine.agentAct(rid, "main", agentId, {
+        id: sent.eventId,
+        type: "message",
+        text,
+        intent: "chat",
+        mentions: [...mentions],
+        msgtype,
+        url: mxc,
+        fileInfo: info,
+        bus: true,
+      });
+      if (act?.message) {
+        this.#initDelivery(act.message);
+        if (act.wake?.length) {
+          const targets = this.#filterWake(rid, { wake: act.wake, message: act.message });
+          for (const target of new Set(targets)) {
+            this.#scheduleBusTurn(target, rid, "main", act.message);
+          }
         }
       }
+      this.audit.write({
+        kind: "external_send",
+        agentId,
+        roomId: rid,
+        threadId: "main",
+        action: "media_upload",
+        sent: true,
+        eventId: sent.eventId,
+        correlationId: correlation,
+      });
+      return {
+        eventId: sent.eventId,
+        roomId: rid,
+        threadId: "main",
+        msgtype,
+        url: mxc,
+        fileInfo: info,
+        mentions: [...mentions],
+        createdAt: Date.now(),
+      };
+    } finally {
+      if (typeof releaseCommit === "function") releaseCommit();
     }
-    this.audit.write({
-      kind: "external_send",
-      agentId,
-      roomId: rid,
-      threadId: "main",
-      action: "media_upload",
-      sent: true,
-      eventId: sent.eventId,
-      correlationId: correlation,
-    });
-    return {
-      eventId: sent.eventId,
-      roomId: rid,
-      threadId: "main",
-      msgtype,
-      url: mxc,
-      fileInfo: info,
-      mentions: [...mentions],
-      createdAt: Date.now(),
-    };
   }
 
   runtimeSupportsEphemeral(runtime) {

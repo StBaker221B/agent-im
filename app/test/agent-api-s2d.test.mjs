@@ -155,6 +155,10 @@ async function startFakeMatrix() {
     }
     if (method === "PUT" && /^\/rooms\/[^/]+\/send\/m\.room\.message\//.test(path)) {
       const roomId = decodeURIComponent(path.split("/")[2]);
+      const sendText = String(body?.body ?? body?.text ?? "");
+      if (sendText.includes("slow-race-send")) {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 400));
+      }
       const ev = addEvent(roomId, { type: "m.room.message", sender: token ?? ADMIN, content: body });
       return reply(200, { event_id: ev.event_id });
     }
@@ -207,8 +211,12 @@ async function startFakeMatrix() {
       });
     }
     if (method === "POST" && url.pathname.includes("/media/v3/upload")) {
-      if (String(url.searchParams.get("filename") ?? "").includes("slow-idem")) {
+      const uploadName = String(url.searchParams.get("filename") ?? "");
+      if (uploadName.includes("slow-idem")) {
         await new Promise((resolveDelay) => setTimeout(resolveDelay, 120));
+      }
+      if (uploadName.includes("slow-race")) {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 400));
       }
       mediaSeq += 1;
       const mxc = `mxc://localhost/m${mediaSeq}`;
@@ -1006,6 +1014,70 @@ test("external S2d: lease gate, persistent idempotency, stale/restart/switch and
   const releaseRaceAck = await leaseDelete(alphaRead, { leaseId: midFlightLeaseId });
   assert.equal(releaseRaceAck.status, 200);
   assert.equal(releaseRaceAck.data.released, true);
+  // Late async window: driver switch during Matrix upload must abort before
+  // the message is sent (final commit gate after upload, not just body read).
+  const eventsBeforeLateUpload = matrix.roomEvents(ROOM_A).length;
+  const slowUploadByDriver = upload(alphaFull, {}, { filename: "slow-race-driver.png" });
+  await sleep(100);
+  const switchDuringUpload = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
+    method: "PATCH",
+    body: { driver: "gateway" },
+  });
+  assert.equal(switchDuringUpload.status, 200, JSON.stringify(switchDuringUpload.data));
+  const lateDriverUpload = await slowUploadByDriver;
+  assert.equal(lateDriverUpload.status, 409, JSON.stringify(lateDriverUpload.data));
+  assert.equal(lateDriverUpload.data.code, "agent_driven_by_gateway");
+  assert.equal(
+    matrix.roomEvents(ROOM_A).length,
+    eventsBeforeLateUpload,
+    "no message may be sent after driver switch during upload",
+  );
+  const backFromLate = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
+    method: "PATCH",
+    body: { driver: "external" },
+  });
+  assert.equal(backFromLate.status, 200, JSON.stringify(backFromLate.data));
+  // Lease acquired during Matrix upload must also abort the pending upload.
+  const slowUploadByLease = upload(alphaFull, {}, { filename: "slow-race-lease.png" });
+  await sleep(100);
+  const lateLease = await leasePost(alphaRead, { clientId: "client-late-upload", ttlMs: 5000 });
+  assert.equal(lateLease.status, 200, JSON.stringify(lateLease.data));
+  const lateLeaseUpload = await slowUploadByLease;
+  assert.equal(lateLeaseUpload.status, 409, JSON.stringify(lateLeaseUpload.data));
+  assert.equal(lateLeaseUpload.data.code, "lease_held");
+  assert.equal(
+    matrix.roomEvents(ROOM_A).length,
+    eventsBeforeLateUpload,
+    "no message may be sent after lease acquisition during upload",
+  );
+  const releaseLateLease = await leaseDelete(alphaRead, { leaseId: lateLease.data.leaseId });
+  assert.equal(releaseLateLease.status, 200);
+  assert.equal(releaseLateLease.data.released, true);
+  // Final send is mutually exclusive with driver switch: a switch arriving
+  // while the outbound Matrix send is in flight waits for that send to commit.
+  const eventsBeforeSendLock = matrix.roomEvents(ROOM_A).length;
+  const slowSendPromise = send(alphaFull, {}, { text: "slow-race-send" });
+  await sleep(100);
+  let switchResolved = false;
+  const switchDuringSendPromise = api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
+    method: "PATCH",
+    body: { driver: "gateway" },
+  }).then((result) => {
+    switchResolved = true;
+    return result;
+  });
+  await sleep(100);
+  assert.equal(switchResolved, false, "driver switch must wait for in-flight final send");
+  const slowSendResult = await slowSendPromise;
+  assert.equal(slowSendResult.status, 201, JSON.stringify(slowSendResult.data));
+  assert.equal(matrix.roomEvents(ROOM_A).length, eventsBeforeSendLock + 1);
+  const switchDuringSend = await switchDuringSendPromise;
+  assert.equal(switchDuringSend.status, 200, JSON.stringify(switchDuringSend.data));
+  const backFromSendLock = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
+    method: "PATCH",
+    body: { driver: "external" },
+  });
+  assert.equal(backFromSendLock.status, 200, JSON.stringify(backFromSendLock.data));
 
   // CLI/MCP: tasks/task/task-events/knowledge/media-get/media-upload/lease.
   const cliScript = resolve(repoRoot, "scripts", "agent-im-client.mjs");

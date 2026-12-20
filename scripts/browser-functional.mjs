@@ -5204,14 +5204,48 @@ async function runHardening(conn, state, context) {
   );
   await waitFor(
     conn,
-    `Boolean(document.querySelector(".sidebar .room-list .room-row .room-more"))`,
+    `Boolean(document.querySelector(".sidebar .room-list .room-row")) && !document.querySelector(".sidebar .room-more")`,
     "sidebar room rows for room menu checks",
   );
-
-  // G-01: room row ⋯ menu exposes R1-R7 and cancel confirmations keep the room
-  await evaluate(
+  const roomRowMenuDom = await evaluate(
     conn,
-    `(() => { document.querySelector(".sidebar .room-list .room-row .room-more")?.click(); return true; })()`,
+    `({
+      rows: document.querySelectorAll(".sidebar .room-list .room-row").length,
+      moreButtons: document.querySelectorAll(".sidebar .room-more").length,
+      rowTabIndex: document.querySelector(".sidebar .room-list .room-row")?.getAttribute("tabindex") ?? "",
+      rowShortcuts: document.querySelector(".sidebar .room-list .room-row")?.getAttribute("aria-keyshortcuts") ?? "",
+    })`,
+  );
+  check(
+    "room rows remove the three-dot button and expose a keyboard-focusable row",
+    roomRowMenuDom.rows > 0 &&
+      roomRowMenuDom.moreButtons === 0 &&
+      roomRowMenuDom.rowTabIndex === "0" &&
+      roomRowMenuDom.rowShortcuts.includes("ContextMenu") &&
+      roomRowMenuDom.rowShortcuts.includes("F10"),
+    JSON.stringify(roomRowMenuDom),
+  );
+
+  // G-01: room row right-click and keyboard menu expose R1-R7, open at pointer and keep rooms
+  const roomRightClick = await evaluate(
+    conn,
+    `(() => {
+      const row = document.querySelector(".sidebar .room-list .room-row");
+      if (!row) return null;
+      const rect = row.getBoundingClientRect();
+      const x = Math.round(rect.left + 32);
+      const y = Math.round(rect.top + 18);
+      row.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: x,
+          clientY: y,
+        }),
+      );
+      return { x, y };
+    })()`,
   );
   await waitFor(conn, `Boolean(document.querySelector(".ctx-menu[role='menu']"))`, "room context menu open");
   const roomMenu = await evaluate(
@@ -5227,15 +5261,19 @@ async function runHardening(conn, state, context) {
         labels: items.map((item) => item.label),
         danger: items.some((item) => item.label === "解散群聊" && item.danger),
         width: rect ? Math.round(rect.width) : 0,
+        height: rect ? Math.round(rect.height) : 0,
         left: rect ? Math.round(rect.left) : 0,
+        top: rect ? Math.round(rect.top) : 0,
         right: rect ? Math.round(rect.right) : 0,
+        bottom: rect ? Math.round(rect.bottom) : 0,
         viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
       };
     })()`,
   );
   const roomMenuLabels = roomMenu.labels;
   check(
-    "room row ⋯ menu exposes R1-R7 (pin/folder/mute/hide/clear/leave/delete)",
+    "room row right-click menu exposes R1-R7 (pin/folder/mute/hide/clear/leave/delete)",
     roomMenuLabels.length === 7 &&
       (roomMenuLabels.includes("置顶") || roomMenuLabels.includes("取消置顶")) &&
       roomMenuLabels.includes("设置分组…") &&
@@ -5248,50 +5286,51 @@ async function runHardening(conn, state, context) {
     JSON.stringify(roomMenuLabels),
   );
   check(
-    "room row ⋯ menu width stays compact (180-220px) and inside viewport",
-    roomMenu.width >= 180 &&
+    "room row right-click opens the compact menu at the pointer and inside the viewport",
+    roomRightClick &&
+      Math.abs(roomMenu.left - roomRightClick.x) <= 2 &&
+      Math.abs(roomMenu.top - roomRightClick.y) <= 2 &&
+      roomMenu.width >= 180 &&
       roomMenu.width <= 220 &&
       roomMenu.left >= 0 &&
-      roomMenu.right <= roomMenu.viewportWidth,
+      roomMenu.top >= 0 &&
+      roomMenu.right <= roomMenu.viewportWidth &&
+      roomMenu.bottom <= roomMenu.viewportHeight,
     JSON.stringify({
+      pointer: roomRightClick,
       width: roomMenu.width,
+      height: roomMenu.height,
       left: roomMenu.left,
+      top: roomMenu.top,
       right: roomMenu.right,
+      bottom: roomMenu.bottom,
       viewportWidth: roomMenu.viewportWidth,
+      viewportHeight: roomMenu.viewportHeight,
     }),
   );
   await pressKey(conn, "Escape", "Escape", 27);
-  await waitFor(conn, `!document.querySelector(".ctx-menu[role='menu']")`, "room context menu closed by Esc");
-  check("room row ⋯ menu closes with Esc", true);
-  await evaluate(
+  await waitFor(
     conn,
-    `(() => {
-      const button = document.querySelector(".sidebar .room-list .room-row button.room");
-      if (!button) return false;
-      const rect = button.getBoundingClientRect();
-      button.dispatchEvent(
-        new MouseEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          button: 2,
-          clientX: rect.x + 24,
-          clientY: rect.y + 20,
-        }),
-      );
-      return true;
-    })()`,
+    `!document.querySelector(".ctx-menu[role='menu']") && document.activeElement === document.querySelector(".sidebar .room-list .room-row")`,
+    "room context menu closed by Esc and focus returned to row",
   );
-  await delay(150);
-  const rightClickOpened = await evaluate(conn, `Boolean(document.querySelector(".ctx-menu[role='menu']"))`);
-  check("room row right-click no longer opens a context menu (⋯ is the single trigger)", !rightClickOpened);
+  check("room row context menu Esc closes and restores row focus", true);
 
   await evaluate(
     conn,
     `(() => {
-      const trigger = document.querySelector(".sidebar .room-list .room-row .room-more");
-      trigger?.focus();
-      trigger?.click();
-      return true;
+      const row = document.querySelector(".sidebar .room-list .room-row");
+      row?.focus();
+      row?.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "F10",
+          code: "F10",
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      return document.activeElement === row;
     })()`,
   );
   await waitFor(
@@ -5316,14 +5355,43 @@ async function runHardening(conn, state, context) {
   await pressKey(conn, "Escape", "Escape", 27);
   await waitFor(
     conn,
-    `!document.querySelector(".ctx-menu[role='menu']") && document.activeElement === document.querySelector(".sidebar .room-list .room-row .room-more")`,
-    "room menu Esc returns focus to trigger",
+    `!document.querySelector(".ctx-menu[role='menu']") && document.activeElement === document.querySelector(".sidebar .room-list .room-row")`,
+    "room menu Esc returns focus to row",
   );
   check(
-    "room menu keyboard opens focused, arrows navigate and Esc restores the ⋯ trigger",
+    "room row Shift+F10 opens the menu focused, arrows navigate and Esc restores row focus",
     menuFocus.inMenu && menuFocus.label.length > 0 && menuArrow.length > 0 && menuArrow !== menuFocus.label,
     JSON.stringify({ menuFocus, menuArrow }),
   );
+
+  await evaluate(
+    conn,
+    `(() => {
+      const row = document.querySelector(".sidebar .room-list .room-row");
+      row?.focus();
+      row?.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ContextMenu",
+          code: "ContextMenu",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      return true;
+    })()`,
+  );
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector(".ctx-menu[role='menu']")) && Boolean(document.querySelector(".ctx-menu[role='menu']")?.contains(document.activeElement))`,
+    "room menu ContextMenu key opens focused",
+  );
+  await pressKey(conn, "Escape", "Escape", 27);
+  await waitFor(
+    conn,
+    `!document.querySelector(".ctx-menu[role='menu']") && document.activeElement === document.querySelector(".sidebar .room-list .room-row")`,
+    "room menu ContextMenu Esc returns focus to row",
+  );
+  check("room row ContextMenu key opens the menu and Esc restores row focus", true);
 
   await evaluate(
     conn,
@@ -5350,7 +5418,21 @@ async function runHardening(conn, state, context) {
   const openRoomMenu = async () => {
     await evaluate(
       conn,
-      `(() => { document.querySelector(".sidebar .room-list .room-row .room-more")?.click(); return true; })()`,
+      `(() => {
+        const row = document.querySelector(".sidebar .room-list .room-row");
+        if (!row) return false;
+        const rect = row.getBoundingClientRect();
+        row.dispatchEvent(
+          new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+            clientX: Math.round(rect.left + 24),
+            clientY: Math.round(rect.top + 20),
+          }),
+        );
+        return true;
+      })()`,
     );
     await waitFor(
       conn,
@@ -5435,7 +5517,17 @@ async function runHardening(conn, state, context) {
       const row = [...document.querySelectorAll(".sidebar .room-row")].find((entry) =>
         entry.querySelector(".room-name")?.textContent.includes("hidden-room"),
       );
-      row?.querySelector(".room-more")?.click();
+      if (!row) return false;
+      const rect = row.getBoundingClientRect();
+      row.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: Math.round(rect.left + 24),
+          clientY: Math.round(rect.top + 20),
+        }),
+      );
       return true;
     })()`,
   );

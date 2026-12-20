@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Avatar from "./Avatar";
 import BrandMark from "./BrandMark";
 import Icon from "./Icon";
 import { listTime, preview } from "../format";
 import { filterRooms, roomTitle } from "../room-filter.mjs";
+import { clampRoomMenuPosition, isRoomMenuKey } from "../room-menu.mjs";
 import { sidebarGroups } from "../sidebar-nav.mjs";
 import { commandShortcutLabel } from "../platform.mjs";
 
@@ -52,6 +53,8 @@ export default function Sidebar({
   const [menu, setMenu] = useState(null);
   const menuRef = useRef(null);
   const menuTriggerRef = useRef(null);
+  const longPressRef = useRef(null);
+  const suppressRoomClickRef = useRef(false);
   const agents = data?.agents ?? [];
   const shortcutLabel = commandShortcutLabel();
   const visibleRooms = useMemo(
@@ -103,8 +106,24 @@ export default function Sidebar({
   const canManageRoom = (room) =>
     !data?.human?.role || data.human.role === "admin" || room.ownerId === data.human.id;
 
+  function cancelRoomLongPress() {
+    if (longPressRef.current) {
+      clearTimeout(longPressRef.current);
+      longPressRef.current = null;
+    }
+  }
+
+  useEffect(
+    () => () => {
+      if (longPressRef.current) clearTimeout(longPressRef.current);
+    },
+    [],
+  );
+
   function closeMenu(restoreFocus = true) {
     const trigger = menuTriggerRef.current;
+    cancelRoomLongPress();
+    suppressRoomClickRef.current = false;
     setMenu(null);
     if (restoreFocus && trigger && document.contains(trigger)) trigger.focus();
   }
@@ -114,7 +133,10 @@ export default function Sidebar({
     const focusTimer = requestAnimationFrame(() => {
       menuRef.current?.querySelector('[role="menuitem"]:not([disabled])')?.focus();
     });
-    const close = () => setMenu(null);
+    const close = () => {
+      suppressRoomClickRef.current = false;
+      setMenu(null);
+    };
     const onKey = (e) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -180,8 +202,49 @@ export default function Sidebar({
     return out;
   }, [filtered]);
 
-  function openMenu(room, x, y) {
-    setMenu({ room, x: Math.min(x, window.innerWidth - 190), y: Math.min(y, window.innerHeight - 60) });
+  function openMenu(room, x, y, trigger = null) {
+    cancelRoomLongPress();
+    if (trigger) menuTriggerRef.current = trigger;
+    const position = clampRoomMenuPosition({
+      x,
+      y,
+      width: 190,
+      height: 280,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+    });
+    setMenu({ room, x: position.x, y: position.y });
+  }
+
+  useLayoutEffect(() => {
+    if (!menu || !menuRef.current) return;
+    const rect = menuRef.current.getBoundingClientRect();
+    const position = clampRoomMenuPosition({
+      x: menu.x,
+      y: menu.y,
+      width: rect.width || 190,
+      height: rect.height || 280,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+    });
+    if (position.x !== menu.x || position.y !== menu.y) {
+      setMenu((previous) => (previous ? { ...previous, x: position.x, y: position.y } : previous));
+    }
+  }, [menu]);
+
+  function startRoomLongPress(event, room) {
+    if (!event.touches || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    const trigger = event.currentTarget;
+    const x = touch.clientX;
+    const y = touch.clientY;
+    suppressRoomClickRef.current = false;
+    cancelRoomLongPress();
+    longPressRef.current = setTimeout(() => {
+      longPressRef.current = null;
+      suppressRoomClickRef.current = true;
+      openMenu(room, x, y, trigger);
+    }, 520);
   }
 
   function renderRoom(room) {
@@ -189,11 +252,49 @@ export default function Sidebar({
     const last = room.lastMessage;
     const peer = room.kind === "dm" ? room.members?.find((m) => m.kind === "agent") : null;
     return (
-      <div className={`room-row${active ? " active" : ""}`} key={room.id} role="listitem">
+      <div
+        className={`room-row${active ? " active" : ""}`}
+        key={room.id}
+        role="listitem"
+        tabIndex={0}
+        aria-label={roomTitle(room)}
+        aria-keyshortcuts="Shift+F10 ContextMenu"
+        onContextMenu={(event) => {
+          event.preventDefault();
+          openMenu(room, event.clientX, event.clientY, event.currentTarget);
+        }}
+        onKeyDown={(event) => {
+          if (isRoomMenuKey(event)) {
+            event.preventDefault();
+            const rect = event.currentTarget.getBoundingClientRect();
+            const trigger = event.currentTarget.contains(document.activeElement)
+              ? document.activeElement
+              : event.currentTarget;
+            openMenu(room, rect.left + 24, Math.min(rect.bottom - 8, rect.top + 24), trigger);
+            return;
+          }
+          if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+            event.preventDefault();
+            onSelectRoom(room.id);
+          }
+        }}
+        onTouchStart={(event) => startRoomLongPress(event, room)}
+        onTouchMove={cancelRoomLongPress}
+        onTouchEnd={cancelRoomLongPress}
+        onTouchCancel={cancelRoomLongPress}
+      >
         <button
           type="button"
           className={`room${active ? " active" : ""}`}
-          onClick={() => onSelectRoom(room.id)}
+          tabIndex={-1}
+          onClick={(event) => {
+            if (suppressRoomClickRef.current) {
+              suppressRoomClickRef.current = false;
+              event.preventDefault();
+              return;
+            }
+            onSelectRoom(room.id);
+          }}
         >
           <Avatar
             name={peer?.name ?? room.name}
@@ -239,20 +340,6 @@ export default function Sidebar({
               {room.unread > 0 && <span className="badge">{room.unread > 99 ? "99+" : room.unread}</span>}
             </span>
           </span>
-        </button>
-        <button
-          type="button"
-          className="room-more"
-          title="会话菜单"
-          aria-label={`${roomTitle(room)} 的菜单`}
-          onClick={(e) => {
-            e.stopPropagation();
-            menuTriggerRef.current = e.currentTarget;
-            const rect = e.currentTarget.getBoundingClientRect();
-            openMenu(room, rect.right - 170, rect.bottom + 4);
-          }}
-        >
-          ⋯
         </button>
       </div>
     );

@@ -2,11 +2,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AgentTokenStore } from "../agent-tokens.mjs";
+import { createMatrixAdmin } from "../matrix-admin.mjs";
+import { MatrixClient } from "../../engine/src/matrix-transport.mjs";
+import { startIsolatedTuwunel } from "./helpers/tuwunel.mjs";
 import {
   hubConfigFromEnv,
   hubRequestSignature,
@@ -1206,4 +1217,315 @@ test("hub role P1 mode S: isolated hub + edge share hub homeserver for messages/
   assert.equal(hubLogs.includes("PRIVATE KEY"), false);
   assert.equal(existsSync(join(hubData, "agents")), false);
   assert.equal(existsSync(join(hubData, "gateway.lock")), false);
+});
+
+test("hub role P1 T-HUB-3: isolated Tuwunel mode S, control-hub restart, edge outbox retry and dedupe", async (t) => {
+  const tuwunel = await startIsolatedTuwunel({ serverName: "localhost" });
+  if (!tuwunel) {
+    t.skip("Tuwunel unavailable (set AGENT_IM_TUWUNEL_BIN or provide WSL agentim Tuwunel)");
+    return;
+  }
+  const hubData = mkdtempSync(join(tmpdir(), "agentim-hub-tuw-"));
+  const edgeData = mkdtempSync(join(tmpdir(), "agentim-edge-tuw-"));
+  const cleanup = [];
+  t.after(async () => {
+    for (const child of cleanup) await stopApp(child);
+    await tuwunel.cleanup();
+    rmSync(hubData, { recursive: true, force: true });
+    rmSync(edgeData, { recursive: true, force: true });
+  });
+
+  const adminApi = createMatrixAdmin({
+    homeserver: tuwunel.base,
+    registrationToken: tuwunel.registrationToken,
+  });
+  const adminSession = await adminApi.registerOrLogin({
+    username: "admin",
+    password: "admin-mode-s-pass-1",
+    displayName: "Admin",
+  });
+  const alphaSession = await adminApi.registerOrLogin({
+    username: "alpha",
+    password: "alpha-mode-s-pass-1",
+    displayName: "Alpha",
+  });
+  assert.equal(adminSession.userId, ADMIN);
+  assert.equal(alphaSession.userId, ALPHA);
+  const createRoomRes = await fetch(`${tuwunel.base}/_matrix/client/v3/createRoom`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${adminSession.accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ name: "Mode S Tuwunel", invite: [ALPHA] }),
+  });
+  const createRoomText = await createRoomRes.text();
+  assert.equal(createRoomRes.status, 200, createRoomText);
+  const { room_id: tuwRoomId } = JSON.parse(createRoomText);
+  assert.ok(tuwRoomId);
+  const joinRes = await fetch(`${tuwunel.base}/_matrix/client/v3/join/${encodeURIComponent(tuwRoomId)}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${alphaSession.accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: "{}",
+  });
+  const joinText = await joinRes.text();
+  assert.equal(joinRes.status, 200, joinText);
+
+  let hubPort = await freePort();
+  let hubBase = `http://127.0.0.1:${hubPort}`;
+  const startHub = async () => {
+    const app = spawnApp(hubData, hubPort, {
+      AGENT_IM_ROLE: "hub",
+      AGENT_IM_HUB_ID: "hub-tuw",
+      AGENT_IM_ORG_ID: "org-tuw",
+      AGENT_IM_HUB_SERVER_NAME: "localhost",
+      AGENT_IM_HUB_ENDPOINT: hubBase,
+      AGENT_IM_HUB_HOMESERVER: tuwunel.base,
+      AGENT_IM_HUB_CERT_FINGERPRINT: "hub-cert-tuw",
+    });
+    cleanup.push(app.child);
+    await waitHealth(hubBase, app);
+    return app;
+  };
+  let hubApp = await startHub();
+  const hubInfoBefore = await fetchJson(hubBase, "/api/hub/v1/info");
+  assert.equal(hubInfoBefore.status, 200);
+  assert.equal(hubInfoBefore.data.homeserver, tuwunel.base);
+  const inviteRes = await fetchJson(hubBase, "/api/hub/v1/invite", {
+    method: "POST",
+    body: { orgId: "org-tuw", inviteId: "inv-tuw", code: "invite-code-tuw-1", ttlMs: 60_000 },
+  });
+  assert.equal(inviteRes.status, 200, JSON.stringify(inviteRes.data));
+  const edgeHost = createIdentity("host", { name: "edge-tuw" });
+  const attachRes = await signedCall(hubBase, "/api/hub/v1/attach", {
+    identity: edgeHost,
+    body: {
+      orgId: "org-tuw",
+      hostId: edgeHost.id,
+      publicKey: edgeHost.publicKey,
+      inviteId: "inv-tuw",
+      code: "invite-code-tuw-1",
+      certFingerprint: "edge-cert-tuw",
+      serverName: "edge-tuw.localhost",
+      mode: "S",
+    },
+  });
+  assert.equal(attachRes.status, 200, JSON.stringify(attachRes.data));
+  assert.equal(attachRes.data.modeS.homeserver, tuwunel.base);
+  assert.equal(attachRes.data.modeS.serverName, "localhost");
+
+  for (const dir of ["agents", "teams", "media", "backups"]) {
+    mkdirSync(join(edgeData, dir), { recursive: true });
+  }
+  const agents = [agentRecord("alpha")];
+  agents[0].accessToken = alphaSession.accessToken;
+  agents[0].agentHome = join(edgeData, "agents", "alpha");
+  mkdirSync(agents[0].agentHome, { recursive: true });
+  const rooms = [roomRecord(tuwRoomId, { name: "Mode S Tuwunel", memberIds: [ADMIN, ALPHA] })];
+  writeFileSync(
+    join(edgeData, "state.json"),
+    JSON.stringify({
+      version: 1,
+      createdAt: new Date().toISOString(),
+      homeserver: attachRes.data.modeS.homeserver,
+      serverName: attachRes.data.modeS.serverName,
+      human: {
+        id: ADMIN,
+        name: "admin",
+        displayName: "Admin",
+        tenantId: "default",
+        accessToken: adminSession.accessToken,
+      },
+      agents,
+      rooms,
+    }),
+  );
+  const tokenStore = new AgentTokenStore(join(edgeData, "agent-tokens.json"));
+  const alphaFull = tokenStore.create(agents[0], {
+    name: "edge-tuw-full",
+    scopes: ["agent:read", "agent:send"],
+  }).token;
+  let edgePort = await freePort();
+  let edgeBase = `http://127.0.0.1:${edgePort}`;
+  let edgeLogs = "";
+  const startEdge = async () => {
+    const app = spawnApp(edgeData, edgePort, {
+      AGENT_IM_ROLE: "edge",
+      AGENT_IM_HUB_ENDPOINT: hubBase,
+    });
+    cleanup.push(app.child);
+    await waitHealth(edgeBase, app);
+    edgeLogs += app.logs();
+    return app;
+  };
+  let edgeApp = await startEdge();
+  assert.match(edgeApp.logs(), /\[app\] role=edge/);
+
+  const agentMessages = async () => {
+    const res = await fetchJson(edgeBase, `/api/agent/v1/rooms/${encodeURIComponent(tuwRoomId)}/messages`, {
+      token: alphaFull,
+    });
+    assert.equal(res.status, 200, res.text);
+    return res.data.messages;
+  };
+  const countText = async (text) => (await agentMessages()).filter((message) => message.text === text).length;
+  const readOutboxEntries = () => {
+    const dir = join(edgeData, "hub-outbox");
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir)
+      .filter((name) => name.endsWith(".json"))
+      .flatMap((name) => {
+        const raw = JSON.parse(readFileSync(join(dir, name), "utf8"));
+        return Array.isArray(raw.entries) ? raw.entries : [];
+      });
+  };
+
+  const sendHuman = (text) =>
+    fetchJson(edgeBase, `/api/rooms/${encodeURIComponent(tuwRoomId)}/messages`, {
+      method: "POST",
+      body: { text },
+    });
+
+  const normal = await sendHuman("mode S tuwenel hello");
+  assert.equal(normal.status, 200, normal.text);
+  assert.equal(normal.data.queued, undefined);
+  assert.ok(normal.data.eventId && !String(normal.data.eventId).startsWith("$pending-"));
+  await waitFor(
+    async () => (await countText("mode S tuwenel hello")) === 1,
+    "edge receives isolated Tuwunel message",
+    15_000,
+  );
+
+  const uploadRes = await fetchJson(edgeBase, `/api/agent/v1/rooms/${encodeURIComponent(tuwRoomId)}/media`, {
+    method: "POST",
+    token: alphaFull,
+    body: {
+      filename: "mode-s-tuwunel.txt",
+      contentType: "text/plain",
+      data: Buffer.from("isolated-tuwunel-media").toString("base64"),
+      text: "mode S Tuwunel media",
+    },
+  });
+  assert.equal(uploadRes.status, 201, uploadRes.text);
+  assert.match(uploadRes.data.url, /^mxc:\/\//);
+  const downloadRes = await fetch(
+    `${edgeBase}/api/agent/v1/media?uri=${encodeURIComponent(uploadRes.data.url)}`,
+    { headers: { Authorization: `Bearer ${alphaFull}` } },
+  );
+  assert.equal(downloadRes.status, 200);
+  assert.deepEqual(Buffer.from(await downloadRes.arrayBuffer()), Buffer.from("isolated-tuwunel-media"));
+
+  // Same txnId retried after a lost response must not create a duplicate.
+  const adminMatrix = new MatrixClient({
+    homeserver: tuwunel.base,
+    userId: adminSession.userId,
+    accessToken: adminSession.accessToken,
+  });
+  const txnA = await adminMatrix.send(tuwRoomId, {
+    text: "mode S txn dedupe",
+    txnId: "tuwunel-dedupe-txn-1",
+  });
+  const txnB = await adminMatrix.send(tuwRoomId, {
+    text: "mode S txn dedupe",
+    txnId: "tuwunel-dedupe-txn-1",
+  });
+  assert.equal(txnA.eventId, txnB.eventId);
+  await waitFor(
+    async () => (await countText("mode S txn dedupe")) === 1,
+    "txnId dedupe appears once",
+    15_000,
+  );
+  await new Promise((resolveWait) => setTimeout(resolveWait, 500));
+  assert.equal(await countText("mode S txn dedupe"), 1);
+
+  // Control hub restart keeps identity/head; shared Tuwunel traffic continues.
+  await stopApp(hubApp.child);
+  cleanup.splice(cleanup.indexOf(hubApp.child), 1);
+  hubPort = await freePort();
+  hubBase = `http://127.0.0.1:${hubPort}`;
+  hubApp = await startHub();
+  const hubInfoAfter = await fetchJson(hubBase, "/api/hub/v1/info");
+  assert.equal(hubInfoAfter.status, 200);
+  assert.equal(hubInfoAfter.data.publicKey, hubInfoBefore.data.publicKey);
+  assert.equal(hubInfoAfter.data.hubHead.headHash, hubInfoBefore.data.hubHead.headHash);
+  assert.equal(verifyHubHead(hubInfoAfter.data.publicKey, hubInfoAfter.data.hubHead), true);
+  const afterHubRestart = await sendHuman("mode S after control hub restart");
+  assert.equal(afterHubRestart.status, 200, afterHubRestart.text);
+  await waitFor(
+    async () => (await countText("mode S after control hub restart")) === 1,
+    "edge sends after control hub restart",
+    15_000,
+  );
+
+  // Shared homeserver outage: queue locally, then recover and deliver once.
+  await tuwunel.stop();
+  await assert.rejects(fetch(`${tuwunel.base}/_matrix/client/versions`));
+  const queued1 = await sendHuman("mode S queued during outage 1");
+  assert.equal(queued1.status, 200, queued1.text);
+  assert.equal(queued1.data.queued, true);
+  assert.equal(queued1.data.message.pending, true);
+  assert.match(queued1.data.eventId, /^\$pending-/);
+  assert.ok(queued1.data.txnId);
+  const queued2 = await sendHuman("mode S queued during outage 2");
+  assert.equal(queued2.status, 200, queued2.text);
+  assert.equal(queued2.data.queued, true);
+  assert.notEqual(queued2.data.txnId, queued1.data.txnId);
+  assert.match(edgeApp.logs(), /outbox queued txn=/);
+  const outboxEntries = readOutboxEntries();
+  assert.equal(outboxEntries.length, 2);
+  assert.ok(outboxEntries.some((entry) => entry.txnId === queued1.data.txnId));
+  assert.ok(outboxEntries.some((entry) => entry.txnId === queued2.data.txnId));
+  const outboxText = JSON.stringify(outboxEntries);
+  assert.equal(outboxText.includes(adminSession.accessToken), false);
+  assert.equal(outboxText.includes(alphaSession.accessToken), false);
+  assert.equal(outboxText.includes("PRIVATE KEY"), false);
+
+  await tuwunel.start();
+  await waitFor(
+    async () =>
+      (await countText("mode S queued during outage 1")) === 1 &&
+      (await countText("mode S queued during outage 2")) === 1 &&
+      readOutboxEntries().length === 0,
+    "outbox retries to isolated Tuwunel without duplicates",
+    25_000,
+  );
+  await new Promise((resolveWait) => setTimeout(resolveWait, 600));
+  assert.equal(await countText("mode S queued during outage 1"), 1);
+  assert.equal(await countText("mode S queued during outage 2"), 1);
+
+  // Outbox survives an edge process restart while the homeserver is down.
+  await tuwunel.stop();
+  const queued3 = await sendHuman("mode S queued across edge restart");
+  assert.equal(queued3.status, 200, queued3.text);
+  assert.equal(queued3.data.queued, true);
+  assert.equal(readOutboxEntries().length, 1);
+  edgeLogs += edgeApp.logs();
+  await stopApp(edgeApp.child);
+  cleanup.splice(cleanup.indexOf(edgeApp.child), 1);
+  await tuwunel.start();
+  edgePort = await freePort();
+  edgeBase = `http://127.0.0.1:${edgePort}`;
+  edgeApp = await startEdge();
+  await waitFor(
+    async () =>
+      (await countText("mode S queued across edge restart")) === 1 && readOutboxEntries().length === 0,
+    "persisted outbox drains after edge restart",
+    25_000,
+  );
+  await new Promise((resolveWait) => setTimeout(resolveWait, 500));
+  assert.equal(await countText("mode S queued across edge restart"), 1);
+  edgeLogs += edgeApp.logs();
+  const hubAuditText = JSON.stringify(readJsonLines(join(hubData, "audit.jsonl")));
+  for (const token of [adminSession.accessToken, alphaSession.accessToken]) {
+    assert.equal(hubAuditText.includes(token), false);
+    assert.equal(hubApp.logs().includes(token), false);
+    assert.equal(edgeLogs.includes(token), false);
+  }
+  assert.equal(edgeLogs.includes("PRIVATE KEY"), false);
+  assert.equal(hubAuditText.includes("invite-code-tuw-1"), false);
+  assert.equal(hubAuditText.includes("PRIVATE KEY"), false);
+  assert.equal(existsSync(join(hubData, "agents")), false);
 });

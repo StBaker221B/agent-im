@@ -12,7 +12,7 @@ This is the P1 companion mode-selection draft for the approved design `docs/desi
 | `edge` | Branch/employee edge; keeps local execution/workspace and attaches to a hub in Mode S or F | Existing control plane + gateway/runtime/workspace; in Mode S `state.json.homeserver` points to the hub shared homeserver, no local Tuwunel | Local agent execution, local mesh; never acts as a hub |
 | `hub` | Communication hub (separate process/host/data dir) | P1 hub HTTP server only (config/info/invite/attach/signed sync skeleton) + optional shared Tuwunel homeserver; **never creates Store, gateway host, runtime, turn, workspace, peer/exec or toolGate paths** | Communication relay/skeleton only; all Agent creation, turns, exec, peer, workspace paths are forbidden |
 
-`edge` points at the hub via `AGENT_IM_HUB_ENDPOINT`; the Mode S shared homeserver URL comes from hub `info/attach` (`AGENT_IM_HUB_HOMESERVER`). P1 edge uses the existing Agent IM server with a shared homeserver and does not start a local Matrix server; automatic attach consumption/outbox remain P2/P3.
+`edge` points at the hub via `AGENT_IM_HUB_ENDPOINT`; the Mode S shared homeserver URL comes from hub `info/attach` (`AGENT_IM_HUB_HOMESERVER`). P1 edge uses the existing Agent IM server with a shared homeserver and does not start a local Matrix server; P1 adds a persistent room-message outbox for edge mode, while automatic attach consumption remains P2/P3.
 
 ## 2. Hub Environment (P1)
 
@@ -49,16 +49,18 @@ The hub persists its key in `<dataDir>/hub-identity.json` (0600 best effort), st
 - `POST /api/hub/v1/invite` (admin): `AGENT_IM_HUB_ADMIN_TOKEN` Bearer (only auth-disabled isolated instances allow it when unset); body `{orgId?, inviteId?, code?, expiresAt?|ttlMs?, certFingerprint?, serverName?}`; default 24h, max 30 days; stores only the invite code hash, returns code once, audit contains no code. Errors: `hub_admin_required`(401), `org_mismatch`(403), `invalid_invite_id`/`invalid_invite_code`/`invalid_invite_expiry`/`invalid_cert_fingerprint`/`invalid_server_name`(400), `invite_exists`(409).
 - `POST /api/hub/v1/attach` (signed): uses the `/api/net/*` signature envelope headers `X-AgentIM-Host/Ts/Nonce/Sig` (10-minute window, nonce replay protection); the signed payload binds hostId and requires `X-AgentIM-Host === body.hostId === hostIdForPublicKey(body.publicKey)` (mismatch returns `invalid_hub_signature` 401 or `host_id_mismatch` 403); body carries `publicKey` (Ed25519) and host info; validates invite hash, expiry, single use, pinned cert fingerprint/change (`cert_fingerprint_mismatch`), `serverName` uniqueness after DNS-style lowercase normalization (`server_name_conflict`) and duplicate host (`host_already_attached`); consumes invite and persists host, returning hub config, `uplink`, `config`, `modeS:{homeserver,serverName}`. Other errors: `signed_request_required`/`invalid_hub_signature`/`stale_hub_request`/`replayed_hub_request`(401), `host_not_attached`(403), `invite_invalid`/`invite_expired`(403), `invite_used`(409), `mode_s_unavailable`(409).
 - Signed sync skeleton: `POST /api/hub/v1/push` (attached host signed; idempotent accepted/duplicates/rejected, per-event `hubSeq`, `headHash` chain and signed `hubHead`, audit counts/cursor only), `POST /api/hub/v1/pull` (`sinceHubSeq`/`knownHead` validation; non-extending/rollback head returns 409 `hub_head_mismatch`), `POST /api/hub/v1/heartbeat`, `GET /api/hub/v1/presence`. P1 keeps a small-capacity skeleton (default 1000 events); full snapshots/compression/offline queues/multi-stream/presence TTL are P2.
-- Mode S minimal send/receive (T-HUB-3 minimal slice): isolated hub + edge (`AGENT_IM_ROLE=edge`) + shared homeserver (test mock Matrix equivalent to hub shared Tuwunel C-S); edge sends/receives room messages and media through the shared homeserver; hub restart keeps identity/state/attached hosts/head and edge communication continues. Real isolated Tuwunel, edge outbox retry/dedupe while hub is down, and real TLS/cert pinning remain P2/P3 acceptance (not claimed in P1).
+- Mode S send/receive (T-HUB-3): isolated hub + edge (`AGENT_IM_ROLE=edge`) + real isolated Tuwunel (temporary DB/config, random loopback port, no local Tuwunel on edge); edge sends/receives room messages and media through the shared homeserver with `txnId` idempotent dedupe; control-hub restart keeps identity/state/attached hosts/head and communication continues; when the hub shared homeserver (Tuwunel) is down, edge persists an outbox (`<dataDir>/hub-outbox/<hash>.json`, local payloads only, no tokens) and retries with a stable `txnId`, delivering in order without duplicates after recovery; the outbox also drains after an edge process restart. P1 outbox covers `m.room.message` sends only (including messages carrying an already-uploaded media URL); media upload itself, reaction/edit/redact and full P2 offline queues/backpressure/priority/ledger-task queues are outside P1, and real TLS/cert pinning remains P2/P3.
 - Audit/log redaction: audit contains only orgId/hubId/hostId/inviteId/serverName/mode/count/cursor/result/error code metadata, never invite codes, tokens, request bodies, event payloads or private keys; logs and `npm run check:redaction` pass.
 
 ## 5. Isolated Demo Steps (Never Touch 8790/8791/18991)
 
-Automated demo (temp data dirs + random ports + mock Matrix shared homeserver):
+Automated demo (temp data dirs + random ports; the T-HUB-3 case uses real isolated Tuwunel):
 
 ```bash
 node --test app/test/hub-p1.test.mjs
 ```
+
+The isolated Tuwunel case prefers a native binary from `AGENT_IM_TUWUNEL_BIN` or `tuwunel` in PATH; on Windows it uses the default `/opt/tuwunel/usr/sbin/tuwunel` in the `agentim` WSL distro when present (`AGENT_IM_TUWUNEL_WSL_DISTRO` overrides). If neither exists the case is explicitly skipped rather than silently substituting a mock for real Tuwunel. The mock Matrix Mode S test remains as a fast CI regression when Tuwunel is unavailable.
 
 Manual minimal check:
 
@@ -78,7 +80,7 @@ A Mode S edge points its `state.json.homeserver` at the hub's `AGENT_IM_HUB_HOME
 
 ## 6. Known Boundaries / Not Covered (P1 Timebox)
 
-- Not implemented (P2/P3): ledger snapshots/compression/batch pull/full relay, offline queues/backpressure/priority, real presence TTL, anchor/checkpoint, head fork/omission detection, multi-level hubs, Mode F delegated CA/DNS/L4 relay/`agentim-fed-gateway`, real hub-link TLS pinning, SSRF allowlists and backup/restore drills.
+- Not implemented (P2/P3): ledger snapshots/compression/batch pull/full relay, P2 offline queues (ledger/task/directory/presence streams, backpressure/priority), real presence TTL, anchor/checkpoint, head fork/omission detection, multi-level hubs, Mode F delegated CA/DNS/L4 relay/`agentim-fed-gateway`, real hub-link TLS pinning, SSRF allowlists and backup/restore drills. The Mode S P1 outbox covers room-message send retry/dedupe only; media upload pre-send failures and reaction/edit/redact are not yet queued in the outbox.
 - Mode S shared homeserver plaintext boundary: hub DB/admins can see room plaintext and tokens; v1 has no E2EE.
 - P1 hub state is a single-org, small JSON skeleton (event cap 1000, suitable for feasibility); production capacity/persistence format and load tests are P4.
 - `info`/`presence` are public read discovery endpoints; `invite` uses admin token or local auth-disabled isolation; `attach/push/pull/heartbeat` require the signed envelope. Production admin auth and hub-link TLS pinning follow in later phases.

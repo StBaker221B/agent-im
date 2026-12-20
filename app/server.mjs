@@ -216,6 +216,7 @@ import { AuditLog } from "../engine/src/audit.mjs";
 import { createGatewayClient } from "./gateway-client.mjs";
 import { gatewayModeFromEnv } from "./gateway-config.mjs";
 import { MatrixClient } from "../engine/src/matrix-transport.mjs";
+import { matrixOutboxPath } from "../engine/src/matrix-outbox.mjs";
 import { CLI_RUNTIME_NAMES } from "../engine/src/cli-runtimes.mjs";
 import { parseMentionIds } from "../engine/src/mentions.mjs";
 import { scripts as builtinScripts } from "../engine/src/script-peer.mjs";
@@ -1002,6 +1003,11 @@ async function matrixTokenFor(user) {
   return session.access_token;
 }
 
+function edgeOutboxOptions(userId) {
+  if (agentImRole !== "edge") return {};
+  return { outboxPath: matrixOutboxPath(dataDir, userId, store.homeserver) };
+}
+
 async function clientForUser(user) {
   if (!user || user.id === store.human.id || user.matrixId === store.human.id) return human;
   if (!user.matrixId) throw Object.assign(new Error("user has no Matrix identity"), { status: 403 });
@@ -1013,6 +1019,7 @@ async function clientForUser(user) {
     userId: user.matrixId,
     accessToken: token,
     kinds,
+    ...edgeOutboxOptions(user.matrixId),
   });
   userClients.set(user.id, client);
   return client;
@@ -1034,6 +1041,7 @@ function agentReadClient(agent) {
     userId: agent.id,
     accessToken: agent.accessToken,
     kinds,
+    ...edgeOutboxOptions(agent.id),
   });
 }
 
@@ -1114,6 +1122,8 @@ async function ensureHumanSession() {
     userId: store.human.id,
     accessToken: store.human.accessToken,
     kinds,
+    ...(agentImRole === "edge" ? { log: (msg) => log(`[matrix:human] ${msg}`) } : {}),
+    ...edgeOutboxOptions(store.human.id),
   });
   try {
     await client.whoami();
@@ -1133,6 +1143,8 @@ async function ensureHumanSession() {
       userId: store.human.id,
       accessToken: session.access_token,
       kinds,
+      ...(agentImRole === "edge" ? { log: (msg) => log(`[matrix:human] ${msg}`) } : {}),
+      ...edgeOutboxOptions(store.human.id),
     });
   }
 }
@@ -14253,6 +14265,7 @@ async function handleApi(req, res, url) {
     store.markRead(roomId, Date.now(), sender.id);
     return json(res, 200, {
       eventId: sent.eventId,
+      ...(sent.queued ? { queued: true, txnId: sent.txnId } : {}),
       mentions,
       message: {
         id: sent.eventId,
@@ -14265,6 +14278,7 @@ async function handleApi(req, res, url) {
         replyTo,
         threadId,
         createdAt: Date.now(),
+        ...(sent.queued ? { pending: true } : {}),
       },
     });
   }

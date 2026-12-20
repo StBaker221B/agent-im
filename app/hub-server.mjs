@@ -207,6 +207,7 @@ export async function runHubServer({
     }
     const valid = verifyHubSignature({
       publicKey,
+      hostId: headers.hostId,
       method: req.method ?? "POST",
       path,
       ts: headers.ts,
@@ -430,6 +431,10 @@ export async function runHubServer({
     }
     if (!derivedHostId) {
       failAttach(400, "invalid publicKey", "invalid_public_key", { hostId });
+      return;
+    }
+    if (hostId !== derivedHostId) {
+      failAttach(403, "hostId does not match publicKey", "host_id_mismatch", { hostId });
       return;
     }
     if (!state.consumeNonce(`attach:${hostId}:${checked.headers.nonce}`)) {

@@ -62,9 +62,9 @@ export function hubConfigFromEnv(env = process.env, { port = 8790, hostName = "1
       status: 400,
     });
   }
-  const serverName = envTrim(env, "AGENT_IM_HUB_SERVER_NAME") || "hub.local";
-  if (!/^[A-Za-z0-9.-]{1,253}$/.test(serverName)) {
-    throw Object.assign(new Error(`invalid AGENT_IM_HUB_SERVER_NAME: ${serverName}`), {
+  const serverName = validateServerName(envTrim(env, "AGENT_IM_HUB_SERVER_NAME") || "hub.local");
+  if (!serverName) {
+    throw Object.assign(new Error("invalid AGENT_IM_HUB_SERVER_NAME"), {
       code: "invalid_hub_server_name",
       status: 400,
     });
@@ -97,8 +97,10 @@ export function normalizeCertFingerprint(value) {
 }
 
 export function validateServerName(value) {
-  const raw = String(value ?? "").trim();
-  if (!/^[A-Za-z0-9.-]{1,253}$/.test(raw)) return null;
+  const raw = String(value ?? "")
+    .trim()
+    .toLowerCase();
+  if (!/^[a-z0-9.-]{1,253}$/.test(raw)) return null;
   if (raw.startsWith(".") || raw.endsWith(".") || raw.includes("..")) return null;
   return raw;
 }
@@ -129,8 +131,8 @@ export function inviteCodeMatches(expectedHash, { orgId, inviteId, code }) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-export function hubRequestSignature(method, path, ts, nonce, bodyText) {
-  return `${String(method).toUpperCase()}\n${String(path)}\n${String(ts)}\n${String(nonce)}\n${sha256Hex(String(bodyText ?? ""))}`;
+export function hubRequestSignature(method, path, ts, nonce, bodyText, hostId = "") {
+  return `${String(method).toUpperCase()}\n${String(hostId)}\n${String(path)}\n${String(ts)}\n${String(nonce)}\n${sha256Hex(String(bodyText ?? ""))}`;
 }
 
 export function hubSignedHeaders({
@@ -143,7 +145,10 @@ export function hubSignedHeaders({
 }) {
   if (!identity?.id || !identity?.privateKey) throw new Error("host identity required");
   const ts = String(now);
-  const sig = signText(identity.privateKey, hubRequestSignature(method, path, ts, nonce, bodyText));
+  const sig = signText(
+    identity.privateKey,
+    hubRequestSignature(method, path, ts, nonce, bodyText, identity.id),
+  );
   return {
     "X-AgentIM-Host": identity.id,
     "X-AgentIM-Ts": ts,
@@ -152,9 +157,9 @@ export function hubSignedHeaders({
   };
 }
 
-export function verifyHubSignature({ publicKey, method, path, ts, nonce, sig, bodyText }) {
+export function verifyHubSignature({ publicKey, hostId, method, path, ts, nonce, sig, bodyText }) {
   try {
-    return verifyText(publicKey, hubRequestSignature(method, path, ts, nonce, bodyText), sig);
+    return verifyText(publicKey, hubRequestSignature(method, path, ts, nonce, bodyText, hostId), sig);
   } catch {
     return false;
   }

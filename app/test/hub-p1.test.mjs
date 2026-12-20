@@ -9,12 +9,13 @@ import { fileURLToPath } from "node:url";
 import { AgentTokenStore } from "../agent-tokens.mjs";
 import {
   hubConfigFromEnv,
+  hubRequestSignature,
   hubSignedHeaders,
   normalizeCertFingerprint,
   parseAgentImRole,
   verifyHubHead,
 } from "../hub-role.mjs";
-import { createIdentity } from "../../engine/src/decentralized/crypto.mjs";
+import { createIdentity, signText } from "../../engine/src/decentralized/crypto.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
@@ -435,7 +436,7 @@ test("hub role P1: config parsing and footprint helpers", () => {
       AGENT_IM_ORG_ID: "org-unit",
       AGENT_IM_HUB_EPOCH: "3",
       AGENT_IM_HUB_PARENT: "hub-parent",
-      AGENT_IM_HUB_SERVER_NAME: "hub.unit.test",
+      AGENT_IM_HUB_SERVER_NAME: "HUB.Unit.Test",
       AGENT_IM_HUB_HOMESERVER: "http://127.0.0.1:18008",
       AGENT_IM_HUB_CERT_FINGERPRINT: "AA:BB:CC:DD",
       AGENT_IM_HUB_ADMIN_TOKEN: "admin-unit",
@@ -677,6 +678,7 @@ test("hub role P1: redline guard, invite/attach, signed sync skeleton, redaction
     mode: "S",
   });
   assert.equal(pinnedMismatchServer.status, 200, JSON.stringify(pinnedMismatchServer.data));
+  assert.equal(pinnedMismatchServer.data.host.serverName, "edge-b.p1.test");
   const conflictHost = createIdentity("host", { name: "edge-conflict-2" });
   const conflictInvite = await invite({
     orgId: "org-p1",
@@ -689,7 +691,7 @@ test("hub role P1: redline guard, invite/attach, signed sync skeleton, redaction
     inviteId: "inv-conflict-2",
     code: "invite-code-conflict-2",
     certFingerprint: "fingerprint-c2",
-    serverName: "edge-b.p1.test",
+    serverName: "EDGE-B.P1.TEST",
     mode: "S",
   });
   assert.equal(serverConflict.status, 409);
@@ -712,6 +714,87 @@ test("hub role P1: redline guard, invite/attach, signed sync skeleton, redaction
   });
   assert.equal(expiredAttach.status, 403);
   assert.equal(expiredAttach.data.code, "invite_expired");
+
+  // Signed requests bind the host header and publicKey-derived hostId.
+  const spoofInvite1 = await invite({
+    orgId: "org-p1",
+    inviteId: "inv-spoof-1",
+    code: "invite-code-spoof-1",
+    ttlMs: 60_000,
+  });
+  assert.equal(spoofInvite1.status, 200);
+  const spoofIdentity = createIdentity("host", { name: "edge-spoof-header" });
+  const spoofBody = JSON.stringify({
+    orgId: "org-p1",
+    hostId: "spoofed-host-id",
+    publicKey: spoofIdentity.publicKey,
+    inviteId: "inv-spoof-1",
+    code: "invite-code-spoof-1",
+    certFingerprint: "fingerprint-spoof",
+    serverName: "edge-spoof-header.p1.test",
+    mode: "S",
+  });
+  const spoofHeaders = {
+    ...hubSignedHeaders({
+      identity: spoofIdentity,
+      method: "POST",
+      path: "/api/hub/v1/attach",
+      bodyText: spoofBody,
+    }),
+    "Content-Type": "application/json",
+    "X-AgentIM-Host": "spoofed-host-id",
+  };
+  const headerSpoofRes = await fetch(base + "/api/hub/v1/attach", {
+    method: "POST",
+    headers: spoofHeaders,
+    body: spoofBody,
+  });
+  assert.equal(headerSpoofRes.status, 401);
+  assert.equal((await headerSpoofRes.json()).code, "invalid_hub_signature");
+  const spoofInvite2 = await invite({
+    orgId: "org-p1",
+    inviteId: "inv-spoof-2",
+    code: "invite-code-spoof-2",
+    ttlMs: 60_000,
+  });
+  assert.equal(spoofInvite2.status, 200);
+  const spoofDerivedIdentity = createIdentity("host", { name: "edge-spoof-derived" });
+  const spoofDerivedBody = JSON.stringify({
+    orgId: "org-p1",
+    hostId: "spoofed-host-id",
+    publicKey: spoofDerivedIdentity.publicKey,
+    inviteId: "inv-spoof-2",
+    code: "invite-code-spoof-2",
+    certFingerprint: "fingerprint-spoof-derived",
+    serverName: "edge-spoof-derived.p1.test",
+    mode: "S",
+  });
+  const spoofTs = String(Date.now());
+  const spoofNonce = "a1b2c3d4e5f60708";
+  const spoofSig = signText(
+    spoofDerivedIdentity.privateKey,
+    hubRequestSignature(
+      "POST",
+      "/api/hub/v1/attach",
+      spoofTs,
+      spoofNonce,
+      spoofDerivedBody,
+      "spoofed-host-id",
+    ),
+  );
+  const derivedSpoofRes = await fetch(base + "/api/hub/v1/attach", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-AgentIM-Host": "spoofed-host-id",
+      "X-AgentIM-Ts": spoofTs,
+      "X-AgentIM-Nonce": spoofNonce,
+      "X-AgentIM-Sig": spoofSig,
+    },
+    body: spoofDerivedBody,
+  });
+  assert.equal(derivedSpoofRes.status, 403);
+  assert.equal((await derivedSpoofRes.json()).code, "host_id_mismatch");
 
   // Signed push/pull/heartbeat skeleton with idempotency and rollback detection.
   const pushBody1 = {
@@ -922,6 +1005,8 @@ test("hub role P1: redline guard, invite/attach, signed sync skeleton, redaction
     "invite-code-short",
     "invite-code-replay",
     "invite-code-restart",
+    "invite-code-spoof-1",
+    "invite-code-spoof-2",
     "payload-secret-one",
     "payload-secret-two",
   ];

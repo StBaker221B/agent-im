@@ -309,6 +309,19 @@ const agentApiWriteLimiter = new FixedWindowLimiter({
 const agentApiWaitLimiter = new KeyedConcurrencyLimiter({
   limit: Math.max(1, Number(process.env.AGENT_IM_AGENT_API_WAIT_CONCURRENCY) || 2),
 });
+const agentApiStreamLimiter = new KeyedConcurrencyLimiter({
+  limit: Math.max(1, Number(process.env.AGENT_IM_AGENT_API_STREAM_CONCURRENCY) || 2),
+});
+const agentApiStreamMaxMs = (() => {
+  const raw = Number(process.env.AGENT_IM_AGENT_API_STREAM_MAX_MS);
+  if (!Number.isFinite(raw) || raw <= 0) return 30 * 60_000;
+  return Math.max(100, Math.floor(raw));
+})();
+const agentApiStreamHeartbeatMs = (() => {
+  const raw = Number(process.env.AGENT_IM_AGENT_API_STREAM_HEARTBEAT_MS);
+  if (!Number.isFinite(raw) || raw <= 0) return 15_000;
+  return Math.max(50, Math.floor(raw));
+})();
 const EXTERNAL_STALE_MS = Math.max(1000, Number(process.env.AGENT_IM_EXTERNAL_STALE_MS) || 900_000);
 const agentApiIdempotency = new Map();
 const approvals = new ApprovalStore({ path: join(dataDir, "approvals.json") });
@@ -9725,21 +9738,31 @@ function encodeAgentCursor(record) {
 }
 
 function decodeAgentCursor(value) {
+  const text = String(value ?? "");
+  // Strict canonical base64url: reject padding, trailing junk and non-canonical
+  // encodings that Buffer.from would otherwise accept leniently.
+  if (!/^[A-Za-z0-9_-]+$/.test(text)) return null;
   try {
-    const raw = Buffer.from(String(value), "base64url").toString("utf8");
+    const raw = Buffer.from(text, "base64url").toString("utf8");
     const match = /^v1:(\d+):(.+)$/s.exec(raw);
     if (!match) return null;
     const createdAt = Number(match[1]);
     if (!Number.isFinite(createdAt)) return null;
-    return { createdAt, eventId: match[2] };
+    const eventId = match[2];
+    if (encodeAgentCursor({ createdAt, eventId }) !== text) return null;
+    return { createdAt, eventId };
   } catch {
     return null;
   }
 }
 
+function compareInboxEventIds(left, right) {
+  return String(left ?? "").localeCompare(String(right ?? ""));
+}
+
 function compareInboxOrder(left, right) {
   const at = (Number(left.createdAt) || 0) - (Number(right.createdAt) || 0);
-  return at !== 0 ? at : String(left.eventId).localeCompare(String(right.eventId));
+  return at !== 0 ? at : compareInboxEventIds(left.eventId, right.eventId);
 }
 
 function inboxEventsForAgent(agentId) {
@@ -9750,7 +9773,126 @@ function afterAgentCursor(record, cursor) {
   if (!cursor) return true;
   const at = Number(record.createdAt) || 0;
   if (at !== cursor.createdAt) return at > cursor.createdAt;
-  return String(record.eventId) > cursor.eventId;
+  // Must use the same comparator as compareInboxOrder, otherwise events with
+  // equal createdAt can be sorted before the cursor yet filtered out (lost).
+  return compareInboxEventIds(record.eventId, cursor.eventId) > 0;
+}
+
+function agentInboxEventView(record) {
+  return {
+    eventId: record.eventId,
+    roomId: record.roomId,
+    threadId: record.threadId ?? "main",
+    createdAt: Number(record.createdAt) || 0,
+    status: record.status,
+    statusReason: record.reason ?? null,
+    attempts: Number(record.attempts) || 0,
+  };
+}
+
+function sseWriteChunk(res, text, isClosed) {
+  return new Promise((resolve) => {
+    if (isClosed()) return resolve(false);
+    let settled = false;
+    const cleanup = () => {
+      res.off("drain", onDrain);
+      res.off("close", onClose);
+    };
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(ok);
+    };
+    const onDrain = () => finish(!isClosed());
+    const onClose = () => finish(false);
+    res.once("drain", onDrain);
+    res.once("close", onClose);
+    try {
+      if (res.write(text)) finish(true);
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+async function handleAgentApiEvents(req, res, url, agent, tokenRecord) {
+  const headerRaw = req.headers["last-event-id"];
+  const headerCursor = Array.isArray(headerRaw) ? headerRaw[0] : headerRaw;
+  const queryRaw = url.searchParams.get("after");
+  const rawCursor =
+    typeof headerCursor === "string" && headerCursor !== ""
+      ? headerCursor
+      : queryRaw !== null && queryRaw !== ""
+        ? queryRaw
+        : null;
+  let cursor = null;
+  if (rawCursor !== null) {
+    cursor = decodeAgentCursor(rawCursor);
+    if (!cursor) return agentApiError(res, 400, "invalid cursor", "invalid_cursor");
+  }
+  if (!agentApiStreamLimiter.tryAcquire(tokenRecord.id)) {
+    res.setHeader("Retry-After", "1");
+    return agentApiError(res, 429, "stream concurrency limit", "stream_concurrency_limit");
+  }
+  let released = false;
+  let closed = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    agentApiStreamLimiter.release(tokenRecord.id);
+  };
+  const markClosed = () => {
+    if (!res.writableEnded) closed = true;
+    release();
+  };
+  res.on("close", markClosed);
+  req.on("close", markClosed);
+  let lastWriteAt = Date.now();
+  const deadline = lastWriteAt + agentApiStreamMaxMs;
+  try {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    if (!(await sseWriteChunk(res, "retry: 3000\n\n", () => closed))) return undefined;
+    const ready = JSON.stringify({ serverTime: Date.now(), cursor: rawCursor });
+    if (!(await sseWriteChunk(res, `event: ready\ndata: ${ready}\n\n`, () => closed))) return undefined;
+    lastWriteAt = Date.now();
+    while (!closed && Date.now() < deadline) {
+      const records = inboxEventsForAgent(agent.id).filter((record) => afterAgentCursor(record, cursor));
+      for (const record of records) {
+        if (closed || Date.now() >= deadline) break;
+        const id = encodeAgentCursor(record);
+        const chunk = `id: ${id}\nevent: inbox\ndata: ${JSON.stringify(agentInboxEventView(record))}\n\n`;
+        if (!(await sseWriteChunk(res, chunk, () => closed))) break;
+        cursor = { createdAt: Number(record.createdAt) || 0, eventId: record.eventId };
+        lastWriteAt = Date.now();
+      }
+      if (closed || Date.now() >= deadline) break;
+      if (Date.now() - lastWriteAt >= agentApiStreamHeartbeatMs) {
+        if (!(await sseWriteChunk(res, ": ping\n\n", () => closed))) break;
+        lastWriteAt = Date.now();
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise((resolveWait) => setTimeout(resolveWait, Math.min(150, remaining)));
+    }
+  } finally {
+    req.off("close", markClosed);
+    res.off("close", markClosed);
+    release();
+    if (!res.writableEnded) {
+      try {
+        res.end();
+      } catch {
+        // connection closed
+      }
+    }
+  }
+  return undefined;
 }
 
 function agentApiAttachmentKind(msgtype) {
@@ -9879,6 +10021,7 @@ async function handleAgentApi(req, res, url, parts) {
     sub[2] === "messages" &&
     (method === "GET" || method === "POST");
   const isWait = method === "GET" && sub.length === 1 && sub[0] === "wait";
+  const isEvents = method === "GET" && sub.length === 1 && sub[0] === "events";
   const isAck = method === "POST" && sub.length === 3 && sub[0] === "inbox" && sub[2] === "ack";
   const isTaskList = method === "GET" && sub.length === 1 && sub[0] === "tasks";
   const isTaskDetail = method === "GET" && sub.length === 2 && sub[0] === "tasks";
@@ -9892,6 +10035,7 @@ async function handleAgentApi(req, res, url, parts) {
     !isRooms &&
     !isMessages &&
     !isWait &&
+    !isEvents &&
     !isAck &&
     !isTaskRead &&
     !isKnowledge &&
@@ -10459,6 +10603,9 @@ async function handleAgentApi(req, res, url, parts) {
     });
     return json(res, 200, { ok: true, eventId, status: updated.status });
   }
+  if (isEvents) {
+    return await handleAgentApiEvents(req, res, url, agent, tokenRecord);
+  }
   if (isWait) {
     const timeoutRaw = url.searchParams.get("timeout");
     let timeout = 25;
@@ -10504,15 +10651,7 @@ async function handleAgentApi(req, res, url, parts) {
       if (closed) return undefined;
       const nextCursor = batch.length ? encodeAgentCursor(batch[batch.length - 1]) : after;
       return json(res, 200, {
-        events: batch.map((record) => ({
-          eventId: record.eventId,
-          roomId: record.roomId,
-          threadId: record.threadId ?? "main",
-          createdAt: Number(record.createdAt) || 0,
-          status: record.status,
-          statusReason: record.reason ?? null,
-          attempts: Number(record.attempts) || 0,
-        })),
+        events: batch.map(agentInboxEventView),
         nextCursor,
         hasMore,
       });

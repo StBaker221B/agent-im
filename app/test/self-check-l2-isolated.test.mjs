@@ -430,7 +430,8 @@ process.stdin.on("end", () => {
   const ephemeralCall = calls[0];
   assert.equal(ephemeralCall.ephemeral, true);
   assert.equal(ephemeralCall.resumed, false, "no --resume");
-  assert.ok(ephemeralCall.args.includes("--bare"), "ephemeral always uses --bare");
+  assert.ok(ephemeralCall.args.includes("--safe-mode"), "ephemeral uses OAuth-compatible --safe-mode");
+  assert.equal(ephemeralCall.args.includes("--bare"), false, "--bare is API-key-only");
   assert.ok(
     ephemeralCall.args.includes("--no-session-persistence"),
     "ephemeral never persists native sessions",

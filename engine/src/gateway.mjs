@@ -68,6 +68,14 @@ function cleanSignalField(value, maxLength) {
     .slice(0, maxLength);
 }
 
+// Candidate IDs must stay byte-identical to the whitelist key: truncating them
+// breaks long/opaque Matrix event IDs or IDs sharing the same prefix.
+function cleanSignalId(value) {
+  return String(value ?? "")
+    .replace(/[\r\n\t]+/g, " ")
+    .trim();
+}
+
 function formatSignalTime(value) {
   const number = Number(value);
   if (Number.isFinite(number) && number > 0) {
@@ -88,7 +96,7 @@ function buildLightSignalSummary(entries) {
   const prefix = `${header}\n\nSignals:\n`;
   const prepared = entries.slice(0, LIGHT_SELF_CHECK_MAX_SIGNALS).map((entry) => ({
     id: entry.id,
-    base: `- ${cleanSignalField(entry.id, 60)} | ${cleanSignalField(entry.room, 60)} | ${cleanSignalField(entry.from, 80)} | ${cleanSignalField(entry.time, 24)}`,
+    base: `- ${cleanSignalId(entry.id)} | ${cleanSignalField(entry.room, 60)} | ${cleanSignalField(entry.from, 80)} | ${cleanSignalField(entry.time, 24)}`,
     excerpt: cleanSignalField(entry.excerpt, LIGHT_SELF_CHECK_MAX_EXCERPT_CHARS),
   }));
   const baseCost = (items) => items.reduce((sum, item) => sum + 1 + item.base.length + 3, 0);
@@ -3477,7 +3485,7 @@ export class Gateway {
       const found = this.selfCheckSignals(agentId, { roomId: roomId ?? null, threadId: threadId ?? null });
       rawSignals = found.ambiguousMessages ?? [];
     }
-    const candidates = (rawSignals ?? []).filter((signal) => signal && String(signal.id ?? "").trim());
+    const candidates = (rawSignals ?? []).filter((signal) => signal && cleanSignalId(signal.id));
     if (!candidates.length) {
       return {
         ok: true,
@@ -3517,7 +3525,7 @@ export class Gateway {
       const senderName = signal.senderName ?? message?.senderName ?? null;
       const from = senderName && senderName !== sender ? `${senderName} <${sender}>` : String(sender);
       return {
-        id: String(signal.id ?? "").trim(),
+        id: cleanSignalId(signal.id),
         room: String(signal.roomId ?? signal.room ?? roomId ?? ""),
         roomId: signal.roomId ?? signal.room ?? roomId ?? null,
         threadId: signal.threadId ?? message?.threadId ?? threadId ?? "main",

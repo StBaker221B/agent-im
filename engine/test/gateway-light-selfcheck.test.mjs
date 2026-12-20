@@ -317,6 +317,55 @@ test("lightSelfCheck fails quiet on invalid/out-of-scope responses, timeout, err
   }
 });
 
+test("lightSelfCheck preserves full long candidate IDs and same-prefix collisions", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-l2-longids-"));
+  try {
+    const { gateway, ephemeralCalls, setResponder } = await setupLight(t, dir);
+    await gateway.start();
+    const sharedPrefix = "$" + "A".repeat(80);
+    const idA = `${sharedPrefix}-first`;
+    const idB = `${sharedPrefix}-second`;
+    const idLong = "$" + "B".repeat(300);
+    const signals = [
+      { id: idA, roomId: GROUP, createdAt: 1000, sender: HUMAN, excerpt: "first request" },
+      { id: idB, roomId: GROUP, createdAt: 2000, sender: HUMAN, excerpt: "second request" },
+      { id: idLong, roomId: GROUP, createdAt: 3000, sender: HUMAN, excerpt: "long id request" },
+    ];
+    setResponder(async () => ({
+      text: `WAKE ${idLong} explicit request`,
+      usage: { input_tokens: 5, output_tokens: 2 },
+    }));
+    const longResult = await gateway.lightSelfCheck(CLAUDE, { signals, roomId: GROUP });
+    assert.equal(longResult.result, "WAKE");
+    assert.equal(longResult.wakeId, idLong);
+    assert.equal(ephemeralCalls.length, 1);
+    const prompt = ephemeralCalls[0].prompt;
+    assert.ok(prompt.length <= 1500, `prompt length ${prompt.length}`);
+    assert.ok(prompt.includes(idA), "full first same-prefix ID must be visible");
+    assert.ok(prompt.includes(idB), "full second same-prefix ID must be visible");
+    assert.ok(prompt.includes(idLong), "full long ID must be visible");
+
+    setResponder(async () => ({
+      text: `WAKE ${idB} explicit request`,
+      usage: { input_tokens: 5, output_tokens: 2 },
+    }));
+    const prefixResult = await gateway.lightSelfCheck(CLAUDE, { signals, roomId: GROUP });
+    assert.equal(prefixResult.result, "WAKE");
+    assert.equal(prefixResult.wakeId, idB);
+
+    setResponder(async () => ({
+      text: `WAKE ${sharedPrefix} explicit request`,
+      usage: { input_tokens: 5, output_tokens: 2 },
+    }));
+    const truncatedResult = await gateway.lightSelfCheck(CLAUDE, { signals, roomId: GROUP });
+    assert.equal(truncatedResult.result, "NO_ACTION");
+    assert.equal(truncatedResult.reason, "unknown_candidate");
+    await gateway.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("lightSelfCheck prompt stays within 1500 chars with at most 5 truncated excerpts", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-l2-limits-"));
   try {

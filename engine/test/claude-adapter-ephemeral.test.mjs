@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,7 +38,7 @@ function fakeEphemeralChild({ response = "NO_ACTION", hang = false } = {}) {
 }
 
 for (const bare of [true, false]) {
-  test(`ClaudeAdapter ephemeralSend spawns an isolated one-shot process with tools off (bare=${bare})`, async () => {
+  test(`ClaudeAdapter ephemeralSend spawns an isolated one-shot process with tools off (adapter bare=${bare})`, async () => {
     const dir = mkdtempSync(join(tmpdir(), "agentim-claude-ephemeral-test-"));
     try {
       const sessionFile = join(dir, "sessions", "claude.json");
@@ -76,7 +77,8 @@ for (const bare of [true, false]) {
       const commandLine = [command, ...args].join(" ");
       assert.equal(commandLine.includes("--resume"), false, "no resume flag");
       assert.equal(commandLine.includes("--dangerously-skip-permissions"), false, "no inherited extra args");
-      assert.equal(commandLine.includes("--bare"), true, "ephemeral always uses --bare");
+      assert.equal(commandLine.includes("--bare"), false, "--bare is API-key-only and breaks OAuth");
+      assert.equal(commandLine.includes("--safe-mode"), true, "OAuth-compatible isolation uses --safe-mode");
       assert.equal(
         commandLine.includes("--no-session-persistence"),
         true,
@@ -105,6 +107,159 @@ for (const bare of [true, false]) {
     }
   });
 }
+
+test("ClaudeAdapter ephemeralSend stays OAuth-only compatible without --bare", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agentim-claude-ephemeral-oauth-"));
+  try {
+    const spawns = [];
+    const spawnFn = (command, args, opts) => {
+      spawns.push({ command, args, opts });
+      // Real Claude CLI contract: in OAuth-only mode (no API key auth env),
+      // --bare never reads OAuth/keychain and fails auth instead of answering.
+      if (args.includes("--bare") && !opts.env.ANTHROPIC_API_KEY && !opts.env.ANTHROPIC_AUTH_TOKEN) {
+        throw new Error("OAuth-only real CLI rejects --bare");
+      }
+      return fakeEphemeralChild({ response: "NO_ACTION" });
+    };
+    const adapter = new ClaudeAdapter({
+      command: "claude",
+      cwd: dir,
+      spawnFn,
+      bare: true,
+      env: {
+        ANTHROPIC_API_KEY: "",
+        ANTHROPIC_AUTH_TOKEN: "",
+        CLAUDE_CODE_OAUTH_TOKEN: "oauth-only-test-token",
+      },
+      systemPrompt: "agent prompt",
+      model: "agent-model",
+      extraArgs: ["--dangerously-skip-permissions"],
+    });
+    const result = await adapter.ephemeralSend({
+      prompt: "Decide NO_ACTION",
+      system: "classifier",
+      model: "light-model",
+      maxOutputTokens: 32,
+      timeoutMs: 500,
+    });
+    assert.equal(result.text, "NO_ACTION");
+    assert.equal(spawns.length, 1);
+    const commandLine = [spawns[0].command, ...spawns[0].args].join(" ");
+    assert.equal(commandLine.includes("--bare"), false);
+    assert.equal(commandLine.includes("--safe-mode"), true);
+    assert.equal(commandLine.includes("--no-session-persistence"), true);
+    assert.equal(commandLine.includes("--resume"), false);
+    assert.equal(commandLine.includes("--dangerously-skip-permissions"), false);
+    assert.equal(spawns[0].opts.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS, "32");
+    assert.equal(adapter.sessions.size, 0);
+    assert.equal(adapter.nativeIds.size, 0);
+    await adapter.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function runClaudeCli(args) {
+  if (process.platform === "win32") {
+    const quote = (arg) => {
+      const value = String(arg);
+      if (value === "") return '""';
+      if (!/[\s"]/u.test(value)) return value;
+      return `"${value.replace(/"/g, '""')}"`;
+    };
+    const commandLine = ["claude", ...args].map(quote).join(" ");
+    return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", commandLine], {
+      encoding: "utf8",
+      timeout: 15_000,
+      windowsHide: true,
+    });
+  }
+  return spawnSync("claude", args, { encoding: "utf8", timeout: 15_000 });
+}
+
+test("ClaudeAdapter ephemeral flags match installed Claude CLI OAuth-compatible contract", async (t) => {
+  const version = runClaudeCli(["--version"]);
+  if (version.error || version.status !== 0 || !String(version.stdout ?? "").includes("Claude Code")) {
+    t.skip("claude CLI not available in this environment");
+    return;
+  }
+  const help = runClaudeCli(["--help"]);
+  assert.equal(help.status, 0, help.stderr);
+  for (const flag of [
+    "--safe-mode",
+    "--no-session-persistence",
+    "--tools",
+    "--permission-mode",
+    "--disable-slash-commands",
+    "--strict-mcp-config",
+  ]) {
+    assert.ok(String(help.stdout).includes(flag), `installed CLI help missing ${flag}`);
+  }
+  const auth = runClaudeCli(["auth", "status"]);
+  let authStatus = null;
+  try {
+    authStatus = JSON.parse(String(auth.stdout ?? ""));
+  } catch {
+    authStatus = null;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "agentim-claude-cli-contract-"));
+  try {
+    const spawns = [];
+    const adapter = new ClaudeAdapter({
+      command: "claude",
+      cwd: dir,
+      spawnFn: (command, args, opts) => {
+        spawns.push({ command, args, opts });
+        return fakeEphemeralChild({ response: "NO_ACTION" });
+      },
+      bare: true,
+      env: {
+        ANTHROPIC_API_KEY: "",
+        ANTHROPIC_AUTH_TOKEN: "",
+        ...(authStatus?.authMethod === "oauth_token"
+          ? { CLAUDE_CODE_OAUTH_TOKEN: "oauth-only-contract" }
+          : {}),
+      },
+      systemPrompt: "agent prompt",
+    });
+    await adapter.ephemeralSend({ prompt: "Decide", system: "classifier", timeoutMs: 500 });
+    const commandLine = [spawns[0].command, ...spawns[0].args].join(" ");
+    assert.equal(commandLine.includes("--safe-mode"), true);
+    assert.equal(commandLine.includes("--bare"), false);
+    if (authStatus?.loggedIn && authStatus.authMethod === "oauth_token") {
+      assert.equal(commandLine.includes("--bare"), false, "OAuth-only CLI must not receive --bare");
+    }
+    await adapter.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test(
+  "ClaudeAdapter ephemeralSend real OAuth-only CLI smoke",
+  { skip: process.env.AGENT_IM_TEST_REAL_CLAUDE !== "1" },
+  async () => {
+    const adapter = new ClaudeAdapter({
+      command: "claude",
+      cwd: process.cwd(),
+      bare: true,
+      systemPrompt: "agent prompt",
+    });
+    try {
+      const result = await adapter.ephemeralSend({
+        prompt: "Reply with exactly: NO_ACTION",
+        system: "You are a strict classifier. Reply with exactly: NO_ACTION",
+        maxOutputTokens: 256,
+        timeoutMs: 60_000,
+      });
+      assert.match(result.text, /NO_ACTION/);
+      assert.equal(adapter.sessions.size, 0);
+      assert.equal(adapter.nativeIds.size, 0);
+    } finally {
+      await adapter.close();
+    }
+  },
+);
 
 test("ClaudeAdapter ephemeralSend enforces timeout and cleans up", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agentim-claude-ephemeral-timeout-"));

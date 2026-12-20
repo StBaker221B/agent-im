@@ -388,14 +388,17 @@ export class ClaudeAdapter {
     const tempDir = mkdtempSync(join(tmpdir(), "agent-im-claude-ephemeral-"));
     const systemPath = join(tempDir, "system-prompt.txt");
     writeFileSync(systemPath, String(system ?? ""), "utf8");
-    // Ephemeral isolation is independent of the normal adapter config: always
-    // skip user/project settings/hooks/plugins (--bare), never persist the
-    // one-shot session (--no-session-persistence), and force tools off.
+    // Ephemeral isolation is independent of the normal adapter config. Use
+    // --safe-mode (OAuth/keychain-compatible: disables CLAUDE.md, skills,
+    // plugins, hooks, MCP servers, custom commands/agents and other
+    // customizations) because --bare only accepts API keys/apiKeyHelper and
+    // never reads OAuth/keychain, which would fail quiet for OAuth-only agents.
+    // Also never resume, never persist the one-shot session, and force tools off.
     const args = claudeArgsFor({
-      bare: true,
+      bare: false,
       model: model ?? this.model ?? null,
       resumeId: null,
-      extraArgs: ["--no-session-persistence", "--tools", "", "--permission-mode", "dontAsk"],
+      extraArgs: ["--safe-mode", "--no-session-persistence", "--tools", "", "--permission-mode", "dontAsk"],
       systemPromptPath: systemPath,
     });
     const env = {

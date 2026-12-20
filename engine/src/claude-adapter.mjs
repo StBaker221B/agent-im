@@ -18,6 +18,7 @@ Do not use tools unless the user explicitly asks for work that needs them.`;
 
 function quoteArg(arg) {
   const s = String(arg);
+  if (s === "") return '""';
   if (!/[\s"]/u.test(s)) return s;
   return `"${s.replace(/"/g, '""')}"`;
 }
@@ -179,7 +180,12 @@ export class ClaudeAdapter {
       approval: true, // cooperative REQUEST_TOOL / human approval flow
       tools: true,
       multi_session: true, // one CLI process per room/thread
+      supportsEphemeral: true,
     };
+  }
+
+  supportsEphemeral() {
+    return true;
   }
 
   async health() {
@@ -360,6 +366,182 @@ export class ClaudeAdapter {
     }
   }
 
+  /**
+   * One-shot isolated call for light self-check judgment: fresh process, no
+   * --resume, no reads/writes of the native session store, tools disabled,
+   * small caller-provided system prompt, single turn, bounded input/output and
+   * timeout. The process is not registered in this.sessions and its temp
+   * system prompt is removed after the call.
+   */
+  async ephemeralSend({
+    prompt = "",
+    system = "",
+    model = null,
+    maxOutputTokens = 64,
+    timeoutMs = 20_000,
+    tools = false,
+  } = {}) {
+    if (this.closed) throw new Error("adapter closed");
+    const inputText = String(prompt ?? "").slice(0, 1500);
+    const outputLimit = Math.max(1, Math.min(1024, Math.floor(Number(maxOutputTokens) || 64)));
+    const timeout = Math.max(1, Math.min(120_000, Math.floor(Number(timeoutMs) || 20_000)));
+    const tempDir = mkdtempSync(join(tmpdir(), "agent-im-claude-ephemeral-"));
+    const systemPath = join(tempDir, "system-prompt.txt");
+    writeFileSync(systemPath, String(system ?? ""), "utf8");
+    // Ephemeral isolation is independent of the normal adapter config. Use
+    // --safe-mode (OAuth/keychain-compatible: disables CLAUDE.md, skills,
+    // plugins, hooks, MCP servers, custom commands/agents and other
+    // customizations) because --bare only accepts API keys/apiKeyHelper and
+    // never reads OAuth/keychain, which would fail quiet for OAuth-only agents.
+    // Also never resume, never persist the one-shot session, and force tools off.
+    const args = claudeArgsFor({
+      bare: false,
+      model: model ?? this.model ?? null,
+      resumeId: null,
+      extraArgs: ["--safe-mode", "--no-session-persistence", "--tools", "", "--permission-mode", "dontAsk"],
+      systemPromptPath: systemPath,
+    });
+    const env = {
+      ...this.env,
+      AGENT_IM_AGENT_ID: this.agentId,
+      AGENT_IM_SELF_CHECK_EPHEMERAL: "1",
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(outputLimit),
+    };
+    const useShell = process.platform === "win32";
+    let child;
+    try {
+      child = useShell
+        ? this.spawnFn(
+            process.env.ComSpec || "cmd.exe",
+            ["/d", "/s", "/c", [this.command, ...args].map(quoteArg).join(" ")],
+            {
+              cwd: this.cwd,
+              env,
+              stdio: ["pipe", "pipe", "pipe"],
+              windowsHide: true,
+            },
+          )
+        : this.spawnFn(this.command, args, {
+            cwd: this.cwd,
+            env,
+            stdio: ["pipe", "pipe", "pipe"],
+            windowsHide: true,
+          });
+    } catch (err) {
+      try {
+        rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+      throw err;
+    }
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      let text = "";
+      let usage = null;
+      let costUsd = null;
+      let stderr = "";
+      const started = Date.now();
+      const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+      const timer = setTimeout(() => {
+        const err = new Error(`claude ephemeral timeout after ${timeout}ms`);
+        err.code = "light_selfcheck_timeout";
+        finish(err);
+      }, timeout);
+      const cleanup = () => {
+        clearTimeout(timer);
+        try {
+          rl.close();
+        } catch {}
+        try {
+          child.stdin?.destroy?.();
+        } catch {}
+        try {
+          rmSync(tempDir, { recursive: true, force: true });
+        } catch {}
+      };
+      const finish = (err, payload) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        this.#killChild(child);
+        if (err) reject(err);
+        else resolve(payload);
+      };
+      rl.on("line", (line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        let ev;
+        try {
+          ev = JSON.parse(trimmed);
+        } catch {
+          return;
+        }
+        if (ev.type === "assistant") {
+          for (const block of ev.message?.content ?? []) {
+            if (block?.type === "text" && block.text) text += block.text;
+          }
+          return;
+        }
+        if (ev.type === "result") {
+          if (!text && typeof ev.result === "string") text = ev.result;
+          usage = normalizeClaudeUsage(ev.usage ?? null);
+          costUsd = ev.total_cost_usd ?? null;
+          if (ev.is_error) {
+            finish(new Error("claude ephemeral result error"));
+            return;
+          }
+          finish(null, {
+            text: String(text).trim(),
+            usage,
+            costUsd,
+            durationMs: Date.now() - started,
+          });
+          return;
+        }
+        if (ev.type === "error") {
+          finish(new Error(`claude ephemeral error: ${JSON.stringify(ev).slice(0, 500)}`));
+        }
+      });
+      child.stderr?.on("data", (chunk) => {
+        stderr += chunk.toString();
+        if (stderr.length > 4000) stderr = stderr.slice(-4000);
+      });
+      child.on("error", (err) => finish(new Error(`claude ephemeral spawn error: ${err.message}`)));
+      child.on("exit", (code, signal) => {
+        if (settled) return;
+        if (code === 0 && text) {
+          finish(null, {
+            text: String(text).trim(),
+            usage,
+            costUsd,
+            durationMs: Date.now() - started,
+          });
+          return;
+        }
+        finish(
+          new Error(
+            `claude ephemeral exited code=${code} signal=${signal}${stderr ? `\n${stderr.slice(-500)}` : ""}`,
+          ),
+        );
+      });
+      try {
+        child.stdin?.on?.("error", () => {});
+        const payload =
+          JSON.stringify({
+            type: "user",
+            message: { role: "user", content: [{ type: "text", text: inputText }] },
+          }) + "\n";
+        if (tools === false) {
+          // tools are disabled by argv above; the flag is accepted for API
+          // symmetry and to reject callers that expect tool access here.
+        }
+        if (child.stdin?.end) child.stdin.end(payload);
+        else child.stdin?.write?.(payload);
+      } catch (err) {
+        finish(err);
+      }
+    });
+  }
+
   #onLine(session, line) {
     const trimmed = line.trim();
     if (!trimmed) return;
@@ -492,18 +674,20 @@ export class ClaudeAdapter {
     try {
       session.rl?.close();
     } catch {}
+    this.#killChild(session.child);
+    session.exited = true;
+  }
+
+  #killChild(child) {
     try {
-      if (process.platform === "win32" && session.child?.pid) {
-        spawn(
-          process.env.ComSpec || "cmd.exe",
-          ["/d", "/s", "/c", `taskkill /PID ${session.child.pid} /T /F`],
-          { windowsHide: true },
-        );
+      if (process.platform === "win32" && child?.pid) {
+        spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `taskkill /PID ${child.pid} /T /F`], {
+          windowsHide: true,
+        });
       } else {
-        session.child?.kill("SIGKILL");
+        child?.kill("SIGKILL");
       }
     } catch {}
-    session.exited = true;
   }
 
   /** Drop every native session so the next turn starts with a fresh context. */

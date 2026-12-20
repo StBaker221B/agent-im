@@ -1119,7 +1119,10 @@ test("external S2d: lease gate, persistent idempotency, stale/restart/switch and
       `REACT: ${reactionTargetId} 👍`,
     ].join("\n");
   const reactionCount = () => matrix.roomEvents(ROOM_A).filter((ev) => ev.type === "m.reaction").length;
+  const roomMessageCount = () =>
+    matrix.roomEvents(ROOM_A).filter((ev) => ev.type === "m.room.message").length;
   const reactionsBefore = reactionCount();
+  const roomMessagesBeforeReactionRace = roomMessageCount();
   const slowReactionByDriver = send(alphaFull, {}, { text: mixedMarkerText("driver") });
   await sleep(100);
   const switchDuringReaction = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
@@ -1131,6 +1134,7 @@ test("external S2d: lease gate, persistent idempotency, stale/restart/switch and
   assert.equal(lateDriverReaction.status, 409, JSON.stringify(lateDriverReaction.data));
   assert.equal(lateDriverReaction.data.code, "agent_driven_by_gateway");
   assert.equal(reactionCount(), reactionsBefore, "no reaction after driver switch");
+  assert.equal(roomMessageCount(), roomMessagesBeforeReactionRace, "no message after driver switch");
   assert.equal(readTaskRows().length, tasksBeforeReaction.length);
   assert.equal(readArtifactRows().length, artifactsBeforeReaction.length);
   assertNoSideMarkerResiduals("driver");
@@ -1150,6 +1154,7 @@ test("external S2d: lease gate, persistent idempotency, stale/restart/switch and
   assert.equal(lateLeaseReaction.status, 409, JSON.stringify(lateLeaseReaction.data));
   assert.equal(lateLeaseReaction.data.code, "lease_held");
   assert.equal(reactionCount(), reactionsBefore, "no reaction after lease acquisition");
+  assert.equal(roomMessageCount(), roomMessagesBeforeReactionRace, "no message after lease acquisition");
   assert.equal(readTaskRows().length, tasksBeforeReaction.length);
   assert.equal(readArtifactRows().length, artifactsBeforeReaction.length);
   assertNoSideMarkerResiduals("lease");
@@ -1423,6 +1428,44 @@ test("external S2d: lease gate, persistent idempotency, stale/restart/switch and
   assert.equal(auditText.includes(alphaFull), false);
   assert.equal(logText.includes(alphaFull), false);
 
+  // Normal success path must apply TASK/CLAIM/ARTIFACT/ASSIGN/RELEASE + reaction
+  // atomically under the final authorization lock.
+  const successTargetId = await sendHuman("@alpha normal marker success target");
+  const successReactionBefore = reactionCount();
+  const auditBeforeSuccess = readJsonLines(auditPath).length;
+  const successTitle = `normal-success-task-${Date.now()}`;
+  const successText = [
+    `TASK: ${successTitle}`,
+    "ASSIGN: @beta Normal success assignment",
+    "CLAIM: task-owner",
+    "RELEASE: task-owner",
+    "ARTIFACT: pr https://example.invalid/normal-success-artifact | Normal success artifact",
+    `REACT: ${successTargetId} 👍`,
+  ].join("\n");
+  const successRes = await send(alphaFull, {}, { text: successText });
+  assert.equal(successRes.status, 201, JSON.stringify(successRes.data));
+  assert.equal(successRes.data.sent, true);
+  assert.equal(successRes.data.action, "message");
+  assert.equal(reactionCount(), successReactionBefore + 1);
+  const successTasks = readTaskRows();
+  assert.ok(successTasks.some((task) => String(task.title ?? "") === successTitle));
+  assert.ok(successTasks.some((task) => String(task.title ?? "").includes("Normal success assignment")));
+  assert.ok(
+    readArtifactRows().some((artifact) => String(artifact.ref ?? "").includes("normal-success-artifact")),
+  );
+  assert.equal(successTasks.find((task) => task.id === "task-owner")?.claim ?? null, null);
+  const successAudit = readJsonLines(auditPath).slice(auditBeforeSuccess);
+  assert.ok(
+    successAudit.some(
+      (entry) => entry.kind === "task_claim" && entry.taskId === "task-owner" && entry.agentId === ALPHA,
+    ),
+  );
+  assert.ok(
+    successAudit.some(
+      (entry) => entry.kind === "task_release" && entry.taskId === "task-owner" && entry.agentId === ALPHA,
+    ),
+  );
+
   // Process-mode driver switch regression: PATCH driver must traverse IPC to
   // the real gateway child (observable via child audit + external write path).
   await stopApp(app.child);
@@ -1496,6 +1539,91 @@ test("external S2d: lease gate, persistent idempotency, stale/restart/switch and
   const procSend = await send(alphaFull, {}, { text: "process driver roundtrip" });
   assert.equal(procSend.status, 201, `${JSON.stringify(procSend.data)}\n${app.logs()}`);
   assert.equal(procSwitchBack.data.driver, "external");
+  // Process-mode normal side markers + reaction through the IPC authorize lock.
+  const procTargetId = await sendHuman("@alpha process marker success target");
+  const procReactionBefore = reactionCount();
+  const procAuditBefore = readJsonLines(auditPath).length;
+  const procMarkerRes = await send(
+    alphaFull,
+    {},
+    {
+      text: [
+        "TASK: process-node-task",
+        "ASSIGN: @beta Process node assignment",
+        "CLAIM: task-owner",
+        "RELEASE: task-owner",
+        "ARTIFACT: pr https://example.invalid/process-node-artifact | Process artifact",
+        `REACT: ${procTargetId} 👍`,
+      ].join("\n"),
+    },
+  );
+  assert.equal(procMarkerRes.status, 201, `${JSON.stringify(procMarkerRes.data)}\n${app.logs()}`);
+  assert.equal(procMarkerRes.data.action, "message");
+  assert.equal(reactionCount(), procReactionBefore + 1);
+  assert.ok(readTaskRows().some((task) => String(task.title ?? "") === "process-node-task"));
+  assert.ok(readTaskRows().some((task) => String(task.title ?? "").includes("Process node assignment")));
+  assert.ok(
+    readArtifactRows().some((artifact) => String(artifact.ref ?? "").includes("process-node-artifact")),
+  );
+  await waitFor(
+    async () => {
+      const entries = readJsonLines(auditPath).slice(procAuditBefore);
+      const claimed = entries.some(
+        (entry) => entry.kind === "task_claim" && entry.taskId === "task-owner" && entry.agentId === ALPHA,
+      );
+      const released = entries.some(
+        (entry) => entry.kind === "task_release" && entry.taskId === "task-owner" && entry.agentId === ALPHA,
+      );
+      return claimed && released ? true : null;
+    },
+    `process-mode marker claim/release audit\n${app.logs()}`,
+    8000,
+  );
+  // Process-mode mixed side markers + delayed reaction + driver switch must be
+  // atomic across the IPC authorize callback (409 with zero residual effects).
+  const procRaceTargetId = await sendHuman("@alpha slow-race-reaction process target");
+  const procRaceTasksBefore = readTaskRows().length;
+  const procRaceArtifactsBefore = readArtifactRows().length;
+  const procRaceReactionsBefore = reactionCount();
+  const procRaceMessagesBefore = roomMessageCount();
+  const procSlowMixed = send(
+    alphaFull,
+    {},
+    {
+      text: [
+        "TASK: process-must-not-remain",
+        "CLAIM: task-owner",
+        "ARTIFACT: pr https://example.invalid/process-must-not-remain | Must not remain",
+        `REACT: ${procRaceTargetId} 👍`,
+      ].join("\n"),
+    },
+  );
+  await sleep(120);
+  const procSwitchDuringMarker = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
+    method: "PATCH",
+    body: { driver: "gateway" },
+  });
+  assert.equal(procSwitchDuringMarker.status, 200, JSON.stringify(procSwitchDuringMarker.data));
+  const procLateMixed = await procSlowMixed;
+  assert.equal(procLateMixed.status, 409, JSON.stringify(procLateMixed.data));
+  assert.equal(procLateMixed.data.code, "agent_driven_by_gateway");
+  assert.equal(reactionCount(), procRaceReactionsBefore);
+  assert.equal(roomMessageCount(), procRaceMessagesBefore);
+  assert.equal(readTaskRows().length, procRaceTasksBefore);
+  assert.equal(readArtifactRows().length, procRaceArtifactsBefore);
+  assert.equal(
+    readTaskRows().some((task) => String(task.title ?? "") === "process-must-not-remain"),
+    false,
+  );
+  assert.equal(
+    readArtifactRows().some((artifact) => String(artifact.ref ?? "").includes("process-must-not-remain")),
+    false,
+  );
+  const procBackAfterRace = await api(base, `/api/agents/${encodeURIComponent(ALPHA)}`, {
+    method: "PATCH",
+    body: { driver: "external" },
+  });
+  assert.equal(procBackAfterRace.status, 200, JSON.stringify(procBackAfterRace.data));
   assert.equal(app.logs().includes(alphaFull), false);
 });
 

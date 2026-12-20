@@ -21,6 +21,12 @@ export const scripts = {
     if (taskId) return `DONE: 已完成 ${taskId}`;
     return `收到：${envelope.message.text}`;
   },
+  controller: (envelope) => {
+    const text = String(envelope.message?.text ?? "");
+    if (/REQUEST_ROOM\b/i.test(text)) return 'REQUEST_ROOM: group "Auto Group" @agent';
+    if (/INVITE\b/i.test(text)) return "INVITE: @extra please join";
+    return "收到";
+  },
 };
 
 export class ScriptPeer {

@@ -741,13 +741,26 @@ function applyEvent(state, event) {
       if (existing.masterId !== member.id || existing.publicKey !== host.publicKey) {
         throw new Error("host belongs to another member");
       }
-      state.hosts[host.hostId] = {
+      const nextHost = {
         ...existing,
         name: String(host.name ?? existing.name ?? ""),
         endpoint: String(host.endpoint ?? existing.endpoint ?? ""),
         endpoints: endpointList(host.endpoint ?? existing.endpoint, host.endpoints ?? existing.endpoints),
         ...matrixHostFields(host),
       };
+      // host.update carries the complete advertised metadata snapshot: fields
+      // omitted by the new event (e.g. a cleared systemMatrixId) must not be
+      // inherited from the previous record.
+      for (const key of [
+        "matrixServerName",
+        "matrixPort",
+        "matrixCaCert",
+        "masterMatrixId",
+        "systemMatrixId",
+      ]) {
+        if (!Object.prototype.hasOwnProperty.call(matrixHostFields(host), key)) delete nextHost[key];
+      }
+      state.hosts[host.hostId] = nextHost;
       break;
     }
     case "org.member.update": {

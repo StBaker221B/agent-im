@@ -183,6 +183,9 @@ function writeFixture(dataDir, matrixPort) {
         secrets: { accessToken: "system.accessToken", password: "system.password" },
       },
       agents: [agent],
+      policy: {
+        operator: { roomId: ROOM },
+      },
       rooms: [
         {
           id: ROOM,
@@ -247,7 +250,7 @@ function writeFixture(dataDir, matrixPort) {
   for (const dir of ["teams", "media", "backups"]) mkdirSync(join(dataDir, dir), { recursive: true });
 }
 
-test("real C1 dispatch and real concurrent C7 leave paths send through the system identity and serialize last-human guard", async (t) => {
+test("real C1/C3/C6/C8 sends and concurrent C7 leave paths use the system identity and serialize last-human guard", async (t) => {
   const dataDir = mkdtempSync(join(tmpdir(), "agentim-control-paths-"));
   const matrix = createFakeMatrix();
   await new Promise((resolveListen) => matrix.server.listen(0, "127.0.0.1", resolveListen));
@@ -263,6 +266,7 @@ test("real C1 dispatch and real concurrent C7 leave paths send through the syste
       AGENT_IM_SECRETS: "file",
       AGENT_IM_AUTH: "disabled",
       AGENT_IM_ORG_NETWORK: "0",
+      AGENT_IM_TASK_TICK_MS: "500",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -294,7 +298,62 @@ test("real C1 dispatch and real concurrent C7 leave paths send through the syste
     }
   }, "server health");
 
-  // Real C1 path: POST /api/tasks then dispatch (twice to prove repeat sends reuse the room join).
+  // Real C3 path: approve-tool HTTP endpoint.
+  const approved = await fetch(`${base}/api/agents/${encodeURIComponent(AGENT)}/approve-tool`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roomId: ROOM, tool: "Bash" }),
+  });
+  assert.equal(approved.status, 200);
+  await waitFor(
+    () => matrix.sent.some((item) => item.content["com.agentim.system_event"] === "tool_approved"),
+    "C3 tool_approved send",
+  );
+  const toolApproved = matrix.sent.find(
+    (item) => item.content["com.agentim.system_event"] === "tool_approved",
+  );
+  assert.equal(toolApproved.sender, SYSTEM);
+  assert.equal(toolApproved.content["com.agentim.actor"]?.kind, "human");
+  assert.match(String(toolApproved.content.body), /（操作人：Admin）/);
+
+  // Real C6/C8 paths: active due goal triggers checkGoalAttention -> room reminder + operator notify room message.
+  const goalRes = await fetch(`${base}/api/goals`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      title: "Due goal",
+      roomId: ROOM,
+      dueAt: new Date(Date.now() - 60_000).toISOString(),
+    }),
+  });
+  assert.equal(goalRes.status, 200);
+  await waitFor(
+    () =>
+      matrix.sent.some((item) => item.content["com.agentim.system_event"] === "goal_attention") &&
+      matrix.sent.some(
+        (item) =>
+          item.content["com.agentim.system_event"] === "operator_notify" &&
+          item.content["com.agentim.intent"] === "system_notice" &&
+          String(item.content.body).includes("Goal 需要关注"),
+      ),
+    "C6 goal_attention and C8 operator_notify sends",
+  );
+  const goalReminder = matrix.sent.find(
+    (item) => item.content["com.agentim.system_event"] === "goal_attention",
+  );
+  assert.equal(goalReminder.sender, SYSTEM);
+  assert.equal(goalReminder.content["com.agentim.actor"]?.kind, "human");
+  const goalOperator = matrix.sent.find(
+    (item) =>
+      item.content["com.agentim.system_event"] === "operator_notify" &&
+      String(item.content.body).includes("Goal 需要关注"),
+  );
+  assert.equal(goalOperator.sender, SYSTEM);
+  assert.equal(goalOperator.content["com.agentim.actor"]?.kind, "human");
+  assert.equal(goalOperator.content["m.mentions"]?.user_ids?.length ?? 0, 0);
+
+  // Real C1 path: POST /api/tasks then dispatch (two tasks prove repeated sends reuse the room join).
+  let firstTaskId = null;
   for (const title of ["C1 task one", "C1 task two"]) {
     const created = await fetch(`${base}/api/tasks`, {
       method: "POST",
@@ -303,6 +362,7 @@ test("real C1 dispatch and real concurrent C7 leave paths send through the syste
     });
     assert.equal(created.status, 200);
     const task = await created.json();
+    if (!firstTaskId) firstTaskId = task.id;
     const dispatched = await fetch(`${base}/api/tasks/${task.id}/dispatch`, { method: "POST" });
     assert.equal(dispatched.status, 200);
   }
@@ -335,6 +395,13 @@ test("real C1 dispatch and real concurrent C7 leave paths send through the syste
     true,
   );
   assert.equal(matrix.calls.join.filter((item) => item.user === SYSTEM).length, 1);
+
+  // Duplicate dispatch of an already-active task is rejected without another send.
+  const sendCountBeforeDuplicate = matrix.sent.length;
+  const duplicate = await fetch(`${base}/api/tasks/${firstTaskId}/dispatch`, { method: "POST" });
+  assert.notEqual(duplicate.status, 200);
+  await sleep(150);
+  assert.equal(matrix.sent.length, sendCountBeforeDuplicate);
 
   // Real concurrent C7 leave path: remove both humans at once.
   const [leaveAdmin, leaveU2] = await Promise.all([

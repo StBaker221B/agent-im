@@ -793,6 +793,26 @@ test("existing active orgs receive a signed host.update event when systemMatrixI
       peer.orgState(peerOrg.orgId).hosts[host.host.id].systemMatrixId,
       "@agentim-system:node-a.test",
     );
+
+    // Clearing and re-enabling the system id must propagate the explicit
+    // absence (no stale whitelist entry) to both local and peer ledgers.
+    host.setMatrixInfo({ systemMatrixId: "" });
+    assert.equal(host.orgState(orgId).hosts[host.host.id].systemMatrixId, undefined);
+    peer.receiveOrgEvents(host.orgEventsFor(orgId));
+    assert.equal(peer.orgState(peerOrg.orgId).hosts[host.host.id].systemMatrixId, undefined);
+
+    host.setMatrixInfo({ systemMatrixId: "@agentim-system:node-a.test" });
+    assert.equal(host.orgState(orgId).hosts[host.host.id].systemMatrixId, "@agentim-system:node-a.test");
+    peer.receiveOrgEvents(host.orgEventsFor(orgId));
+    assert.equal(
+      peer.orgState(peerOrg.orgId).hosts[host.host.id].systemMatrixId,
+      "@agentim-system:node-a.test",
+    );
+    const updates = host
+      .orgEventsFor(orgId)
+      .filter((event) => event.type === "org.host.update")
+      .map((event) => event.data?.host?.systemMatrixId ?? null);
+    assert.deepEqual(updates, ["@agentim-system:node-a.test", null, "@agentim-system:node-a.test"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

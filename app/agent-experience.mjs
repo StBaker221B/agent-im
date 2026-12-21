@@ -171,13 +171,21 @@ function pruneTriggers(triggers, limit = EXPERIENCE_LIMITS.triggers) {
 }
 
 export class ExperienceStore {
-  constructor({ agentHome, agentId, now = () => Date.now(), audit = () => {}, rotation } = {}) {
+  constructor({
+    agentHome,
+    agentId,
+    now = () => Date.now(),
+    audit = () => {},
+    rotation,
+    readOnly = false,
+  } = {}) {
     if (!agentHome) throw new Error("agentHome is required");
     if (!agentId) throw new Error("agentId is required");
     this.agentHome = agentHome;
     this.agentId = agentId;
     this.now = typeof now === "function" ? now : () => Number(now);
     this.audit = typeof audit === "function" ? audit : () => {};
+    this.readOnlyMode = Boolean(readOnly);
     this.rotation = {
       maxEvents:
         Number(rotation?.maxEvents) > 0 ? Number(rotation.maxEvents) : EXPERIENCE_LIMITS.rotationEvents,
@@ -199,7 +207,11 @@ export class ExperienceStore {
       readOnly: false,
       pending: [],
     };
-    this.#load();
+    if (this.readOnlyMode) {
+      this.#loadReadOnly();
+    } else {
+      this.#load();
+    }
   }
 
   #audit(kind, fields = {}) {
@@ -376,6 +388,88 @@ export class ExperienceStore {
     mkdirSync(this.memoryDir, { recursive: true });
     writeFileSync(this.logPath, "", "utf8");
     this.#audit("experience_recovered", { reason, count: 1 });
+  }
+
+  #loadReadOnly() {
+    // Disabled mode may read an existing ledger, but must never create or
+    // modify any file on disk.
+    this.state.meta = emptyMeta(this.now());
+    this.state.readOnly = true;
+    let snapshot = null;
+    let snapshotValid = false;
+    let snapshotExists = false;
+    if (existsSync(this.snapshotPath)) {
+      snapshotExists = true;
+      try {
+        const raw = JSON.parse(readFileSync(this.snapshotPath, "utf8"));
+        if (!validateSnapshotShape(raw)) {
+          snapshot = raw;
+          snapshotValid = true;
+        }
+      } catch {
+        snapshotValid = false;
+      }
+    }
+    if (snapshotValid) {
+      this.state.version = snapshot.version;
+      this.state.baseVersion = snapshot.baseVersion;
+      this.state.epoch = snapshot.epoch;
+      this.state.items = new Map((snapshot.items ?? []).map((item) => [item.id, clone(item)]));
+      this.state.meta = {
+        ...emptyMeta(this.now()),
+        ...clone(snapshot.meta ?? {}),
+        tombstones: clone(snapshot.meta?.tombstones ?? []),
+        triggers: clone(snapshot.meta?.triggers ?? {}),
+      };
+    } else if (!snapshotExists && !existsSync(this.logPath)) {
+      return;
+    }
+    let rawLines = [];
+    if (existsSync(this.logPath)) {
+      let body = readFileSync(this.logPath, "utf8");
+      if (body && !body.endsWith("\n")) {
+        const lastBreak = body.lastIndexOf("\n");
+        const tail = body.slice(lastBreak + 1);
+        try {
+          JSON.parse(tail);
+          body = `${body}\n`;
+        } catch {
+          body = lastBreak >= 0 ? body.slice(0, lastBreak + 1) : "";
+        }
+      }
+      rawLines = body.split("\n").filter(Boolean);
+    }
+    const parsed = this.#parseLog(rawLines);
+    const events = parsed.events;
+    if (!snapshotValid) {
+      if (!parsed.ok || !events.length) return;
+      let prevSeq = 0;
+      const epoch = events[0].epoch;
+      if (events[0].seq !== 1 || events[0].prevSeq !== 0) return;
+      for (const event of events) {
+        if (event.seq !== prevSeq + 1 || event.prevSeq !== prevSeq || event.epoch !== epoch) return;
+        prevSeq = event.seq;
+      }
+      this.state.items = new Map();
+      this.state.version = 0;
+      this.state.meta = { ...emptyMeta(this.now()), tombstones: [], triggers: {} };
+      this.#replayAllEvents(events);
+      this.state.baseVersion = 0;
+      this.state.epoch = epoch;
+      this.state.readOnly = true;
+      return;
+    }
+    let expectedSeq = snapshot.version + 1;
+    let expectedPrev = snapshot.version;
+    for (const event of events) {
+      if (event.seq <= snapshot.version) continue;
+      if (event.seq !== expectedSeq || event.prevSeq !== expectedPrev || event.epoch !== snapshot.epoch) {
+        break;
+      }
+      this.#applyEvent(event);
+      expectedSeq += 1;
+      expectedPrev += 1;
+    }
   }
 
   #load() {
@@ -628,7 +722,7 @@ export class ExperienceStore {
   }
 
   appendEvents(drafts, { now = this.now(), tombstones = undefined, trigger = null } = {}) {
-    if (this.state.readOnly) {
+    if (this.readOnlyMode || this.state.readOnly) {
       throw Object.assign(new Error("experience ledger is read-only"), {
         code: "experience_read_only",
         status: 409,
@@ -700,6 +794,12 @@ export class ExperienceStore {
   }
 
   writePending(record) {
+    if (this.readOnlyMode) {
+      throw Object.assign(new Error("experience ledger is read-only"), {
+        code: "experience_read_only",
+        status: 409,
+      });
+    }
     mkdirSync(this.memoryDir, { recursive: true });
     const existing = [];
     if (existsSync(this.pendingPath)) {
@@ -741,6 +841,7 @@ export class ExperienceStore {
   }
 
   writeMirror({ now = this.now() } = {}) {
+    if (this.readOnlyMode) return { ok: false, reason: "read_only" };
     try {
       const markdown = renderExperienceMirror(this.items(), { now });
       mkdirSync(dirname(this.mirrorPath), { recursive: true });
@@ -755,6 +856,7 @@ export class ExperienceStore {
   }
 
   rotate({ now = this.now(), force = false } = {}) {
+    if (this.readOnlyMode) return { rotated: false, reason: "read_only" };
     if (this.state.readOnly) return { rotated: false, reason: "read_only" };
     const info = this.logInfo();
     if (!force && info.events <= this.rotation.maxEvents && info.bytes <= this.rotation.maxBytes) {
@@ -821,6 +923,12 @@ export class ExperienceStore {
   }
 
   purge({ now = this.now(), keepTombstones = false } = {}) {
+    if (this.readOnlyMode || this.state.readOnly) {
+      throw Object.assign(new Error("experience ledger is read-only"), {
+        code: "experience_read_only",
+        status: 409,
+      });
+    }
     mkdirSync(this.archiveDir, { recursive: true });
     const stamp = fileTimestamp(now);
     const archivePath = uniquePath(join(this.archiveDir, `${stamp}.jsonl`));
@@ -890,22 +998,42 @@ export class ExperienceService {
     this.agentHome = agentHome;
     this.rotationOptions = rotation;
     this._store = null;
+    this._readStore = null;
     if (this.isEnabled()) this._store = this.#createStore();
     this.queue = Promise.resolve();
   }
 
-  #createStore() {
+  #createStore({ readOnly = false } = {}) {
     return new ExperienceStore({
       agentHome: this.agentHome,
       agentId: this.agentId,
       now: this.now,
       audit: (event) => this.auditSink(event),
       rotation: this.rotationOptions,
+      readOnly,
     });
   }
 
+  #hasLedgerFiles() {
+    if (!this.agentHome) return false;
+    const memoryDir = join(this.agentHome, "memory");
+    return (
+      existsSync(join(memoryDir, "experience.json")) ||
+      existsSync(join(memoryDir, "experience.log.jsonl")) ||
+      existsSync(join(memoryDir, "experience.commits.json"))
+    );
+  }
+
   get store() {
-    if (!this._store && this.isEnabled()) this._store = this.#createStore();
+    if (!this.isEnabled()) {
+      if (!this._readStore) {
+        if (!this.#hasLedgerFiles()) return null;
+        this._readStore = this.#createStore({ readOnly: true });
+      }
+      return this._readStore;
+    }
+    this._readStore = null;
+    if (!this._store) this._store = this.#createStore();
     return this._store;
   }
 

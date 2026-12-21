@@ -202,6 +202,76 @@ test("T-EXP-15 disabled service creates zero ledger files and rejects all writes
   assert.equal(existsSync(join(home, "memory", "experience.commits.json")), true);
 });
 
+test("T-EXP-15 disabled mode reads an existing ledger read-only without creating missing files", async (t) => {
+  const home = makeHome(t);
+  const enabledRuntime = makeService(home, { roomKinds: { "!group:test": "group" } });
+  const added = await enabledRuntime.service.add(
+    { kind: "fact", key: "disabled:read", summary: "关闭态仍可读的经验" },
+    { by: "local" },
+  );
+  assert.equal(added.item.status, "active");
+  const enabledList = enabledRuntime.service.list();
+  const enabledSnap = enabledRuntime.service.snapshot({ roomId: "!group:test" });
+  assert.equal(enabledList.items.length, 1);
+  assert.ok(enabledSnap.chars > 0);
+  assert.equal(enabledSnap.text.includes("关闭态仍可读的经验"), true);
+  const files = [
+    join(home, "memory", "experience.json"),
+    join(home, "memory", "experience.log.jsonl"),
+    join(home, "memory", "experience.commits.json"),
+    join(home, "knowledge", "auto-experience.md"),
+  ];
+  const before = new Map(files.map((file) => [file, readFileSync(file, "utf8")]));
+
+  const disabledRuntime = makeService(home, {
+    roomKinds: { "!group:test": "group" },
+    isEnabled: () => false,
+  });
+  const disabledList = disabledRuntime.service.list();
+  const disabledSnap = disabledRuntime.service.snapshot({ roomId: "!group:test" });
+  assert.equal(disabledList.items.length, 1);
+  assert.deepEqual(disabledList.items, enabledList.items);
+  assert.equal(disabledList.version, enabledList.version);
+  assert.equal(disabledList.epoch, enabledList.epoch);
+  assert.equal(disabledList.readOnly, true);
+  assert.equal(disabledSnap.chars, enabledSnap.chars);
+  assert.equal(disabledSnap.text, enabledSnap.text);
+  assert.deepEqual(disabledSnap.entries, enabledSnap.entries);
+  assert.equal(disabledSnap.version, enabledSnap.version);
+  assert.equal(disabledSnap.readOnly, true);
+  for (const file of files) {
+    assert.equal(readFileSync(file, "utf8"), before.get(file), file);
+  }
+  await assert.rejects(
+    () =>
+      disabledRuntime.service.propose(
+        makeItemCandidate({ key: "disabled:write", summary: "关闭态自动写入" }),
+        { trigger: "disabled-read-write" },
+      ),
+    (err) => err.status === 409 && err.code === "learning_disabled",
+  );
+  await assert.rejects(
+    () => disabledRuntime.service.add({ kind: "fact", summary: "关闭态人工写入" }, { by: "local" }),
+    (err) => err.status === 409 && err.code === "learning_disabled",
+  );
+  for (const file of files) {
+    assert.equal(readFileSync(file, "utf8"), before.get(file), file);
+  }
+  assert.equal(disabledRuntime.service.list().items.length, 1);
+
+  // Missing cache/mirror files must not be recreated by disabled reads.
+  rmSync(join(home, "memory", "experience.commits.json"));
+  rmSync(join(home, "knowledge", "auto-experience.md"));
+  const disabledAgain = makeService(home, {
+    roomKinds: { "!group:test": "group" },
+    isEnabled: () => false,
+  });
+  assert.deepEqual(disabledAgain.service.list().items, enabledList.items);
+  assert.equal(disabledAgain.service.snapshot({ roomId: "!group:test" }).text, enabledSnap.text);
+  assert.equal(existsSync(join(home, "memory", "experience.commits.json")), false);
+  assert.equal(existsSync(join(home, "knowledge", "auto-experience.md")), false);
+});
+
 test("T-EXP-17 snapshot rebuild from full log preserves forgotten tombstones", async (t) => {
   const home = makeHome(t);
   const runtime = makeService(home);

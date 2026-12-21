@@ -1185,15 +1185,30 @@ export function selectExperienceForPrompt(
     chars += additional;
   }
   let omitted = eligible.length - entries.length;
-  let suffix = "";
   if (omitted > 0) {
-    suffix = PROMPT_MORE_SUFFIX.replace("N", String(omitted));
-    if (chars + 1 + suffix.length > maxBudget) suffix = "";
+    let suffix = PROMPT_MORE_SUFFIX.replace("N", String(omitted));
+    let text = [PROMPT_HEADER, ...lines, suffix].join("\n");
+    // Reserve room for the "more" suffix by dropping trailing entries until
+    // the complete block fits the budget; omitted stays accurate.
+    while (entries.length > 0 && text.length > maxBudget) {
+      entries.pop();
+      lines.pop();
+      omitted = eligible.length - entries.length;
+      suffix = PROMPT_MORE_SUFFIX.replace("N", String(omitted));
+      text = [PROMPT_HEADER, ...lines, suffix].join("\n");
+    }
+    if (!entries.length) {
+      return { entries: [], omitted: eligible.length, text: "", chars: 0, budget: maxBudget };
+    }
+    if (text.length > maxBudget) {
+      text = `${text.slice(0, Math.max(0, maxBudget - 1))}…`;
+    }
+    return { entries, omitted, text, chars: text.length, budget: maxBudget };
   }
   if (!entries.length) {
     return { entries: [], omitted: eligible.length, text: "", chars: 0, budget: maxBudget };
   }
-  let text = [PROMPT_HEADER, ...lines, ...(suffix ? [suffix] : [])].join("\n");
+  let text = [PROMPT_HEADER, ...lines].join("\n");
   if (text.length > maxBudget) text = `${text.slice(0, Math.max(0, maxBudget - 1))}…`;
   return { entries, omitted, text, chars: text.length, budget: maxBudget };
 }

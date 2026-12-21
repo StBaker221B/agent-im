@@ -163,6 +163,88 @@ test("per-agent serial queue preserves merged evidence and commit order under co
   );
 });
 
+test("T-EXP-15 disabled service creates zero ledger files and rejects all writes before any state change", async (t) => {
+  const home = makeHome(t);
+  let enabled = false;
+  const audit = [];
+  const service = new ExperienceService({
+    agentId: AGENT,
+    agentHome: home,
+    now: () => NOW,
+    audit: (event) => audit.push(event),
+    isEnabled: () => enabled,
+  });
+  assert.deepEqual(readdirSync(home), []);
+  const raw = makeItemCandidate({ key: "disabled:auto", summary: "关闭态不应落盘" });
+  await assert.rejects(
+    () => service.propose(raw, { trigger: "disabled-trigger" }),
+    (err) => err.status === 409 && err.code === "learning_disabled",
+  );
+  await assert.rejects(
+    () => service.add({ kind: "fact", summary: "关闭态人工新增" }, { by: "local" }),
+    (err) => err.status === 409 && err.code === "learning_disabled",
+  );
+  assert.equal(existsSync(join(home, "memory")), false);
+  assert.equal(existsSync(join(home, "knowledge")), false);
+  assert.deepEqual(readdirSync(home), []);
+  assert.deepEqual(service.list().items, []);
+  assert.equal(service.snapshot({ roomId: "!group:test" }).text, "");
+  assert.deepEqual(readdirSync(home), []);
+
+  // Enabling later initializes lazily; the rejected trigger was never recorded.
+  enabled = true;
+  const created = await service.propose(raw, { trigger: "disabled-trigger" });
+  assert.equal(created.action, "create");
+  assert.equal(created.duplicate, false);
+  assert.equal(created.version, 1);
+  assert.equal(existsSync(join(home, "memory", "experience.json")), true);
+  assert.equal(existsSync(join(home, "memory", "experience.log.jsonl")), true);
+  assert.equal(existsSync(join(home, "memory", "experience.commits.json")), true);
+});
+
+test("T-EXP-17 snapshot rebuild from full log preserves forgotten tombstones", async (t) => {
+  const home = makeHome(t);
+  const runtime = makeService(home);
+  const added = await runtime.service.add(
+    { kind: "fact", key: "fact:forgot-rebuild", summary: "遗忘后重建墓碑" },
+    { by: "local" },
+  );
+  const forgotten = await runtime.service.forget(added.item.id, { by: "user:alice" });
+  assert.equal(forgotten.item.status, "forgotten");
+  assert.equal(runtime.service.store.meta().tombstones.length, 1);
+  assert.equal(runtime.service.store.version, 2);
+  writeFileSync(join(home, "memory", "experience.json"), "{corrupt snapshot", "utf8");
+  const rebuilt = makeService(home);
+  assert.equal(rebuilt.service.store.readOnly, false);
+  assert.equal(rebuilt.service.store.version, 2);
+  assert.equal(
+    rebuilt.audit.some(
+      (event) => event.kind === "experience_recovered" && event.reason === "snapshot_corrupt",
+    ),
+    true,
+  );
+  assert.equal(rebuilt.service.store.meta().tombstones.length, 1);
+  assert.equal(rebuilt.service.store.meta().tombstones[0].key, "fact:forgot-rebuild");
+  const auto = await rebuilt.service.propose(
+    {
+      kind: "fact",
+      key: "fact:forgot-rebuild",
+      summary: "遗忘后自动候选不得回流",
+      origin: "task_outcome",
+      sources: [taskSource("task:forgot-auto", SELF)],
+    },
+    { trigger: "forgot-rebuild-auto" },
+  );
+  assert.equal(auto.action, "suppress");
+  assert.equal(auto.reason, "tombstone");
+  assert.equal(rebuilt.service.store.version, 2);
+  assert.equal(rebuilt.service.list().items.length, 0);
+  assert.equal(
+    rebuilt.audit.some((event) => event.kind === "experience_suppressed"),
+    true,
+  );
+});
+
 test("T-EXP-17 byte-threshold rotation uses the configured byte budget", async (t) => {
   const home = makeHome(t);
   const runtime = makeService(home, { rotation: { maxEvents: 10000, maxBytes: 300 } });

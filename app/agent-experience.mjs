@@ -304,8 +304,19 @@ export class ExperienceStore {
       this.state.items.delete(event.id);
     } else if (event.item.status === "forgotten") {
       this.state.items.delete(event.item.id ?? event.id);
+      const ts = Date.parse(event.ts);
+      this.state.meta.tombstones = addTombstone(
+        this.state.meta.tombstones ?? [],
+        event.item,
+        Number.isFinite(ts) ? ts : this.now(),
+      );
     } else {
       this.state.items.set(event.item.id ?? event.id, clone(event.item));
+      if (event.item.origin === "human" && ["activated", "proposed"].includes(event.type)) {
+        this.state.meta.tombstones = (this.state.meta.tombstones ?? []).filter(
+          (entry) => !tombstoneMatches(entry, event.item),
+        );
+      }
     }
     if (event.trigger) {
       const previous = this.state.meta.triggers[event.trigger];
@@ -325,6 +336,7 @@ export class ExperienceStore {
     this.state.items = new Map();
     this.state.version = 0;
     this.state.meta.triggers = {};
+    this.state.meta.tombstones = [];
     for (const event of events) this.#applyEvent(event);
   }
 
@@ -875,14 +887,26 @@ export class ExperienceService {
     this.issues = typeof issues === "function" ? issues : null;
     this.agents = agents;
     this.roomKinds = roomKinds ?? {};
-    this.store = new ExperienceStore({
-      agentHome,
-      agentId,
+    this.agentHome = agentHome;
+    this.rotationOptions = rotation;
+    this._store = null;
+    if (this.isEnabled()) this._store = this.#createStore();
+    this.queue = Promise.resolve();
+  }
+
+  #createStore() {
+    return new ExperienceStore({
+      agentHome: this.agentHome,
+      agentId: this.agentId,
       now: this.now,
       audit: (event) => this.auditSink(event),
-      rotation,
+      rotation: this.rotationOptions,
     });
-    this.queue = Promise.resolve();
+  }
+
+  get store() {
+    if (!this._store && this.isEnabled()) this._store = this.#createStore();
+    return this._store;
   }
 
   #audit(kind, fields = {}) {
@@ -1220,7 +1244,10 @@ export class ExperienceService {
   }
 
   propose(raw, { trigger = null, now = this.now(), by = "system" } = {}) {
-    return this.#enqueue(() => this.#commitCandidate(raw, { trigger, now, by }));
+    return this.#enqueue(() => {
+      this.#assertEnabled();
+      return this.#commitCandidate(raw, { trigger, now, by });
+    });
   }
 
   add(
@@ -1704,7 +1731,17 @@ export class ExperienceService {
         )
       : null;
     const max = Math.max(1, Math.min(500, Number(limit) || 200));
-    const items = this.store
+    const store = this.store;
+    if (!store) {
+      return {
+        version: 0,
+        epoch: 1,
+        readOnly: false,
+        stats: statsForItems([]),
+        items: [],
+      };
+    }
+    const items = store
       .items()
       .filter(
         (item) =>
@@ -1719,10 +1756,10 @@ export class ExperienceService {
       })
       .slice(0, max);
     return {
-      version: this.store.version,
-      epoch: this.store.epoch,
-      readOnly: this.store.readOnly,
-      stats: this.store.stats(),
+      version: store.version,
+      epoch: store.epoch,
+      readOnly: store.readOnly,
+      stats: store.stats(),
       items,
     };
   }
@@ -1732,8 +1769,21 @@ export class ExperienceService {
     if (typeof agentIdOrOptions === "string" && agentIdOrOptions !== this.agentId) {
       throw experienceError("agent not found", { status: 404, code: "not_found" });
     }
+    const store = this.store;
+    if (!store) {
+      return {
+        entries: [],
+        omitted: 0,
+        text: "",
+        chars: 0,
+        budget: EXPERIENCE_LIMITS.promptBudgetChars,
+        version: 0,
+        epoch: 1,
+        readOnly: false,
+      };
+    }
     const now = options.now ?? this.now();
-    const result = selectExperienceForPrompt(this.store.items(), {
+    const result = selectExperienceForPrompt(store.items(), {
       roomId: options.roomId ?? null,
       now,
       budget: options.budget ?? options.promptBudgetChars ?? EXPERIENCE_LIMITS.promptBudgetChars,
@@ -1741,14 +1791,25 @@ export class ExperienceService {
     });
     return {
       ...result,
-      version: this.store.version,
-      epoch: this.store.epoch,
-      readOnly: this.store.readOnly,
+      version: store.version,
+      epoch: store.epoch,
+      readOnly: store.readOnly,
     };
   }
 
   stats() {
-    return this.store.stats();
+    const store = this.store;
+    if (!store) {
+      return {
+        ...statsForItems([]),
+        version: 0,
+        epoch: 1,
+        baseVersion: 0,
+        readOnly: false,
+        tombstoneCount: 0,
+      };
+    }
+    return store.stats();
   }
 }
 

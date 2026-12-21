@@ -893,6 +893,25 @@ test("T-EXP-06/08 prompt render input and mirror: filter, order, budget, truncat
   assert.ok(smallBudget.chars <= 500);
   assert.ok(smallBudget.text.length > 0);
 
+  const tightItems = Array.from({ length: 4 }, (_, index) => ({
+    ...base,
+    id: `exp-tight-${index}`,
+    seq: index + 1,
+    kind: "fact",
+    summary: `${index}-${"有界预算经验条目".repeat(14)}`,
+  }));
+  const tight = selectExperienceForPrompt(tightItems, {
+    roomId: "!group:test",
+    now: NOW,
+    budget: 500,
+  });
+  assert.ok(tight.entries.length >= 1 && tight.entries.length < 4);
+  assert.ok(tight.omitted > 0);
+  assert.equal(tight.entries.length + tight.omitted, 4);
+  assert.ok(tight.chars <= 500);
+  assert.ok(tight.text.startsWith(PROMPT_HEADER));
+  assert.equal(tight.text.includes(`(+${tight.omitted} more active items in the Experience panel.)`), true);
+
   const longSummary = "很长的经验".repeat(100);
   const truncated = selectExperienceForPrompt(
     [{ ...base, id: "exp-long", seq: 1, kind: "fact", summary: longSummary }],

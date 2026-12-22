@@ -320,3 +320,15 @@ export function resolvePreviewKind({
 export function isPreviewableKind(kind) {
   return kind === "text" || kind === "pdf";
 }
+
+/** Build the file-preview attachment payload from a messageView. */
+export function attachmentFromMessage(message) {
+  if (!message?.url) return null;
+  const name = message.fileInfo?.name || message.text || "文件";
+  return {
+    url: message.url,
+    name,
+    mimetype: message.fileInfo?.mimetype ?? "",
+    size: message.fileInfo?.size ?? null,
+  };
+}

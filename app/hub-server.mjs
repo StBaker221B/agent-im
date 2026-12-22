@@ -732,7 +732,8 @@ export async function runHubServer({
       return;
     }
     const existing = state.hostById(hostId);
-    if (existing) {
+    const rejoining = existing?.status === "removed";
+    if (existing && !rejoining) {
       if (existing.certFingerprint !== certFingerprint) {
         failAttach(409, "host certificate fingerprint changed", "cert_fingerprint_mismatch", {
           hostId,
@@ -744,7 +745,7 @@ export async function runHubServer({
       }
       return;
     }
-    const owner = state.serverNameOwner(serverName);
+    const owner = state.serverNameOwner(serverName, rejoining ? hostId : null);
     if (owner) {
       failAttach(409, "serverName is already attached to another host", "server_name_conflict", {
         hostId,
@@ -799,6 +800,9 @@ export async function runHubServer({
       lastSeenAt: null,
     };
     const attached = state.attachHost({ invite, host, attachId, paramsDigest });
+    if (rejoining) {
+      writeAudit({ kind: "host_rejoin", hostId, serverName, inviteId, result: "ok" });
+    }
     writeAudit({
       kind: "hub_attach",
       hostId,

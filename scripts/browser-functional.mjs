@@ -7999,6 +7999,56 @@ async function runRightPanel(conn, state, context) {
 
   // T-TP-15: crossing 1120 -> 1119 must not steal focus from the chat composer.
   await focusSelector(conn, 'section.chat textarea[name="message"]', "chat composer at 1120");
+  // A real mouse drag on the resizer keeps focus in the chat composer
+  // (preventDefault), so it must not mark the resizer as focused.
+  const resizerPoint = await evaluate(
+    conn,
+    `(() => {
+      const rect = document.querySelector(".rp-resizer").getBoundingClientRect();
+      return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + 20) };
+    })()`,
+  );
+  await conn.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: resizerPoint.x, y: resizerPoint.y });
+  await conn.send("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    x: resizerPoint.x,
+    y: resizerPoint.y,
+    button: "left",
+    buttons: 1,
+    clickCount: 1,
+  });
+  await conn.send("Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    x: resizerPoint.x + 20,
+    y: resizerPoint.y,
+    buttons: 1,
+  });
+  await conn.send("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    x: resizerPoint.x + 20,
+    y: resizerPoint.y,
+    button: "left",
+    buttons: 0,
+    clickCount: 1,
+  });
+  await waitFor(
+    conn,
+    `localStorage.getItem("agentim.rightPanel.width") === "400"`,
+    "mouse drag resizer commits 400",
+  );
+  const afterDragFocus = await evaluate(
+    conn,
+    `({
+      tag: document.activeElement?.tagName ?? "",
+      name: document.activeElement?.getAttribute?.("name") ?? "",
+      insidePanel: Boolean(document.querySelector("#right-panel")?.contains(document.activeElement)),
+    })`,
+  );
+  check(
+    "T-TP-15 mouse drag on resizer keeps chat composer focus",
+    afterDragFocus.tag === "TEXTAREA" && afterDragFocus.name === "message" && !afterDragFocus.insidePanel,
+    JSON.stringify(afterDragFocus),
+  );
   await setDesktopViewport(1119, 900);
   await waitFor(
     conn,
@@ -8251,6 +8301,79 @@ async function runRightPanel(conn, state, context) {
       threadTouch.send.height >= 44 &&
       threadTouch.small.length === 0,
     JSON.stringify(threadTouch),
+  );
+  // T-TP-36: a delayed thread send that succeeds after the sheet is collapsed
+  // must still clear the draft so it cannot be resent after reopening.
+  await evaluate(
+    conn,
+    `(() => {
+      window.__rpSendPrev = window.fetch;
+      window.__rpSendGate = { seen: false, calls: 0, release: null };
+      const wait = new Promise((resolveWait) => { window.__rpSendGate.release = resolveWait; });
+      const prev = window.__rpSendPrev;
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : (input && input.url) || "";
+        const method = String(init?.method || "GET").toUpperCase();
+        const pathname = new URL(url, location.origin).pathname;
+        if (method === "POST" && /^\\/api\\/rooms\\/[^/]+\\/messages$/.test(pathname)) {
+          window.__rpSendGate.calls += 1;
+          window.__rpSendGate.seen = true;
+          await wait;
+          return new Response(JSON.stringify({ eventId: "$rp-thread-sent", ok: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return prev(input, init);
+      };
+      return true;
+    })()`,
+  );
+  await focusSelector(conn, "#right-panel .thread-composer input", "thread composer input");
+  await typeText(conn, "折叠延迟发送");
+  await waitFor(
+    conn,
+    `document.querySelector("#right-panel .thread-composer input")?.value === "折叠延迟发送"`,
+    "thread draft typed",
+  );
+  await clickSelector(conn, '#right-panel .thread-composer button[type="submit"]', "send thread message");
+  await waitFor(conn, `window.__rpSendGate?.seen === true`, "delayed send in flight");
+  await clickSelector(conn, "#right-panel .rp-back", "collapse sheet while send in flight");
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector("#right-panel")?.hidden)`,
+    "sheet collapsed during delayed send",
+  );
+  await evaluate(conn, `(() => { window.__rpSendGate.release?.(); return true; })()`);
+  await waitFor(
+    conn,
+    `document.querySelector("#right-panel .thread-composer input")?.value === ""`,
+    "delayed send clears thread draft after collapse",
+  );
+  await evaluate(conn, `document.querySelector("[data-panel-toggle]")?.click(); true`);
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector("#right-panel:not([hidden])")) && document.querySelector("#right-panel")?.dataset.panelMode === "sheet"`,
+    "sheet reopened after delayed send",
+  );
+  const reopenedDraft = await evaluate(
+    conn,
+    `document.querySelector("#right-panel .thread-composer input")?.value ?? null`,
+  );
+  check(
+    "T-TP-36 delayed send + collapse clears sent draft on reopen",
+    reopenedDraft === "",
+    JSON.stringify({ reopenedDraft }),
+  );
+  await evaluate(
+    conn,
+    `(() => {
+      if (window.__rpSendPrev) {
+        window.fetch = window.__rpSendPrev;
+        delete window.__rpSendPrev;
+      }
+      return true;
+    })()`,
   );
   await pressKey(conn, "Escape", "Escape", 27, 0);
   await waitFor(conn, `!document.querySelector(".right-panel")`, "mobile thread sheet closed");

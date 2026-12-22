@@ -112,13 +112,16 @@ export default function ThreadPanelContent({
     setSending(true);
     try {
       const ok = await onSend(text);
-      if (ok && !controller.signal.aborted) {
-        setValue("");
-        const res = await api.thread(room.id, root.id, { limit: 100, signal: controller.signal });
-        if (!controller.signal.aborted) {
-          setMessages(res.messages ?? []);
-          setNext(res.next ?? null);
-        }
+      if (!ok) return;
+      // A successful send always clears the matching draft even if the panel
+      // was collapsed/tab-switched (aborting the refresh controller) while
+      // waiting; otherwise the sent text could be resubmitted after reopening.
+      setValue((current) => (current.trim() === text ? "" : current));
+      if (controller.signal.aborted) return;
+      const res = await api.thread(room.id, root.id, { limit: 100, signal: controller.signal });
+      if (!controller.signal.aborted) {
+        setMessages(res.messages ?? []);
+        setNext(res.next ?? null);
       }
     } catch (err) {
       if (!controller.signal.aborted && err?.name !== "AbortError") {

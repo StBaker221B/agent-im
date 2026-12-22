@@ -280,7 +280,6 @@ export default function RightPanel({
   const startDrag = (event) => {
     if (event.button !== undefined && event.button !== 0) return;
     event.preventDefault();
-    resizerFocusedRef.current = true;
     const startX = event.clientX;
     const startWidth = liveWidthRef.current;
     const pointerId = event.pointerId;

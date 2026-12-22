@@ -1969,6 +1969,7 @@ export default function App() {
       const root = messages.find((message) => message.id === rootId) ?? tab.payload?.rootSnapshot ?? null;
       return (
         <ThreadPanelContent
+          key={`${activeRoom.id}:${rootId ?? ""}`}
           room={activeRoom}
           root={root}
           human={data.human}

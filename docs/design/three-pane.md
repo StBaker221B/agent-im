@@ -265,7 +265,7 @@
 | 项 | 值 | 说明 |
 | --- | --- | --- |
 | 侧栏 | 328px（不变） | `styles.css:256` |
-| docked 阈值 | ≥1120px | 1120 − 328 − 6 − 380 = 406px 聊天；1119px 起为 overlay |
+| docked 阈值 | ≥1120px | 1120 − 328 − 6 − 380 = 406px 是面板上限（此时聊天仍为 380px）；861–1119（含 1119）为 overlay |
 | 主聊天最小宽（docked） | 380px | 拖拽/键盘上限 `effectiveMax = clamp(viewport − 328 − 6 − 380, 320, 560)`（1120px→406；≥1274px→560） |
 | 面板宽 | 默认 380，min 320，max 560 | 仅宽度写 `localStorage`；实际显示宽 = `clamp(stored, 320, effectiveMax)` |
 | 拖拽条 | 6px（视觉 1px 线 + 6px 命中区） | `role="separator"`；hover/focus 高亮 `--accent-text`；仅 docked 渲染 |
@@ -641,7 +641,7 @@ GET /api/search?q=<term>[&roomId=<roomId>][&limit=<1..100>][&cursor=<opaque>][&p
 | F10 | 预览文本超 512 KiB 或二进制伪装文本 | 大小上限检查（fileInfo.size 与读取后长度）+ `content-type` 判定；超限/解码失败 → 下载兜底卡（不展示乱码） | T-TP-26/27 |
 | F11 | 同一文件页签连续切换文件（慢请求后返回） | 旧请求 abort + 校验当前 payload url 才写入；不会旧文件覆盖新文件 | T-TP-29 |
 | F12 | 线程轮询与折叠/切页签 | 仅激活且展开时轮询；折叠/切走暂停、返回立即拉一次；关闭卸载；不泄漏 interval | T-TP-10/05/36 |
-| F13 | 视口跨断点（docked↔overlay↔sheet；边界 1119/1120、860/861） | 模式切换即时生效（1119 及以下含 1100–1119 为 overlay）；页签/内容/宽度保留，宽度按 `effectiveMax` 重算但不改写已存值；sheet 打开时焦点陷阱与 `inert` 生效、关闭后归还；无白屏/横向滚动 | T-TP-15/14 |
+| F13 | 视口跨断点（docked↔overlay↔sheet；边界 1119/1120、860/861） | 模式切换即时生效（861–1119 为 overlay，≤860 为 sheet）；页签/内容/宽度保留，宽度按 `effectiveMax` 重算但不改写已存值；sheet 打开时焦点陷阱与 `inert` 生效、关闭后归还；无白屏/横向滚动 | T-TP-15/14 |
 | F14 | `localStorage` 不可用/写入失败/值损坏 | `try/catch`；值非数字/越界 → 默认 380 或夹取；本次会话用内存宽度，不抛错、不阻塞面板 | T-TP-04 |
 | F15 | 连续快速打开不同内容 | 纯函数状态迁移同步；最后一次动作生效；页签顺序稳定；无重复页签 | T-TP-07 |
 | F16 | 关闭页签后焦点丢失（触发元素已卸载） | 按 §7.11 回退到「面板」→「搜索」→ `#main`；不落到 `body` | T-TP-05/30 |

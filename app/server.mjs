@@ -3026,6 +3026,7 @@ async function roomSummary(room, viewer = null) {
       avatarUrl: avatarUrlFor(id),
       kind: isHumanId(id) ? "human" : "agent",
       role: store.agent(id)?.role ?? null,
+      roles: store.agent(id)?.roles ?? [],
       isSelf: id === viewerId,
     })),
     humanless: !(room.memberIds ?? []).some((id) => isHumanId(id)),

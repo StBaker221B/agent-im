@@ -17,6 +17,7 @@ import { CHAT_EMOJIS, insertEmojiAt } from "../emoji-input.mjs";
 import { uploadHint } from "../upload-meta.mjs";
 import { emojiOnlyClass } from "../emoji-only.mjs";
 import { readRoomDraft, writeRoomDraft } from "../room-drafts.mjs";
+import { mentionHighlightNames, mentionTokenFor } from "../lib/mention-handles";
 import ImageLightbox from "./ImageLightbox";
 
 const MAX_ATTACHMENTS = 9;
@@ -407,9 +408,7 @@ export default function ChatView({
     return ids.filter((id) => messageById.has(id));
   }, [room, messageById]);
   const mentionPattern = useMemo(() => {
-    const names = members
-      .flatMap((m) => [m.name, m.displayName, m.role === "generic" ? null : m.role])
-      .filter(Boolean)
+    const names = mentionHighlightNames(members)
       .map(escapeRegExp)
       .sort((a, b) => b.length - a.length);
     if (room?.kind !== "dm") names.unshift("all");
@@ -704,14 +703,15 @@ export default function ChatView({
     const caret = el?.selectionStart ?? value.length;
     const before = value.slice(0, mention.start);
     const pad = before && !/\s$/.test(before) ? " " : "";
-    const next = `${before}${pad}@${member.name} ${value.slice(caret)}`;
+    const token = mentionTokenFor(member, members);
+    const next = `${before}${pad}${token} ${value.slice(caret)}`;
     updateValue(next);
     setMention(null);
     setDismissed(true);
     requestAnimationFrame(() => {
       if (!el) return;
       el.focus();
-      const pos = (before + pad + `@${member.name} `).length;
+      const pos = (before + pad + token + " ").length;
       el.setSelectionRange(pos, pos);
     });
   }
@@ -1988,7 +1988,11 @@ export default function ChatView({
                   onClick={() => insertMention(member)}
                 >
                   <span className="mention-at">@</span>
-                  <span className="mention-name">{member.name}</span>
+                  <span className="mention-name">
+                    {member.kind === "mention-all"
+                      ? "all"
+                      : mentionTokenFor(member, members).replace(/^@/, "")}
+                  </span>
                   <span className="mention-display">
                     {member.kind === "mention-all"
                       ? "全员 · 通知所有成员"

@@ -4,11 +4,12 @@ export function setUnauthorizedHandler(handler) {
   unauthorizedHandler = handler;
 }
 
-async function request(path, { method = "GET", body } = {}) {
+async function request(path, { method = "GET", body, signal } = {}) {
   const res = await fetch(path, {
     method,
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
+    ...(signal ? { signal } : {}),
   });
   const text = await res.text();
   let data = null;
@@ -339,11 +340,12 @@ export const api = {
       method: "POST",
       body: {},
     }),
-  thread: (roomId, rootId, { from = null, limit = 100 } = {}) => {
+  thread: (roomId, rootId, { from = null, limit = 100, signal } = {}) => {
     const params = new URLSearchParams({ limit: String(limit) });
     if (from) params.set("from", from);
     return request(
       `/api/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(rootId)}?${params}`,
+      { signal },
     );
   },
   react: (roomId, messageId, key = "👍") =>

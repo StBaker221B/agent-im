@@ -20,6 +20,12 @@ import { uploadHint } from "../upload-meta.mjs";
 import { emojiOnlyClass } from "../emoji-only.mjs";
 import { readRoomDraft, writeRoomDraft } from "../room-drafts.mjs";
 import { mentionHighlightNames, mentionTokenFor } from "../lib/mention-handles";
+import {
+  agentToolDetail,
+  agentToolLabel,
+  countWorkingAgents,
+  deriveAgentOverview,
+} from "../lib/room-activity.mjs";
 import ImageLightbox from "./ImageLightbox";
 
 const MAX_ATTACHMENTS = 9;
@@ -30,27 +36,6 @@ function escapeRegExp(s) {
 
 function mediaSrc(url) {
   return `/api/media?uri=${encodeURIComponent(url)}`;
-}
-
-function toolLabel(name) {
-  return (
-    {
-      command_execution: "命令",
-      file_change: "写文件",
-      mcp_tool_call: "MCP 工具",
-      web_search: "搜索",
-      tool_use: "工具",
-    }[name] ?? name
-  );
-}
-
-function toolDetail(tool) {
-  const input = tool?.input ?? {};
-  const detail =
-    input.file_path || input.path || input.command || input.changes?.[0]?.path || input.query || "";
-  return String(detail ?? "")
-    .replace(/\s+/g, " ")
-    .slice(0, 90);
 }
 
 function previewLabel(message) {
@@ -260,6 +245,11 @@ export default function ChatView({
   onPause,
   onResume,
   onInterruptAgent,
+  onOpenActivityTab,
+  onOpenInRoomSearch,
+  onTogglePanel,
+  panelState = null,
+  agentOverview: agentOverviewProp = null,
   onInvite,
   onApproveTool,
   onDismissDecision,
@@ -287,7 +277,6 @@ export default function ChatView({
   const [trayExpanded, setTrayExpanded] = useState(false);
   const [decisionBusy, setDecisionBusy] = useState(false);
   const [decisionNow, setDecisionNow] = useState(() => Date.now());
-  const [activityOpen, setActivityOpen] = useState(false);
   const [attachments, setAttachments] = useState([]);
   const [attachmentNotice, setAttachmentNotice] = useState("");
   const [sendError, setSendError] = useState("");
@@ -431,19 +420,11 @@ export default function ChatView({
       ),
     [live, room?.id],
   );
-  const agentOverview = useMemo(
-    () =>
-      members
-        .filter((member) => member.kind === "agent")
-        .map((member) => {
-          const liveItem = liveByAgent.get(member.id);
-          const tool = liveItem?.tools?.at(-1) ?? null;
-          const state = activity?.states?.[member.id] ?? (liveItem?.active ? "working" : "idle");
-          const lastMessage = [...messages].reverse().find((message) => message.sender === member.id);
-          return { member, state, tool, text: liveItem?.text ?? "", lastMessage };
-        }),
-    [members, activity, liveByAgent, messages],
+  const derivedAgentOverview = useMemo(
+    () => deriveAgentOverview({ room, agentsById, activity, live, messages }),
+    [room, agentsById, activity, live, messages],
   );
+  const agentOverview = Array.isArray(agentOverviewProp) ? agentOverviewProp : derivedAgentOverview;
 
   function stopAllActive() {
     if (!onInterruptAgent) return;
@@ -451,9 +432,12 @@ export default function ChatView({
       if (row.state === "thinking" || row.state === "working") onInterruptAgent(row.member.id);
     }
   }
-  const workingCount = agentOverview.filter(
-    (item) => item.state === "thinking" || item.state === "working",
-  ).length;
+  const workingCount = countWorkingAgents(agentOverview);
+  const panelOpen = Boolean(panelState?.open);
+  const panelActiveType = panelState?.activeTabId ?? null;
+  const panelTabCount = Number(panelState?.tabCount ?? panelState?.tabs?.length ?? 0);
+  const panelActivityActive = panelOpen && panelActiveType === "activity";
+  const panelSearchActive = panelOpen && panelActiveType === "search";
   const thinkingDetails = useMemo(() => {
     const list = [...thinkingMembers];
     if (floorAgent && !list.some((member) => member.id === floorAgent.id)) list.unshift(floorAgent);
@@ -1189,10 +1173,41 @@ export default function ChatView({
         <div className="chat-head-right">
           <button
             type="button"
-            className={`head-action${activityOpen ? " on" : ""}`}
-            onClick={() => setActivityOpen((open) => !open)}
+            className={`head-action${panelSearchActive ? " on" : ""}`}
+            onClick={() => onOpenInRoomSearch?.()}
+            title="会话内搜索（Ctrl/Cmd+Shift+F）"
+            aria-label="会话内搜索"
+            aria-expanded={panelSearchActive}
+            aria-controls="right-panel"
+            data-panel-search
+          >
+            <Icon name="search" size={15} />
+            <span className="head-action-label">搜索</span>
+          </button>
+          {panelTabCount > 0 ? (
+            <button
+              type="button"
+              className={`head-action${panelOpen ? " on" : ""}`}
+              onClick={() => onTogglePanel?.()}
+              title="折叠/展开右侧面板（Ctrl/Cmd+Shift+\\）"
+              aria-label="右侧面板"
+              aria-expanded={panelOpen}
+              aria-controls="right-panel"
+              data-panel-toggle
+            >
+              <Icon name="panel" size={15} />
+              <span className="head-action-label">面板</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={`head-action${panelActivityActive ? " on" : ""}`}
+            onClick={() => onOpenActivityTab?.()}
             title="查看房间里所有 agent 正在做什么"
-            aria-expanded={activityOpen}
+            aria-label={`Agent 活动${workingCount > 0 ? ` ${workingCount}` : ""}`}
+            aria-expanded={panelActivityActive}
+            aria-controls="right-panel"
+            data-panel-activity
           >
             <Icon name="activity" size={15} />
             <span className="head-action-label">活动{workingCount > 0 ? ` ${workingCount}` : ""}</span>
@@ -1273,70 +1288,6 @@ export default function ChatView({
           </button>
         </div>
       </header>
-
-      {activityOpen && (
-        <section className="agent-activity-panel" aria-label="Agent 活动">
-          <header className="agent-activity-head">
-            <strong>Agent 活动</strong>
-            <span>{workingCount > 0 ? `${workingCount} 个在跑` : "全部空闲"}</span>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => setActivityOpen(false)}
-              aria-label="关闭活动面板"
-            >
-              <Icon name="close" size={15} />
-            </button>
-          </header>
-          <div className="agent-activity-list">
-            {agentOverview.map(({ member, state, tool, text, lastMessage }) => {
-              const active = state === "thinking" || state === "working";
-              return (
-                <div className="agent-activity-row" key={member.id}>
-                  <Avatar
-                    name={member.name}
-                    src={member.avatarUrl ?? null}
-                    alt={member.displayName || member.name}
-                    size={26}
-                  />
-                  <div className="agent-activity-body">
-                    <div className="agent-activity-top">
-                      <span className="agent-activity-name">{member.displayName || member.name}</span>
-                      <span className={`agent-activity-state${active ? " active" : ""}`}>
-                        {active ? (tool ? "执行中" : "思考中") : state === "error" ? "异常" : "空闲"}
-                      </span>
-                      {onInterruptAgent && (
-                        <button
-                          type="button"
-                          className="agent-activity-stop"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onInterruptAgent(member.id);
-                          }}
-                          title="停止该 Agent 当前轮次"
-                        >
-                          停止
-                        </button>
-                      )}
-                    </div>
-                    <div className="agent-activity-detail">
-                      {tool
-                        ? `正在使用 ${toolLabel(tool.name)}${toolDetail(tool) ? ` · ${toolDetail(tool)}` : ""}`
-                        : active
-                          ? "正在思考…"
-                          : text
-                            ? preview(text, 80)
-                            : lastMessage
-                              ? `上次：${preview(lastMessage.text, 80)}`
-                              : "等待消息"}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
 
       <div
         className="log"
@@ -1856,7 +1807,9 @@ export default function ChatView({
                   <span key={member.id}>
                     {member.displayName || member.name}
                     {tool
-                      ? ` 正在使用 ${toolLabel(tool.name)}${toolDetail(tool) ? ` · ${toolDetail(tool)}` : ""}`
+                      ? ` 正在使用 ${agentToolLabel(tool.name)}${
+                          agentToolDetail(tool) ? ` · ${agentToolDetail(tool)}` : ""
+                        }`
                       : " 正在思考"}
                   </span>
                 ))}
@@ -2194,7 +2147,7 @@ export default function ChatView({
               type="button"
               role="menuitem"
               onClick={() => {
-                closeMessageMenu();
+                closeMessageMenu(false);
                 onOpenThread(menuMessage);
               }}
             >

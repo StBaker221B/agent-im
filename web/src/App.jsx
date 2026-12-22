@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, setUnauthorizedHandler } from "./api";
 import Sidebar from "./components/Sidebar";
 import ChatView from "./components/ChatView";
-import ThreadPanel from "./components/ThreadPanel";
+import RightPanel from "./components/RightPanel";
+import ThreadPanelContent from "./components/panel/ThreadPanelContent";
+import AgentActivityContent from "./components/panel/AgentActivityContent";
+import RoomSearchPanel from "./components/panel/RoomSearchPanel";
 import AgentsView from "./components/AgentsView";
 import ContactsView from "./components/ContactsView";
 import AgentSettingsView from "./components/AgentSettingsView";
@@ -35,6 +38,36 @@ import {
   saveAppearance,
   systemPrefersDark,
 } from "./appearance.mjs";
+import {
+  PANEL_DEFAULTS,
+  clampPanelWidth,
+  closePanelTab as closePanelTabState,
+  collapsePanel as collapsePanelState,
+  effectivePanelWidth,
+  emptyPanelState,
+  expandPanel as expandPanelState,
+  loadPanelWidth,
+  openPanelTab as openPanelTabState,
+  panelLayoutMode,
+  savePanelWidth,
+  selectPanelTab as selectPanelTabState,
+} from "./lib/right-panel.mjs";
+import { countWorkingAgents, deriveAgentOverview } from "./lib/room-activity.mjs";
+
+function isBlockingDialogOpen() {
+  if (typeof document === "undefined") return false;
+  return [
+    ...document.querySelectorAll(
+      '[role="dialog"], .modal-backdrop, .image-lightbox, .room-settings-backdrop, .command-backdrop',
+    ),
+  ].some(
+    (node) =>
+      !node.closest?.(".right-panel") &&
+      node.getClientRects().length > 0 &&
+      typeof getComputedStyle === "function" &&
+      getComputedStyle(node).visibility !== "hidden",
+  );
+}
 
 function useMediaQuery(query) {
   const [matches, setMatches] = useState(() =>
@@ -112,11 +145,25 @@ export default function App() {
   const [inboxFilter, setInboxFilter] = useState("all");
   const [settingsAgentId, setSettingsAgentId] = useState(null);
   const [messages, setMessages] = useState([]);
-  const [threadRoot, setThreadRoot] = useState(null);
-  // Switching rooms closes any thread panel opened in the previous room.
+  const [rightPanel, setRightPanel] = useState(() => emptyPanelState());
+  const [panelWidth, setPanelWidth] = useState(() => loadPanelWidth());
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1280,
+  );
+  const [searchFocusNonce, setSearchFocusNonce] = useState(0);
+  const panelReturnFocusRef = useRef(null);
+  const panelRef = useRef(null);
+  // Switching rooms closes the right panel opened in the previous room (width pref survives).
   useEffect(() => {
-    setThreadRoot(null);
+    setRightPanel(emptyPanelState());
+    panelReturnFocusRef.current = null;
   }, [activeRoomId]);
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const [threadCounts, setThreadCounts] = useState({});
   const [threadUnread, setThreadUnread] = useState({});
   const [reactions, setReactions] = useState({});
@@ -275,17 +322,7 @@ export default function App() {
         String(event.key).toLowerCase() === "k"
       ) {
         // Never stack the palette over a modal/lightbox (or the palette itself).
-        const dialogOpen = [
-          ...document.querySelectorAll(
-            '[role="dialog"], .modal-backdrop, .image-lightbox, .room-settings-backdrop, .command-backdrop',
-          ),
-        ].some(
-          (node) =>
-            node.getClientRects().length > 0 &&
-            typeof getComputedStyle === "function" &&
-            getComputedStyle(node).visibility !== "hidden",
-        );
-        if (dialogOpen) return;
+        if (isBlockingDialogOpen()) return;
         event.preventDefault();
         setCommandOpen((open) => !open);
       }
@@ -293,6 +330,30 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey) return;
+      const key = String(event.key ?? "");
+      const searchShortcut = key.toLowerCase() === "f";
+      const panelShortcut = event.code === "Backslash" || key === "\\" || key === "|";
+      if (!searchShortcut && !panelShortcut) return;
+      if (view !== "chat" || !activeRoomId) return;
+      if (isBlockingDialogOpen()) return;
+      if (searchShortcut) {
+        event.preventDefault();
+        openPanelContent("search", { focus: true });
+        return;
+      }
+      if (!rightPanel.tabs.length) return;
+      event.preventDefault();
+      if (rightPanel.open) collapsePanelAction();
+      else expandPanelAction();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, activeRoomId, rightPanel]);
 
   const markKeyRef = useRef("");
   const roomsRef = useRef([]);
@@ -692,6 +753,18 @@ export default function App() {
 
   const agentsById = useMemo(() => new Map((data?.agents ?? []).map((a) => [a.id, a])), [data]);
   const activeRoom = data?.rooms.find((r) => r.id === activeRoomId) ?? null;
+  const agentOverview = useMemo(
+    () =>
+      deriveAgentOverview({
+        room: activeRoom,
+        agentsById,
+        activity: activeRoom?.activity ?? null,
+        live,
+        messages,
+      }),
+    [activeRoom, agentsById, live, messages],
+  );
+  const workingCount = useMemo(() => countWorkingAgents(agentOverview), [agentOverview]);
   const mentionCount = useMemo(
     () => (data?.rooms ?? []).reduce((sum, room) => sum + (room.mentionUnread ?? 0), 0),
     [data?.rooms],
@@ -702,7 +775,7 @@ export default function App() {
       const path = decodeURIComponent(location.hash.replace(/^#/, ""));
       const match = path.match(/^\/room\/([^/]+)(?:\/message\/(.+))?$/);
       if (match) {
-        setThreadRoot(null);
+        setRightPanel(emptyPanelState());
         setActiveRoomId(match[1]);
         setFocusMessageId(match[2] ?? null);
         setView("chat");
@@ -794,7 +867,7 @@ export default function App() {
     setView("chat");
     setMobilePane("chat");
     setMessages([]);
-    setThreadRoot(null);
+    setRightPanel(emptyPanelState());
     setThreadCounts({});
     setReactions({});
     setHistoryNext(null);
@@ -1349,14 +1422,129 @@ export default function App() {
     }
   }
 
-  function openThread(message) {
-    setThreadRoot(message);
+  function rememberPanelTrigger() {
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      active.id !== "main" &&
+      active.matches?.("button, a[href], input, select, textarea, [tabindex]")
+    ) {
+      panelReturnFocusRef.current = active;
+    } else {
+      panelReturnFocusRef.current = null;
+    }
   }
 
-  async function sendThreadMessage(text) {
-    if (!activeRoomId || !threadRoot) return false;
+  function restorePanelFocus() {
+    requestAnimationFrame(() => {
+      const trigger = panelReturnFocusRef.current;
+      if (
+        trigger instanceof HTMLElement &&
+        trigger.isConnected &&
+        trigger !== document.body &&
+        trigger.getClientRects().length > 0
+      ) {
+        trigger.focus();
+        return;
+      }
+      const toggle = document.querySelector("[data-panel-toggle]");
+      if (toggle && toggle.getClientRects().length > 0) {
+        toggle.focus();
+        return;
+      }
+      const search = document.querySelector("[data-panel-search]");
+      if (search && search.getClientRects().length > 0) {
+        search.focus();
+        return;
+      }
+      document.getElementById("main")?.focus();
+    });
+  }
+
+  function openPanelContent(type, payload = {}) {
+    rememberPanelTrigger();
+    setRightPanel((prev) => openPanelTabState(prev, type, payload));
+    if (type === "search") setSearchFocusNonce((value) => value + 1);
+  }
+
+  function selectPanel(type) {
+    setRightPanel((prev) => selectPanelTabState(prev, type));
+  }
+
+  function closePanel(type) {
+    const wasActive = rightPanel.activeTabId === type;
+    const currentIndex = rightPanel.tabs.findIndex((tab) => tab.type === type);
+    const remaining = rightPanel.tabs.filter((tab) => tab.type !== type);
+    setRightPanel((prev) => closePanelTabState(prev, type));
+    if (!wasActive) return;
+    if (!remaining.length) {
+      restorePanelFocus();
+      return;
+    }
+    const nextIndex =
+      currentIndex >= 0 && currentIndex < remaining.length ? currentIndex : Math.max(0, remaining.length - 1);
+    const nextType = remaining[nextIndex]?.type;
+    requestAnimationFrame(() => {
+      const tabButton = nextType ? document.querySelector(`#rp-tab-${nextType}`) : null;
+      if (tabButton && tabButton.getClientRects().length > 0) {
+        tabButton.focus();
+        return;
+      }
+      const title = document.getElementById("right-panel-title");
+      if (title && title.getClientRects().length > 0) {
+        title.focus();
+        return;
+      }
+      restorePanelFocus();
+    });
+  }
+
+  function collapsePanelAction() {
+    setRightPanel((prev) => (prev.open ? collapsePanelState(prev) : prev));
+    requestAnimationFrame(() => {
+      const toggle = document.querySelector("[data-panel-toggle]");
+      if (toggle && toggle.getClientRects().length > 0) {
+        toggle.focus();
+        return;
+      }
+      const search = document.querySelector("[data-panel-search]");
+      if (search && search.getClientRects().length > 0) search.focus();
+    });
+  }
+
+  function expandPanelAction() {
+    setRightPanel((prev) => expandPanelState(prev));
+  }
+
+  function togglePanelAction() {
+    if (!rightPanel.tabs.length) return;
+    if (rightPanel.open) collapsePanelAction();
+    else expandPanelAction();
+  }
+
+  function openActivityPanel() {
+    if (rightPanel.open && rightPanel.activeTabId === "activity") {
+      closePanel("activity");
+      return;
+    }
+    openPanelContent("activity", {});
+  }
+
+  function openInRoomSearch() {
+    openPanelContent("search", { focus: true });
+  }
+
+  function openThread(message) {
+    if (!message?.id) return;
+    openPanelContent("thread", { rootMessageId: message.id, rootSnapshot: message });
+  }
+
+  async function sendThreadMessage(rootId, text) {
+    if (!activeRoomId || !rootId) return false;
     try {
-      await api.send(activeRoomId, text, null, threadRoot.id);
+      await api.send(activeRoomId, text, null, rootId);
       loadBootstrap();
       return true;
     } catch (err) {
@@ -1670,7 +1858,7 @@ export default function App() {
     setData(null);
     setActiveRoomId(null);
     setMessages([]);
-    setThreadRoot(null);
+    setRightPanel(emptyPanelState());
     setView("chat");
     setMobilePane("list");
     setHash("#/");
@@ -1763,6 +1951,54 @@ export default function App() {
   ];
 
   const activeChat = view === "chat" && Boolean(activeRoom);
+  const panelLayout = panelLayoutMode(viewportWidth);
+  const panelEffectiveWidth = effectivePanelWidth(panelWidth, viewportWidth);
+  const panelOpen = rightPanel.open && rightPanel.tabs.length > 0;
+  const activePanelTab = rightPanel.tabs.find((tab) => tab.type === rightPanel.activeTabId) ?? null;
+  let threadRootAuthor = "";
+  if (activePanelTab?.type === "thread") {
+    const rootId = activePanelTab.payload?.rootMessageId;
+    const rootMessage =
+      messages.find((message) => message.id === rootId) ?? activePanelTab.payload?.rootSnapshot;
+    threadRootAuthor = rootMessage?.displayName || rootMessage?.senderName || "";
+  }
+  const renderPanelTab = (tab, { active }) => {
+    if (!activeRoom || !tab) return null;
+    if (tab.type === "thread") {
+      const rootId = tab.payload?.rootMessageId;
+      const root = messages.find((message) => message.id === rootId) ?? tab.payload?.rootSnapshot ?? null;
+      return (
+        <ThreadPanelContent
+          key={`${activeRoom.id}:${rootId ?? ""}`}
+          room={activeRoom}
+          root={root}
+          human={data.human}
+          active={active}
+          onSend={(text) => sendThreadMessage(rootId, text)}
+        />
+      );
+    }
+    if (tab.type === "activity") {
+      return (
+        <AgentActivityContent
+          rows={agentOverview}
+          workingCount={workingCount}
+          onInterruptAgent={(agentId) => interruptAgent(activeRoom.id, agentId)}
+        />
+      );
+    }
+    if (tab.type === "search") {
+      return (
+        <RoomSearchPanel
+          roomId={activeRoom.id}
+          roomName={activeRoom.name}
+          active={active}
+          focusNonce={searchFocusNonce}
+        />
+      );
+    }
+    return <p className="muted rp-placeholder">该内容类型将在后续迭代开放。</p>;
+  };
   const showMobileAppbar = isMobile && mobilePane === "chat" && !activeChat;
   const showMobileBottomNav = isMobile && !(mobilePane === "chat" && activeChat);
   const inboxBadge = alertCount + mentionCount;
@@ -2114,7 +2350,10 @@ export default function App() {
           ) : view === "org" ? (
             <OrgNetworkView canAdmin={isAdmin} onBack={backToWorkbench} onOpenSettings={openSettings} />
           ) : activeRoom ? (
-            <div className={`chat-wrap${threadRoot ? " has-thread" : ""}`}>
+            <div
+              className={`chat-wrap${panelOpen ? ` has-panel ${panelLayout}` : ""}`}
+              style={{ "--rp-width": `${panelEffectiveWidth}px` }}
+            >
               <ChatView
                 key={activeRoom.id}
                 room={activeRoom}
@@ -2146,6 +2385,15 @@ export default function App() {
                 onPause={() => setRoomPaused(activeRoom.id, true)}
                 onResume={() => setRoomPaused(activeRoom.id, false)}
                 onInterruptAgent={(agentId) => interruptAgent(activeRoom.id, agentId)}
+                onOpenActivityTab={openActivityPanel}
+                onOpenInRoomSearch={openInRoomSearch}
+                onTogglePanel={togglePanelAction}
+                panelState={{
+                  open: panelOpen,
+                  activeTabId: rightPanel.activeTabId,
+                  tabCount: rightPanel.tabs.length,
+                }}
+                agentOverview={agentOverview}
                 onInvite={() => openModal("invite")}
                 onApproveTool={approveTool}
                 onDismissDecision={dismissDecision}
@@ -2171,15 +2419,30 @@ export default function App() {
                 onRoomSaved={loadBootstrap}
                 onOpenTask={openTaskFromChat}
               />
-              {threadRoot && (
-                <ThreadPanel
-                  room={activeRoom}
-                  root={threadRoot}
-                  human={data.human}
-                  onClose={() => setThreadRoot(null)}
-                  onSend={sendThreadMessage}
-                />
-              )}
+              <RightPanel
+                mode={panelLayout}
+                open={panelOpen}
+                width={panelEffectiveWidth}
+                minWidth={PANEL_DEFAULTS.minWidth}
+                maxWidth={PANEL_DEFAULTS.maxWidth}
+                tabs={rightPanel.tabs}
+                activeTabId={rightPanel.activeTabId}
+                room={activeRoom}
+                panelRef={panelRef}
+                renderTab={renderPanelTab}
+                workingCount={workingCount}
+                threadRootAuthor={threadRootAuthor}
+                searchFocusNonce={searchFocusNonce}
+                onSelectTab={selectPanel}
+                onCloseTab={closePanel}
+                onCollapse={collapsePanelAction}
+                onWidthChange={(next) => setPanelWidth(clampPanelWidth(next))}
+                onWidthCommit={(next) => {
+                  const clamped = clampPanelWidth(next);
+                  setPanelWidth(clamped);
+                  savePanelWidth(clamped);
+                }}
+              />
             </div>
           ) : (
             <EmptyChat onNew={() => openModal("chat")} />
@@ -2196,7 +2459,7 @@ export default function App() {
               closeMobileDrawer();
               setView("chat");
               setMobilePane("list");
-              setThreadRoot(null);
+              setRightPanel(emptyPanelState());
               setHash("#/");
             }}
           >

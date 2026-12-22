@@ -1,6 +1,6 @@
 # 会话三栏布局与右侧面板（R-UI-THREEPANE-01）设计稿
 
-- 状态：**设计评审稿 v1.1（2026-12-22，评审 CHANGES 修订）**；只新增本设计文档，未改产品代码。
+- 状态：**设计评审稿 v1.1（2026-12-22，评审 CHANGES 修订）**；**实现状态（2026-12-22 同步）**：设计已合入 main（PR #51 @ `0b5e283`），S1 面板宿主/讨论与活动迁移/拖拽折叠/响应式/快捷键（PR #61 @ `e29d7aa`）、S3 会话内搜索面板与跳转（PR #73 @ `37f1bdc`）、S2 消息详情与文件预览（PR #75 @ `05212ad`）均已实现并合入 main，R-UI-THREEPANE-01 MVP 完成。
 - 角色与任务：architect（@rsi-designer）；任务 `task-mxy8lcds-70066e`；需求/评审 @rsi-lead；独立复核 @rsi-reviewer；拍板 @admin。
 - 基线：以评审时最新 `origin/main` 为准（2026-12-22 12:45 领航播报 `main` = `ed6c5be`）；设计分支 `docs/three-pane-design`，**仅新增本文件**（一份设计稿一个 PR）。
 - 依据：`docs/requirements.md` §8 `R-UI-THREEPANE-01`（会话界面三栏布局：右侧面板扩展设计）、§14 排期总表、§4.8 界面与交互、§7 界面信息架构路线；`docs/design/ui-redesign-v0.md`（默认风格 S1「经典 IM 优先」、§7 旧入口对照、§9.19 阶段 3 决定）；以及 §2 列出的源码事实。

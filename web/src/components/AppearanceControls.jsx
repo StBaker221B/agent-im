@@ -77,8 +77,8 @@ export default function AppearanceControls({
       </div>
       {!compact && (
         <p className="appearance-note">
-          风格、主题与皮肤即时生效并保存在本机浏览器（localStorage）。S2/S3 为后续阶段占位，当前界面保持 S1
-          布局；不会改变或隐藏任何现有入口。
+          风格、主题与皮肤即时生效并保存在本机浏览器（localStorage）。S1 经典 IM、S2 三栏工作台、 S3 Agent
+          指挥台均可实时切换；现有入口在三种风格中均可到达。
         </p>
       )}
     </div>

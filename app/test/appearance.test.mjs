@@ -68,7 +68,8 @@ test("appearance defaults to auto/system (S1/default), normalizes invalid values
   assert.equal(appearanceThemeLabel("auto"), "跟随系统");
   assert.equal(appearanceThemeLabel("dark"), "深色");
   assert.equal(appearanceSkinLabel("compact"), "紧凑");
-  assert.equal(appearanceStyleLabel("s3"), "S3 Agent 指挥台（占位）");
+  assert.equal(appearanceStyleLabel("s3"), "S3 Agent 指挥台");
+  assert.equal(appearanceStyleLabel("s2"), "S2 三栏工作台优先");
 });
 
 test("system prefers-color-scheme resolves auto and explicit themes override it", () => {

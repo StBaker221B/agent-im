@@ -58,6 +58,20 @@ export function decisionContext(store, room = null) {
   };
 }
 
+/**
+ * Resolve the sender of the message an event replies to. Callers with async
+ * event lookup (Matrix getEvent) pass the resolved value as `explicit`; the
+ * core falls back to the visible `messages` page so prose reply-to-agent
+ * filtering matches the UI rule everywhere.
+ */
+export function resolveReplyParentSender({ event = null, messages = [], explicit = null } = {}) {
+  if (typeof explicit === "string" && explicit.trim()) return explicit.trim();
+  const replyTo = event?.replyTo ?? null;
+  if (!replyTo || !Array.isArray(messages)) return null;
+  const parent = messages.find((message) => message?.id === replyTo);
+  return parent?.sender ?? null;
+}
+
 export function decisionKindOf(event, ctx = {}) {
   if (!event) return null;
   if ((event.threadId ?? "main") !== "main") return null;
@@ -278,6 +292,7 @@ export function invalidateDecision({
   ctx = null,
   writeAudit = null,
   runtimeSync = null,
+  replyParentSender = null,
 } = {}) {
   const { id: actorId, byKind } = normalizeActor(actor, source);
   const mid = typeof messageId === "string" ? messageId.trim() : "";
@@ -343,7 +358,12 @@ export function invalidateDecision({
   if (source === "agent_marker") {
     if (targetEvent.sender !== actorId) return reject("not_owner", 403);
   }
-  const kind = decisionKindOf(targetEvent, context);
+  const parentSender = resolveReplyParentSender({
+    event: targetEvent,
+    messages: recentMessages,
+    explicit: replyParentSender,
+  });
+  const kind = decisionKindOf(targetEvent, { ...context, replyParentSender: parentSender });
   if (!kind) return reject("not_a_decision_card", 409);
 
   const existingInvalidation =
@@ -997,9 +1017,15 @@ export function rollbackDecisionAnswer({ store, roomId, messageId } = {}) {
   return store.clearDecisionAnswerReservation(roomId, messageId);
 }
 
+export function isAnsweredByApproval({ approvals = null, roomId, target = null, messageId = null } = {}) {
+  if (!approvals) return false;
+  const linked = findLinkedApprovals({ approvals, roomId, target, messageId });
+  return linked.alreadyDecided.length > 0 || linked.implicitDecided.length > 0;
+}
+
 export function pendingDecisionsForAgent({
   store,
-  approvals: _approvals = null,
+  approvals = null,
   room,
   agent,
   messages = [],
@@ -1022,6 +1048,12 @@ export function pendingDecisionsForAgent({
     if ((message.threadId ?? "main") !== threadId) continue;
     if (message.sender !== agent.id) continue;
     if (decisionStateOf({ store, roomId: room.id, messageId: message.id })) continue;
+    if (
+      approvals &&
+      isAnsweredByApproval({ approvals, roomId: room.id, target: message, messageId: message.id })
+    ) {
+      continue;
+    }
     if (humanReplied.has(message.id)) continue;
     const kind = decisionKindOf(message, {
       ...context,

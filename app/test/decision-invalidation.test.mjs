@@ -15,10 +15,12 @@ import {
   decisionKindOf,
   findLinkedApprovals,
   invalidateDecision,
+  isAnsweredByApproval,
   pendingDecisionsForAgent,
   reserveDecisionAnswer,
   restoreDecisionInvalidation,
   resolveApproveToolTarget,
+  resolveReplyParentSender,
   toolFromRequest,
 } from "../decision-invalidation.mjs";
 import { buildAgentAwareness, formatAgentAwareness } from "../agent-awareness.mjs";
@@ -417,6 +419,84 @@ test("T-DI-04/05/06/07 core invalidate: permissions, shared state, idempotency, 
   });
   assert.equal(nonAdminRestore.status, 403);
   assert.equal(nonAdminRestore.code, "admin_required");
+});
+
+test("T-DI-05/14 parent sender resolution applies prose reply-to-agent rule in core and server", (t) => {
+  const env = makeEnv(t);
+  const parentAgent = { id: "$parent-agent", sender: AGENT, createdAt: 900 };
+  const parentHuman = { id: "$parent-human", sender: HUMAN, createdAt: 901 };
+  const proseReplyAgent = at("$prose-reply-agent", {
+    intent: "chat",
+    text: "请 @admin 确认是否合并这个 PR",
+    replyTo: parentAgent.id,
+    createdAt: 1_500,
+  });
+  const proseReplyHuman = at("$prose-reply-human", {
+    intent: "chat",
+    text: "请 @admin 确认是否合并这个 PR",
+    replyTo: parentHuman.id,
+    createdAt: 1_600,
+  });
+  assert.equal(resolveReplyParentSender({ event: { replyTo: "$p" }, messages: [{ id: "$p", sender: AGENT }] }), AGENT);
+  assert.equal(resolveReplyParentSender({ event: { replyTo: "$p" }, messages: [], explicit: HUMAN }), HUMAN);
+  assert.equal(resolveReplyParentSender({ event: { replyTo: "$p" }, messages: [] }), null);
+  assert.equal(resolveReplyParentSender({ event: {}, messages: [{ id: "$p", sender: AGENT }] }), null);
+  assert.equal(
+    decisionKindOf(proseReplyAgent, { ...env.ctx, replyParentSender: AGENT }),
+    null,
+    "prose replying to an agent is not a decision card",
+  );
+  assert.equal(decisionKindOf(proseReplyHuman, { ...env.ctx, replyParentSender: HUMAN }), "prose");
+
+  // Core resolves the parent from recentMessages when no explicit sender is supplied.
+  const agentReply = invalidateAs(env, proseReplyAgent, {
+    recentMessages: [parentAgent, parentHuman],
+  });
+  assert.equal(agentReply.ok, false);
+  assert.equal(agentReply.status, 409);
+  assert.equal(agentReply.code, "not_a_decision_card");
+  assert.equal(env.audits.at(-1).reason, "not_decision");
+  assert.equal(env.store.decisionInvalidation(ROOM, proseReplyAgent.id), null);
+
+  // Explicit resolved sender wins (server getEvent fallback for parents outside the page).
+  const humanReply = invalidateDecision({
+    store: env.store,
+    approvals: env.approvals,
+    roomId: ROOM,
+    messageId: proseReplyHuman.id,
+    target: proseReplyHuman,
+    actor: { id: HUMAN, byKind: "admin" },
+    basis: "resolved",
+    reason: "管理员强制失效",
+    source: "admin_api",
+    recentMessages: [],
+    replyParentSender: HUMAN,
+    now: 1_700_000_000_000,
+    ctx: env.ctx,
+    writeAudit: env.writeAudit,
+  });
+  assert.equal(humanReply.ok, true);
+  assert.equal(humanReply.invalidation.kind, "prose");
+
+  const agentReplyForced = invalidateDecision({
+    store: env.store,
+    approvals: env.approvals,
+    roomId: ROOM,
+    messageId: proseReplyAgent.id,
+    target: proseReplyAgent,
+    actor: { id: HUMAN, byKind: "admin" },
+    basis: "resolved",
+    reason: "不应写入",
+    source: "admin_api",
+    recentMessages: [],
+    replyParentSender: AGENT,
+    now: 1_700_000_000_100,
+    ctx: env.ctx,
+    writeAudit: env.writeAudit,
+  });
+  assert.equal(agentReplyForced.ok, false);
+  assert.equal(agentReplyForced.code, "not_a_decision_card");
+  assert.equal(env.store.decisionInvalidation(ROOM, proseReplyAgent.id), null);
 });
 
 test("T-DI-08/T-DI-18 answered -> invalidate 409 and legacy answer backfill", (t) => {
@@ -1125,6 +1205,7 @@ test("T-DI-16 process-mode child awareness reads parent-owned decision ledgers f
     at("$child-pending", { createdAt: 1_000 }),
     at("$child-invalidated", { createdAt: 1_100 }),
     at("$child-answered", { createdAt: 1_200 }),
+    at("$child-approval-answered", { createdAt: 1_250 }),
   ];
   const state = baseState({
     decisionInvalidations: {
@@ -1154,6 +1235,29 @@ test("T-DI-16 process-mode child awareness reads parent-owned decision ledgers f
     },
   });
   writeFileSync(join(dir, "state.json"), JSON.stringify(state));
+  writeFileSync(
+    join(dir, "approvals.json"),
+    JSON.stringify({
+      version: 1,
+      approvals: [
+        {
+          id: "apr_child_answered",
+          agentId: AGENT,
+          roomId: ROOM,
+          turnId: "$turn-child",
+          tool: "Bash",
+          risk: "high",
+          status: "approved",
+          decisionMessageId: "$child-approval-answered",
+          createdAt: new Date(1_000).toISOString(),
+          decidedBy: HUMAN,
+          decidedAt: new Date(1_300).toISOString(),
+        },
+      ],
+      grants: [],
+      outbox: [],
+    }),
+  );
   const awareness = childDecisionAwareness(dir, { roomId: ROOM, agentId: AGENT, messages });
   assert.deepEqual(
     awareness.items.map((item) => item.id),
@@ -1169,7 +1273,7 @@ test("T-DI-16 process-mode child awareness reads parent-owned decision ledgers f
   assert.equal(childDecisionAwareness(dir, { roomId: "!none:localhost", agentId: AGENT, messages }), null);
 });
 
-test("T-DI-16 pendingDecisionsForAgent list, ordering, limit and awareness rendering", (t) => {
+test("T-DI-16 pendingDecisionsForAgent list, ordering, limit and awareness rendering", async (t) => {
   const env = makeEnv(t);
   const agent = env.store.agent(AGENT);
   agent.approvedTools = ["Write"];
@@ -1213,6 +1317,12 @@ test("T-DI-16 pendingDecisionsForAgent list, ordering, limit and awareness rende
   });
   const secondAsk = at("$p-second", { createdAt: now - 120 * 60_000 });
   const thirdAsk = at("$p-third", { createdAt: now - 60 * 60_000 });
+  const approvalAnsweredAsk = at("$p-approval-answer", { createdAt: now - 30 * 60_000 });
+  const approvalImplicitTool = toolAt("$p-tool-approval", {
+    tool: "Edit",
+    turnId: "$turn-approval-implicit",
+    createdAt: now - 45 * 60_000,
+  });
   const messages = [
     oldAsk,
     invalidatedAsk,
@@ -1229,6 +1339,8 @@ test("T-DI-16 pendingDecisionsForAgent list, ordering, limit and awareness rende
     statusMsg,
     secondAsk,
     thirdAsk,
+    approvalAnsweredAsk,
+    approvalImplicitTool,
   ];
   invalidateAs(env, invalidatedAsk, { admin: true, now });
   reserveDecisionAnswer({
@@ -1239,6 +1351,63 @@ test("T-DI-16 pendingDecisionsForAgent list, ordering, limit and awareness rende
     channel: "reply",
     at: now,
   });
+
+  // Approvals approved/denied but whose state mirror has not applied yet (e.g.
+  // state save failed) must still hide the decision from the pending list.
+  const explicitApproval = env.approvals.create({
+    agentId: AGENT,
+    roomId: ROOM,
+    turnId: "$turn-approval-explicit",
+    tool: "Bash",
+    risk: "high",
+    decisionMessageId: approvalAnsweredAsk.id,
+  });
+  env.approvals.decide(explicitApproval.id, { action: "allow", by: HUMAN });
+  const implicitApproval = env.approvals.create({
+    agentId: AGENT,
+    roomId: ROOM,
+    turnId: "$turn-approval-implicit",
+    tool: "Edit",
+    risk: "high",
+  });
+  env.approvals.decide(implicitApproval.id, { action: "deny", by: HUMAN });
+  const originalRecordAnswer = env.store.recordDecisionAnswer.bind(env.store);
+  env.store.recordDecisionAnswer = () => {
+    throw new Error("mirror state write failed");
+  };
+  await applyDecisionEffects({
+    store: env.store,
+    approvals: env.approvals,
+    writeAudit: env.writeAudit,
+    now,
+    messagesFor: async () => messages,
+  });
+  env.store.recordDecisionAnswer = originalRecordAnswer;
+  assert.equal(env.store.decisionAnswer(ROOM, approvalAnsweredAsk.id), null);
+  assert.equal(env.store.decisionAnswer(ROOM, approvalImplicitTool.id), null);
+  assert.equal(env.approvals.outboxEntries().length, 2);
+  assert.equal(
+    isAnsweredByApproval({
+      approvals: env.approvals,
+      roomId: ROOM,
+      target: approvalAnsweredAsk,
+      messageId: approvalAnsweredAsk.id,
+    }),
+    true,
+  );
+  const withoutApprovalsFallback = pendingDecisionsForAgent({
+    store: env.store,
+    approvals: null,
+    room: env.room,
+    agent,
+    messages,
+    now,
+    limit: 100,
+    ctx: { ...env.ctx, humanIds: [HUMAN], humanId: HUMAN },
+  });
+  const withoutApprovalsIds = withoutApprovalsFallback.items.map((item) => item.id);
+  assert.equal(withoutApprovalsIds.includes(approvalAnsweredAsk.id), true);
+  assert.equal(withoutApprovalsIds.includes(approvalImplicitTool.id), true);
 
   const all = pendingDecisionsForAgent({
     store: env.store,
@@ -1259,6 +1428,8 @@ test("T-DI-16 pendingDecisionsForAgent list, ordering, limit and awareness rende
   assert.equal(allIds.includes(nonMain.id), false);
   assert.equal(allIds.includes(legacyReplied.id), false);
   assert.equal(allIds.includes(statusMsg.id), false);
+  assert.equal(allIds.includes(approvalAnsweredAsk.id), false);
+  assert.equal(allIds.includes(approvalImplicitTool.id), false);
   assert.deepEqual(allIds, [oldAsk.id, prose.id, secondAsk.id, toolPending.id, secretAsk.id, thirdAsk.id]);
   const sortedTimes = all.items.map((item) => item.createdAt);
   assert.deepEqual(

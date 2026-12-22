@@ -38,7 +38,7 @@ function matrixEvent(id, sender, content, createdAt, extra = {}) {
   };
 }
 
-async function startFakeMatrix(seedEvents = [], { failToolApproved = false } = {}) {
+async function startFakeMatrix(seedEvents = [], { failToolApproved = false, slowEvent = null } = {}) {
   const events = seedEvents.map((event) => ({ ...event }));
   let seq = events.length;
   const sent = [];
@@ -107,6 +107,11 @@ async function startFakeMatrix(seedEvents = [], { failToolApproved = false } = {
     if (req.method === "GET" && eventMatch) {
       const roomId = decodeURIComponent(eventMatch[1]);
       const eventId = decodeURIComponent(eventMatch[2]);
+      if (slowEvent && eventId === slowEvent.eventId && !slowEvent.seen) {
+        slowEvent.seen = true;
+        slowEvent.onRequest?.();
+        await slowEvent.wait;
+      }
       const found = events.find((event) => event._roomId === roomId && event.event_id === eventId);
       if (!found) {
         res.writeHead(404, { "Content-Type": "application/json" });
@@ -325,15 +330,25 @@ async function api(base, path, { method = "GET", body, token = null, rawBody } =
 
 async function startServer(
   t,
-  { seedEvents = seedRoomEvents(), approvals = null, auth = false, failToolApproved = false } = {},
+  {
+    seedEvents = seedRoomEvents(),
+    approvals = null,
+    auth = false,
+    failToolApproved = false,
+    slowEvent = null,
+    tasks = null,
+  } = {},
 ) {
-  const matrix = await startFakeMatrix(seedEvents, { failToolApproved });
+  const matrix = await startFakeMatrix(seedEvents, { failToolApproved, slowEvent });
   const dataDir = mkdtempSync(join(tmpdir(), "agentim-di-routes-"));
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   writeState(dataDir, matrix.port, { authUsers: auth });
   if (approvals) {
     writeFileSync(join(dataDir, "approvals.json"), JSON.stringify(approvals));
+  }
+  if (tasks) {
+    writeFileSync(join(dataDir, "tasks.json"), JSON.stringify({ version: 1, tasks }, null, 2));
   }
   let tokens = {};
   if (auth) {
@@ -600,6 +615,179 @@ test("admin invalidate/restore routes, decision views, reply first-wins and audi
     true,
   );
   assert.equal(JSON.stringify(audit).includes("token-admin"), false);
+});
+
+test("T-DI-05/14 parent sender resolution covers admin invalidate and reply reservation", async (t) => {
+  const baseTime = Date.now() - 60_000;
+  const hiddenParent = (id, sender, body, offset) => ({
+    ...matrixEvent(id, sender, { msgtype: "m.text", body }, baseTime + offset),
+    _roomId: ROOM,
+    _hiddenFromPage: true,
+  });
+  const replyEvent = (id, parentId, offset) => ({
+    ...matrixEvent(
+      id,
+      AGENT,
+      {
+        msgtype: "m.text",
+        body: "请 @admin 确认是否合并这个 PR",
+        "com.agentim.schema": "1",
+        "m.relates_to": { "m.in_reply_to": { event_id: parentId } },
+      },
+      baseTime + offset,
+    ),
+    _roomId: ROOM,
+  });
+  const extra = [
+    hiddenParent("$parent-agent", AGENT, "agent parent", 11_000),
+    hiddenParent("$parent-human", HUMAN, "human parent", 12_000),
+    replyEvent("$prose-reply-agent", "$parent-agent", 13_000),
+    replyEvent("$prose-reply-human", "$parent-human", 14_000),
+    replyEvent("$prose-reply-human-pending", "$parent-human", 15_000),
+  ];
+  const { base, stateFile, auditEntries, matrix } = await startServer(t, {
+    seedEvents: [...seedRoomEvents(baseTime), ...extra],
+  });
+  const roomPath = `/api/rooms/${encodeURIComponent(ROOM)}`;
+  const invalidatePath = (id) => `${roomPath}/decisions/${encodeURIComponent(id)}/invalidate`;
+
+  const agentProseInvalidate = await api(base, invalidatePath("$prose-reply-agent"), {
+    method: "POST",
+    body: { basis: "resolved", reason: "不应失效" },
+  });
+  assert.equal(agentProseInvalidate.status, 409);
+  assert.equal(agentProseInvalidate.data.code, "not_a_decision_card");
+  assert.equal(stateFile().decisionInvalidations?.[ROOM]?.["$prose-reply-agent"], undefined);
+
+  const agentProseReply = await api(base, `${roomPath}/messages`, {
+    method: "POST",
+    body: { text: "普通回复", replyTo: "$prose-reply-agent" },
+  });
+  assert.equal(agentProseReply.status, 200);
+  assert.equal(stateFile().decisionAnswers?.[ROOM]?.["$prose-reply-agent"], undefined);
+  assert.equal(
+    auditEntries().some(
+      (entry) => entry.kind === "decision_answer_recorded" && entry.messageId === "$prose-reply-agent",
+    ),
+    false,
+  );
+  assert.equal(
+    auditEntries().some(
+      (entry) =>
+        entry.kind === "decision_answer_after_invalidation" && entry.messageId === "$prose-reply-agent",
+    ),
+    false,
+  );
+
+  const humanProseReply = await api(base, `${roomPath}/messages`, {
+    method: "POST",
+    body: { text: "允许", replyTo: "$prose-reply-human" },
+  });
+  assert.equal(humanProseReply.status, 200);
+  const humanStored = stateFile().decisionAnswers?.[ROOM]?.["$prose-reply-human"];
+  assert.equal(humanStored?.channel, "reply");
+  assert.equal(humanStored?.by, HUMAN);
+  assert.equal(humanStored?.replyMessageId, humanProseReply.data.eventId);
+
+  const humanProseInvalidate = await api(base, invalidatePath("$prose-reply-human-pending"), {
+    method: "POST",
+    body: { basis: "resolved", reason: "管理员强制失效" },
+  });
+  assert.equal(humanProseInvalidate.status, 200);
+  assert.equal(humanProseInvalidate.data.invalidation.kind, "prose");
+  assert.equal(
+    matrix.sent.some((entry) => entry.content?.body === "普通回复"),
+    true,
+    "ordinary reply was still sent",
+  );
+});
+
+test("T-DI-09/14 delayed getEvent reply rechecks invalidation and keeps awaiting task", async (t) => {
+  const baseTime = Date.now() - 60_000;
+  let releaseEvent;
+  const gate = new Promise((resolveGate) => {
+    releaseEvent = resolveGate;
+  });
+  t.after(() => releaseEvent?.());
+  let signalArrived;
+  const arrived = new Promise((resolveArrived) => {
+    signalArrived = resolveArrived;
+  });
+  const slowEvent = {
+    eventId: "$race-slow",
+    wait: gate,
+    seen: false,
+    onRequest: () => signalArrived(),
+  };
+  const raceEvent = {
+    ...matrixEvent(
+      "$race-slow",
+      AGENT,
+      {
+        msgtype: "m.text",
+        body: "并发慢卡",
+        "com.agentim.intent": "ask_human",
+        "com.agentim.question": "并发慢卡",
+        "com.agentim.schema": "1",
+      },
+      baseTime + 11_000,
+    ),
+    _roomId: ROOM,
+  };
+  const tasks = [
+    {
+      id: "task-race",
+      title: "race slow",
+      status: "awaiting",
+      owner: AGENT,
+      roomId: ROOM,
+      createdAt: new Date(baseTime).toISOString(),
+      updatedAt: new Date(baseTime).toISOString(),
+    },
+  ];
+  const { base, dataDir, stateFile, auditEntries } = await startServer(t, {
+    seedEvents: [...seedRoomEvents(baseTime), raceEvent],
+    slowEvent,
+    tasks,
+  });
+  const roomPath = `/api/rooms/${encodeURIComponent(ROOM)}`;
+  const replyPromise = api(base, `${roomPath}/messages`, {
+    method: "POST",
+    body: { text: "回答慢卡", replyTo: "$race-slow" },
+  });
+  await arrived;
+  // Row-level invalidate commits while the reply route is suspended in getEvent.
+  const invalidated = await api(
+    base,
+    `${roomPath}/decisions/${encodeURIComponent("$race-slow")}/invalidate`,
+    {
+      method: "POST",
+      body: { basis: "resolved", reason: "并发期间失效" },
+    },
+  );
+  assert.equal(invalidated.status, 200);
+  releaseEvent();
+  const reply = await replyPromise;
+  assert.equal(reply.status, 200);
+  const state = stateFile();
+  assert.ok(state.decisionInvalidations?.[ROOM]?.["$race-slow"]);
+  assert.equal(state.decisionAnswers?.[ROOM]?.["$race-slow"], undefined);
+  const tasksAfter = JSON.parse(readFileSync(join(dataDir, "tasks.json"), "utf8")).tasks ?? [];
+  assert.equal(tasksAfter.find((task) => task.id === "task-race")?.status, "awaiting");
+  const audit = auditEntries();
+  assert.equal(
+    audit.some(
+      (entry) =>
+        entry.kind === "decision_answer_after_invalidation" &&
+        entry.messageId === "$race-slow" &&
+        entry.by === HUMAN,
+    ),
+    true,
+  );
+  assert.equal(
+    audit.some((entry) => entry.kind === "decision_answer_recorded" && entry.messageId === "$race-slow"),
+    false,
+  );
 });
 
 test("approve-tool contract, runtimeSync outbox and PATCH revoke route behavior", async (t) => {

@@ -199,6 +199,7 @@ import {
   reserveDecisionAnswer,
   restoreDecisionInvalidation,
   resolveApproveToolTarget,
+  resolveReplyParentSender,
   rollbackDecisionAnswer,
 } from "./decision-invalidation.mjs";
 import { BackupManager } from "./backups.mjs";
@@ -2236,9 +2237,10 @@ async function decisionInvalidatedByAgent(payload = {}) {
     return { ok: false, status: 404, code: "not_member" };
   }
   let target = null;
+  let reader = null;
   if (messageId) {
     try {
-      const reader = await readClientFor(null);
+      reader = await readClientFor(null);
       target = await reader.getEvent(roomId, messageId);
     } catch {
       // target stays null -> rejected as not_found
@@ -2250,6 +2252,7 @@ async function decisionInvalidatedByAgent(payload = {}) {
   } catch {
     // legacy reply fallback simply unavailable
   }
+  const replyParentSender = await parentSenderForTarget(roomId, target, recentMessages, reader);
   return invalidateDecision({
     store,
     approvals,
@@ -2265,6 +2268,7 @@ async function decisionInvalidatedByAgent(payload = {}) {
     now: Date.now(),
     ctx: decisionCtxForRoom(room),
     writeAudit,
+    replyParentSender,
   });
 }
 
@@ -3250,6 +3254,18 @@ async function drainDecisionEffects() {
 
 function decisionCtxForRoom(room) {
   return decisionContext(store, room);
+}
+
+async function parentSenderForTarget(roomId, target, messages = [], client = null) {
+  const fromMessages = resolveReplyParentSender({ event: target, messages });
+  if (fromMessages || !target?.replyTo) return fromMessages;
+  if (!client || typeof client.getEvent !== "function") return null;
+  try {
+    const parent = await client.getEvent(roomId, target.replyTo);
+    return parent?.sender ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function decisionByKindForHuman(authUser, senderId = null) {
@@ -15417,8 +15433,9 @@ async function handleApi(req, res, url) {
     const basis = typeof body?.basis === "string" ? body.basis.trim() : "";
     const reason = typeof body?.reason === "string" ? body.reason.trim() : "";
     let target = null;
+    let reader = null;
     try {
-      const reader = await readClientFor(authUser);
+      reader = await readClientFor(authUser);
       target = await reader.getEvent(roomId, messageId);
     } catch {
       // target stays null -> 404 message_not_found
@@ -15429,6 +15446,7 @@ async function handleApi(req, res, url) {
     } catch {
       // legacy reply fallback simply unavailable
     }
+    const replyParentSender = await parentSenderForTarget(roomId, target, recentMessages, reader);
     const result = invalidateDecision({
       store,
       approvals,
@@ -15444,6 +15462,7 @@ async function handleApi(req, res, url) {
       now: Date.now(),
       ctx: decisionCtxForRoom(room),
       writeAudit,
+      replyParentSender,
     });
     if (!result.ok) {
       return json(res, result.status ?? 400, {
@@ -15551,32 +15570,47 @@ async function handleApi(req, res, url) {
     // message (no answer ledger entry, no awaiting-task resume). A reply to a
     // still-pending decision card reserves the shared answer before sending so
     // a concurrent invalidation cannot also win.
-    const replyDecisionState = replyTo ? store.decisionStateOf(roomId, replyTo) : null;
-    const replyInvalidated = replyDecisionState?.state === "invalidated";
+    let replyInvalidated = false;
     let answerReservation = null;
-    if (replyTo && !replyDecisionState) {
-      let target = null;
-      try {
-        target = await sender.client.getEvent(roomId, replyTo);
-      } catch {
-        // not a resolvable card target; keep legacy behavior
-      }
-      if (target) {
-        const parentSender = null;
-        const kind = decisionKindOf(target, {
-          ...decisionCtxForRoom(room),
-          replyParentSender: parentSender,
-        });
-        if (kind) {
-          const reserved = reserveDecisionAnswer({
-            store,
-            roomId,
-            messageId: replyTo,
-            actor: { id: sender.id, byKind: decisionByKindForHuman(authUser, sender.id) },
-            channel: "reply",
-            at: Date.now(),
-          });
-          if (reserved.created) answerReservation = replyTo;
+    if (replyTo) {
+      const initialReplyState = store.decisionStateOf(roomId, replyTo);
+      if (initialReplyState?.state === "invalidated") {
+        replyInvalidated = true;
+      } else if (!initialReplyState) {
+        let target = null;
+        try {
+          target = await sender.client.getEvent(roomId, replyTo);
+        } catch {
+          // not a resolvable card target; keep legacy behavior
+        }
+        // Awaiting getEvent can let a concurrent invalidate/answer commit; never
+        // act on the pre-await snapshot. Re-read, then reserve if still pending.
+        let current = store.decisionStateOf(roomId, replyTo);
+        if (current?.state === "invalidated") {
+          replyInvalidated = true;
+        } else if (target && !current) {
+          const parentSender = await parentSenderForTarget(roomId, target, [], sender.client);
+          current = store.decisionStateOf(roomId, replyTo);
+          if (current?.state === "invalidated") {
+            replyInvalidated = true;
+          } else if (!current) {
+            const kind = decisionKindOf(target, {
+              ...decisionCtxForRoom(room),
+              replyParentSender: parentSender,
+            });
+            if (kind) {
+              const reserved = reserveDecisionAnswer({
+                store,
+                roomId,
+                messageId: replyTo,
+                actor: { id: sender.id, byKind: decisionByKindForHuman(authUser, sender.id) },
+                channel: "reply",
+                at: Date.now(),
+              });
+              if (reserved.created) answerReservation = replyTo;
+              else if (reserved.invalidated) replyInvalidated = true;
+            }
+          }
         }
       }
     }

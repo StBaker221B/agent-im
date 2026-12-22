@@ -77,8 +77,26 @@ export function childDecisionAwareness(dataDir, { roomId = null, agentId = null,
         return agents.find((item) => item?.id === id) ?? null;
       },
     };
+    let approvals = null;
+    const approvalsPath = join(dataDir, "approvals.json");
+    if (existsSync(approvalsPath)) {
+      try {
+        const rawApprovals = JSON.parse(readFileSync(approvalsPath, "utf8"));
+        if (Array.isArray(rawApprovals?.approvals)) {
+          approvals = {
+            data: { approvals: rawApprovals.approvals },
+            records() {
+              return rawApprovals.approvals;
+            },
+          };
+        }
+      } catch {
+        // approvals fallback is best-effort; ledger state still filters
+      }
+    }
     return pendingDecisionsForAgent({
       store,
+      approvals,
       room,
       agent,
       messages: Array.isArray(messages) ? messages : [],

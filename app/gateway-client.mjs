@@ -88,6 +88,7 @@ export class GatewayClient {
     transportFactory = null,
     autoRestart = false,
     restartDelayMs = 2_000,
+    experienceService = null,
   } = {}) {
     if (!transport) throw new Error("GatewayClient requires a transport");
     if (!dataDir) throw new Error("GatewayClient requires dataDir");
@@ -108,6 +109,7 @@ export class GatewayClient {
 
     this.engine = { agents: this.#engineAgents };
     this.runtimes = new Map();
+    this.experienceService = experienceService;
     const client = this;
     this.gateway = {
       get running() {
@@ -680,6 +682,7 @@ export function createGatewayClient({
   transportFactory = null,
   autoRestart = false,
   restartDelayMs = 2_000,
+  experienceService = null,
 } = {}) {
   let childProcess = child;
   let channel = transport;
@@ -737,5 +740,6 @@ export function createGatewayClient({
     transportFactory: effectiveFactory,
     autoRestart: Boolean(autoRestart || effectiveFactory),
     restartDelayMs,
+    experienceService,
   });
 }

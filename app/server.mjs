@@ -237,6 +237,7 @@ import { createOrcaWorkspace } from "./orca-workspaces.mjs";
 import { resolveExecution } from "./execution-context.mjs";
 import { createMatrixAdmin } from "./matrix-admin.mjs";
 import { createHost, tenantAuditWriter } from "./gateway-host.mjs";
+import { createExperienceRuntime, createIssueSink } from "./experience-wiring.mjs";
 import { AuditLog } from "../engine/src/audit.mjs";
 import { createGatewayClient } from "./gateway-client.mjs";
 import { gatewayModeFromEnv } from "./gateway-config.mjs";
@@ -2187,9 +2188,14 @@ function goalAwarenessFor({ roomId = null, agentId = null } = {}) {
     .map((goal) => ({ ...goal, progress: goalProgress(goal, allTasks), ownerName: goalOwnerName(goal) }));
 }
 
+const experienceIssueSink = createIssueSink(issues);
 const hostHandlers = {
   taskProvider: taskAwarenessFor,
   goalProvider: goalAwarenessFor,
+  experienceIssue: (payload) => {
+    if (payload?.issue) experienceIssueSink?.(payload.issue);
+    return { ok: true };
+  },
   onEvent: (event) => {
     if (event?.type === "progress") {
       observeAgentEvent(event);
@@ -2254,11 +2260,29 @@ const gatewayAudit = tenantAuditWriter({
   resolveTenant: (entry) => auditTenantFor(entry),
   write: (entry) => fileAudit.write(entry),
 });
+const processExperienceService =
+  gatewayMode === "process"
+    ? createExperienceRuntime({
+        dataDir,
+        store,
+        audit: gatewayAudit,
+        enabled: process.env.AGENT_IM_LEARNING === "1",
+        tasks: () => tasks.list(),
+        issueStore: issues,
+        agentHomeFor: (agentId) => {
+          const agent = store.agent(agentId);
+          if (!agent) return null;
+          return agent.agentHome ?? join(dataDir, "agents", agent.name);
+        },
+        log,
+      })
+    : null;
 const host =
   gatewayMode === "process"
     ? createGatewayClient({
         dataDir,
         kinds,
+        experienceService: processExperienceService,
         toolGate: {
           url: `http://127.0.0.1:${port}/api/agent-tools/gate`,
           peerUrl: `${nodeEndpoint}/api/agent-tools/gate`,

@@ -12,6 +12,27 @@ function normalizeAudit(audit) {
   return () => {};
 }
 
+export function createIssueSink(issueStore) {
+  if (!issueStore || typeof issueStore.create !== "function") return null;
+  return (issue) => {
+    const severity = ["low", "medium", "high", "critical"].includes(issue?.severity)
+      ? issue.severity
+      : "high";
+    const code = String(issue?.code ?? "experience_issue").slice(0, 80);
+    const agentId = issue?.agentId ?? null;
+    issueStore.create({
+      source: "experience",
+      severity,
+      message: String(issue?.message ?? "experience ledger issue").slice(0, 400),
+      details: {
+        code,
+        agentId,
+        fingerprint: `${agentId ?? "agent"}:${code}`,
+      },
+    });
+  };
+}
+
 export function createExperienceRuntime({
   dataDir,
   store,
@@ -27,28 +48,7 @@ export function createExperienceRuntime({
 } = {}) {
   const featureOn = Boolean(enabled);
   const auditFn = normalizeAudit(audit);
-  const issuesFn =
-    typeof issues === "function"
-      ? issues
-      : issueStore && typeof issueStore.create === "function"
-        ? (issue) => {
-            const severity = ["low", "medium", "high", "critical"].includes(issue?.severity)
-              ? issue.severity
-              : "high";
-            const code = String(issue?.code ?? "experience_issue").slice(0, 80);
-            const agentId = issue?.agentId ?? null;
-            issueStore.create({
-              source: "experience",
-              severity,
-              message: String(issue?.message ?? "experience ledger issue").slice(0, 400),
-              details: {
-                code,
-                agentId,
-                fingerprint: `${agentId ?? "agent"}:${code}`,
-              },
-            });
-          }
-        : null;
+  const issuesFn = typeof issues === "function" ? issues : createIssueSink(issueStore);
   const services = new Map();
   const resolveHome =
     typeof agentHomeFor === "function"

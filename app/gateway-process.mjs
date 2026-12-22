@@ -190,6 +190,11 @@ export async function startGatewayProcess({
       onArtifact: (payload) => callParent("onArtifact", payload),
       taskProvider: (payload) => childTaskAwareness(dataDir, payload),
       goalProvider: (payload) => childGoalAwareness(dataDir, payload),
+      issueSink: (issue) => {
+        callParent("experienceIssue", { issue }).catch((err) =>
+          log(`experience issue report failed: ${err.message}`),
+        );
+      },
       executionProvider: (payload) => callParent("resolveExecution", payload),
       onLeaseRenew: (payload) => callParent("renewLease", payload),
       onLeaseRelease: (payload) => callParent("releaseLease", payload),

@@ -17,7 +17,7 @@ import {
   writeSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { writeFileAtomic } from "../engine/src/atomic-write.mjs";
 import {
   EXPERIENCE_LIMITS,
@@ -43,12 +43,19 @@ import {
   statsForItems,
   tombstoneMatches,
 } from "./experience-policy.mjs";
+import {
+  deriveCatchupTaskEntries,
+  deriveTaskOutcomeCandidate,
+  deriveTaskVerificationCandidate,
+  latestTaskVerification,
+} from "./task-wiring.mjs";
 
 const MEMORY_DIR = "memory";
 const LOG_NAME = "experience.log.jsonl";
 const SNAPSHOT_NAME = "experience.json";
 const COMMITS_NAME = "experience.commits.json";
 const PENDING_NAME = "experience.pending.jsonl";
+const CATCHUP_STATE_NAME = "experience.catchup.json";
 const MIRROR_NAME = join("knowledge", "auto-experience.md");
 const ARCHIVE_DIR = "experience-archive";
 const ROTATED_LOG_PREFIX = "experience.log.";
@@ -93,7 +100,7 @@ function emptyMeta(now) {
   return {
     lastHandoffAt: new Date(now).toISOString(),
     catchup: null,
-    lastReflectAt: null,
+    lastReflectAt: new Date(now).toISOString(),
     llm: { day: null, count: 0 },
     tombstones: [],
     triggers: {},
@@ -196,6 +203,7 @@ export class ExperienceStore {
     this.snapshotPath = join(this.memoryDir, SNAPSHOT_NAME);
     this.commitsPath = join(this.memoryDir, COMMITS_NAME);
     this.pendingPath = join(this.memoryDir, PENDING_NAME);
+    this.catchupStatePath = join(this.memoryDir, CATCHUP_STATE_NAME);
     this.mirrorPath = join(agentHome, MIRROR_NAME);
     this.archiveDir = join(agentHome, ARCHIVE_DIR);
     this.state = {
@@ -211,6 +219,10 @@ export class ExperienceStore {
       this.#loadReadOnly();
     } else {
       this.#load();
+      // A healthy writable ledger has no read-only catch-up to resume; drop a
+      // stale sidecar from an earlier corruption so a later read-only episode
+      // cannot inherit its cursor.
+      if (!this.state.readOnly) this.clearReadOnlyCatchupState();
     }
   }
 
@@ -241,6 +253,7 @@ export class ExperienceStore {
     now = this.now(),
     items = this.state.items,
     meta = this.state.meta,
+    cloneItems = true,
   } = {}) {
     const snapshot = {
       schema: EXPERIENCE_SCHEMA,
@@ -251,7 +264,7 @@ export class ExperienceStore {
       items: [...items.values()]
         .filter((item) => item && item.status !== "forgotten")
         .sort((a, b) => Number(a.seq) - Number(b.seq) || String(a.id).localeCompare(String(b.id)))
-        .map((item) => clone(item)),
+        .map((item) => (cloneItems ? clone(item) : item)),
       meta: {
         ...clone(meta),
         triggers: pruneTriggers(clone(meta?.triggers ?? {})),
@@ -263,15 +276,15 @@ export class ExperienceStore {
 
   #writeSnapshot(options = {}) {
     mkdirSync(this.memoryDir, { recursive: true });
-    const snapshot = this.#snapshotObject(options);
-    writeFileAtomic(this.snapshotPath, `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
+    const snapshot = this.#snapshotObject({ cloneItems: false, ...options });
+    writeFileAtomic(this.snapshotPath, `${JSON.stringify(snapshot)}\n`, "utf8");
     return snapshot;
   }
 
   #writeCommits() {
     mkdirSync(this.memoryDir, { recursive: true });
     const payload = { triggers: pruneTriggers(clone(this.state.meta.triggers ?? {})) };
-    writeFileAtomic(this.commitsPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+    writeFileAtomic(this.commitsPath, `${JSON.stringify(payload)}\n`, "utf8");
   }
 
   #readLogLines(path = this.logPath) {
@@ -688,6 +701,40 @@ export class ExperienceStore {
     return record ? clone(record) : null;
   }
 
+  updateMeta(patch = {}, { now = this.now() } = {}) {
+    if (this.readOnlyMode || this.state.readOnly) {
+      throw Object.assign(new Error("experience ledger is read-only"), {
+        code: "experience_read_only",
+        status: 409,
+      });
+    }
+    const next = { ...this.state.meta };
+    for (const key of ["lastHandoffAt", "catchup", "lastReflectAt", "llm"]) {
+      if (Object.prototype.hasOwnProperty.call(patch, key)) next[key] = clone(patch[key]);
+    }
+    this.state.meta = next;
+    this.#writeSnapshot({ now });
+    return this.meta();
+  }
+
+  recordTrigger(trigger, { at = new Date(this.now()).toISOString(), ids = [], result = "committed" } = {}) {
+    if (!trigger) return null;
+    if (this.readOnlyMode || this.state.readOnly) {
+      throw Object.assign(new Error("experience ledger is read-only"), {
+        code: "experience_read_only",
+        status: 409,
+      });
+    }
+    const existing = this.state.meta.triggers[trigger];
+    const nextIds = [...new Set([...(existing?.ids ?? []), ...(ids ?? []).map(String)])];
+    delete this.state.meta.triggers[trigger];
+    this.state.meta.triggers[trigger] = { at, result, ids: nextIds };
+    this.state.meta.triggers = pruneTriggers(this.state.meta.triggers);
+    this.#writeSnapshot({ now: this.now() });
+    this.#writeCommits();
+    return clone(this.state.meta.triggers[trigger]);
+  }
+
   snapshot({ includeTriggers = true } = {}) {
     const object = this.#snapshotObject({ now: this.now() });
     if (!includeTriggers) {
@@ -721,7 +768,10 @@ export class ExperienceStore {
     };
   }
 
-  appendEvents(drafts, { now = this.now(), tombstones = undefined, trigger = null } = {}) {
+  appendEvents(
+    drafts,
+    { now = this.now(), tombstones = undefined, trigger = null, metaPatch = null, writeCommits = true } = {},
+  ) {
     if (this.readOnlyMode || this.state.readOnly) {
       throw Object.assign(new Error("experience ledger is read-only"), {
         code: "experience_read_only",
@@ -788,9 +838,40 @@ export class ExperienceStore {
     if (tombstones !== undefined) {
       this.state.meta.tombstones = clone(tombstones);
     }
+    if (metaPatch && typeof metaPatch === "object") {
+      for (const key of ["lastHandoffAt", "catchup", "lastReflectAt", "llm"]) {
+        if (Object.prototype.hasOwnProperty.call(metaPatch, key)) {
+          this.state.meta[key] = clone(metaPatch[key]);
+        }
+      }
+    }
     this.#writeSnapshot({ now });
-    this.#writeCommits();
+    if (writeCommits !== false) this.#writeCommits();
     return events.map((event) => clone(event));
+  }
+
+  flushCommits() {
+    if (this.readOnlyMode || this.state.readOnly) return;
+    this.#writeCommits();
+  }
+
+  pendingRecords() {
+    if (!existsSync(this.pendingPath)) return [];
+    try {
+      return readFileSync(this.pendingPath, "utf8")
+        .split("\n")
+        .filter((line) => line.trim())
+        .map((line) => {
+          try {
+            return JSON.parse(line);
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
   }
 
   writePending(record) {
@@ -816,8 +897,19 @@ export class ExperienceStore {
         // ignore unreadable pending file
       }
     }
-    existing.push(clone(record));
-    while (existing.length > EXPERIENCE_LIMITS.pendingEntries) existing.shift();
+    const nextRecord = clone(record);
+    if (nextRecord.trigger && existing.some((entry) => entry?.trigger === nextRecord.trigger)) {
+      this.state.pending = existing;
+      return existing.length;
+    }
+    if (existing.length >= EXPERIENCE_LIMITS.pendingEntries) {
+      this.state.pending = existing;
+      throw Object.assign(new Error("experience pending buffer is full"), {
+        code: "experience_pending_full",
+        status: 409,
+      });
+    }
+    existing.push(nextRecord);
     mkdirSync(dirname(this.pendingPath), { recursive: true });
     writeFileAtomic(
       this.pendingPath,
@@ -826,6 +918,52 @@ export class ExperienceStore {
     );
     this.state.pending = existing;
     return existing.length;
+  }
+
+  readOnlyCatchupState() {
+    if (!existsSync(this.catchupStatePath)) return null;
+    try {
+      const raw = JSON.parse(readFileSync(this.catchupStatePath, "utf8"));
+      if (!raw || typeof raw !== "object") return null;
+      const lastHandoffAt =
+        typeof raw.lastHandoffAt === "string" && Number.isFinite(Date.parse(raw.lastHandoffAt))
+          ? raw.lastHandoffAt
+          : null;
+      const catchup =
+        raw.catchup &&
+        typeof raw.catchup === "object" &&
+        typeof raw.catchup.beforeAt === "string" &&
+        Number.isFinite(Date.parse(raw.catchup.beforeAt))
+          ? clone(raw.catchup)
+          : null;
+      return { lastHandoffAt, catchup };
+    } catch {
+      return null;
+    }
+  }
+
+  writeReadOnlyCatchupState({ lastHandoffAt = null, catchup = null } = {}) {
+    if (this.readOnlyMode) {
+      throw Object.assign(new Error("experience ledger is read-only"), {
+        code: "experience_read_only",
+        status: 409,
+      });
+    }
+    mkdirSync(this.memoryDir, { recursive: true });
+    writeFileAtomic(
+      this.catchupStatePath,
+      `${JSON.stringify({ version: 1, lastHandoffAt, catchup }, null, 2)}\n`,
+      "utf8",
+    );
+    return { lastHandoffAt, catchup };
+  }
+
+  clearReadOnlyCatchupState() {
+    try {
+      rmSync(this.catchupStatePath, { force: true });
+    } catch {
+      // ignore
+    }
   }
 
   pendingEntries() {
@@ -840,13 +978,39 @@ export class ExperienceStore {
     }
   }
 
+  ensureMirrorMigration({ now = this.now() } = {}) {
+    if (this.readOnlyMode || this.state.readOnly) return null;
+    if (!existsSync(this.mirrorPath)) return null;
+    const existing = readFileSync(this.mirrorPath, "utf8");
+    const firstLine = String(existing).split(/\r?\n/, 1)[0] ?? "";
+    if (firstLine.includes(MIRROR_MANAGED_HEADER)) return null;
+    const dir = dirname(this.mirrorPath);
+    let target = join(dir, "auto-experience.user.md");
+    if (existsSync(target)) {
+      const stem = `auto-experience.user.${fileTimestamp(now)}`;
+      target = join(dir, `${stem}.md`);
+      let counter = 1;
+      while (existsSync(target)) {
+        target = join(dir, `${stem}-${counter}.md`);
+        counter += 1;
+      }
+    }
+    renameSync(this.mirrorPath, target);
+    this.#audit("knowledge_migrated", {
+      from: "auto-experience.md",
+      to: basename(target),
+    });
+    return basename(target);
+  }
+
   writeMirror({ now = this.now() } = {}) {
     if (this.readOnlyMode) return { ok: false, reason: "read_only" };
     try {
+      const migrated = this.ensureMirrorMigration({ now });
       const markdown = renderExperienceMirror(this.items(), { now });
       mkdirSync(dirname(this.mirrorPath), { recursive: true });
       writeFileAtomic(this.mirrorPath, `${markdown}\n`, "utf8");
-      return { ok: true, path: this.mirrorPath };
+      return { ok: true, path: this.mirrorPath, ...(migrated ? { migrated } : {}) };
     } catch (err) {
       this.#audit("experience_mirror_failed", {
         reason: String(err?.code ?? err?.name ?? "mirror_write_failed").slice(0, 80),
@@ -960,6 +1124,7 @@ export class ExperienceStore {
     } catch {
       // ignore
     }
+    this.clearReadOnlyCatchupState();
     this.writeMirror({ now });
     this.#audit("experience_purged", {
       count: archivedItems,
@@ -986,6 +1151,7 @@ export class ExperienceService {
     issues = null,
     agents = null,
     roomKinds = {},
+    tasks = null,
     rotation,
   } = {}) {
     this.agentId = agentId;
@@ -995,6 +1161,7 @@ export class ExperienceService {
     this.issues = typeof issues === "function" ? issues : null;
     this.agents = agents;
     this.roomKinds = roomKinds ?? {};
+    this.tasksProvider = tasks;
     this.agentHome = agentHome;
     this.rotationOptions = rotation;
     this._store = null;
@@ -1004,7 +1171,7 @@ export class ExperienceService {
   }
 
   #createStore({ readOnly = false } = {}) {
-    return new ExperienceStore({
+    const store = new ExperienceStore({
       agentHome: this.agentHome,
       agentId: this.agentId,
       now: this.now,
@@ -1012,6 +1179,16 @@ export class ExperienceService {
       rotation: this.rotationOptions,
       readOnly,
     });
+    if (!readOnly) {
+      try {
+        store.ensureMirrorMigration({ now: this.now() });
+      } catch (err) {
+        this.#audit("experience_mirror_failed", {
+          reason: String(err?.code ?? err?.name ?? "mirror_migration_failed").slice(0, 80),
+        });
+      }
+    }
+    return store;
   }
 
   #hasLedgerFiles() {
@@ -1069,8 +1246,21 @@ export class ExperienceService {
     return this.store.version + 1;
   }
 
+  #agentsNow() {
+    return typeof this.agents === "function" ? this.agents() : this.agents;
+  }
+
+  #roomKindsNow() {
+    return typeof this.roomKinds === "function" ? this.roomKinds() : (this.roomKinds ?? {});
+  }
+
+  #taskList() {
+    if (typeof this.tasksProvider === "function") return this.tasksProvider() ?? [];
+    return Array.isArray(this.tasksProvider) ? this.tasksProvider : [];
+  }
+
   #humanSource(by, seq, now) {
-    const principal = resolvePrincipal(by, { agents: this.agents });
+    const principal = resolvePrincipal(by, { agents: this.#agentsNow() });
     const userId = principal.startsWith("user:") ? principal.slice(5) : principal;
     return {
       type: "human",
@@ -1137,7 +1327,18 @@ export class ExperienceService {
     if (updates.length || capacity.removeIds.length) this.#mirrorBestEffort();
   }
 
-  #commitCandidate(raw, { trigger = null, now, by = "system", manual = false } = {}) {
+  #commitCandidate(
+    raw,
+    {
+      trigger = null,
+      now,
+      by = "system",
+      manual = false,
+      lightweight = false,
+      metaPatch = null,
+      skipCommits = false,
+    } = {},
+  ) {
     if (trigger) {
       const record = this.store.triggerRecord(trigger);
       if (record) {
@@ -1164,8 +1365,8 @@ export class ExperienceService {
     const evaluated = evaluateCandidate(raw, {
       agentId: this.agentId,
       now,
-      agents: this.agents,
-      roomKinds: this.roomKinds,
+      agents: this.#agentsNow(),
+      roomKinds: this.#roomKindsNow(),
     });
     if (!evaluated.ok) {
       if (manual && evaluated.reason === "secret") {
@@ -1273,6 +1474,8 @@ export class ExperienceService {
         now,
         tombstones: plan.tombstones,
         trigger,
+        metaPatch,
+        writeCommits: !skipCommits,
       });
     } catch (err) {
       this.#audit("experience_commit_failed", {
@@ -1350,15 +1553,17 @@ export class ExperienceService {
       suppressed: 0,
       version: this.store.version,
     });
-    this.#sweepLifecycle(now);
-    this.#mirrorBestEffort();
-    try {
-      this.store.maybeRotate({ now });
-    } catch (err) {
-      this.#audit("experience_commit_failed", {
-        reason: "rotation",
-        error: String(err?.code ?? err?.name ?? "error").slice(0, 80),
-      });
+    if (!lightweight) {
+      this.#sweepLifecycle(now);
+      this.#mirrorBestEffort();
+      try {
+        this.store.maybeRotate({ now });
+      } catch (err) {
+        this.#audit("experience_commit_failed", {
+          reason: "rotation",
+          error: String(err?.code ?? err?.name ?? "error").slice(0, 80),
+        });
+      }
     }
     return {
       action: plan.action,
@@ -1369,6 +1574,577 @@ export class ExperienceService {
       reason: evaluated.reason ?? plan.reason ?? null,
       version: this.store.version,
     };
+  }
+
+  #experienceCounts(result, totals) {
+    if (!result) return;
+    if (result.duplicate || result.action === "duplicate") {
+      totals.deduped += 1;
+      return;
+    }
+    if (["create", "merge", "supersede", "conflict"].includes(result.action)) {
+      totals.proposed += 1;
+      if (result.item?.status === "active") totals.activated += 1;
+      return;
+    }
+    if (result.action === "reject") totals.rejected += 1;
+    else if (result.action === "suppress") totals.suppressed += 1;
+  }
+
+  #selectCatchupTasks(beforeAt, cursor) {
+    const beforeMs = Date.parse(beforeAt);
+    if (!Number.isFinite(beforeMs)) return [];
+    const cursorMs = cursor?.cursorUpdatedAt ? Date.parse(cursor.cursorUpdatedAt) : NaN;
+    const cursorId = cursor?.cursorId ?? "\uffff";
+    return this.#taskList()
+      .filter((task) => {
+        if (!task || task.owner !== this.agentId) return false;
+        if (!["done", "blocked", "failed"].includes(task.status)) return false;
+        if (task.intervalMinutes > 0 || task.cron) return false;
+        const updated = Date.parse(task.updatedAt ?? "");
+        if (!Number.isFinite(updated) || updated > beforeMs) return false;
+        if (cursor?.cursorUpdatedAt && Number.isFinite(cursorMs)) {
+          if (updated < cursorMs) return false;
+          if (updated === cursorMs && String(task.id) <= String(cursorId)) return false;
+        }
+        return true;
+      })
+      .sort(
+        (left, right) =>
+          Date.parse(left.updatedAt) - Date.parse(right.updatedAt) ||
+          String(left.id).localeCompare(String(right.id)),
+      );
+  }
+
+  #runCatchup({ handoffAt, now, totals }) {
+    const store = this.store;
+    const startedMs = this.now();
+    let processed = 0;
+    let skipped = 0;
+    let failed = false;
+    let round = store.meta().catchup;
+    let lastKnown = round
+      ? { beforeAt: round.beforeAt, cursorUpdatedAt: round.cursorUpdatedAt, cursorId: round.cursorId }
+      : null;
+    const budgetLeft = () => processed + skipped < 50 && this.now() - startedMs < 250;
+    while (true) {
+      if (!round) {
+        if (!budgetLeft()) break;
+        const meta = store.meta();
+        const lastAt = meta.lastHandoffAt;
+        if (!handoffAt || (lastAt && Date.parse(handoffAt) <= Date.parse(lastAt))) break;
+        round = {
+          beforeAt: handoffAt,
+          cursorUpdatedAt: lastAt ?? new Date(0).toISOString(),
+          cursorId: "\uffff",
+          startedAt: new Date(now).toISOString(),
+        };
+        try {
+          store.updateMeta({ catchup: round });
+        } catch {
+          failed = true;
+          break;
+        }
+        lastKnown = {
+          beforeAt: round.beforeAt,
+          cursorUpdatedAt: round.cursorUpdatedAt,
+          cursorId: round.cursorId,
+        };
+      }
+      let candidates = this.#selectCatchupTasks(round.beforeAt, round);
+      while (candidates.length && budgetLeft()) {
+        const task = candidates[0];
+        const entries = deriveCatchupTaskEntries({
+          task,
+          agentId: this.agentId,
+          agents: this.#agentsNow(),
+          now,
+          roomId: task.roomId ?? null,
+        });
+        const record = latestTaskVerification(task);
+        const pendingEntries = [];
+        if (entries.verification && record) {
+          pendingEntries.push({
+            raw: entries.verification,
+            trigger: `verify:${task.id}:${record.at}`,
+          });
+        }
+        if (entries.outcome) {
+          pendingEntries.push({
+            raw: entries.outcome,
+            trigger: `task:${task.id}:${task.status}:${task.updatedAt}`,
+          });
+        }
+        let taskFailed = false;
+        const nextRound = { ...round, cursorUpdatedAt: task.updatedAt, cursorId: task.id };
+        let cursorPersisted = false;
+        if (!pendingEntries.length) {
+          skipped += 1;
+          try {
+            round = nextRound;
+            store.updateMeta({ catchup: round });
+          } catch {
+            failed = true;
+            break;
+          }
+          lastKnown = {
+            beforeAt: round.beforeAt,
+            cursorUpdatedAt: round.cursorUpdatedAt,
+            cursorId: round.cursorId,
+          };
+          candidates = this.#selectCatchupTasks(round.beforeAt, round);
+          continue;
+        }
+        for (let index = 0; index < pendingEntries.length; index += 1) {
+          const entry = pendingEntries[index];
+          const isLast = index === pendingEntries.length - 1;
+          const committed = this.#commitCandidate(entry.raw, {
+            trigger: entry.trigger,
+            now,
+            by: "system",
+            lightweight: true,
+            metaPatch: isLast ? { catchup: nextRound } : null,
+            skipCommits: true,
+          });
+          this.#experienceCounts(committed, totals);
+          if (["failed", "pending"].includes(committed.action)) {
+            taskFailed = true;
+            break;
+          }
+          if (isLast && ["create", "merge", "supersede", "conflict"].includes(committed.action)) {
+            cursorPersisted = true;
+          }
+        }
+        if (taskFailed) {
+          failed = true;
+          break;
+        }
+        round = nextRound;
+        lastKnown = {
+          beforeAt: round.beforeAt,
+          cursorUpdatedAt: round.cursorUpdatedAt,
+          cursorId: round.cursorId,
+        };
+        if (!cursorPersisted) {
+          try {
+            store.updateMeta({ catchup: round });
+          } catch {
+            failed = true;
+            break;
+          }
+        }
+        processed += 1;
+        candidates = this.#selectCatchupTasks(round.beforeAt, round);
+      }
+      if (failed) {
+        try {
+          store.updateMeta({ catchup: round });
+        } catch {
+          // keep the last persisted cursor
+        }
+        break;
+      }
+      if (!candidates.length) {
+        const metaNow = store.meta();
+        const nextLast =
+          !metaNow.lastHandoffAt || Date.parse(round.beforeAt) > Date.parse(metaNow.lastHandoffAt)
+            ? round.beforeAt
+            : metaNow.lastHandoffAt;
+        try {
+          store.updateMeta({ lastHandoffAt: nextLast, catchup: null });
+        } catch {
+          failed = true;
+          break;
+        }
+        lastKnown = null;
+        round = null;
+        const moreHandoff = handoffAt && (!nextLast || Date.parse(handoffAt) > Date.parse(nextLast));
+        if (!budgetLeft() || !moreHandoff) break;
+        continue;
+      }
+      try {
+        store.updateMeta({ catchup: round });
+      } catch {
+        // cursor is already persisted after the last successful task
+      }
+      break;
+    }
+    const metaFinal = store.meta();
+    const finalRound = metaFinal.catchup;
+    return {
+      processed,
+      skipped,
+      completed: finalRound === null,
+      failed,
+      beforeAt: finalRound?.beforeAt ?? lastKnown?.beforeAt ?? handoffAt ?? null,
+      cursorUpdatedAt: finalRound?.cursorUpdatedAt ?? null,
+      cursorId: finalRound?.cursorId ?? null,
+      remaining: finalRound ? this.#selectCatchupTasks(finalRound.beforeAt, finalRound).length : 0,
+    };
+  }
+
+  #runReadOnlyCatchup({ handoffAt, now }) {
+    const store = this.store;
+    const meta = store.meta();
+    const persisted = store.readOnlyCatchupState();
+    const lastHandoffAt =
+      [persisted?.lastHandoffAt, meta.lastHandoffAt]
+        .filter(Boolean)
+        .sort((left, right) => Date.parse(right) - Date.parse(left))[0] ?? null;
+    let round = persisted?.catchup ?? meta.catchup ?? null;
+    if (!round) {
+      if (!handoffAt || (lastHandoffAt && Date.parse(handoffAt) <= Date.parse(lastHandoffAt))) {
+        return {
+          processed: 0,
+          skipped: 0,
+          pending: 0,
+          completed: false,
+          failed: false,
+          readOnly: true,
+          capacityFull: false,
+          beforeAt: handoffAt ?? null,
+          cursorUpdatedAt: null,
+          cursorId: null,
+          remaining: 0,
+        };
+      }
+      round = {
+        beforeAt: handoffAt,
+        cursorUpdatedAt: lastHandoffAt ?? new Date(0).toISOString(),
+        cursorId: "\uffff",
+        startedAt: new Date(now).toISOString(),
+      };
+    }
+    // A read-only ledger cannot persist meta.catchup, so the scan cursor needs
+    // its own durable sidecar. Without it, tasks with no candidate (and
+    // candidates beyond the pending buffer) would be rescanned forever.
+    store.writeReadOnlyCatchupState({ lastHandoffAt, catchup: round });
+    const startedMs = this.now();
+    let processed = 0;
+    let skipped = 0;
+    let pending = 0;
+    let capacityFull = false;
+    let failed = false;
+    const pendingTriggers = new Set(
+      store
+        .pendingRecords()
+        .map((entry) => entry?.trigger)
+        .filter(Boolean),
+    );
+    const alreadyHandled = (trigger) => pendingTriggers.has(trigger) || Boolean(store.triggerRecord(trigger));
+    const entriesForTask = (task) => {
+      const entries = deriveCatchupTaskEntries({
+        task,
+        agentId: this.agentId,
+        agents: this.#agentsNow(),
+        now,
+        roomId: task.roomId ?? null,
+      });
+      const record = latestTaskVerification(task);
+      const out = [];
+      if (entries.verification && record) {
+        out.push({
+          raw: entries.verification,
+          trigger: `verify:${task.id}:${record.at}`,
+        });
+      }
+      if (entries.outcome) {
+        out.push({
+          raw: entries.outcome,
+          trigger: `task:${task.id}:${task.status}:${task.updatedAt}`,
+        });
+      }
+      return out;
+    };
+    let candidates = this.#selectCatchupTasks(round.beforeAt, round);
+    while (candidates.length && processed + skipped < 50 && this.now() - startedMs < 250) {
+      const task = candidates[0];
+      const entriesToQueue = entriesForTask(task);
+      if (!entriesToQueue.length) {
+        skipped += 1;
+        round = { ...round, cursorUpdatedAt: task.updatedAt, cursorId: task.id };
+        candidates = this.#selectCatchupTasks(round.beforeAt, round);
+        continue;
+      }
+      const freshEntries = entriesToQueue.filter((entry) => !alreadyHandled(entry.trigger));
+      if (!freshEntries.length) {
+        round = { ...round, cursorUpdatedAt: task.updatedAt, cursorId: task.id };
+        candidates = this.#selectCatchupTasks(round.beforeAt, round);
+        continue;
+      }
+      for (const entry of freshEntries) {
+        try {
+          const result = this.#commitCandidate(entry.raw, {
+            trigger: entry.trigger,
+            now,
+            by: "system",
+            lightweight: true,
+          });
+          if (result.action === "pending") {
+            pending += 1;
+            pendingTriggers.add(entry.trigger);
+          }
+        } catch (err) {
+          if (err?.code === "experience_pending_full") {
+            capacityFull = true;
+            break;
+          }
+          const issue = {
+            severity: "high",
+            code: "experience_read_only",
+            agentId: this.agentId,
+            message: "experience ledger is read-only; candidate pending write failed",
+          };
+          this.issues?.(issue);
+          this.#audit("experience_commit_failed", {
+            reason: "read_only_pending",
+            trigger: entry.trigger,
+          });
+          // Transient pending write failure: stop before this task so the cursor
+          // is neither advanced nor cleared and the task is retried after recovery.
+          failed = true;
+          break;
+        }
+      }
+      if (capacityFull || failed) break;
+      processed += 1;
+      round = { ...round, cursorUpdatedAt: task.updatedAt, cursorId: task.id };
+      candidates = this.#selectCatchupTasks(round.beforeAt, round);
+    }
+    const remaining = candidates.length;
+    if (!failed && !remaining) {
+      const nextLast =
+        !lastHandoffAt || Date.parse(round.beforeAt) > Date.parse(lastHandoffAt)
+          ? round.beforeAt
+          : lastHandoffAt;
+      store.writeReadOnlyCatchupState({ lastHandoffAt: nextLast, catchup: null });
+      return {
+        processed,
+        skipped,
+        pending,
+        completed: false,
+        failed: false,
+        readOnly: true,
+        capacityFull: false,
+        beforeAt: round.beforeAt,
+        cursorUpdatedAt: null,
+        cursorId: null,
+        remaining: 0,
+      };
+    }
+    store.writeReadOnlyCatchupState({ lastHandoffAt, catchup: round });
+    if (capacityFull) {
+      this.issues?.({
+        severity: "high",
+        code: "experience_pending_full",
+        agentId: this.agentId,
+        message: `experience pending buffer is full (limit ${EXPERIENCE_LIMITS.pendingEntries}); read-only catch-up stopped with ${remaining} task(s) remaining`,
+      });
+    }
+    return {
+      processed,
+      skipped,
+      pending,
+      completed: false,
+      failed,
+      readOnly: true,
+      capacityFull,
+      beforeAt: round.beforeAt,
+      cursorUpdatedAt: round.cursorUpdatedAt,
+      cursorId: round.cursorId,
+      remaining,
+    };
+  }
+
+  observeHandoff({
+    agentId = null,
+    structuredArchivePath = null,
+    structured = null,
+    reason = "manual",
+    now = this.now(),
+  } = {}) {
+    return this.#enqueue(() => {
+      if (!this.isEnabled()) {
+        return { skipped: true, reason: "learning_disabled", version: null };
+      }
+      if (agentId && agentId !== this.agentId) {
+        throw experienceError("agent mismatch", { status: 400, code: "invalid_request" });
+      }
+      const store = this.store;
+      const archiveName = structuredArchivePath
+        ? basename(String(structuredArchivePath))
+        : `handoff-${new Date(now).toISOString().replace(/[:.]/g, "-")}.json`;
+      const handoffKey = `handoff:${archiveName}`;
+      const existing = store.triggerRecord(handoffKey);
+      const metaBefore = store.meta();
+      const readOnlyCatchup = store.readOnly ? store.readOnlyCatchupState() : null;
+      if (existing && !metaBefore.catchup && !readOnlyCatchup?.catchup) {
+        return {
+          duplicate: true,
+          trigger: handoffKey,
+          version: store.version,
+          proposed: 0,
+          activated: 0,
+          deduped: 0,
+        };
+      }
+      const totals = { proposed: 0, activated: 0, deduped: 0, rejected: 0, suppressed: 0 };
+      const handoffAt = existing ? null : (structured?.generatedAt ?? new Date(now).toISOString());
+      const catchup = store.readOnly
+        ? this.#runReadOnlyCatchup({ handoffAt, now })
+        : this.#runCatchup({ handoffAt, now, totals });
+      if (!store.readOnly) {
+        try {
+          store.flushCommits();
+        } catch {
+          // derived cache; load rebuilds it from snapshot meta.triggers
+        }
+      }
+      if (!store.readOnly && catchup.processed > 0) {
+        this.#sweepLifecycle(now);
+        this.#mirrorBestEffort();
+        try {
+          store.maybeRotate({ now });
+        } catch (err) {
+          this.#audit("experience_commit_failed", {
+            reason: "rotation",
+            error: String(err?.code ?? err?.name ?? "error").slice(0, 80),
+          });
+        }
+      }
+      if (!catchup.failed && !store.readOnly && !existing) {
+        try {
+          store.recordTrigger(handoffKey, {
+            at: new Date(now).toISOString(),
+            ids: [],
+            result: "committed",
+          });
+        } catch (err) {
+          this.#audit("experience_commit_failed", {
+            reason: "handoff_trigger",
+            trigger: handoffKey,
+            error: String(err?.code ?? err?.name ?? "error").slice(0, 80),
+          });
+        }
+      }
+      this.#audit("experience_catchup", {
+        trigger: handoffKey,
+        beforeAt: catchup.beforeAt ?? null,
+        processed: catchup.processed,
+        skipped: catchup.skipped,
+        remaining: catchup.remaining,
+        cursorUpdatedAt: catchup.cursorUpdatedAt ?? null,
+        cursorId: catchup.cursorId ?? null,
+        completed: Boolean(catchup.completed),
+        reason: String(reason ?? "manual"),
+        ...(catchup.capacityFull
+          ? {
+              capacityFull: true,
+              stopReason: "pending_capacity_full",
+              pendingLimit: EXPERIENCE_LIMITS.pendingEntries,
+            }
+          : {}),
+      });
+      return {
+        duplicate: Boolean(existing),
+        trigger: handoffKey,
+        version: store.version,
+        proposed: totals.proposed,
+        activated: totals.activated,
+        deduped: totals.deduped,
+        rejected: totals.rejected,
+        suppressed: totals.suppressed,
+        processed: catchup.processed,
+        skipped: catchup.skipped,
+        remaining: catchup.remaining,
+        catchup: {
+          processed: catchup.processed,
+          skipped: catchup.skipped,
+          remaining: catchup.remaining,
+          completed: catchup.completed,
+          ...(catchup.capacityFull ? { capacityFull: true, stopReason: "pending_capacity_full" } : {}),
+        },
+        ...(catchup.pending !== undefined ? { pending: catchup.pending } : {}),
+        ...(catchup.capacityFull
+          ? {
+              capacityFull: true,
+              stopReason: "pending_capacity_full",
+              pendingLimit: EXPERIENCE_LIMITS.pendingEntries,
+            }
+          : {}),
+        completed: catchup.completed,
+        failed: catchup.failed,
+        readOnly: Boolean(store.readOnly),
+      };
+    });
+  }
+
+  observeTaskOutcome({
+    agentId = null,
+    task = null,
+    outcome = null,
+    summary = "",
+    roomId = null,
+    triggerKey = null,
+    now = this.now(),
+  } = {}) {
+    return this.#enqueue(() => {
+      if (!this.isEnabled()) return { skipped: true, reason: "learning_disabled" };
+      if (!task || task.owner !== this.agentId || (agentId && agentId !== this.agentId)) {
+        return { skipped: true, reason: "not_owner" };
+      }
+      const resolvedOutcome = outcome ?? task.status;
+      const raw = deriveTaskOutcomeCandidate({
+        task,
+        agentId: this.agentId,
+        summary,
+        outcome: resolvedOutcome,
+        now,
+        roomId,
+      });
+      if (!raw) return { skipped: true, reason: "no_summary" };
+      const trigger = triggerKey ?? `task:${task.id}:${resolvedOutcome}:${task.updatedAt}`;
+      const result = this.#commitCandidate(raw, { trigger, now, by: "system" });
+      return { ...result, trigger };
+    });
+  }
+
+  observeVerification({
+    agentId = null,
+    task = null,
+    planned = null,
+    verification = null,
+    failures = null,
+    blocked = null,
+    by = null,
+    triggerKey = null,
+    now = this.now(),
+  } = {}) {
+    return this.#enqueue(() => {
+      if (!this.isEnabled()) return { skipped: true, reason: "learning_disabled" };
+      if (!task || task.owner !== this.agentId || (agentId && agentId !== this.agentId)) {
+        return { skipped: true, reason: "not_owner" };
+      }
+      const record = verification ?? planned?.verification ?? latestTaskVerification(task);
+      if (!record || !record.at || !["pass", "fail"].includes(record.verdict)) {
+        return { skipped: true, reason: "no_verification" };
+      }
+      const raw = deriveTaskVerificationCandidate({
+        task,
+        agentId: this.agentId,
+        verification: record,
+        failures: planned?.failures ?? failures,
+        blocked: planned?.blocked ?? blocked ?? task.verificationFailed,
+        by,
+        agents: this.#agentsNow(),
+        now,
+        roomId: task.roomId ?? null,
+      });
+      if (!raw) return { skipped: true, reason: "no_verification" };
+      const trigger = triggerKey ?? `verify:${task.id}:${record.at}`;
+      const result = this.#commitCandidate(raw, { trigger, now, by: "system" });
+      return { ...result, trigger };
+    });
   }
 
   propose(raw, { trigger = null, now = this.now(), by = "system" } = {}) {
@@ -1439,7 +2215,7 @@ export class ExperienceService {
         });
       }
       const seq = this.#currentSeq();
-      const principal = resolvePrincipal(by, { agents: this.agents });
+      const principal = resolvePrincipal(by, { agents: this.#agentsNow() });
       const approved = {
         ...item,
         status: "active",
@@ -1761,7 +2537,7 @@ export class ExperienceService {
     }
     next.flags = (next.flags ?? []).filter((flag) => flag !== "needs_review" && flag !== "capacity");
     next.conflictWith = [];
-    next.approvedBy = next.approvedBy ?? resolvePrincipal(by, { agents: this.agents });
+    next.approvedBy = next.approvedBy ?? resolvePrincipal(by, { agents: this.#agentsNow() });
     next.approvedAt = next.approvedAt ?? new Date(now).toISOString();
     next.confidence = deriveConfidence("human", next.corroborators, []);
     const decision = decideStatus({

@@ -20,6 +20,7 @@ import {
 } from "./task-graph.mjs";
 import { canManageTask } from "./task-policy.mjs";
 import { planAcceptance } from "./task-projection.mjs";
+import { resolvePrincipal } from "./experience-policy.mjs";
 
 function error(status, message, detail = {}) {
   return { error: { status, message, ...detail } };
@@ -1044,4 +1045,194 @@ export function planIdleTaskHeartbeat({
     if (!byOwner.has(task.owner)) byOwner.set(task.owner, task);
   }
   return [...byOwner.values()];
+}
+
+// ---------------------------------------------------------------------------
+// R-KNOWLEDGE-01 S2: deterministic task/verification -> experience candidates.
+// Pure helpers shared by real-time hooks and the handoff catch-up scanner.
+// ---------------------------------------------------------------------------
+
+const EXPERIENCE_OUTCOME_MARKER = { done: "DONE", blocked: "BLOCK", failed: "FAIL" };
+
+function experienceSummaryText(value, max = 240) {
+  return String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
+export function latestTaskVerification(task) {
+  const history = Array.isArray(task?.verificationHistory) ? task.verificationHistory : [];
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const entry = history[index];
+    if (entry && ["pass", "fail"].includes(entry.verdict) && entry.at) return entry;
+  }
+  const current = task?.verification;
+  if (current && ["pass", "fail"].includes(current.verdict) && current.at) return current;
+  return null;
+}
+
+export function latestAgentOutcomeCheckpoint(task, outcome) {
+  const marker = EXPERIENCE_OUTCOME_MARKER[outcome];
+  if (!marker) return null;
+  const checkpoints = Array.isArray(task?.checkpoints) ? task.checkpoints : [];
+  for (let index = checkpoints.length - 1; index >= 0; index -= 1) {
+    const checkpoint = checkpoints[index];
+    const match = /^agent (DONE|BLOCK|FAIL):\s*([\s\S]*)$/.exec(String(checkpoint?.text ?? "").trim());
+    if (!match || match[1] !== marker) continue;
+    const summary = experienceSummaryText(match[2]);
+    if (!summary) return null;
+    return { summary, ts: checkpoint.ts ?? null };
+  }
+  return null;
+}
+
+export function deriveTaskOutcomeCandidate({
+  task,
+  agentId,
+  summary,
+  outcome = null,
+  now = Date.now(),
+  roomId = null,
+} = {}) {
+  if (!task || !agentId || task.owner !== agentId) return null;
+  if (task.intervalMinutes > 0 || task.cron) return null;
+  const resolvedOutcome = outcome ?? task.status;
+  if (!["done", "blocked", "failed"].includes(resolvedOutcome)) return null;
+  if (task.status !== resolvedOutcome) return null;
+  const cleanSummary = experienceSummaryText(summary);
+  if (!cleanSummary) return null;
+  const title = experienceSummaryText(task.title || task.id, 200) || task.id;
+  const template =
+    resolvedOutcome === "done"
+      ? `任务「${title}」完成（未验收）：${cleanSummary}`
+      : resolvedOutcome === "blocked"
+        ? `任务「${title}」阻塞：${cleanSummary}`
+        : `任务「${title}」失败：${cleanSummary}`;
+  const sourceAt = task.updatedAt || new Date(now).toISOString();
+  const raw = {
+    kind: "lesson",
+    key: resolvedOutcome === "done" ? `task:${task.id}:outcome` : `task:${task.id}:failure`,
+    summary: template,
+    origin: "task_outcome",
+    sources: [
+      {
+        type: "task",
+        id: `task:${task.id}`,
+        principal: `agent:${agentId}`,
+        at: sourceAt,
+      },
+    ],
+  };
+  const scopeRoomId = roomId ?? task.roomId ?? null;
+  if (scopeRoomId) raw.roomId = scopeRoomId;
+  return raw;
+}
+
+export function deriveTaskVerificationCandidate({
+  task,
+  agentId,
+  verification = null,
+  failures = null,
+  blocked = null,
+  by = null,
+  agents = null,
+  now = Date.now(),
+  roomId = null,
+} = {}) {
+  if (!task || !agentId || task.owner !== agentId) return null;
+  const record = verification ?? latestTaskVerification(task);
+  if (!record || !["pass", "fail"].includes(record.verdict) || !record.at) return null;
+  const rawBy = String(record.by ?? by ?? "").trim();
+  const verifierPrincipal = resolvePrincipal(rawBy, { agents });
+  const byLabel = rawBy || "unknown";
+  const title = experienceSummaryText(task.title || task.id, 200) || task.id;
+  const historyFailures = Array.isArray(task.verificationHistory)
+    ? task.verificationHistory.filter((entry) => entry?.verdict === "fail").length
+    : 0;
+  const failCount = Number(failures) || Number(task.verificationFailures) || historyFailures || 1;
+  const isBlocked = Boolean(blocked ?? task.verificationFailed ?? false);
+  const summary =
+    record.verdict === "pass"
+      ? `任务「${title}」验收通过（验收人 ${byLabel}）：已完成`
+      : `任务「${title}」验收失败（第 ${failCount} 次${isBlocked ? "，已阻断" : ""}）：验收未通过`;
+  const sourceAt = task.updatedAt || new Date(now).toISOString();
+  const raw = {
+    kind: "lesson",
+    key: `task:${task.id}:verify`,
+    summary,
+    origin: "verified_outcome",
+    verifierPrincipal,
+    sources: [
+      {
+        type: "task",
+        id: `task:${task.id}`,
+        principal: `agent:${agentId}`,
+        at: sourceAt,
+      },
+      {
+        type: "verify",
+        id: `verify:${task.id}:${record.at}`,
+        principal: verifierPrincipal,
+        at: record.at,
+      },
+    ],
+  };
+  const scopeRoomId = roomId ?? task.roomId ?? null;
+  if (scopeRoomId) raw.roomId = scopeRoomId;
+  return raw;
+}
+
+export function deriveCatchupTaskEntries({
+  task,
+  agentId,
+  agents = null,
+  now = Date.now(),
+  roomId = null,
+} = {}) {
+  if (!task || !agentId || task.owner !== agentId) return { outcome: null, verification: null };
+  if (task.intervalMinutes > 0 || task.cron) return { outcome: null, verification: null };
+  if (!["done", "blocked", "failed"].includes(task.status)) {
+    return { outcome: null, verification: null };
+  }
+  const verification = latestTaskVerification(task);
+  let verificationCandidate = null;
+  if (verification) {
+    verificationCandidate = deriveTaskVerificationCandidate({
+      task,
+      agentId,
+      verification,
+      failures:
+        task.verificationFailures ||
+        (Array.isArray(task.verificationHistory)
+          ? task.verificationHistory.filter((entry) => entry?.verdict === "fail").length
+          : 0),
+      blocked: task.verificationFailed,
+      agents,
+      now,
+      roomId,
+    });
+  }
+  let outcomeCandidate = null;
+  const checkpoint = latestAgentOutcomeCheckpoint(task, task.status);
+  if (checkpoint?.summary) {
+    const verificationAt = verification?.at ? Date.parse(verification.at) : NaN;
+    const checkpointAt = checkpoint.ts ? Date.parse(checkpoint.ts) : NaN;
+    const verificationCoversOutcome =
+      Boolean(verification) &&
+      Number.isFinite(verificationAt) &&
+      Number.isFinite(checkpointAt) &&
+      verificationAt >= checkpointAt;
+    if (!verificationCoversOutcome) {
+      outcomeCandidate = deriveTaskOutcomeCandidate({
+        task,
+        agentId,
+        summary: checkpoint.summary,
+        outcome: task.status,
+        now,
+        roomId,
+      });
+    }
+  }
+  return { outcome: outcomeCandidate, verification: verificationCandidate };
 }

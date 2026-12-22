@@ -25,6 +25,7 @@ import { OrgHostRuntime } from "./org-host-runtime.mjs";
 import { budgetStatus } from "./budget.mjs";
 import { readParallelismConfig } from "./agent-parallelism.mjs";
 import { MemoryBroker } from "./agent-shared-memory.mjs";
+import { createExperienceRuntime } from "./experience-wiring.mjs";
 import { isSystemLocalpart, parseMatrixId } from "./system-identity.mjs";
 
 /**
@@ -483,6 +484,9 @@ export async function createHost({
   onLeaseRelease = null,
   leaseRenewMs = 300_000,
   taskProvider = null,
+  experienceTasks = null,
+  issueStore = null,
+  issueSink = null,
   goalProvider = null,
   artifactProvider = null,
   memberRefreshMs = null,
@@ -671,6 +675,21 @@ export async function createHost({
         log,
       })
     : null;
+  const experienceService = createExperienceRuntime({
+    dataDir,
+    store,
+    audit,
+    enabled: process.env.AGENT_IM_LEARNING === "1",
+    tasks: experienceTasks,
+    issues: issueSink,
+    issueStore,
+    agentHomeFor: (agentId) => {
+      const agent = store.agent(agentId);
+      if (!agent) return null;
+      return agent.agentHome ?? join(agentsDir, agent.name);
+    },
+    log,
+  });
   const requestedFeatureState =
     String(laneSchedulerMode).trim().toLowerCase() === "production"
       ? "p3_production"
@@ -749,6 +768,7 @@ export async function createHost({
     turnStore,
     parallelismConfig,
     sharedMemoryBroker,
+    experienceService,
     laneSchedulerMode: gateway.laneSchedulerMode,
 
     async start() {

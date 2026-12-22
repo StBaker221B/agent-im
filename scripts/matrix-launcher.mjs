@@ -231,57 +231,13 @@ async function ensureTuwunel(runtime) {
   log("Tuwunel is ready");
 }
 
-function ensureData(runtime) {
-  const homeserver = `http://127.0.0.1:${runtime.matrixPort}`;
+function ensureData() {
   const statePath = join(dataDir, "state.json");
   if (existsSync(statePath)) {
     log(`Using existing data directory: ${dataDir}`);
     return;
   }
-  const username = String(process.env.AGENT_IM_ADMIN_USER || "admin").trim() || "admin";
-  const password = String(process.env.AGENT_IM_ADMIN_PASSWORD || "") || randomBytes(12).toString("base64url");
-  const initScript = join(root, "app", "init-instance.mjs");
-  if (!existsSync(initScript)) fail(`Missing init script: ${initScript}`);
-  log("First run: creating Matrix admin and initial data...");
-  const result = spawnSync(
-    process.execPath,
-    [
-      initScript,
-      "--homeserver",
-      homeserver,
-      "--server-name",
-      runtime.serverName,
-      "--username",
-      username,
-      "--password",
-      password,
-      "--registration-token",
-      runtime.registrationToken,
-      "--out",
-      dataDir,
-      "--force",
-    ],
-    {
-      stdio: "inherit",
-      env: { ...process.env, AGENT_IM_DATA_DIR: dataDir, AGENT_IM_SECRETS: "disabled" },
-      windowsHide: true,
-    },
-  );
-  if (result.status !== 0)
-    fail("Failed to initialize the Matrix instance (Tuwunel registration or data write failed)");
-  const credentialsPath = join(dataDir, "admin-password.txt");
-  writeFileSync(
-    credentialsPath,
-    [
-      `URL: http://127.0.0.1:${appPort}`,
-      `Username: ${username}`,
-      `Password: ${password}`,
-      `Homeserver: ${homeserver}`,
-      "",
-    ].join("\r\n"),
-  );
-  log(`Admin account: ${username}`);
-  log(`Initial password written to: ${credentialsPath}`);
+  log("First run: web setup will create the host master account in the browser");
 }
 
 async function main() {
@@ -290,7 +246,7 @@ async function main() {
   ensureDistro(distros);
   const runtime = loadOrCreateRuntime();
   await ensureTuwunel(runtime);
-  ensureData(runtime);
+  ensureData();
 
   const serverBundle = join(root, "app", "server.mjs");
   if (!existsSync(serverBundle)) fail(`Missing server bundle: ${serverBundle}`);

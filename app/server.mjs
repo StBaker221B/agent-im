@@ -40,6 +40,7 @@ import {
 } from "./store.mjs";
 import { FileSecretStore } from "./secrets.mjs";
 import { createControlPipeline } from "./control-pipeline.mjs";
+import { runSetupServer } from "./setup-server.mjs";
 import {
   actorFromAgent,
   actorFromTask,
@@ -292,6 +293,7 @@ const portArg = process.argv.indexOf("--port");
 const port = Number(portArg >= 0 ? process.argv[portArg + 1] : (process.env.PORT ?? 8790));
 const hostName = String(process.env.AGENT_IM_HOST ?? "").trim() || "127.0.0.1";
 const log = (...args) => console.log(...args);
+const authEnabled = !/^(0|false|off|disabled)$/i.test(String(process.env.AGENT_IM_AUTH ?? "").trim());
 let agentImRole;
 try {
   agentImRole = parseAgentImRole(process.env.AGENT_IM_ROLE);
@@ -306,6 +308,11 @@ if (agentImRole === "hub") {
   process.exit(0);
 }
 if (agentImRole !== "mesh") log(`[app] role=${agentImRole}`);
+if (authEnabled && !existsSync(join(dataDir, "state.json"))) {
+  // Fresh instance: serve the first-run web setup page to create the host master account.
+  const setupCode = await runSetupServer({ dataDir, port, hostName, webDist, log });
+  process.exit(Number.isInteger(setupCode) ? setupCode : 0);
+}
 // The control plane owns child-runtime env policy; adapters do not.
 const sanitizedEnvKeys = applyAgentEnvPolicy(process.env);
 if (sanitizedEnvKeys.length) {
@@ -400,10 +407,9 @@ if (controlIdentityMode === "legacy") {
 }
 
 // Auth is on by default. Set AGENT_IM_AUTH=disabled for local single-user
-// loopback mode. When auth is enabled and no user exists yet, the first admin
+// loopback mode. When auth is enabled and no user exists yet, the first master
 // credentials must be supplied by the deployer (AGENT_IM_ADMIN_USER +
 // AGENT_IM_ADMIN_PASSWORD) or pre-created by scripts/init-instance.mjs.
-const authEnabled = !/^(0|false|off|disabled)$/i.test(String(process.env.AGENT_IM_AUTH ?? "").trim());
 const ttlHours =
   process.env.AGENT_IM_SESSION_TTL_HOURS === undefined ? 0 : Number(process.env.AGENT_IM_SESSION_TTL_HOURS);
 const sessionTtlMs =

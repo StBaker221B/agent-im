@@ -197,7 +197,7 @@ import { safeOutboundWebhookFetch, validateOutboundWebhookUrl } from "./outbound
 import { UploadSessionStore } from "./upload-sessions.mjs";
 import { LogPatrol } from "./log-patrol.mjs";
 import { SmtpClient, smtpConfigFromEnv } from "./smtp.mjs";
-import { buildHandoffMarkdown } from "./handoff.mjs";
+import { buildHandoffMarkdown, buildStructuredHandoff } from "./handoff.mjs";
 import { autoHandoffDecision, contextWindowForModel, sessionRotationDecision } from "./context-guard.mjs";
 import { presenceSummary } from "./presence.mjs";
 import { toEnvelope } from "./message-envelope.mjs";
@@ -1652,12 +1652,61 @@ function knowledgeSnapshot(agent) {
   };
 }
 
+function experienceHookError(agentId, trigger, err) {
+  writeAudit({
+    kind: "experience_extract_error",
+    agentId,
+    ...(trigger ? { trigger } : {}),
+    error: String(err?.code ?? err?.name ?? "error").slice(0, 80),
+  });
+}
+
+async function experienceObserveTaskOutcome({ agentId, task, outcome, summary, triggerKey }) {
+  const runtime = host?.experienceService;
+  if (!runtime || typeof runtime.observeTaskOutcome !== "function") return null;
+  try {
+    return await runtime.observeTaskOutcome({
+      agentId,
+      task,
+      outcome,
+      summary,
+      roomId: task?.roomId ?? null,
+      triggerKey,
+    });
+  } catch (err) {
+    experienceHookError(agentId, triggerKey, err);
+    return null;
+  }
+}
+
+async function experienceObserveVerification({ task, planned, by }) {
+  const runtime = host?.experienceService;
+  const owner = task?.owner;
+  if (!runtime || typeof runtime.observeVerification !== "function" || !owner) return null;
+  const agent = store.agent(owner);
+  if (!agent || agent.status === "deleted") return null;
+  const trigger = `verify:${task.id}:${planned?.verification?.at ?? ""}`;
+  try {
+    return await runtime.observeVerification({
+      agentId: owner,
+      task: tasks.get(task.id) ?? task,
+      planned,
+      by,
+      triggerKey: trigger,
+    });
+  } catch (err) {
+    experienceHookError(owner, trigger, err);
+    return null;
+  }
+}
+
 async function performAgentHandoff(agent, { reason = "manual", percent = null } = {}) {
+  const now = new Date();
   const rooms = [];
   for (const room of store.rooms.filter((item) => item.memberIds?.includes(agent.id))) {
     try {
       const messages = (await roomMessages(room.id, 10, null, agentReadClient(agent))).map(messageView);
-      rooms.push({ id: room.id, name: room.name, messages });
+      rooms.push({ id: room.id, name: room.name, kind: room.kind, messages });
     } catch {
       // skip unreadable room
     }
@@ -1666,16 +1715,35 @@ async function performAgentHandoff(agent, { reason = "manual", percent = null } 
     .list()
     .filter((task) => task.owner === agent.id && !["done", "cancelled"].includes(task.status))
     .map(taskView);
-  const markdown = buildHandoffMarkdown({ agent, rooms, tasks: openTasks });
+  const markdown = buildHandoffMarkdown({ agent, rooms, tasks: openTasks, now });
   const home = agentHomeDir(agent);
   mkdirSync(join(home, "knowledge"), { recursive: true });
   const archiveDir = join(home, "handoff-archive");
   mkdirSync(archiveDir, { recursive: true });
-  const archiveName = `handoff-${new Date().toISOString().replace(/[:.]/g, "-")}.md`;
+  const stamp = now.toISOString().replace(/[:.]/g, "-");
+  const archiveName = `handoff-${stamp}.md`;
   const archivePath = join(archiveDir, archiveName);
   writeFileAtomic(archivePath, markdown);
   const path = join(home, "knowledge", "handoff-latest.md");
   writeFileAtomic(path, markdown);
+  const learningOn = Boolean(host?.experienceService?.isEnabled?.() ?? host?.experienceService?.enabled);
+  let structuredArchivePath = null;
+  let structured = null;
+  if (learningOn) {
+    const structuredName = `handoff-${stamp}.json`;
+    structured = buildStructuredHandoff({
+      agent,
+      rooms,
+      tasks: openTasks,
+      reason,
+      percent,
+      now,
+      handoffMarkdownName: archiveName,
+      handoffMarkdown: markdown,
+    });
+    structuredArchivePath = join(archiveDir, structuredName);
+    writeFileAtomic(structuredArchivePath, `${JSON.stringify(structured, null, 2)}\n`);
+  }
   const reset = await host.resetAgentSession(agent.id);
   if (reset) sessionLifecycle.delete(agent.id);
   // The handoff summary lives in knowledge/handoff-latest.md and is only read
@@ -1698,7 +1766,37 @@ async function performAgentHandoff(agent, { reason = "manual", percent = null } 
     reloaded,
     reason,
     percent,
+    ...(learningOn
+      ? {
+          structuredArchivePath,
+          structuredTruncated: Boolean(structured?.truncated),
+        }
+      : {}),
   });
+  let experience = null;
+  if (learningOn && structuredArchivePath) {
+    const trigger = `handoff:${archiveName.replace(/\.md$/, ".json")}`;
+    try {
+      const observed = await host.experienceService.observeHandoff({
+        agentId: agent.id,
+        structuredArchivePath,
+        structured,
+        reason,
+        now: now.getTime(),
+      });
+      if (observed && !observed.skipped) {
+        experience = {
+          version: observed.version ?? null,
+          proposed: observed.proposed ?? 0,
+          activated: observed.activated ?? 0,
+          deduped: observed.deduped ?? 0,
+          completed: observed.completed ?? null,
+        };
+      }
+    } catch (err) {
+      experienceHookError(agent.id, trigger, err);
+    }
+  }
   return {
     path,
     archivePath,
@@ -1706,6 +1804,13 @@ async function performAgentHandoff(agent, { reason = "manual", percent = null } 
     reloaded,
     rooms: rooms.map((room) => room.id),
     tasks: openTasks.length,
+    ...(learningOn
+      ? {
+          structuredArchivePath,
+          structuredTruncated: Boolean(structured?.truncated),
+          experience,
+        }
+      : {}),
   };
 }
 
@@ -2167,6 +2272,7 @@ const host =
         dataDir,
         parallelismConfig,
         kinds,
+        experienceTasks: () => tasks.list(),
         systemIdentity,
         systemIds,
         ...hostHandlers,
@@ -5771,6 +5877,16 @@ async function taskDoneByAgent({
       });
     }
   }
+  if (updated && updated.status === "done") {
+    const finalTask = tasks.get(updated.id) ?? updated;
+    await experienceObserveTaskOutcome({
+      agentId,
+      task: finalTask,
+      outcome: "done",
+      summary,
+      triggerKey: `task:${updated.id}:done:${finalTask.updatedAt ?? updated.updatedAt}`,
+    });
+  }
   return updated ? taskView(updated) : null;
 }
 
@@ -5829,6 +5945,16 @@ async function setTaskStatusByAgent({
         error: String(err),
       });
     }
+  }
+  if (updated && ["blocked", "failed"].includes(updated.status)) {
+    const finalTask = tasks.get(updated.id) ?? updated;
+    await experienceObserveTaskOutcome({
+      agentId,
+      task: finalTask,
+      outcome: updated.status,
+      summary,
+      triggerKey: `task:${updated.id}:${updated.status}:${finalTask.updatedAt ?? updated.updatedAt}`,
+    });
   }
   return updated ? taskView(updated) : null;
 }
@@ -5910,6 +6036,16 @@ async function taskFailedByAgent({
         error: String(err),
       });
     }
+  }
+  if (updated && ["blocked", "failed"].includes(updated.status)) {
+    const finalTask = tasks.get(updated.id) ?? updated;
+    await experienceObserveTaskOutcome({
+      agentId,
+      task: finalTask,
+      outcome: updated.status,
+      summary,
+      triggerKey: `task:${updated.id}:${updated.status}:${finalTask.updatedAt ?? updated.updatedAt}`,
+    });
   }
   return updated ? taskView(updated) : null;
 }
@@ -7053,6 +7189,11 @@ async function verifyTaskById(taskId, body, user = null) {
     by: user?.id ?? "local",
   });
   applyAncestorRollup(task.id);
+  await experienceObserveVerification({
+    task: tasks.get(taskId) ?? task,
+    planned,
+    by: user?.id ?? "local",
+  });
   return { task: taskView(tasks.get(taskId)), verification: planned.verification };
 }
 

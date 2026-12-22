@@ -399,3 +399,7 @@ node scripts/decentralized-restore.mjs --backup backup.json --data-dir app/data 
 - SMTP：465 隐式 TLS / 587 STARTTLS / 明文内网中继；`AUTH LOGIN`（USER/PASS 可选）；凭据只在服务 env，不进状态/日志/提示；发送失败不阻塞 issue 创建（notifier 捕获并返回 attempts）；验证方式：本地/远端 SMTP sink + 真实 Ethereal 587 STARTTLS + IMAP 收件确认。
 - 桌面通知是浏览器端能力（用户授权 + 设置页开关 + localStorage）；后台标签有未读消息时调用浏览器 `Notification`（操作系统弹窗由浏览器/OS 控制）。
 - 故障排查：`/api/issues` 查看 issue、日志巡检与 runtime 状态（`server.log`/`server.err.log` 行数）、`/api/health`、`GET /api/alerts`。
+
+## CI（Gitee Go）
+
+Gitee Go 流水线定义位于 `.workflow/pr-pipeline.yml`（PR 目标 main 触发）与 `.workflow/main-pipeline.yml`（push main 触发），使用 Node 20.10.0 执行依赖安装、脱敏扫描、lint、app/engine 测试与 web 构建。需在 Gitee「服务 → Gitee Go」关联/启用；PR 触发读取源分支最新提交的 `.workflow`。

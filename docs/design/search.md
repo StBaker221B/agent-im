@@ -1,6 +1,6 @@
 # 聊天记录查找 / IM 搜索补全（R-SEARCH-01）设计稿
 
-- 状态：**设计评审稿 v2（2026-12-22，回应 rsi-reviewer 对 v1 固定 SHA `8f15891` 的 4 项 CHANGES）**；只新增本设计文档，未改产品代码。
+- 状态：**设计评审稿 v2（2026-12-22，回应 rsi-reviewer 对 v1 固定 SHA `8f15891` 的 4 项 CHANGES）**；**实现状态（2026-12-22 同步）**：S0 实测（PR #68 @ `fc55b06`）、S1 后端（PR #70 @ `e10bd46`）、S2 全局前端（PR #71 @ `aea8739`）、S3 跳转/线程定位（PR #72 @ `984f26e`）与 RoomSearchPanel 执行（PR #73 @ `37f1bdc`）均已合入 main，R-SEARCH-01 MVP S0–S3 完成。
 - 角色与任务：architect（@rsi-designer）；任务 `task-mxye7lhj-d5e4c0`；需求/评审 @rsi-lead；独立复核 @rsi-reviewer；拍板 @admin。
 - 修订摘要（v2）：① 分页改为「首页合并 scan 补充 + 后续页只续 Matrix 流」，游标携带 `rx`（已交付 scan 项排除）与 `bt`（Matrix 时间边界）保证跨页不重；`order_not_recent` 时 Matrix 不翻页（单页、不签发游标）；② 删除 Matrix 原始 `count` 例外：`total` 恒为可见结果下界、`totalExact` 仅空查询短路为 `true`；③ 定义唯一操作者主体 `principal`（认证关闭时 = 本机操作者 `store.human`），租户/成员/`clearedAt` 两种模式无条件执行，身份不可确定 → `503 principal_unavailable` fail closed；④ 补齐会话列表明显入口（S2 归属、与 `R-UI-01` 边界）与可点击验收 T-S-30。
 - 基线：`origin/main` = `9d44444`（本机当前无法连接 github.com，以本地 `origin/main` 为准）；设计分支 `docs/search-design`，**仅新增本文件**（一份设计稿一个 PR）。

@@ -53,6 +53,7 @@ import {
   selectPanelTab as selectPanelTabState,
 } from "./lib/right-panel.mjs";
 import { countWorkingAgents, deriveAgentOverview } from "./lib/room-activity.mjs";
+import { jumpNoticeFor, loadUntilMessage } from "./lib/search-jump.mjs";
 import {
   buildSearchHash,
   clearSearchHistory,
@@ -183,6 +184,9 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchFilters, setSearchFilters] = useState(() => emptyFilters());
   const [focusMessageId, setFocusMessageId] = useState(null);
+  const [focusNonce, setFocusNonce] = useState(0);
+  const [jumpState, setJumpState] = useState(null);
+  const jumpSeqRef = useRef(0);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [modalError, setModalError] = useState("");
@@ -751,6 +755,69 @@ export default function App() {
   }
 
   useEffect(() => {
+    const target = jumpState;
+    if (!target || target.status !== "locating" || target.roomId !== activeRoomId) return undefined;
+    let cancelled = false;
+    const seq = target.seq;
+    const isCurrent = () => !cancelled && seq === jumpSeqRef.current;
+    (async () => {
+      let latest;
+      try {
+        latest = await api.messages(target.roomId, { limit: 100 });
+      } catch (err) {
+        if (isCurrent()) setJumpState({ ...target, status: "error", error: err?.message || String(err) });
+        return;
+      }
+      if (!isCurrent()) return;
+      setReactions((prev) => ({ ...prev, ...(latest.reactions ?? {}) }));
+      setThreadCounts((prev) => ({ ...prev, ...(latest.threadCounts ?? {}) }));
+      setThreadUnread((prev) => ({ ...prev, ...(latest.threadUnread ?? {}) }));
+      const rootId = target.threadId || target.messageId;
+      let result;
+      try {
+        result = await loadUntilMessage(target.roomId, rootId, {
+          fetchPage: (roomId, from) => api.messages(roomId, { from, limit: 100 }),
+          initialMessages: latest.messages ?? [],
+          historyNext: latest.next ?? null,
+          maxPages: 9,
+          isCurrent,
+        });
+      } catch (err) {
+        if (isCurrent()) setJumpState({ ...target, status: "error", error: err?.message || String(err) });
+        return;
+      }
+      if (result.stale || !isCurrent()) return;
+      setMessages((prev) => mergeMessages(prev, result.messages));
+      setHistoryNext(result.next ?? null);
+      const rootMessage = result.messages.find((message) => message.id === rootId) ?? null;
+      if (!rootMessage) {
+        setJumpState({ ...target, status: "missing" });
+        return;
+      }
+      if (rootMessage.redacted) {
+        setJumpState({ ...target, status: "redacted" });
+        return;
+      }
+      if (target.threadId) {
+        setRightPanel((prev) =>
+          openPanelTabState(prev, "thread", {
+            rootMessageId: rootId,
+            rootSnapshot: rootMessage,
+            focusMessageId: target.messageId,
+          }),
+        );
+      } else {
+        setFocusMessageId(target.messageId);
+        setFocusNonce((value) => value + 1);
+      }
+      setJumpState({ ...target, status: "found" });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [jumpState, activeRoomId]);
+
+  useEffect(() => {
     if (!activeRoomId || !messages.length || view !== "chat" || mobilePane !== "chat") return;
     const last = messages[messages.length - 1];
     const key = `${activeRoomId}:${last.id}`;
@@ -884,6 +951,7 @@ export default function App() {
     setHistoryNext(null);
     setModal(null);
     setFocusMessageId(null);
+    setJumpState(null);
     setHash(`#/room/${encodeURIComponent(roomId)}`);
   }
 
@@ -1566,10 +1634,28 @@ export default function App() {
     }
   }
 
-  function openSearchResult(roomId, messageId) {
-    openRoom(roomId);
+  function openSearchResult(roomId, messageId, message = null) {
+    if (!roomId || !messageId) return;
+    const seq = jumpSeqRef.current + 1;
+    jumpSeqRef.current = seq;
+    const threadId = message?.threadId && message.threadId !== "main" ? message.threadId : null;
+    if (activeRoomId !== roomId) {
+      openRoom(roomId);
+    } else {
+      setView("chat");
+      setMobilePane("chat");
+      setModal(null);
+      setHash(`#/room/${encodeURIComponent(roomId)}/message/${encodeURIComponent(messageId)}`);
+    }
     setFocusMessageId(messageId);
-    setHash(`#/room/${encodeURIComponent(roomId)}/message/${encodeURIComponent(messageId)}`);
+    setJumpState({ status: "locating", seq, roomId, messageId, threadId });
+  }
+
+  function retryJump() {
+    if (!jumpState) return;
+    const seq = jumpSeqRef.current + 1;
+    jumpSeqRef.current = seq;
+    setJumpState({ ...jumpState, status: "locating", seq, error: "" });
   }
 
   async function copyMessageLink(message) {
@@ -1990,6 +2076,7 @@ export default function App() {
           root={root}
           human={data.human}
           active={active}
+          focusMessageId={tab.payload?.focusMessageId ?? null}
           onSend={(text) => sendThreadMessage(rootId, text)}
         />
       );
@@ -2398,6 +2485,9 @@ export default function App() {
                 uploading={uploading}
                 uploadMaxMb={data?.upload?.maxMb ?? 25}
                 focusId={focusMessageId}
+                focusNonce={focusNonce}
+                jumpNotice={jumpState && jumpState.roomId === activeRoomId ? jumpNoticeFor(jumpState) : null}
+                onRetryJump={retryJump}
                 onSend={handleSend}
                 onTyping={(typing) => api.typing(activeRoom.id, typing).catch(() => {})}
                 onUpload={handleUpload}

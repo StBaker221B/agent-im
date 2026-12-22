@@ -4,6 +4,8 @@ import {
   APPEARANCE_THEMES,
   normalizeAppearance,
 } from "../appearance.mjs";
+import { LANGUAGES } from "../i18n.mjs";
+import { useI18n } from "../i18n-react.js";
 
 export default function AppearanceControls({
   appearance,
@@ -13,18 +15,38 @@ export default function AppearanceControls({
   prefersDark = false,
 }) {
   const value = normalizeAppearance(appearance);
+  const { t, language, setLanguage } = useI18n();
   const change = (patch) => onChange?.({ ...value, ...patch });
   const prefix = compact ? `${idPrefix}-quick` : idPrefix;
-  const systemLabel = prefersDark ? "深色" : "浅色";
-  const themeLabel = (item) => (item.id === "auto" ? `跟随系统（当前：${systemLabel}）` : item.label);
+  const systemLabel = t(prefersDark ? "appearance.dark" : "appearance.light");
+  const themeLabel = (item) =>
+    item.id === "auto"
+      ? t("appearance.followSystem", { theme: systemLabel })
+      : t(`appearance.theme.${item.id}`);
   const themeHint = (id) =>
-    id === "auto"
-      ? `跟随系统偏好：当前显示为${systemLabel}，系统切换时实时生效`
-      : (APPEARANCE_THEMES.find((item) => item.id === id)?.description ?? "");
+    id === "auto" ? t("appearance.systemHint", { theme: systemLabel }) : t(`appearance.theme.${id}.desc`);
   return (
     <div className={`appearance-controls${compact ? " appearance-controls-compact" : ""}`}>
       <div className="appearance-field">
-        <label htmlFor={`${prefix}-style`}>风格</label>
+        <label htmlFor={`${prefix}-language`}>{t("appearance.language")}</label>
+        <select
+          id={`${prefix}-language`}
+          name="language"
+          value={language}
+          onChange={(event) => setLanguage(event.target.value)}
+        >
+          {LANGUAGES.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.label}
+            </option>
+          ))}
+        </select>
+        <span className="appearance-hint">
+          {language === "en" ? "UI language applies immediately" : "界面语言切换即时生效"}
+        </span>
+      </div>
+      <div className="appearance-field">
+        <label htmlFor={`${prefix}-style`}>{t("appearance.style")}</label>
         <select
           id={`${prefix}-style`}
           name="style"
@@ -33,16 +55,14 @@ export default function AppearanceControls({
         >
           {APPEARANCE_STYLES.map((item) => (
             <option key={item.id} value={item.id}>
-              {item.label}
+              {t(`appearance.style.${item.id}`)}
             </option>
           ))}
         </select>
-        <span className="appearance-hint">
-          {APPEARANCE_STYLES.find((item) => item.id === value.style)?.description ?? ""}
-        </span>
+        <span className="appearance-hint">{t(`appearance.style.${value.style}.desc`)}</span>
       </div>
       <div className="appearance-field">
-        <label htmlFor={`${prefix}-theme`}>主题</label>
+        <label htmlFor={`${prefix}-theme`}>{t("appearance.theme")}</label>
         <select
           id={`${prefix}-theme`}
           name="theme"
@@ -58,7 +78,7 @@ export default function AppearanceControls({
         <span className="appearance-hint">{themeHint(value.theme)}</span>
       </div>
       <div className="appearance-field">
-        <label htmlFor={`${prefix}-skin`}>皮肤</label>
+        <label htmlFor={`${prefix}-skin`}>{t("appearance.skin")}</label>
         <select
           id={`${prefix}-skin`}
           name="skin"
@@ -67,20 +87,13 @@ export default function AppearanceControls({
         >
           {APPEARANCE_SKINS.map((item) => (
             <option key={item.id} value={item.id}>
-              {item.label}
+              {t(`appearance.skin.${item.id}`)}
             </option>
           ))}
         </select>
-        <span className="appearance-hint">
-          {APPEARANCE_SKINS.find((item) => item.id === value.skin)?.description ?? ""}
-        </span>
+        <span className="appearance-hint">{t(`appearance.skin.${value.skin}.desc`)}</span>
       </div>
-      {!compact && (
-        <p className="appearance-note">
-          风格、主题与皮肤即时生效并保存在本机浏览器（localStorage）。S1 经典 IM、S2 三栏工作台、 S3 Agent
-          指挥台均可实时切换；现有入口在三种风格中均可到达。
-        </p>
-      )}
+      {!compact && <p className="appearance-note">{t("appearance.note")}</p>}
     </div>
   );
 }

@@ -3,7 +3,9 @@ import { api } from "../../api";
 import Avatar from "../Avatar";
 import { timeShort } from "../../format";
 import { makeSnippet, splitHighlight } from "../../lib/highlight.js";
-import { categoryLabel, degradedNotice, displayText, searchErrorMessage } from "../../lib/search-filters.mjs";
+import { displayText } from "../../lib/search-filters.mjs";
+import { searchErrorText, searchWarningText } from "../../lib/search-i18n.mjs";
+import { useI18n } from "../../i18n-react.js";
 
 function dedupeResults(list) {
   const seen = new Set();
@@ -37,6 +39,7 @@ export default function RoomSearchPanel({
   focusNonce = 0,
   onJumpResult,
 }) {
+  const { t, language } = useI18n();
   const [query, setQuery] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
   const [results, setResults] = useState([]);
@@ -106,7 +109,7 @@ export default function RoomSearchPanel({
       })
       .catch((err) => {
         if (!alive || seq !== requestSeq.current || err?.name === "AbortError") return;
-        setError(searchErrorMessage(err));
+        setError(searchErrorText(err, t));
         setResults([]);
         setNextCursor(null);
         setHasMore(false);
@@ -167,14 +170,14 @@ export default function RoomSearchPanel({
       setHasMore(Boolean(res?.hasMore));
       setWarnings((prev) => [...new Set([...prev, ...(Array.isArray(res?.warnings) ? res.warnings : [])])]);
     } catch (err) {
-      if (err?.name !== "AbortError") setError(searchErrorMessage(err));
+      if (err?.name !== "AbortError") setError(searchErrorText(err, t));
     } finally {
       setLoadingMore(false);
     }
   }
 
   const trimmedInput = query.trim();
-  const notice = degradedNotice(warnings);
+  const notice = searchWarningText(warnings, t, language);
 
   return (
     <div className="rp-search" data-room-id={roomId ?? undefined}>
@@ -190,8 +193,8 @@ export default function RoomSearchPanel({
           data-rp-search-input
           type="search"
           name="room-panel-search"
-          aria-label="在会话内搜索"
-          placeholder="在会话内搜索…"
+          aria-label={t("roomSearch.aria")}
+          placeholder={t("roomSearch.placeholder")}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
@@ -202,19 +205,19 @@ export default function RoomSearchPanel({
           }}
         />
         <button type="submit" className="ghost small" disabled={!trimmedInput}>
-          搜索
+          {t("roomSearch.search")}
         </button>
         <button
           type="button"
           className="ghost small"
           onClick={clearSearch}
           disabled={!query && !submittedQuery}
-          aria-label="清空搜索"
+          aria-label={t("roomSearch.clearAria")}
         >
-          清空
+          {t("roomSearch.clear")}
         </button>
       </form>
-      <p className="muted rp-search-hint">仅搜索当前会话的可见历史（最多每次 20 条）</p>
+      <p className="muted rp-search-hint">{t("roomSearch.hint")}</p>
 
       {notice ? (
         <p className="rp-search-warning" role="status">
@@ -226,38 +229,38 @@ export default function RoomSearchPanel({
         <div className="inline-error rp-search-error" role="alert">
           <span className="form-error">{error}</span>
           <button type="button" className="ghost small" onClick={() => setRetryKey((value) => value + 1)}>
-            重试
+            {t("common.retry")}
           </button>
         </div>
       ) : null}
 
       {loading ? (
         <p className="muted rp-search-empty" role="status">
-          搜索中…
+          {t("roomSearch.searching")}
         </p>
       ) : null}
 
       {!loading && submittedQuery && !results.length && !error ? (
         <p className="muted rp-search-empty" role="status">
-          没有找到包含「{submittedQuery}」的消息。结果来自服务端搜索与最近消息扫描。
+          {t("roomSearch.empty", { q: submittedQuery })}
         </p>
       ) : null}
 
       {!loading && !submittedQuery ? (
         <p className="muted rp-search-empty" role="status">
-          输入关键词搜索「{roomName || "当前会话"}」的可见历史。
+          {t("roomSearch.idle", { room: roomName || "current conversation" })}
         </p>
       ) : null}
 
       {results.length ? (
-        <div className="rp-search-results" role="list" aria-label="会话内搜索结果">
+        <div className="rp-search-results" role="list" aria-label={t("roomSearch.resultsAria")}>
           {results.map((result) => {
             const message = result.message;
             const key = `${result.room.id}|${message.id}`;
             const snippet = makeSnippet(displayText(message), submittedQuery);
             const badges = [
-              categoryLabel(result.category),
-              message.threadId && message.threadId !== "main" ? "讨论" : "",
+              result.category && result.category !== "text" ? t(`search.type.${result.category}`) : "",
+              message.threadId && message.threadId !== "main" ? t("search.thread") : "",
             ].filter(Boolean);
             return (
               <button
@@ -274,7 +277,7 @@ export default function RoomSearchPanel({
                 <Avatar
                   name={message.senderName}
                   src={message.avatarUrl ?? null}
-                  alt={message.displayName || message.senderName || "发送者"}
+                  alt={message.displayName || message.senderName || t("roomSearch.senderFallback")}
                   size={28}
                 />
                 <span className="rp-search-result-body">
@@ -299,20 +302,18 @@ export default function RoomSearchPanel({
 
       {submittedQuery && results.length ? (
         <p className="muted rp-search-hint rp-search-count" role="status">
-          已显示 {results.length} 条{hasMore ? " · 还有更多" : ""}
+          {t("roomSearch.shown", { n: results.length, more: hasMore ? t("roomSearch.more") : "" })}
         </p>
       ) : null}
 
       {hasMore ? (
         <div className="rp-search-more">
           <button type="button" className="ghost small" disabled={loadingMore} onClick={loadMore}>
-            {loadingMore ? "加载中…" : "加载更多"}
+            {loadingMore ? t("common.loading") : t("roomSearch.loadMore")}
           </button>
         </div>
       ) : submittedQuery && results.length && !loading ? (
-        <p className="muted rp-search-hint">
-          已显示最近 {results.length} 条匹配；更早历史由服务端搜索索引覆盖。
-        </p>
+        <p className="muted rp-search-hint">{t("roomSearch.noMore", { n: results.length })}</p>
       ) : null}
     </div>
   );

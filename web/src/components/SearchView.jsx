@@ -10,22 +10,20 @@ import {
   TYPE_CHOICES,
   TIME_PRESETS,
   addSearchHistory,
-  categoryLabel,
   clearSearchHistory,
   dateRangeFromInputs,
-  degradedNotice,
   displayText,
   emptyFilters,
-  filterSummary,
   hasActiveFilters,
   localDateInputValue,
   normalizeFilters,
   presetForFilters,
   readSearchHistory,
-  searchErrorMessage,
   senderCandidates,
   timePresetRange,
 } from "../lib/search-filters.mjs";
+import { searchErrorText, searchFilterSummary, searchWarningText } from "../lib/search-i18n.mjs";
+import { useI18n } from "../i18n-react.js";
 
 function dedupeResults(list) {
   const seen = new Set();
@@ -62,6 +60,7 @@ export default function SearchView({
   onOpenResult,
   onBack,
 }) {
+  const { t, language } = useI18n();
   const [value, setValue] = useState(query);
   const [localFilters, setLocalFilters] = useState(() => normalizeFilters(filters));
   const activeFilters = useMemo(() => normalizeFilters(filters), [filters]);
@@ -142,7 +141,7 @@ export default function SearchView({
       })
       .catch((err) => {
         if (!alive || seq !== requestSeq.current || err?.name === "AbortError") return;
-        setError(searchErrorMessage(err));
+        setError(searchErrorText(err, t));
         setResults([]);
         setTotal(0);
         setTotalExact(false);
@@ -252,7 +251,7 @@ export default function SearchView({
       setWarnings((prev) => [...new Set([...prev, ...(Array.isArray(res?.warnings) ? res.warnings : [])])]);
       setDegraded((prev) => prev || Boolean(res?.degraded));
     } catch (err) {
-      if (err?.name !== "AbortError") setError(searchErrorMessage(err));
+      if (err?.name !== "AbortError") setError(searchErrorText(err, t));
     } finally {
       setLoadingMore(false);
     }
@@ -267,16 +266,18 @@ export default function SearchView({
     localFilters.sender && !candidates.some((item) => item.id === localFilters.sender);
   const summaryText = (() => {
     if (!trimmedQuery) {
-      return `Matrix 全文搜索与最近历史扫描；${deep ? "每次加载 50 条" : "每次加载 20 条"}。搜索覆盖当前可访问房间中已同步到本服务的历史消息；更早或未同步的远端历史可能不在结果中。`;
+      return t("search.summaryIdle", {
+        mode: t(deep ? "search.summary50" : "search.summary20"),
+      });
     }
-    if (loading) return "搜索中…";
+    if (loading) return t("search.searching");
     const countText = totalExact
-      ? `已显示 ${results.length} 条（共 ${total} 条）`
-      : `已显示 ${results.length} 条`;
-    return `${countText}${hasMore ? " · 还有更多" : ""}`;
+      ? t("search.shownExact", { n: results.length, total })
+      : t("search.shown", { n: results.length });
+    return `${countText}${hasMore ? t("search.moreAvailable") : ""}`;
   })();
-  const notice = degradedNotice(warnings) || (degraded ? "搜索结果可能不完整" : "");
-  const filterSummaryText = filterSummary(localFilters, rooms);
+  const notice = searchWarningText(warnings, t, language) || (degraded ? t("search.resultsIncomplete") : "");
+  const filterSummaryText = searchFilterSummary(localFilters, rooms, t);
   const activeFilterCount =
     (localFilters.roomId ? 1 : 0) +
     (localFilters.sender ? 1 : 0) +
@@ -286,12 +287,17 @@ export default function SearchView({
   return (
     <section className="search-view">
       <header className="view-head">
-        <button type="button" className="icon-btn only-mobile" onClick={onBack} aria-label="返回会话列表">
+        <button
+          type="button"
+          className="icon-btn only-mobile"
+          onClick={onBack}
+          aria-label={t("common.backToSessions")}
+        >
           <Icon name="back" />
         </button>
         <div className="view-title">
-          <h2>搜索消息</h2>
-          <p>查找历史聊天记录，支持房间、发送者、时间与类型筛选</p>
+          <h2>{t("search.title")}</h2>
+          <p>{t("search.subtitle")}</p>
         </div>
       </header>
 
@@ -309,16 +315,16 @@ export default function SearchView({
           spellCheck={false}
           value={value}
           onChange={(event) => setValue(event.target.value)}
-          placeholder="输入关键词，回车搜索"
+          placeholder={t("search.placeholder")}
           autoFocus
-          aria-label="搜索消息"
+          aria-label={t("search.inputAria")}
         />
         <label className="search-depth">
           <input type="checkbox" checked={deep} onChange={(event) => setDeep(event.target.checked)} />
-          每次加载 50 条
+          {t("search.deep")}
         </label>
         <button type="submit" className="primary" disabled={!value.trim()}>
-          搜索
+          {t("search.button")}
         </button>
       </form>
 
@@ -330,7 +336,8 @@ export default function SearchView({
           aria-controls="search-filters"
           onClick={() => setFiltersOpen((open) => !open)}
         >
-          筛选{activeFilterCount ? ` (${activeFilterCount})` : ""}
+          {t("search.filters")}
+          {activeFilterCount ? ` (${activeFilterCount})` : ""}
         </button>
         <div
           id="search-filters"
@@ -338,13 +345,13 @@ export default function SearchView({
           data-active={hasActiveFilters(localFilters) ? "true" : "false"}
         >
           <label className="search-filter">
-            <span>房间</span>
+            <span>{t("search.room")}</span>
             <select
-              aria-label="按房间筛选"
+              aria-label={t("search.roomAria")}
               value={localFilters.roomId ?? ""}
               onChange={(event) => changeRoom(event.target.value)}
             >
-              <option value="">全部房间</option>
+              <option value="">{t("search.allRooms")}</option>
               {rooms.map((room) => (
                 <option key={room.id} value={room.id}>
                   {room.name || room.id}
@@ -354,28 +361,28 @@ export default function SearchView({
           </label>
 
           <label className="search-filter">
-            <span>发送者</span>
+            <span>{t("search.sender")}</span>
             <select
-              aria-label="按发送者筛选"
+              aria-label={t("search.senderAria")}
               value={localFilters.sender ?? ""}
               onChange={(event) => pushFilters({ ...localFilters, sender: event.target.value || null })}
             >
-              <option value="">全部发送者</option>
+              <option value="">{t("search.allSenders")}</option>
               {selectedSenderMissing ? (
                 <option value={localFilters.sender}>{localFilters.sender}</option>
               ) : null}
               {candidates.map((item) => (
                 <option key={item.id} value={item.id}>
-                  {item.label}
+                  {t(`search.preset.${item.value}`)}
                 </option>
               ))}
             </select>
           </label>
 
           <label className="search-filter">
-            <span>时间</span>
+            <span>{t("search.time")}</span>
             <select
-              aria-label="时间范围"
+              aria-label={t("search.timeAria")}
               value={preset}
               onChange={(event) => applyPreset(event.target.value)}
             >
@@ -391,14 +398,14 @@ export default function SearchView({
             <div className="search-custom-range">
               <input
                 type="date"
-                aria-label="开始日期"
+                aria-label={t("search.startDate")}
                 value={customFrom}
                 onChange={(event) => changeCustomRange(event.target.value, customTo)}
               />
-              <span aria-hidden="true">至</span>
+              <span aria-hidden="true">{t("search.to")}</span>
               <input
                 type="date"
-                aria-label="结束日期"
+                aria-label={t("search.endDate")}
                 value={customTo}
                 onChange={(event) => changeCustomRange(customFrom, event.target.value)}
               />
@@ -406,7 +413,7 @@ export default function SearchView({
           ) : null}
 
           <fieldset className="search-type-group">
-            <legend>类型</legend>
+            <legend>{t("search.type")}</legend>
             <div className="search-type-chips">
               {TYPE_CHOICES.map((choice) => {
                 const active =
@@ -426,7 +433,7 @@ export default function SearchView({
                       })
                     }
                   >
-                    {choice.label}
+                    {t(`search.type.${choice.value}`)}
                   </button>
                 );
               })}
@@ -439,7 +446,7 @@ export default function SearchView({
             onClick={clearFilters}
             disabled={!hasActiveFilters(localFilters)}
           >
-            清除筛选
+            {t("search.clearFilters")}
           </button>
         </div>
       </div>
@@ -448,10 +455,10 @@ export default function SearchView({
 
       {error ? (
         <div className="inline-error" role="alert">
-          <span className="inline-error-title">搜索失败</span>
+          <span className="inline-error-title">{t("search.errorTitle")}</span>
           <span className="form-error">{error}</span>
           <button type="button" className="ghost small" onClick={() => setReloadKey((value) => value + 1)}>
-            重试
+            {t("common.retry")}
           </button>
         </div>
       ) : null}
@@ -467,7 +474,7 @@ export default function SearchView({
           {history.length ? (
             <div className="search-history">
               <div className="search-history-head">
-                <h3>最近搜索</h3>
+                <h3>{t("search.recent")}</h3>
                 <button
                   type="button"
                   className="ghost small"
@@ -476,7 +483,7 @@ export default function SearchView({
                     setHistory([]);
                   }}
                 >
-                  清除搜索历史
+                  {t("search.clearHistory")}
                 </button>
               </div>
               <div className="search-history-list">
@@ -497,22 +504,24 @@ export default function SearchView({
               </div>
             </div>
           ) : (
-            <p className="muted search-idle-hint">输入关键词开始搜索；最近搜索会保存在本机浏览器中。</p>
+            <p className="muted search-idle-hint">{t("search.idleHint")}</p>
           )}
         </div>
       ) : null}
 
-      {loading ? <LoadingState label="搜索中…" rows={3} cards /> : null}
+      {loading ? <LoadingState label={t("search.searching")} rows={3} cards /> : null}
       {!loading && trimmedQuery && !results.length && !error ? (
         <EmptyState
           icon="search"
-          title={`没有找到包含「${trimmedQuery}」的消息`}
+          title={t("search.emptyTitle", { q: trimmedQuery })}
           description={
             filterSummaryText.length
-              ? `当前筛选：${filterSummaryText.join("；")}。可以清除筛选或换一个关键词。`
-              : "试试更短的关键词、调整筛选条件，或清空搜索返回。"
+              ? t("search.emptyFilterDesc", {
+                  summary: filterSummaryText.join(language === "en" ? "; " : "；"),
+                })
+              : t("search.emptyDesc")
           }
-          actionLabel={filterSummaryText.length ? "清除筛选" : "清空搜索"}
+          actionLabel={filterSummaryText.length ? t("search.clearFilters") : t("search.clearSearch")}
           onAction={() => {
             if (filterSummaryText.length) {
               clearFilters();
@@ -527,7 +536,8 @@ export default function SearchView({
 
       <div className="search-results">
         {results.map((result) => {
-          const category = categoryLabel(result.category);
+          const category =
+            result.category && result.category !== "text" ? t(`search.type.${result.category}`) : "";
           const isThread = result.message.threadId && result.message.threadId !== "main";
           const snippet = makeSnippet(displayText(result.message), trimmedQuery);
           return (
@@ -548,7 +558,7 @@ export default function SearchView({
                   <strong>{result.room.name}</strong>
                   <span className="search-meta-right">
                     {category ? <span className="search-badge">{category}</span> : null}
-                    {isThread ? <span className="search-badge">讨论</span> : null}
+                    {isThread ? <span className="search-badge">{t("search.thread")}</span> : null}
                     <span>
                       {result.message.displayName || result.message.senderName} ·{" "}
                       {timeShort(result.message.createdAt)}
@@ -565,7 +575,7 @@ export default function SearchView({
       {hasMore && (
         <div className="search-more">
           <button type="button" className="ghost" disabled={loadingMore} onClick={loadMore}>
-            {loadingMore ? "加载中…" : "加载更多"}
+            {loadingMore ? t("common.loading") : t("search.loadMore")}
           </button>
         </div>
       )}

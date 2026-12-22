@@ -7,6 +7,7 @@ import { filterRooms, roomTitle } from "../room-filter.mjs";
 import { clampRoomMenuPosition, isRoomMenuKey } from "../room-menu.mjs";
 import { sidebarGroups } from "../sidebar-nav.mjs";
 import { commandTriggerAriaLabel, commandTriggerTitle } from "../platform.mjs";
+import { useI18n } from "../i18n-react.js";
 
 export default function Sidebar({
   data,
@@ -42,6 +43,7 @@ export default function Sidebar({
   onOpenDrawer,
   onCloseDrawer,
 }) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [showHidden, setShowHidden] = useState(() => {
     try {
@@ -73,6 +75,18 @@ export default function Sidebar({
       }),
     [isAdmin, onOrg, agents.length, alertCount, mentionCount],
   );
+  const navLabel = (id) =>
+    t(
+      {
+        workbench: "nav.workbench",
+        alerts: "nav.alerts",
+        agents: "nav.agents",
+        contacts: "nav.contacts",
+        org: "nav.org",
+        "admin-rooms": "nav.admin",
+        activity: "nav.activity",
+      }[id] ?? id,
+    );
   const navActions = {
     workbench: onWorkbench,
     tasks: onTasks,
@@ -208,15 +222,19 @@ export default function Sidebar({
     }
     const folderNames = [...folders.keys()].filter(Boolean).sort((a, b) => a.localeCompare(b, "zh-CN"));
     const out = [];
-    if (pinned.length) out.push({ key: "__pinned", label: "置顶", rooms: pinned });
+    if (pinned.length) out.push({ key: "__pinned", label: t("sidebar.pinned"), rooms: pinned });
     for (const name of folderNames) {
       out.push({ key: `folder:${name}`, label: name, rooms: folders.get(name) });
     }
     if (folders.get("")?.length) {
-      out.push({ key: "__ungrouped", label: folderNames.length ? "未分组" : "", rooms: folders.get("") });
+      out.push({
+        key: "__ungrouped",
+        label: folderNames.length ? t("sidebar.ungrouped") : "",
+        rooms: folders.get(""),
+      });
     }
     return out;
-  }, [filtered]);
+  }, [filtered, t]);
 
   function openMenu(room, x, y, trigger = null) {
     cancelRoomLongPress();
@@ -330,7 +348,7 @@ export default function Sidebar({
               <span className="room-name">
                 {roomTitle(room)}
                 {room.pinned && (
-                  <span className="room-pin" title="已置顶">
+                  <span className="room-pin" title={t("sidebar.pin")}>
                     <Icon name="pin" size={12} />
                   </span>
                 )}
@@ -351,10 +369,10 @@ export default function Sidebar({
                               ? `[文件] ${last.text}`
                               : last.text,
                     )}`
-                  : "还没有消息"}
+                  : t("sidebar.noMessages")}
               </span>
               {room.mentionUnread > 0 && (
-                <span className="mention-badge" title={`${room.mentionUnread} 条 @/请求`}>
+                <span className="mention-badge" title={t("sidebar.mentionTitle", { n: room.mentionUnread })}>
                   @
                 </span>
               )}
@@ -416,8 +434,8 @@ export default function Sidebar({
                 type="button"
                 className="icon-btn side-search-btn"
                 onClick={() => onSearch?.("")}
-                title="搜索聊天记录"
-                aria-label="搜索聊天记录"
+                title={t("nav.searchMessages")}
+                aria-label={t("nav.searchMessages")}
               >
                 <Icon name="search" size={16} />
               </button>
@@ -446,15 +464,15 @@ export default function Sidebar({
                   onSearch(query.trim());
                 }
               }}
-              placeholder="过滤会话，回车搜消息"
-              aria-label="搜索会话或消息"
+              placeholder={t("sidebar.searchPlaceholder")}
+              aria-label={t("sidebar.searchAria")}
             />
           </div>
 
           {query.trim() ? (
             <button type="button" className="side-search-message" onClick={() => onSearch(query.trim())}>
               <Icon name="search" size={16} />
-              <span>搜索消息「{query.trim()}」</span>
+              <span>{t("sidebar.searchMessages", { q: query.trim() })}</span>
             </button>
           ) : null}
 
@@ -468,21 +486,23 @@ export default function Sidebar({
 
             {!filtered.length && (
               <div className="side-empty empty-state compact" role="status">
-                <strong className="empty-state-title">{query ? "没有匹配的会话" : "还没有会话"}</strong>
+                <strong className="empty-state-title">
+                  {query ? t("sidebar.emptyNoMatch") : t("sidebar.emptyNone")}
+                </strong>
                 <p className="empty-state-desc">
                   {query
-                    ? `没有找到与「${query.trim()}」匹配的会话，试试其他关键词。`
+                    ? t("sidebar.emptyNoMatchDesc", { q: query.trim() })
                     : showHidden
-                      ? "新建一个会话开始聊天，或等待其他成员发来消息。"
-                      : "还没有会话；可开启下方「显示已隐藏会话」或新建一个会话。"}
+                      ? t("sidebar.emptyDesc")
+                      : t("sidebar.emptyDescHidden")}
                 </p>
                 {query ? (
                   <button type="button" className="ghost small" onClick={() => setQuery("")}>
-                    清空过滤
+                    {t("sidebar.clearFilter")}
                   </button>
                 ) : (
                   <button type="button" className="primary small" onClick={onNew}>
-                    新建会话
+                    {t("sidebar.newChat")}
                   </button>
                 )}
               </div>
@@ -495,16 +515,21 @@ export default function Sidebar({
               checked={showHidden}
               onChange={(event) => setShowHidden(event.target.checked)}
             />
-            <span>显示已隐藏会话</span>
+            <span>{t("sidebar.hiddenToggle")}</span>
             {hiddenCount > 0 ? <span className="foot-count">{hiddenCount}</span> : null}
           </label>
         </section>
 
-        <nav className="side-nav" aria-label="工作、协作与管理">
+        <nav className="side-nav" aria-label={t("sidebar.navAria")}>
           {groups.map((group) => (
-            <section className="side-group" data-group={group.id} aria-label={group.label} key={group.id}>
+            <section
+              className="side-group"
+              data-group={group.id}
+              aria-label={t(`nav.group.${group.id}`)}
+              key={group.id}
+            >
               <div className="side-group-head">
-                <span>{group.label}</span>
+                <span>{t(`nav.group.${group.id}`)}</span>
               </div>
               {group.items.map((item) => (
                 <button
@@ -516,7 +541,7 @@ export default function Sidebar({
                   onClick={() => navActions[item.id]?.()}
                 >
                   <Icon name={item.icon} size={17} />
-                  <span>{item.label}</span>
+                  <span>{navLabel(item.id)}</span>
                   {item.id === "agents" ? (
                     <span className="foot-count">{item.count}</span>
                   ) : item.count > 0 ? (
@@ -540,7 +565,7 @@ export default function Sidebar({
           onClick={onSettings}
         >
           <Icon name="settings" size={17} />
-          <span>设置</span>
+          <span>{t("nav.settings")}</span>
         </button>
         <button
           type="button"
@@ -554,8 +579,8 @@ export default function Sidebar({
               kind: "human",
             })
           }
-          title="我的资料"
-          aria-label="我的资料"
+          title={t("nav.profile")}
+          aria-label={t("nav.profile")}
         >
           <Avatar
             name={data?.human?.displayName ?? "你"}
@@ -564,7 +589,7 @@ export default function Sidebar({
             size={30}
           />
           <span className="me-name">{data?.human?.displayName ?? "…"}</span>
-          <span className="me-tag">你</span>
+          <span className="me-tag">{t("sidebar.you")}</span>
         </button>
       </footer>
 

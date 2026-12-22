@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import Icon from "./Icon";
 import AppearanceControls from "./AppearanceControls";
+import { useI18n } from "../i18n-react.js";
 import AutomationSettings from "./AutomationSettings";
 import SecuritySettings from "./SecuritySettings";
 
@@ -186,6 +187,7 @@ export default function SettingsView({
   onOrg,
   onBack,
 }) {
+  const { t } = useI18n();
   const [toolsMessage, setToolsMessage] = useState("");
   const [usage, setUsage] = useState(null);
   const [backupList, setBackupList] = useState([]);
@@ -504,14 +506,14 @@ export default function SettingsView({
                   setSettingsQuery("");
                 }
               }}
-              placeholder="搜索设置项…"
-              aria-label="搜索设置项"
+              placeholder={t("settings.searchPlaceholder")}
+              aria-label={t("settings.searchAria")}
               autoComplete="off"
               spellCheck={false}
             />
           </div>
           {filteredGroups.length === 0 && settingsQuery.trim() ? (
-            <p className="settings-nav-empty">没有匹配的设置项</p>
+            <p className="settings-nav-empty">{t("settings.noMatch")}</p>
           ) : null}
           {filteredGroups.map((group) => (
             <section
@@ -542,10 +544,10 @@ export default function SettingsView({
         <div className="settings-content" ref={contentRef}>
           {settingsQuery.trim() && filteredGroups.length === 0 ? (
             <div className="settings-filter-empty empty-state" role="status">
-              <strong>没有匹配的设置项</strong>
-              <p>试试其他关键词，或清空过滤查看全部设置分区。</p>
+              <strong>{t("settings.noMatch")}</strong>
+              <p>{t("settings.noMatchDesc")}</p>
               <button type="button" className="ghost small" onClick={() => setSettingsQuery("")}>
-                清空过滤
+                {t("settings.clearFilter")}
               </button>
             </div>
           ) : null}
@@ -554,7 +556,7 @@ export default function SettingsView({
             id="settings-appearance"
             data-settings-section="settings-appearance"
           >
-            <h3>外观</h3>
+            <h3>{t("settings.appearance")}</h3>
             {appearance && onAppearanceChange ? (
               <AppearanceControls
                 appearance={appearance}
@@ -563,7 +565,7 @@ export default function SettingsView({
                 idPrefix="settings"
               />
             ) : (
-              <p className="muted">外观偏好由界面加载。</p>
+              <p className="muted">{t("settings.appearanceLoading")}</p>
             )}
           </div>
 

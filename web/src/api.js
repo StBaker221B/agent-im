@@ -48,6 +48,8 @@ async function requestRaw(path, { method = "PUT", body, headers = {} } = {}) {
 
 export const api = {
   authMe: () => request("/api/auth/me"),
+  setupStatus: () => request("/api/setup/status"),
+  setup: (payload) => request("/api/setup", { method: "POST", body: payload }),
   updateMe: (payload) => request("/api/auth/me", { method: "PATCH", body: payload }),
   uploadAvatar: (file) =>
     requestRaw("/api/me/avatar", {

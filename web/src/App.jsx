@@ -26,6 +26,7 @@ import SessionsModal from "./components/SessionsModal";
 import SearchView from "./components/SearchView";
 import SettingsView from "./components/SettingsView";
 import LoginView from "./components/LoginView";
+import SetupView from "./components/SetupView";
 import Icon from "./components/Icon";
 import {
   applyAppearance,
@@ -85,7 +86,7 @@ function EmptyChat({ onNew }) {
 
 export default function App() {
   const [data, setData] = useState(null);
-  const [auth, setAuth] = useState({ loading: true, enabled: false, user: null });
+  const [auth, setAuth] = useState({ loading: true, enabled: false, user: null, setupRequired: false });
 
   useEffect(() => {
     if (!auth.enabled || !auth.user) return undefined;
@@ -316,12 +317,13 @@ export default function App() {
             loading: false,
             enabled: Boolean(res?.enabled),
             user: res?.user ?? null,
+            setupRequired: Boolean(res?.setupRequired),
           });
         }
       })
       .catch(() => {
         // An older server without /api/auth/me means auth is off.
-        if (alive) setAuth({ loading: false, enabled: false, user: null });
+        if (alive) setAuth({ loading: false, enabled: false, user: null, setupRequired: false });
       });
     return () => {
       alive = false;
@@ -1641,6 +1643,10 @@ export default function App() {
         </div>
       </div>
     );
+  }
+
+  if (auth.setupRequired) {
+    return <SetupView onSuccess={handleLogin} />;
   }
 
   if (auth.enabled && !auth.user) {

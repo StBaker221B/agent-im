@@ -9336,3 +9336,27 @@ button.reaction-chip {
     justify-content: flex-start;
   }
 }
+
+/* ---------- R-SEARCH-01 S3 search jump notice ---------- */
+
+.chat-jump-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.chat-jump-notice.warn,
+.chat-jump-notice.error {
+  border-color: var(--line-strong);
+  background: var(--mention-bg);
+  color: var(--mention-ink);
+}

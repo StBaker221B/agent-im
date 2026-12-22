@@ -535,7 +535,7 @@ export default function SearchView({
               type="button"
               className="search-result"
               key={`${result.room.id}-${result.message.id}`}
-              onClick={() => onOpenResult(result.room.id, result.message.id)}
+              onClick={() => onOpenResult(result.room.id, result.message.id, result)}
             >
               <Avatar
                 name={result.message.senderName}

@@ -239,6 +239,9 @@ export default function ChatView({
   uploading,
   uploadMaxMb = 25,
   focusId,
+  focusNonce = 0,
+  jumpNotice = null,
+  onRetryJump,
   onSend,
   onTyping,
   onUpload,
@@ -474,7 +477,7 @@ export default function ChatView({
     el.classList.add("focus");
     const timer = setTimeout(() => el.classList.remove("focus"), 2500);
     return () => clearTimeout(timer);
-  }, [focusId, lastId]);
+  }, [focusId, focusNonce, lastId]);
 
   useEffect(() => {
     const el = inputRef.current;
@@ -1299,6 +1302,16 @@ export default function ChatView({
         aria-live="polite"
       >
         <div className="thread">
+          {jumpNotice ? (
+            <div className={`chat-jump-notice ${jumpNotice.tone || "info"}`} role="status">
+              <span>{jumpNotice.text}</span>
+              {jumpNotice.canRetry && onRetryJump ? (
+                <button type="button" className="ghost small" onClick={onRetryJump}>
+                  重试
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           {hasMore && (
             <div className="load-older">
               <button type="button" className="ghost" disabled={loadingOlder} onClick={onLoadMore}>

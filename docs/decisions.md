@@ -162,3 +162,9 @@
 - 代价：自检兜底延迟增大、可能依赖显式投递/重放；实现 handoff 归档/自动记忆/知识 UI 与 shared memory 联动需要额外开发；四个通用测试 Agent 的配置由 admin 后续单独处理。
 
 - 实施进展（2026-12-19）：P0 usage/cache 统计与计价、P1 安静房间一次性自检 + UI 开关/阈值、P2 新 Agent 自动 handoff/模型窗口默认值 + handoff 归档 + 知识 CRUD/重载 API/UI 已完成并通过 app 692/engine 242 测试与 lint/build；P3 暂缓，自检轻量上下文/自动记忆提炼/shared memory 联动等列为后续（详见 requirements §9 与 issue-log）。P1-S1（L0/L1 确定性重放）与 P1-S2（L2 轻量判断：显式 `selfCheckL2` + `selfCheckModel`、`ClaudeAdapter.ephemeralSend` 独立短会话/无 resume/工具关闭、`Gateway.lightSelfCheck` 摘要与严格白名单解析 fail-quiet、tick 仅 ambiguous+显式开启调用 L2/WAKE 仅重放候选、`selfcheck-watermarks.json` 原子落盘并启动加载、usage 按 origin 拆分）均已实现并有 T1–T8 测试覆盖（详见 requirements §9 与 issue-log）。
+
+## ADR-026 Matrix 通信中枢完整实现：单向通信红线、签名中继、强制锚点与离线 CA
+
+- 决策：按 `docs/design/matrix-hub.md` 与 `docs/design/matrix-hub-refinement.md` 完整实现 R-HUB-01：`AGENT_IM_ROLE=mesh|edge|hub`；hub 为独立通信进程并保持红线（无 Store/runtime/exec/workspace/peer/toolGate，非 hub API 一律 403 `hub_role_forbidden`）；控制面事件用 `X-AgentIM-Host/Ts/Nonce/Sig` 签名、`hubSeq/headHash` 链与 `hubHead` 签名，edge 只通过 `HubClient` 的 `shadow→primary→degraded→mesh-only` 状态机接入并保留 mesh fallback；强锚点由 admin 签名 `hub.checkpoint` 与 mesh `hub.head.observed` 交换组成，检测回滚/等义分叉/遗漏并自动降级；组织账本新增 `org.hub.set`、`hub.checkpoint`、`org.ca.*`、`org.host.cert(.revoke)` 等事件（未知事件仍拒绝，因此不支持降级到旧二进制）；根 CA 离线、委托 CA `pathLenConstraint=0` + `nameConstraints` 由独立 issuer 持有，leaf 90 天且轮换双钉 7 天；模式 F 采用严格 SNI L4 中继与本地分流 TLS 钉定网关（出/入站）；多级为同 org 树形（≤3 级 hub、单父、scope 不重叠、防环/hop 限制）；hub 备份/恢复脚本保留 hubId/epoch/队列且不含 CA 私钥；边缘 hub 状态文件纳入控制面备份。
+- 理由：大型组织/多分支需要通信汇聚与离线队列，但执行必须分散在各主机；签名只保证单事件真实性，完备性必须依赖独立锚点，不能把 hub 当作可信真相源；CA 私钥与 hub 隔离才能把 hub 失陷的影响限制在消息可用性/元数据。
+- 代价：需要独立 issuer/离线根 CA 与模式 F 网关运维；开启 hub 事件的账本不可回退旧版本，只支持同版本回退到 mesh-only；v1 无 E2EE，模式 S 将房间明文与 Matrix token 委托给受信 hub；真实规模与 RTO 仍需按 `hub-loadtest.mjs` 在目标环境实测回填。

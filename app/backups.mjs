@@ -39,6 +39,12 @@ const DEFAULT_FILES = [
   "issues.json",
   "artifacts.json",
   "media-index.json",
+  "hub-link.json",
+  "hub-outbox.json",
+  "hub-cursors.json",
+  "hub-known-head.json",
+  "hub-shadow-report.json",
+  "hub-shadow-state.json",
 ];
 
 function stamp(date) {

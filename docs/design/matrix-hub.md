@@ -1,6 +1,6 @@
 # Matrix 通信中枢与层级联邦设计（ADR 草案 / 设计评审稿）
 
-- 状态：**设计草案 v1（按 @rsi-reviewer REQUEST CHANGES 修订 4 项，待复核）**（@rsi-lead / @rsi-reviewer / @admin）；只写设计文档，未改产品代码。
+- 状态：**设计草案 v1（按 @rsi-reviewer REQUEST CHANGES 修订 4 项）；实现状态（2026-12-22）：R-HUB-01 P1–P4 / T-HUB-1..13 已完整实现并合入 main（hub 角色、签名中继、目录/任务/队列/背压、锚点/降级、CA/证书/轮换/吊销、SNI L4 中继、fed-gateway、多级、备份恢复、压测脚本），测试见 app/test/hub-p1..p3.test.mjs 与 hub-fed.test.mjs，运维说明见 docs/hub-mode-selection.md。**
 - 角色：architect（@rsi-designer）；实现归 @rsi-coder，独立验证归 @rsi-reviewer；任务 `task-mxvbeygd-3fc979`（v0）、`task-mxvblzc9-4ea6a9`（v1 修订：①CA 保管/钉定 ②中继 SNI 路由 ③分叉/遗漏检测门槛 ④lite/matrix 备份兼容矩阵）。
 - 修订基线：在 `docs/matrix-hub-adr` @ `9099d2632af03d1dc4c16f7ddf74a838b0e673fc` 之上追加，仅修改本文件。
 - 依据：`docs/requirements.md` §7「大规模部署与 Matrix 通信中枢 / 层级联邦」、ADR-010、ADR-013、ADR-014、ADR-020、ADR-023、ADR-024；现状实现见 `docs/node-network-design.md`、`docs/decentralized-org-design.md`、`docs/deployment.md` §15、`app/decentralized/host.mjs`、`app/federation.mjs`、`app/federation-dns.mjs`、`app/node-federation.mjs`、`scripts/federation-setup.mjs`、`scripts/setup-node-federation.mjs`。

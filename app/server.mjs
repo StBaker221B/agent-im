@@ -80,6 +80,7 @@ import { AVATAR_MAX_BYTES, AvatarStore, normalizeAvatarContentType } from "./ava
 import { AgentTokenStore } from "./agent-tokens.mjs";
 import { parseAgentImRole } from "./hub-role.mjs";
 import { runHubServer } from "./hub-server.mjs";
+import { HubClient, hubClientConfigFromEnv } from "./hub-client.mjs";
 import {
   AgentLeaseStore,
   DEFAULT_LEASE_TTL_MS,
@@ -1300,6 +1301,8 @@ function withActorLine(text, actor, label = "发起人") {
 }
 
 let orgHost = null;
+let hubClient = null;
+let hubClientError = null;
 let lastRemoteSystemIds = new Set();
 function refreshRemoteSystemIds() {
   if (!orgHost) return [];
@@ -12443,6 +12446,88 @@ async function handleApi(req, res, url) {
       .map((team) => team.id);
   }
   req.authUser = authUser;
+  if (url.pathname === "/api/hub" || url.pathname.startsWith("/api/hub/")) {
+    const hubPath = url.pathname.replace(/^\/api\/hub\/?/, "");
+    const hubAdminOnly =
+      hubPath === "attach" ||
+      hubPath === "reconcile" ||
+      hubPath === "cutover" ||
+      hubPath === "rollback" ||
+      hubPath === "mode" ||
+      hubPath === "sync" ||
+      hubPath === "anchor";
+    if (hubAdminOnly) {
+      try {
+        requireHostTenantAdmin(authUser);
+      } catch (err) {
+        return json(res, err.status ?? 403, { error: err.message });
+      }
+    }
+    if (req.method === "GET" && hubPath === "status") {
+      return json(res, 200, {
+        enabled: Boolean(hubClient),
+        error: hubClientError,
+        role: agentImRole,
+        ...(hubClient ? hubClient.status() : {}),
+      });
+    }
+    if (req.method === "GET" && hubPath === "anchor") {
+      if (!hubClient) return json(res, 503, { error: hubClientError || "hub client not initialized" });
+      return json(res, 200, hubClient.localAnchorObservation());
+    }
+    if (!hubClient) return json(res, 503, { error: hubClientError || "hub client not initialized" });
+    try {
+      if (req.method === "POST" && hubPath === "attach") {
+        const orgId = hubClient.orgId;
+        const orgState = orgHost?.orgState?.(orgId) ?? null;
+        const result = await hubClient.attach({ orgState });
+        return json(res, 200, result);
+      }
+      if (req.method === "POST" && hubPath === "reconcile") {
+        return json(res, 200, hubClient.reconcile());
+      }
+      if (req.method === "POST" && hubPath === "sync") {
+        const result = await hubClient.syncOnce();
+        return json(res, 200, result);
+      }
+      if (req.method === "POST" && hubPath === "cutover") {
+        const body = await readBody(req);
+        const result = await hubClient.cutover({
+          confirm: body?.confirm !== false,
+          force: Boolean(body?.force),
+        });
+        return json(res, 200, result);
+      }
+      if (req.method === "POST" && hubPath === "rollback") {
+        const body = await readBody(req);
+        const result = await hubClient.rollback({ reason: body?.reason || "admin" });
+        return json(res, 200, result);
+      }
+      if (req.method === "POST" && hubPath === "mode") {
+        const body = await readBody(req);
+        const mode = String(body?.mode ?? "").trim();
+        let result;
+        if (mode === "mesh-only") result = await hubClient.rollback({ reason: "admin_mode" });
+        else if (mode === "shadow") result = await hubClient.rollbackToShadow({ reason: "admin_mode" });
+        else if (mode === "primary")
+          result = await hubClient.cutover({ confirm: true, force: Boolean(body?.force) });
+        else return json(res, 400, { error: "invalid hub mode", code: "invalid_hub_mode" });
+        return json(res, 200, result);
+      }
+      if (req.method === "POST" && hubPath === "anchor") {
+        const body = await readBody(req);
+        return json(res, 200, hubClient.observePeerHead(body));
+      }
+      return json(res, 404, { error: "not found", code: "invalid_request" });
+    } catch (err) {
+      return json(res, Number(err.status) || 409, {
+        error: err.message,
+        code: err.code || "hub_error",
+        ...(err.blockers ? { blockers: err.blockers } : {}),
+        ...(err.report ? { report: err.report } : {}),
+      });
+    }
+  }
   if (req.method === "GET" && url.pathname === "/api/net/users") {
     // LAN org peer directory: public profile of this host's active Matrix
     // users, fetched by peer hosts to build cross-host contacts / DMs.
@@ -17610,6 +17695,80 @@ async function startFederation(prep, endpoints) {
   }
 }
 
+async function initHubClient() {
+  const hasHubConfig = Boolean(
+    String(process.env.AGENT_IM_HUB_URL ?? "").trim() ||
+    String(process.env.AGENT_IM_HUB_ENDPOINT ?? "").trim(),
+  );
+  if (agentImRole === "mesh" && !hasHubConfig) return;
+  if (!orgHost) {
+    hubClientError = "org network is not initialized";
+    log("[hub-client] disabled: org network is not initialized");
+    return;
+  }
+  try {
+    const cfg = hubClientConfigFromEnv(process.env);
+    const orgId = String(process.env.AGENT_IM_ORG_ID ?? "").trim() || orgHost.listOrgs()[0]?.orgId;
+    if (!orgId) throw Object.assign(new Error("no organization to bind"), { code: "hub_org_missing" });
+    cfg.orgId = orgId;
+    if (!cfg.serverName) {
+      cfg.serverName =
+        orgHost.matrix?.serverName ||
+        String(process.env.AGENT_IM_EDGE_SERVER_NAME ?? "").trim() ||
+        `edge-${orgHost.host.id.replace(/^host_/, "").slice(0, 12)}.local`;
+    }
+    if (!cfg.certFingerprint) {
+      cfg.certFingerprint =
+        String(process.env.AGENT_IM_HOST_CERT_FINGERPRINT ?? "").trim() ||
+        `edge-${createHash("sha256").update(orgHost.host.publicKey).digest("hex").slice(0, 24)}`;
+    }
+    const edgeIdentity = {
+      ...orgHost.host,
+      masterPublicKey: orgHost.master?.publicKey ?? null,
+      hostCert: orgHost.hostCert ?? null,
+      hubMode:
+        String(process.env.AGENT_IM_HUB_ATTACH_MODE ?? "F")
+          .trim()
+          .toUpperCase() === "S"
+          ? "S"
+          : "F",
+    };
+    hubClient = new HubClient({
+      ...cfg,
+      identity: edgeIdentity,
+      host: orgHost,
+      audit: (entry) => {
+        try {
+          writeAudit(entry);
+        } catch {
+          // best effort
+        }
+      },
+    });
+    if (hubClient.endpoint && !hubClient.link && cfg.inviteId && cfg.code) {
+      try {
+        await hubClient.attach({ orgState: orgHost.orgState(orgId) });
+      } catch (err) {
+        hubClientError = err.code || String(err.message ?? "hub_attach_failed");
+        log(`[hub-client] attach failed: ${hubClientError}`);
+      }
+    }
+    if (hubClient.endpoint && hubClient.link) {
+      hubClient.start(cfg.pollMs);
+      log(
+        `[hub-client] hub=${hubClient.hubId} mode=${hubClient.mode} org=${orgId} pinning=${
+          hubClient.pinned ? "pinned" : "not-pinned"
+        }`,
+      );
+    } else if (!cfg.endpoint) {
+      log(`[hub-client] role=${agentImRole} no hub endpoint configured (mesh fallback stays active)`);
+    }
+  } catch (err) {
+    hubClientError = err.code || String(err.message ?? "hub_init_failed");
+    log(`[hub-client] disabled: ${hubClientError}`);
+  }
+}
+
 async function initOrgNetwork() {
   if (!orgNetworkEnabled) return;
   try {
@@ -17678,6 +17837,7 @@ async function initOrgNetwork() {
 }
 
 await initOrgNetwork();
+await initHubClient();
 {
   setInterval(() => {
     acceptHumanInvites();
@@ -17736,6 +17896,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, async () => {
     log(`\n[app] ${signal}; stopping`);
     try {
+      hubClient?.stop?.();
       if (peerPingTimer) clearInterval(peerPingTimer);
       peerPingTimer = null;
       clearInterval(orgExecRuntimeTimer);

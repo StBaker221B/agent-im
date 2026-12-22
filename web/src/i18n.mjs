@@ -175,6 +175,8 @@ const MESSAGES = {
     "roomSearch.loadMore": "加载更多",
     "roomSearch.noMore": "已显示最近 {n} 条匹配；更早历史由服务端搜索索引覆盖。",
     "roomSearch.senderFallback": "发送者",
+    "roomSearch.detail": "详情",
+    "roomSearch.detailAria": "查看消息详情",
     "cockpit.title": "指挥台",
     "cockpit.subtitle": "Agent 队伍 · 目标 · 任务流 · 实时活动",
     "cockpit.running": " · {n} 个运行中",
@@ -380,6 +382,8 @@ const MESSAGES = {
     "roomSearch.noMore":
       "Showing the latest {n} matches; earlier history is covered by the server search index.",
     "roomSearch.senderFallback": "Sender",
+    "roomSearch.detail": "Details",
+    "roomSearch.detailAria": "View message details",
     "cockpit.title": "Cockpit",
     "cockpit.subtitle": "Agent team · Goals · Task flow · Live activity",
     "cockpit.running": " · {n} running",

@@ -1824,6 +1824,7 @@ export class ExperienceService {
     let skipped = 0;
     let pending = 0;
     let capacityFull = false;
+    let failed = false;
     const pendingTriggers = new Set(
       store
         .pendingRecords()
@@ -1899,16 +1900,19 @@ export class ExperienceService {
             reason: "read_only_pending",
             trigger: entry.trigger,
           });
-          pendingTriggers.add(entry.trigger);
+          // Transient pending write failure: stop before this task so the cursor
+          // is neither advanced nor cleared and the task is retried after recovery.
+          failed = true;
+          break;
         }
       }
-      if (capacityFull) break;
+      if (capacityFull || failed) break;
       processed += 1;
       round = { ...round, cursorUpdatedAt: task.updatedAt, cursorId: task.id };
       candidates = this.#selectCatchupTasks(round.beforeAt, round);
     }
     const remaining = candidates.length;
-    if (!remaining) {
+    if (!failed && !remaining) {
       const nextLast =
         !lastHandoffAt || Date.parse(round.beforeAt) > Date.parse(lastHandoffAt)
           ? round.beforeAt
@@ -1942,7 +1946,7 @@ export class ExperienceService {
       skipped,
       pending,
       completed: false,
-      failed: false,
+      failed,
       readOnly: true,
       capacityFull,
       beforeAt: round.beforeAt,

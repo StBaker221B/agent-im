@@ -1793,6 +1793,107 @@ test("T-EXP-07 read-only catch-up stops explicitly at pending capacity without e
   assert.deepEqual(new Set(pendingAgain.map((entry) => entry.trigger)), triggers);
 });
 
+test("T-EXP-07 read-only catch-up keeps its cursor on transient pending write failure and retries after recovery", async (t) => {
+  const home = makeHome(t);
+  const original = makeService(t, { home });
+  await original.service.add(
+    { kind: "fact", key: "fact-ro-io-1", summary: "只读 I/O 基准一" },
+    { by: "local" },
+  );
+  await original.service.add(
+    { kind: "fact", key: "fact-ro-io-2", summary: "只读 I/O 基准二" },
+    { by: "local" },
+  );
+  const logPath = join(home, "memory", "experience.log.jsonl");
+  const lines = readFileSync(logPath, "utf8").split("\n").filter(Boolean);
+  writeFileSync(logPath, `${lines[0]}\n`, "utf8");
+  const tasks = [
+    makeTask("task-ro-io-0", {
+      title: "只读 I/O 任务零",
+      updatedAt: new Date(BASE + 1000).toISOString(),
+      checkpoints: [{ ts: new Date(BASE + 1000).toISOString(), text: "agent DONE: 只读 I/O 结果零" }],
+    }),
+    makeTask("task-ro-io-1", {
+      title: "只读 I/O 任务一",
+      updatedAt: new Date(BASE + 2000).toISOString(),
+      checkpoints: [{ ts: new Date(BASE + 2000).toISOString(), text: "agent DONE: 只读 I/O 结果一" }],
+    }),
+  ];
+  const corrupted = makeService(t, { home, tasks });
+  assert.equal(corrupted.service.store.readOnly, true);
+  const pendingPath = join(home, "memory", "experience.pending.jsonl");
+  const catchupStatePath = join(home, "memory", "experience.catchup.json");
+  const originalWritePending = corrupted.service.store.writePending.bind(corrupted.service.store);
+  let writeCalls = 0;
+  let failPending = true;
+  corrupted.service.store.writePending = (record) => {
+    writeCalls += 1;
+    if (failPending && writeCalls >= 2) {
+      throw Object.assign(new Error("injected pending write I/O failure"), { code: "EIO" });
+    }
+    return originalWritePending(record);
+  };
+  const beforeAt = new Date(BASE + 10 * 60_000).toISOString();
+  const request = {
+    agentId: AGENT,
+    structuredArchivePath: "/tmp/handoff-ro-io-failure.json",
+    structured: { generatedAt: beforeAt },
+    reason: "manual",
+  };
+  const failedRun = await corrupted.service.observeHandoff(request);
+  assert.equal(failedRun.readOnly, true);
+  assert.equal(failedRun.failed, true);
+  assert.equal(failedRun.processed, 1);
+  assert.equal(failedRun.pending, 1);
+  assert.equal(failedRun.remaining, 1);
+  const pendingAfterFailure = readFileSync(pendingPath, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.equal(pendingAfterFailure.length, 1);
+  assert.equal(pendingAfterFailure[0].trigger, `task:task-ro-io-0:done:${tasks[0].updatedAt}`);
+  const stateAfterFailure = JSON.parse(readFileSync(catchupStatePath, "utf8"));
+  assert.equal(stateAfterFailure.catchup.cursorId, tasks[0].id);
+  assert.equal(stateAfterFailure.catchup.cursorUpdatedAt, tasks[0].updatedAt);
+  assert.equal(stateAfterFailure.lastHandoffAt, BASE_ISO);
+  assert.equal(corrupted.service.store.meta().lastHandoffAt, BASE_ISO);
+  assert.equal(
+    corrupted.audit.some(
+      (event) => event.kind === "experience_commit_failed" && event.reason === "read_only_pending",
+    ),
+    true,
+  );
+  // Still failing: the cursor must stay put and the earlier pending entry must not duplicate.
+  const stillFailing = await corrupted.service.observeHandoff(request);
+  assert.equal(stillFailing.failed, true);
+  assert.equal(stillFailing.processed, 0);
+  assert.equal(stillFailing.pending, 0);
+  assert.equal(stillFailing.remaining, 1);
+  const stateStillFailing = JSON.parse(readFileSync(catchupStatePath, "utf8"));
+  assert.equal(stateStillFailing.catchup.cursorId, tasks[0].id);
+  assert.equal(stateStillFailing.lastHandoffAt, BASE_ISO);
+  assert.equal(readFileSync(pendingPath, "utf8").split("\n").filter(Boolean).length, 1);
+  // After the transient I/O failure clears, the skipped task is retried and pending is complete.
+  failPending = false;
+  const recovered = await corrupted.service.observeHandoff(request);
+  assert.equal(recovered.failed, false);
+  assert.equal(recovered.processed, 1);
+  assert.equal(recovered.pending, 1);
+  assert.equal(recovered.remaining, 0);
+  const pendingAfterRecovery = readFileSync(pendingPath, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.equal(pendingAfterRecovery.length, 2);
+  assert.deepEqual(
+    new Set(pendingAfterRecovery.map((entry) => entry.trigger)),
+    new Set(tasks.map((task) => `task:${task.id}:done:${task.updatedAt}`)),
+  );
+  const stateAfterRecovery = JSON.parse(readFileSync(catchupStatePath, "utf8"));
+  assert.equal(stateAfterRecovery.catchup, null);
+  assert.equal(stateAfterRecovery.lastHandoffAt, beforeAt);
+});
+
 test("S2 real host: createHost wires IssueStore and read-only handoff catch-up creates visible issue + pending", async (t) => {
   const fixture = await startServerFixture(t, {
     learning: "1",

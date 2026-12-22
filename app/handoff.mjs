@@ -44,6 +44,24 @@ function refreshStructuredDerived(structured) {
   };
 }
 
+function trimStructuredValue(value, maxChars) {
+  if (value === null || value === undefined) return value;
+  if (typeof value === "string") return value.slice(0, maxChars);
+  if (Array.isArray(value)) return value.slice(0, 8).map((item) => trimStructuredValue(item, maxChars));
+  if (typeof value === "object") {
+    const out = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (typeof item === "string") out[key] = item.slice(0, maxChars);
+      else if (typeof item === "number" || typeof item === "boolean" || item === null) out[key] = item;
+      else if (key === "text" || key === "summary" || key === "title")
+        out[key] = String(item).slice(0, maxChars);
+      else out[key] = trimStructuredValue(item, maxChars);
+    }
+    return out;
+  }
+  return value;
+}
+
 function trimStructuredHandoff(structured, maxBytes) {
   if (structuredSize(structured) <= maxBytes) return { truncated: false };
   let truncated = false;
@@ -81,10 +99,49 @@ function trimStructuredHandoff(structured, maxBytes) {
     truncated = true;
     refreshStructuredDerived(structured);
   }
-  while (structuredSize(structured) > maxBytes && structured.rooms.length > 1) {
-    structured.rooms.shift();
+  for (const taskLimit of [1000, 400, 200, 100, 50, 20, 10, 0]) {
+    if (structuredSize(structured) <= maxBytes) break;
+    for (const task of structured.openTasks) {
+      if (typeof task.title === "string" && task.title.length > taskLimit) {
+        task.title = task.title.slice(0, taskLimit);
+        truncated = true;
+      }
+      if (
+        structuredSize(structured) > maxBytes &&
+        task.acceptance !== null &&
+        task.acceptance !== undefined
+      ) {
+        let next;
+        if (typeof task.acceptance === "string") next = task.acceptance.slice(0, taskLimit);
+        else next = trimStructuredValue(task.acceptance, taskLimit);
+        if (JSON.stringify(next) !== JSON.stringify(task.acceptance)) {
+          task.acceptance = next;
+          truncated = true;
+        }
+      }
+    }
+    refreshStructuredDerived(structured);
+  }
+  while (structuredSize(structured) > maxBytes && structured.openTasks.length > 0) {
+    structured.openTasks.pop();
     truncated = true;
     refreshStructuredDerived(structured);
+  }
+  while (structuredSize(structured) > maxBytes && structured.rooms.length > 0) {
+    structured.rooms.pop();
+    truncated = true;
+    refreshStructuredDerived(structured);
+  }
+  if (structuredSize(structured) > maxBytes) {
+    structured.openTasks = [];
+    structured.rooms = [];
+    structured.sourceIds = { messageIds: [], taskIds: [] };
+    structured.reason = String(structured.reason ?? "").slice(0, 80);
+    structured.handoffMarkdown = structured.handoffMarkdown
+      ? String(structured.handoffMarkdown).slice(0, 200)
+      : structured.handoffMarkdown;
+    refreshStructuredDerived(structured);
+    truncated = true;
   }
   structured.truncated = truncated || structuredSize(structured) > maxBytes;
   return { truncated: structured.truncated };

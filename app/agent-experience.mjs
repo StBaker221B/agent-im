@@ -872,7 +872,12 @@ export class ExperienceStore {
         // ignore unreadable pending file
       }
     }
-    existing.push(clone(record));
+    const nextRecord = clone(record);
+    if (nextRecord.trigger && existing.some((entry) => entry?.trigger === nextRecord.trigger)) {
+      this.state.pending = existing;
+      return existing.length;
+    }
+    existing.push(nextRecord);
     while (existing.length > EXPERIENCE_LIMITS.pendingEntries) existing.shift();
     mkdirSync(dirname(this.pendingPath), { recursive: true });
     writeFileAtomic(
@@ -1700,6 +1705,102 @@ export class ExperienceService {
     };
   }
 
+  #runReadOnlyCatchup({ handoffAt, now }) {
+    const store = this.store;
+    const meta = store.meta();
+    let round = meta.catchup;
+    if (!round) {
+      if (!handoffAt || (meta.lastHandoffAt && Date.parse(handoffAt) <= Date.parse(meta.lastHandoffAt))) {
+        return {
+          processed: 0,
+          skipped: 0,
+          pending: 0,
+          completed: false,
+          failed: false,
+          readOnly: true,
+          beforeAt: handoffAt ?? null,
+          cursorUpdatedAt: null,
+          cursorId: null,
+          remaining: 0,
+        };
+      }
+      round = {
+        beforeAt: handoffAt,
+        cursorUpdatedAt: meta.lastHandoffAt ?? new Date(0).toISOString(),
+        cursorId: "\uffff",
+        startedAt: new Date(now).toISOString(),
+      };
+    }
+    const startedMs = this.now();
+    let processed = 0;
+    let skipped = 0;
+    let pending = 0;
+    let candidates = this.#selectCatchupTasks(round.beforeAt, round);
+    while (candidates.length && processed + skipped < 50 && this.now() - startedMs < 250) {
+      const task = candidates[0];
+      const entries = deriveCatchupTaskEntries({
+        task,
+        agentId: this.agentId,
+        agents: this.#agentsNow(),
+        now,
+        roomId: task.roomId ?? null,
+      });
+      const record = latestTaskVerification(task);
+      const entriesToQueue = [];
+      if (entries.verification && record) {
+        entriesToQueue.push({
+          raw: entries.verification,
+          trigger: `verify:${task.id}:${record.at}`,
+        });
+      }
+      if (entries.outcome) {
+        entriesToQueue.push({
+          raw: entries.outcome,
+          trigger: `task:${task.id}:${task.status}:${task.updatedAt}`,
+        });
+      }
+      if (!entriesToQueue.length) {
+        skipped += 1;
+      } else {
+        for (const entry of entriesToQueue) {
+          try {
+            const result = this.#commitCandidate(entry.raw, {
+              trigger: entry.trigger,
+              now,
+              by: "system",
+              lightweight: true,
+            });
+            if (result.action === "pending") pending += 1;
+          } catch {
+            const issue = {
+              severity: "high",
+              code: "experience_read_only",
+              agentId: this.agentId,
+              message: "experience ledger is read-only; candidate pending write failed",
+            };
+            this.issues?.(issue);
+            this.#audit("experience_commit_failed", { reason: "read_only_pending", trigger: entry.trigger });
+          }
+        }
+        processed += 1;
+      }
+      round = { ...round, cursorUpdatedAt: task.updatedAt, cursorId: task.id };
+      candidates = this.#selectCatchupTasks(round.beforeAt, round);
+    }
+    return {
+      processed,
+      skipped,
+      pending,
+      completed: false,
+      failed: false,
+      readOnly: true,
+      beforeAt: round.beforeAt,
+      cursorUpdatedAt: meta.catchup?.cursorUpdatedAt ?? null,
+      cursorId: meta.catchup?.cursorId ?? null,
+      remaining: this.#selectCatchupTasks(round.beforeAt, round).length,
+    };
+  }
+
   observeHandoff({
     agentId = null,
     structuredArchivePath = null,
@@ -1734,16 +1835,7 @@ export class ExperienceService {
       const totals = { proposed: 0, activated: 0, deduped: 0, rejected: 0, suppressed: 0 };
       const handoffAt = existing ? null : (structured?.generatedAt ?? new Date(now).toISOString());
       const catchup = store.readOnly
-        ? {
-            processed: 0,
-            skipped: 0,
-            completed: false,
-            failed: true,
-            beforeAt: metaBefore.catchup?.beforeAt ?? handoffAt,
-            cursorUpdatedAt: metaBefore.catchup?.cursorUpdatedAt ?? null,
-            cursorId: metaBefore.catchup?.cursorId ?? null,
-            remaining: 0,
-          }
+        ? this.#runReadOnlyCatchup({ handoffAt, now })
         : this.#runCatchup({ handoffAt, now, totals });
       if (!store.readOnly) {
         try {
@@ -1808,8 +1900,10 @@ export class ExperienceService {
           remaining: catchup.remaining,
           completed: catchup.completed,
         },
+        ...(catchup.pending !== undefined ? { pending: catchup.pending } : {}),
         completed: catchup.completed,
         failed: catchup.failed,
+        readOnly: Boolean(store.readOnly),
       };
     });
   }

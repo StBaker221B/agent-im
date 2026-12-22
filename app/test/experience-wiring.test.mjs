@@ -1388,3 +1388,143 @@ test("S2 real server: env off zero learning files/no structured handoff; env on 
   }
   assert.equal(on.logs().includes("human-token"), false);
 });
+
+test("T-EXP-07 structured handoff hard 32KiB cap with 30 legal 2000-char task acceptances and titles", () => {
+  const tasks = Array.from({ length: 30 }, (_, index) => ({
+    id: `task-hard-${index}`,
+    title: `任务标题${index}-${"题".repeat(1900)}`,
+    status: "pending",
+    dueAt: new Date(BASE + index).toISOString(),
+    acceptance: `验收标准 ${index} ${"验".repeat(2000)}`,
+    roomId: "!group:test",
+    updatedAt: new Date(BASE + index).toISOString(),
+  }));
+  const structured = buildStructuredHandoff({
+    agent: { id: AGENT, name: "alice" },
+    rooms: [],
+    tasks,
+    reason: "manual",
+    now: new Date(BASE),
+    handoffMarkdownName: "handoff-hard.md",
+    handoffMarkdown: "md",
+  });
+  assert.equal(structured.truncated, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(structured), "utf8") <= 32 * 1024);
+  assert.ok(structured.openTasks.length <= 30);
+  assert.ok(structured.openTasks.length > 0);
+  assert.equal(structured.stats.openTasks, structured.openTasks.length);
+  assert.equal(structured.sourceIds.taskIds.length, structured.openTasks.length);
+  assert.equal(
+    structured.openTasks.every((task) => typeof task.acceptance === "string"),
+    true,
+  );
+
+  const objectAcceptance = buildStructuredHandoff({
+    agent: { id: AGENT, name: "alice" },
+    rooms: Array.from({ length: 20 }, (_, roomIndex) => ({
+      id: `!room-${roomIndex}:test`,
+      name: "R".repeat(200),
+      kind: "group",
+      messages: Array.from({ length: 10 }, (_, m) => ({
+        id: `m:${roomIndex}:${m}`,
+        createdAt: new Date(BASE + m).toISOString(),
+        sender: "@admin:test",
+        kind: "human",
+        text: "长消息".repeat(500),
+      })),
+    })),
+    tasks: Array.from({ length: 30 }, (_, index) => ({
+      id: `task-obj-${index}`,
+      title: `T${index}-${"x".repeat(1900)}`,
+      status: "pending",
+      acceptance: { text: `A${index}-${"y".repeat(2000)}`, notes: ["z".repeat(1000)] },
+      roomId: "!group:test",
+      updatedAt: new Date(BASE + index).toISOString(),
+    })),
+    reason: "manual",
+    now: new Date(BASE),
+    handoffMarkdownName: "handoff-hard-object.md",
+    handoffMarkdown: "md",
+  });
+  assert.equal(objectAcceptance.truncated, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(objectAcceptance), "utf8") <= 32 * 1024);
+  assert.equal(objectAcceptance.stats.openTasks, objectAcceptance.openTasks.length);
+  assert.equal(objectAcceptance.stats.rooms, objectAcceptance.rooms.length);
+  assert.equal(objectAcceptance.sourceIds.messageIds.length, objectAcceptance.stats.messages);
+});
+
+test("T-EXP-07 read-only corrupt ledger (snapshot ahead) handoff catch-up writes pending candidates and issue (no watermark advance)", async (t) => {
+  const home = makeHome(t);
+  const original = makeService(t, { home });
+  await original.service.add(
+    { kind: "fact", key: "fact:corrupt-1", summary: "损坏前事实一" },
+    { by: "local" },
+  );
+  await original.service.add(
+    { kind: "fact", key: "fact:corrupt-2", summary: "损坏前事实二" },
+    { by: "local" },
+  );
+  const logPath = join(home, "memory", "experience.log.jsonl");
+  const lines = readFileSync(logPath, "utf8").split("\n").filter(Boolean);
+  // Snapshot v2 with only the first log event present: loader fails closed read-only.
+  writeFileSync(logPath, `${lines[0]}\n`, "utf8");
+  const updatedAt = new Date(BASE + 1000).toISOString();
+  const task = makeTask("task-readonly-catchup", {
+    title: "只读待合并任务",
+    updatedAt,
+    checkpoints: [{ ts: updatedAt, text: "agent DONE: 只读恢复待合并结果" }],
+  });
+  const corrupted = makeService(t, { home, tasks: [task] });
+  assert.equal(corrupted.service.store.readOnly, true);
+  assert.equal(
+    corrupted.audit.some((event) => event.kind === "experience_recovered"),
+    true,
+  );
+  const beforeAt = new Date(BASE + 5000).toISOString();
+  const result = await corrupted.service.observeHandoff({
+    agentId: AGENT,
+    structuredArchivePath: "/tmp/handoff-readonly.json",
+    structured: { generatedAt: beforeAt },
+    reason: "manual",
+  });
+  assert.equal(result.readOnly, true);
+  assert.equal(result.failed, false);
+  assert.equal(result.processed, 1);
+  assert.equal(result.pending, 1);
+  assert.equal(corrupted.service.store.readOnly, true);
+  assert.equal(corrupted.service.store.meta().lastHandoffAt, BASE_ISO);
+  const pendingPath = join(home, "memory", "experience.pending.jsonl");
+  assert.equal(existsSync(pendingPath), true);
+  const pendingEntries = readFileSync(pendingPath, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.equal(pendingEntries.length, 1);
+  assert.equal(pendingEntries[0].trigger, `task:task-readonly-catchup:done:${updatedAt}`);
+  assert.equal(pendingEntries[0].reason, "read_only");
+  assert.equal(pendingEntries[0].candidate.key, "task:task-readonly-catchup:outcome");
+  assert.equal(pendingEntries[0].candidate.summary.includes("只读恢复待合并结果"), true);
+  assert.equal(
+    corrupted.issues.some((issue) => issue.code === "experience_read_only" && issue.agentId === AGENT),
+    true,
+  );
+  assert.equal(
+    corrupted.audit.some(
+      (event) => event.kind === "experience_commit_failed" && event.reason === "read_only",
+    ),
+    true,
+  );
+  // A repeated call is idempotent for pending candidates (same trigger not duplicated).
+  const repeat = await corrupted.service.observeHandoff({
+    agentId: AGENT,
+    structuredArchivePath: "/tmp/handoff-readonly.json",
+    structured: { generatedAt: beforeAt },
+    reason: "manual",
+  });
+  assert.equal(repeat.pending, 1);
+  const pendingAgain = readFileSync(pendingPath, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.equal(pendingAgain.length, 1);
+});

@@ -94,7 +94,10 @@ function ensureDistro(distros) {
   if (result.status !== 0) {
     const details = outputOf(result);
     writeFileSync(join(dataDir, "wsl-error.txt"), `${wslHelp(details)}\n${details}`);
-    fail("Failed to import the WSL2 Tuwunel runtime (WSL2 and virtualization are required)", wslHelp(details));
+    fail(
+      "Failed to import the WSL2 Tuwunel runtime (WSL2 and virtualization are required)",
+      wslHelp(details),
+    );
   }
 }
 
@@ -264,7 +267,8 @@ function ensureData(runtime) {
       windowsHide: true,
     },
   );
-  if (result.status !== 0) fail("Failed to initialize the Matrix instance (Tuwunel registration or data write failed)");
+  if (result.status !== 0)
+    fail("Failed to initialize the Matrix instance (Tuwunel registration or data write failed)");
   const credentialsPath = join(dataDir, "admin-password.txt");
   writeFileSync(
     credentialsPath,

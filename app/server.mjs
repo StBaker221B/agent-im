@@ -2273,6 +2273,7 @@ const host =
         parallelismConfig,
         kinds,
         experienceTasks: () => tasks.list(),
+        issueStore: issues,
         systemIdentity,
         systemIds,
         ...hostHandlers,

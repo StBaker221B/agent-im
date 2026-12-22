@@ -21,11 +21,34 @@ export function createExperienceRuntime({
   agentHomeFor = null,
   enabled = process.env.AGENT_IM_LEARNING === "1",
   issues = null,
+  issueStore = null,
   rotation = undefined,
   log = null,
 } = {}) {
   const featureOn = Boolean(enabled);
   const auditFn = normalizeAudit(audit);
+  const issuesFn =
+    typeof issues === "function"
+      ? issues
+      : issueStore && typeof issueStore.create === "function"
+        ? (issue) => {
+            const severity = ["low", "medium", "high", "critical"].includes(issue?.severity)
+              ? issue.severity
+              : "high";
+            const code = String(issue?.code ?? "experience_issue").slice(0, 80);
+            const agentId = issue?.agentId ?? null;
+            issueStore.create({
+              source: "experience",
+              severity,
+              message: String(issue?.message ?? "experience ledger issue").slice(0, 400),
+              details: {
+                code,
+                agentId,
+                fingerprint: `${agentId ?? "agent"}:${code}`,
+              },
+            });
+          }
+        : null;
   const services = new Map();
   const resolveHome =
     typeof agentHomeFor === "function"
@@ -65,7 +88,7 @@ export function createExperienceRuntime({
       now,
       audit: auditFn,
       isEnabled: () => featureOn,
-      issues,
+      issues: issuesFn,
       agents,
       roomKinds,
       tasks: taskList,

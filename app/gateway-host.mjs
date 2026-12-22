@@ -485,6 +485,7 @@ export async function createHost({
   leaseRenewMs = 300_000,
   taskProvider = null,
   experienceTasks = null,
+  issueStore = null,
   goalProvider = null,
   artifactProvider = null,
   memberRefreshMs = null,
@@ -679,6 +680,7 @@ export async function createHost({
     audit,
     enabled: process.env.AGENT_IM_LEARNING === "1",
     tasks: experienceTasks,
+    issueStore,
     agentHomeFor: (agentId) => {
       const agent = store.agent(agentId);
       if (!agent) return null;

@@ -849,6 +849,25 @@ export class ExperienceStore {
     this.#writeCommits();
   }
 
+  pendingRecords() {
+    if (!existsSync(this.pendingPath)) return [];
+    try {
+      return readFileSync(this.pendingPath, "utf8")
+        .split("\n")
+        .filter((line) => line.trim())
+        .map((line) => {
+          try {
+            return JSON.parse(line);
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
   writePending(record) {
     if (this.readOnlyMode) {
       throw Object.assign(new Error("experience ledger is read-only"), {
@@ -902,7 +921,7 @@ export class ExperienceStore {
   }
 
   ensureMirrorMigration({ now = this.now() } = {}) {
-    if (this.readOnlyMode) return null;
+    if (this.readOnlyMode || this.state.readOnly) return null;
     if (!existsSync(this.mirrorPath)) return null;
     const existing = readFileSync(this.mirrorPath, "utf8");
     const firstLine = String(existing).split(/\r?\n/, 1)[0] ?? "";
@@ -1735,9 +1754,14 @@ export class ExperienceService {
     let processed = 0;
     let skipped = 0;
     let pending = 0;
-    let candidates = this.#selectCatchupTasks(round.beforeAt, round);
-    while (candidates.length && processed + skipped < 50 && this.now() - startedMs < 250) {
-      const task = candidates[0];
+    const pendingTriggers = new Set(
+      store
+        .pendingRecords()
+        .map((entry) => entry?.trigger)
+        .filter(Boolean),
+    );
+    const alreadyHandled = (trigger) => pendingTriggers.has(trigger) || Boolean(store.triggerRecord(trigger));
+    const entriesForTask = (task) => {
       const entries = deriveCatchupTaskEntries({
         task,
         agentId: this.agentId,
@@ -1746,46 +1770,71 @@ export class ExperienceService {
         roomId: task.roomId ?? null,
       });
       const record = latestTaskVerification(task);
-      const entriesToQueue = [];
+      const out = [];
       if (entries.verification && record) {
-        entriesToQueue.push({
+        out.push({
           raw: entries.verification,
           trigger: `verify:${task.id}:${record.at}`,
         });
       }
       if (entries.outcome) {
-        entriesToQueue.push({
+        out.push({
           raw: entries.outcome,
           trigger: `task:${task.id}:${task.status}:${task.updatedAt}`,
         });
       }
+      return out;
+    };
+    let candidates = this.#selectCatchupTasks(round.beforeAt, round);
+    while (candidates.length && processed + skipped < 50 && this.now() - startedMs < 250) {
+      const task = candidates[0];
+      const entriesToQueue = entriesForTask(task);
       if (!entriesToQueue.length) {
         skipped += 1;
       } else {
-        for (const entry of entriesToQueue) {
-          try {
-            const result = this.#commitCandidate(entry.raw, {
-              trigger: entry.trigger,
-              now,
-              by: "system",
-              lightweight: true,
-            });
-            if (result.action === "pending") pending += 1;
-          } catch {
-            const issue = {
-              severity: "high",
-              code: "experience_read_only",
-              agentId: this.agentId,
-              message: "experience ledger is read-only; candidate pending write failed",
-            };
-            this.issues?.(issue);
-            this.#audit("experience_commit_failed", { reason: "read_only_pending", trigger: entry.trigger });
+        const freshEntries = entriesToQueue.filter((entry) => !alreadyHandled(entry.trigger));
+        if (freshEntries.length) {
+          for (const entry of freshEntries) {
+            try {
+              const result = this.#commitCandidate(entry.raw, {
+                trigger: entry.trigger,
+                now,
+                by: "system",
+                lightweight: true,
+              });
+              if (result.action === "pending") {
+                pending += 1;
+                pendingTriggers.add(entry.trigger);
+              }
+            } catch {
+              const issue = {
+                severity: "high",
+                code: "experience_read_only",
+                agentId: this.agentId,
+                message: "experience ledger is read-only; candidate pending write failed",
+              };
+              this.issues?.(issue);
+              this.#audit("experience_commit_failed", {
+                reason: "read_only_pending",
+                trigger: entry.trigger,
+              });
+              pendingTriggers.add(entry.trigger);
+            }
           }
+          processed += 1;
         }
-        processed += 1;
       }
       round = { ...round, cursorUpdatedAt: task.updatedAt, cursorId: task.id };
       candidates = this.#selectCatchupTasks(round.beforeAt, round);
+    }
+    let remaining = 0;
+    for (const task of candidates) {
+      const entries = entriesForTask(task);
+      if (!entries.length) {
+        remaining += 1;
+        continue;
+      }
+      if (entries.some((entry) => !alreadyHandled(entry.trigger))) remaining += 1;
     }
     return {
       processed,
@@ -1797,7 +1846,7 @@ export class ExperienceService {
       beforeAt: round.beforeAt,
       cursorUpdatedAt: meta.catchup?.cursorUpdatedAt ?? null,
       cursorId: meta.catchup?.cursorId ?? null,
-      remaining: this.#selectCatchupTasks(round.beforeAt, round).length,
+      remaining,
     };
   }
 

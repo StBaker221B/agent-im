@@ -20,6 +20,7 @@ import { ExperienceService } from "../agent-experience.mjs";
 import { buildHandoffMarkdown, buildStructuredHandoff } from "../handoff.mjs";
 import { MIRROR_MANAGED_HEADER } from "../experience-policy.mjs";
 import { createExperienceRuntime } from "../experience-wiring.mjs";
+import { TaskStore } from "../tasks.mjs";
 
 const BASE = Date.parse("2026-12-21T00:00:00.000Z");
 const BASE_ISO = new Date(BASE).toISOString();
@@ -1124,11 +1125,53 @@ function writeServerFixture(dataDir, matrixPort, { legacyMirror = false } = {}) 
   );
 }
 
-async function startServerFixture(t, { learning, legacyMirror = false } = {}) {
+async function startServerFixture(
+  t,
+  { learning, legacyMirror = false, corruptLedger = false, terminalTask = false } = {},
+) {
   const dataDir = mkdtempSync(join(tmpdir(), "agentim-exp-server-"));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const matrix = await startFakeMatrix(t);
   writeServerFixture(dataDir, matrix.port, { legacyMirror });
+  if (corruptLedger || terminalTask) {
+    const home = join(dataDir, "agents", "worker");
+    if (corruptLedger) {
+      const setup = new ExperienceService({
+        agentId: SERVER_AGENT,
+        agentHome: home,
+        now: () => BASE,
+        isEnabled: () => true,
+      });
+      await setup.add({ kind: "fact", key: "fact:host-1", summary: "宿主只读基准一" }, { by: "local" });
+      await setup.add({ kind: "fact", key: "fact:host-2", summary: "宿主只读基准二" }, { by: "local" });
+      const logPath = join(home, "memory", "experience.log.jsonl");
+      const lines = readFileSync(logPath, "utf8").split("\n").filter(Boolean);
+      writeFileSync(logPath, `${lines[0]}\n`, "utf8");
+    }
+    if (terminalTask) {
+      const taskPath = join(dataDir, "tasks.json");
+      const taskStore = new TaskStore(taskPath);
+      const created = taskStore.create({
+        title: "宿主只读恢复任务",
+        description: "host issue store integration",
+        owner: SERVER_AGENT,
+        roomId: SERVER_ROOM,
+        createdBy: SERVER_ADMIN,
+      });
+      const raw = JSON.parse(readFileSync(taskPath, "utf8"));
+      const stored = raw.tasks.find((task) => task.id === created.id);
+      const updatedAt = new Date().toISOString();
+      stored.status = "done";
+      stored.updatedAt = updatedAt;
+      stored.updatedBy = SERVER_AGENT;
+      stored.completedAt = updatedAt;
+      stored.checkpoints = [
+        ...(stored.checkpoints ?? []),
+        { ts: updatedAt, by: SERVER_AGENT, text: "agent DONE: 宿主只读恢复结果" },
+      ];
+      writeFileSync(taskPath, JSON.stringify(raw, null, 2));
+    }
+  }
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [serverScript, "--port", String(port)], {
@@ -1521,10 +1564,142 @@ test("T-EXP-07 read-only corrupt ledger (snapshot ahead) handoff catch-up writes
     structured: { generatedAt: beforeAt },
     reason: "manual",
   });
-  assert.equal(repeat.pending, 1);
+  assert.equal(repeat.pending, 0);
+  assert.equal(repeat.processed, 0);
+  assert.equal(repeat.remaining, 0);
   const pendingAgain = readFileSync(pendingPath, "utf8")
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line));
   assert.equal(pendingAgain.length, 1);
+});
+
+test("T-EXP-07 read-only catch-up resumes across >50 tasks calls until all candidates are pending", async (t) => {
+  const home = makeHome(t);
+  const original = makeService(t, { home });
+  await original.service.add(
+    { kind: "fact", key: "fact:ro-batch-1", summary: "只读批量基准一" },
+    { by: "local" },
+  );
+  await original.service.add(
+    { kind: "fact", key: "fact:ro-batch-2", summary: "只读批量基准二" },
+    { by: "local" },
+  );
+  const logPath = join(home, "memory", "experience.log.jsonl");
+  const lines = readFileSync(logPath, "utf8").split("\n").filter(Boolean);
+  writeFileSync(logPath, `${lines[0]}\n`, "utf8");
+  const tasks = Array.from({ length: 60 }, (_, index) => {
+    const updatedAt = new Date(BASE + 1000 * (index + 1)).toISOString();
+    return makeTask(`task-ro-${String(index).padStart(2, "0")}`, {
+      title: `只读批量任务 ${index}`,
+      updatedAt,
+      checkpoints: [{ ts: updatedAt, text: `agent DONE: 只读批量结果 ${index}` }],
+    });
+  });
+  const corrupted = makeService(t, { home, tasks });
+  assert.equal(corrupted.service.store.readOnly, true);
+  const beforeAt = new Date(BASE + 10 * 60_000).toISOString();
+  const first = await corrupted.service.observeHandoff({
+    agentId: AGENT,
+    structuredArchivePath: "/tmp/handoff-ro-batch.json",
+    structured: { generatedAt: beforeAt },
+    reason: "manual",
+  });
+  assert.equal(first.readOnly, true);
+  assert.equal(first.processed, 50);
+  assert.equal(first.pending, 50);
+  assert.equal(first.remaining, 10);
+  assert.equal(first.completed, false);
+  const pendingPath = join(home, "memory", "experience.pending.jsonl");
+  assert.equal(readFileSync(pendingPath, "utf8").split("\n").filter(Boolean).length, 50);
+  const second = await corrupted.service.observeHandoff({
+    agentId: AGENT,
+    structuredArchivePath: "/tmp/handoff-ro-batch.json",
+    structured: { generatedAt: beforeAt },
+    reason: "manual",
+  });
+  assert.equal(second.readOnly, true);
+  assert.equal(second.processed, 10);
+  assert.equal(second.pending, 10);
+  assert.equal(second.remaining, 0);
+  assert.equal(second.completed, false);
+  const pendingEntries = readFileSync(pendingPath, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.equal(pendingEntries.length, 60);
+  const triggers = new Set(pendingEntries.map((entry) => entry.trigger));
+  assert.equal(triggers.size, 60);
+  assert.equal(triggers.has(`task:task-ro-00:done:${tasks[0].updatedAt}`), true);
+  assert.equal(triggers.has(`task:task-ro-59:done:${tasks[59].updatedAt}`), true);
+  assert.equal(corrupted.issues.filter((issue) => issue.code === "experience_read_only").length, 60);
+  assert.equal(corrupted.service.store.meta().lastHandoffAt, BASE_ISO);
+  const third = await corrupted.service.observeHandoff({
+    agentId: AGENT,
+    structuredArchivePath: "/tmp/handoff-ro-batch.json",
+    structured: { generatedAt: beforeAt },
+    reason: "manual",
+  });
+  assert.equal(third.processed, 0);
+  assert.equal(third.pending, 0);
+  assert.equal(third.remaining, 0);
+});
+
+test("S2 real host: createHost wires IssueStore and read-only handoff catch-up creates visible issue + pending", async (t) => {
+  const fixture = await startServerFixture(t, {
+    learning: "1",
+    corruptLedger: true,
+    terminalTask: true,
+  });
+  const agentHome = join(fixture.dataDir, "agents", "worker");
+  const ledgerPath = join(agentHome, "memory", "experience.json");
+  const before = JSON.parse(readFileSync(ledgerPath, "utf8"));
+  assert.equal(before.version, 2);
+  const handoffRes = await fetch(
+    `${fixture.base}/api/agents/${encodeURIComponent(SERVER_AGENT)}/session/handoff`,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+  );
+  assert.equal(handoffRes.status, 200);
+  const handoff = await handoffRes.json();
+  assert.equal(handoff.experience.version, 2);
+  assert.equal(handoff.experience.completed, false);
+  const pendingPath = join(agentHome, "memory", "experience.pending.jsonl");
+  const issuesPath = join(fixture.dataDir, "issues.json");
+  await waitForCondition(
+    () => existsSync(pendingPath) && existsSync(issuesPath),
+    "host read-only pending and issues",
+  );
+  const pendingEntries = readFileSync(pendingPath, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.equal(pendingEntries.length, 1);
+  assert.equal(pendingEntries[0].reason, "read_only");
+  assert.equal(pendingEntries[0].candidate.key.startsWith("task:"), true);
+  assert.equal(pendingEntries[0].candidate.key.endsWith(":outcome"), true);
+  const issueData = JSON.parse(readFileSync(issuesPath, "utf8"));
+  const issue = issueData.issues.find((entry) => entry.source === "experience");
+  assert.ok(issue, JSON.stringify(issueData));
+  assert.equal(issue.severity, "high");
+  assert.equal(issue.details.code, "experience_read_only");
+  assert.equal(issue.details.agentId, SERVER_AGENT);
+  assert.equal(issue.message.includes("read-only"), true);
+  assert.equal(issue.message.includes("宿主只读恢复结果"), false);
+  const issueRes = await fetch(`${fixture.base}/api/issues`);
+  assert.equal(issueRes.status, 200);
+  const issueBody = await issueRes.json();
+  assert.equal(
+    issueBody.issues.some((entry) => entry.id === issue.id),
+    true,
+  );
+  const after = JSON.parse(readFileSync(ledgerPath, "utf8"));
+  assert.equal(after.version, 2);
+  assert.equal(after.meta.lastHandoffAt, before.meta.lastHandoffAt);
+  const audit = readJsonLines(join(fixture.dataDir, "audit.jsonl"));
+  assert.equal(
+    audit.some((entry) => entry.kind === "experience_commit_failed" && entry.reason === "read_only"),
+    true,
+  );
+  assert.equal(JSON.stringify(audit).includes("宿主只读恢复结果"), false);
+  assert.equal(JSON.stringify(issueData).includes("宿主只读恢复结果"), false);
 });

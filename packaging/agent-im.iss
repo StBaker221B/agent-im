@@ -1,4 +1,4 @@
-; Agent IM server installer (Inno Setup 6)
+﻿; Agent IM server installer (Inno Setup 6)
 ;
 ; Upgrade-safe by design:
 ;   - stable AppId and UsePreviousAppDir: upgrades reuse the existing install dir

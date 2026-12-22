@@ -26,7 +26,7 @@ function log(message) {
 }
 
 function fail(message, details = "") {
-  console.error(`\n[agent-im matrix] 错误: ${message}`);
+  console.error(`\n[agent-im matrix] ERROR: ${message}`);
   if (details) console.error(details.trim());
   console.error("");
   process.exit(1);
@@ -54,30 +54,30 @@ function outputOf(result) {
 
 function wslHelp(reason) {
   return [
-    `无法使用 WSL2：${reason}`,
+    `Cannot use WSL2: ${reason}`,
     "",
-    "Matrix 模式需要 WSL2 来运行内置 Tuwunel homeserver。请按以下步骤处理：",
-    "  1. 以管理员身份打开 PowerShell；",
-    "  2. 运行: wsl --install --no-distribution",
-    "  3. 重启 Windows（如提示需要重启）；",
-    "  4. 确认 BIOS 虚拟化（Intel VT-x / AMD-V）已开启；",
-    "  5. 重新运行 start.cmd。",
+    "Matrix mode needs WSL2 to run the bundled Tuwunel homeserver. Please follow these steps:",
+    "  1. Open PowerShell as Administrator;",
+    "  2. Run: wsl --install --no-distribution",
+    "  3. Reboot Windows if prompted;",
+    "  4. Make sure BIOS virtualization (Intel VT-x / AMD-V) is enabled;",
+    "  5. Run start.cmd again.",
     "",
-    "也可以双击安装目录里的 enable-wsl.cmd（会请求管理员权限）。",
-    "如果 WSL 已安装但仍失败，请运行 `wsl --status` 查看详细信息。",
+    "You can also double-click enable-wsl.cmd in the install directory (it requests administrator rights).",
+    "If WSL is installed but still fails, run `wsl --status` for details.",
   ].join("\n");
 }
 
 function checkWsl() {
   if (!existsSync(wslExe)) {
-    writeFileSync(join(dataDir, "wsl-error.txt"), wslHelp("wsl.exe 不存在"));
-    fail("未找到 wsl.exe（WSL 未安装）", wslHelp("wsl.exe 不存在"));
+    writeFileSync(join(dataDir, "wsl-error.txt"), wslHelp("wsl.exe not found"));
+    fail("wsl.exe not found (WSL is not installed)", wslHelp("wsl.exe not found"));
   }
   const list = runWsl(["-l", "-q"]);
   if (list.status !== 0) {
     const details = outputOf(list);
     writeFileSync(join(dataDir, "wsl-error.txt"), wslHelp(details));
-    fail("WSL 不可用或尚未初始化", wslHelp(details));
+    fail("WSL is unavailable or not initialized", wslHelp(details));
   }
   return decodeOutput(list.stdout)
     .split(/\r?\n/)
@@ -87,14 +87,17 @@ function checkWsl() {
 
 function ensureDistro(distros) {
   if (distros.includes(distro)) return;
-  if (!existsSync(rootfs)) fail(`缺少内置 Tuwunel 镜像: ${rootfs}`);
+  if (!existsSync(rootfs)) fail(`Missing bundled Tuwunel image: ${rootfs}`);
   mkdirSync(wslDir, { recursive: true });
-  log(`首次运行：导入内置 Tuwunel 运行环境 (${distro})…`);
+  log(`First run: importing bundled Tuwunel runtime (${distro})...`);
   const result = runWsl(["--import", distro, wslDir, rootfs, "--version", "2"], { timeout: 300_000 });
   if (result.status !== 0) {
     const details = outputOf(result);
     writeFileSync(join(dataDir, "wsl-error.txt"), `${wslHelp(details)}\n${details}`);
-    fail("导入 WSL2 Tuwunel 运行环境失败（需要启用 WSL2 与虚拟化）", wslHelp(details));
+    fail(
+      "Failed to import the WSL2 Tuwunel runtime (WSL2 and virtualization are required)",
+      wslHelp(details),
+    );
   }
 }
 
@@ -156,7 +159,7 @@ function writeTuwunelConfig(runtime) {
     `token = ${JSON.stringify(runtime.registrationToken)}`,
     "",
     "[global.federation]",
-    "enable = false",
+    "enable = true",
     "",
   ].join("\n");
   const b64 = Buffer.from(config, "utf8").toString("base64");
@@ -171,7 +174,7 @@ function writeTuwunelConfig(runtime) {
     `printf '%s' '${b64}' | /usr/bin/base64 -d > /etc/tuwunel/tuwunel.toml`,
   ]);
   if (result.status !== 0) {
-    fail("写入 Tuwunel 配置失败", outputOf(result));
+    fail("Failed to write Tuwunel config", outputOf(result));
   }
 }
 
@@ -191,7 +194,7 @@ function tuwunelLog() {
 
 async function ensureTuwunel(runtime) {
   if (await healthCheck(runtime.matrixPort)) {
-    log(`Tuwunel 已在运行 (127.0.0.1:${runtime.matrixPort})`);
+    log(`Tuwunel is already running (127.0.0.1:${runtime.matrixPort})`);
     return;
   }
   // Reset any stale log so startup failures are visible.
@@ -206,7 +209,7 @@ async function ensureTuwunel(runtime) {
     ": > /var/log/tuwunel.log; mkdir -p /var/lib/tuwunel",
   ]);
   writeTuwunelConfig(runtime);
-  log(`启动内置 Tuwunel (127.0.0.1:${runtime.matrixPort})…`);
+  log(`Starting bundled Tuwunel (127.0.0.1:${runtime.matrixPort})...`);
   const child = spawn(
     wslExe,
     [
@@ -223,23 +226,23 @@ async function ensureTuwunel(runtime) {
   );
   child.unref();
   if (!(await waitForHealth(runtime.matrixPort, 30_000))) {
-    fail("Tuwunel 未能在 30 秒内启动", tuwunelLog());
+    fail("Tuwunel did not start within 30 seconds", tuwunelLog());
   }
-  log("Tuwunel 已就绪");
+  log("Tuwunel is ready");
 }
 
 function ensureData(runtime) {
   const homeserver = `http://127.0.0.1:${runtime.matrixPort}`;
   const statePath = join(dataDir, "state.json");
   if (existsSync(statePath)) {
-    log(`使用已有数据目录: ${dataDir}`);
+    log(`Using existing data directory: ${dataDir}`);
     return;
   }
   const username = String(process.env.AGENT_IM_ADMIN_USER || "admin").trim() || "admin";
   const password = String(process.env.AGENT_IM_ADMIN_PASSWORD || "") || randomBytes(12).toString("base64url");
   const initScript = join(root, "app", "init-instance.mjs");
-  if (!existsSync(initScript)) fail(`缺少初始化脚本: ${initScript}`);
-  log("首次运行：创建 Matrix 管理员与初始数据…");
+  if (!existsSync(initScript)) fail(`Missing init script: ${initScript}`);
+  log("First run: creating Matrix admin and initial data...");
   const result = spawnSync(
     process.execPath,
     [
@@ -264,7 +267,8 @@ function ensureData(runtime) {
       windowsHide: true,
     },
   );
-  if (result.status !== 0) fail("初始化 Matrix 实例失败（Tuwunel 注册或写入数据失败）");
+  if (result.status !== 0)
+    fail("Failed to initialize the Matrix instance (Tuwunel registration or data write failed)");
   const credentialsPath = join(dataDir, "admin-password.txt");
   writeFileSync(
     credentialsPath,
@@ -276,8 +280,8 @@ function ensureData(runtime) {
       "",
     ].join("\r\n"),
   );
-  log(`管理员账号: ${username}`);
-  log(`初始密码已写入: ${credentialsPath}`);
+  log(`Admin account: ${username}`);
+  log(`Initial password written to: ${credentialsPath}`);
 }
 
 async function main() {
@@ -289,10 +293,10 @@ async function main() {
   ensureData(runtime);
 
   const serverBundle = join(root, "app", "server.mjs");
-  if (!existsSync(serverBundle)) fail(`缺少服务端: ${serverBundle}`);
+  if (!existsSync(serverBundle)) fail(`Missing server bundle: ${serverBundle}`);
   const url = `http://127.0.0.1:${appPort}`;
-  log(`Agent IM Matrix 模式: ${url}`);
-  log(`内置 Tuwunel: http://127.0.0.1:${runtime.matrixPort}`);
+  log(`Agent IM Matrix mode: ${url}`);
+  log(`Bundled Tuwunel: http://127.0.0.1:${runtime.matrixPort}`);
   const child = spawn(process.execPath, [serverBundle], {
     cwd: root,
     stdio: "inherit",

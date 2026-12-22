@@ -329,6 +329,16 @@ export const api = {
       method: "POST",
       body: messageIds === null ? { all: true } : { messageIds },
     }),
+  invalidateDecision: (roomId, messageId, body = {}) =>
+    request(
+      `/api/rooms/${encodeURIComponent(roomId)}/decisions/${encodeURIComponent(messageId)}/invalidate`,
+      { method: "POST", body },
+    ),
+  restoreDecisionInvalidation: (roomId, messageId) =>
+    request(`/api/rooms/${encodeURIComponent(roomId)}/decisions/${encodeURIComponent(messageId)}/restore`, {
+      method: "POST",
+      body: {},
+    }),
   thread: (roomId, rootId, { from = null, limit = 100 } = {}) => {
     const params = new URLSearchParams({ limit: String(limit) });
     if (from) params.set("from", from);
@@ -396,10 +406,10 @@ export const api = {
       method: "POST",
       body: {},
     }),
-  approveTool: (agentId, tool, roomId) =>
+  approveTool: (agentId, tool, roomId, messageId) =>
     request(`/api/agents/${encodeURIComponent(agentId)}/approve-tool`, {
       method: "POST",
-      body: { tool, roomId },
+      body: { tool, roomId, messageId },
     }),
   resetSession: (agentId) =>
     request(`/api/agents/${encodeURIComponent(agentId)}/session/reset`, {

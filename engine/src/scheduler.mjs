@@ -1258,6 +1258,7 @@ export class Engine {
           // syncRoom/removeRoomMember already applied the latest changes.
           memberIds: room ? [...room.members] : [],
           membershipChanges: room?.membershipChanges ?? [],
+          messages: visible,
         }) ?? null,
       recentMessages: recent,
       olderSummary,

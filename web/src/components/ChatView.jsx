@@ -9,8 +9,10 @@ import { runtimeLabel } from "../runtime";
 import {
   composeDecisionTray,
   decisionChoices,
+  decisionState,
+  decisionWaitLabel,
   dismissDecisionChunks,
-  proseDecisionVerdict,
+  filterPendingDecisions,
 } from "../lib/decisions";
 import { formatLiveText } from "../lib/live-text";
 import { CHAT_EMOJIS, insertEmojiAt } from "../emoji-input.mjs";
@@ -71,6 +73,17 @@ function formatSize(n) {
 function toolFromRequest(text) {
   const match = /申请工具：([^\s（(]+)/.exec(text ?? "");
   return match?.[1] ?? "工具";
+}
+
+function decisionBasisLabel(basis) {
+  return (
+    {
+      resolved: "已解决",
+      premise_invalid: "前提不成立",
+      superseded: "被取代",
+      request_gone: "请求已结束",
+    }[basis] ?? basis
+  );
 }
 
 // A decision card should show the few lines the human must act on, not the
@@ -252,6 +265,7 @@ export default function ChatView({
   onDismissDecision,
   onDismissDecisions,
   onRestoreDecisions,
+  onRestoreDecisionInvalidation,
   onApproveRoom,
   onDenyTool,
   onDenyRoom,
@@ -354,41 +368,17 @@ export default function ChatView({
         (state === "thinking" || state === "working") && id !== activity?.floor && memberById.has(id),
     )
     .map(([id]) => memberById.get(id));
-  const pendingDecisions = useMemo(() => {
-    const answerFor = (message) =>
-      messages.find((item) => item.sender === human.id && item.replyTo === message.id);
-    const dismissed = new Set(room?.dismissedDecisions ?? []);
-    const pending = [];
-    for (const message of messages) {
-      if (message.sender === human.id) continue;
-      if (dismissed.has(message.id)) continue;
-      if (answerFor(message)) continue;
-      if (message.intent === "ask_human") {
-        pending.push({ kind: "ask_human", message });
-        continue;
-      }
-      if (message.intent === "tool_request") {
-        const tool = message.tool ?? toolFromRequest(message.text);
-        const agent = agentsById.get(message.sender);
-        // Full mode already exposes the tool list; old REQUEST_TOOL messages
-        // are historical, not pending.
-        if (agent?.toolsMode !== "full" && !(agent?.approvedTools ?? []).includes(tool)) {
-          pending.push({ kind: "tool", message, tool });
-        }
-        continue;
-      }
-      if (message.intent === "room_request") continue;
-      const verdict = proseDecisionVerdict(message, {
+  const pendingDecisions = useMemo(
+    () =>
+      filterPendingDecisions(messages, {
         humanId: human.id,
+        agentsById,
         agentIds,
-        replyParentSender: message.replyTo ? (messageById.get(message.replyTo)?.sender ?? null) : null,
-      });
-      if (verdict.show) {
-        pending.push({ kind: "prose", message });
-      }
-    }
-    return pending;
-  }, [messages, human.id, agentsById, agentIds, messageById, room?.dismissedDecisions]);
+        messageById,
+        dismissedDecisions: room?.dismissedDecisions ?? [],
+      }),
+    [messages, human.id, agentsById, agentIds, messageById, room?.dismissedDecisions],
+  );
   useEffect(() => {
     setTrayExpanded(false);
     setDecisionBusy(false);
@@ -399,13 +389,13 @@ export default function ChatView({
     const timer = setInterval(() => setDecisionNow(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, [pendingDecisions.length, room?.id]);
-  const decisionTray = useMemo(
-    () => composeDecisionTray(pendingDecisions, { now: decisionNow }),
-    [pendingDecisions, decisionNow],
-  );
+  const decisionTray = useMemo(() => composeDecisionTray(pendingDecisions), [pendingDecisions]);
   const dismissedRelevant = useMemo(() => {
     const ids = Array.isArray(room?.dismissedDecisions) ? room.dismissedDecisions : [];
-    return ids.filter((id) => messageById.has(id));
+    return ids.filter((id) => {
+      const message = messageById.get(id);
+      return Boolean(message) && !decisionState(message);
+    });
   }, [room, messageById]);
   const mentionPattern = useMemo(() => {
     const names = mentionHighlightNames(members)
@@ -1044,10 +1034,11 @@ export default function ChatView({
     }
   }
 
-  function renderDecisionCard(decision, expired = false) {
+  function renderDecisionCard(decision) {
     const message = decision.message;
     const member = memberById.get(message.sender);
     const name = member?.displayName || message.displayName || message.senderName;
+    const waitLabel = decisionWaitLabel(message.createdAt, decisionNow);
     const choices =
       decision.kind === "ask_human"
         ? (message.options?.length ? message.options : ["同意", "不同意"]).map((option) => ({
@@ -1063,7 +1054,7 @@ export default function ChatView({
             }))
           : [];
     return (
-      <article className={`decision-card${expired ? " expired" : ""}`} key={message.id}>
+      <article className="decision-card" key={message.id}>
         <div className="decision-card-head">
           <span className="decision-agent">{name}</span>
           <span className="decision-kind">
@@ -1073,7 +1064,7 @@ export default function ChatView({
                 ? "需要选择"
                 : "待确认"}
           </span>
-          {expired && <span className="decision-badge-expired">已过期</span>}
+          {waitLabel && <span className="decision-wait">{waitLabel}</span>}
           <span className="decision-time">{timeShort(message.createdAt)}</span>
         </div>
         <p className="decision-summary">
@@ -1085,7 +1076,7 @@ export default function ChatView({
               <button
                 type="button"
                 className="approve-tool"
-                onClick={() => onApproveTool(message.sender, decision.tool)}
+                onClick={() => onApproveTool(message.sender, decision.tool, undefined, message.id)}
               >
                 批准 {decision.tool}
               </button>
@@ -1401,6 +1392,10 @@ export default function ChatView({
             }, new Map());
             const answer =
               messages.find((item) => item.sender === human.id && item.replyTo === message.id) ?? null;
+            const decision = decisionState(message);
+            const decisionByName = decision
+              ? memberById.get(decision.by)?.displayName || decision.by || ""
+              : "";
 
             return (
               <div key={message.id}>
@@ -1514,6 +1509,34 @@ export default function ChatView({
                         );
                       })}
                     </div>
+                    {decision && (
+                      <div
+                        className={`decision-badge decision-badge-${decision.state}`}
+                        data-decision-state={decision.state}
+                      >
+                        {decision.state === "invalidated" ? (
+                          <>
+                            <span>
+                              已失效
+                              {decision.basis ? ` · ${decisionBasisLabel(decision.basis)}` : ""}
+                              {decision.reason ? ` · ${decision.reason}` : ""}
+                              {decisionByName ? `（${decisionByName}）` : ""}
+                            </span>
+                            {onRestoreDecisionInvalidation && (
+                              <button
+                                type="button"
+                                className="decision-restore-btn"
+                                onClick={() => onRestoreDecisionInvalidation(message.id)}
+                              >
+                                恢复
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <span>已由 {decisionByName || "他人"} 回答</span>
+                        )}
+                      </div>
+                    )}
                     {message.taskId && onOpenTask ? (
                       <button
                         type="button"
@@ -1550,7 +1573,7 @@ export default function ChatView({
                         })}
                       </div>
                     )}
-                    {!mine && message.intent === "room_request" && message.room && (
+                    {!mine && !decision && message.intent === "room_request" && message.room && (
                       <div className="approval-actions">
                         <button type="button" className="approve-tool" onClick={() => onApproveRoom(message)}>
                           {message.room.kind === "dm"
@@ -1569,6 +1592,7 @@ export default function ChatView({
                       </div>
                     )}
                     {!mine &&
+                      !decision &&
                       message.intent === "tool_request" &&
                       agentsById.get(message.sender)?.toolsMode !== "full" &&
                       !(agentsById.get(message.sender)?.approvedTools ?? []).includes(
@@ -1579,7 +1603,12 @@ export default function ChatView({
                             type="button"
                             className="approve-tool"
                             onClick={() =>
-                              onApproveTool(message.sender, message.tool ?? toolFromRequest(message.text))
+                              onApproveTool(
+                                message.sender,
+                                message.tool ?? toolFromRequest(message.text),
+                                undefined,
+                                message.id,
+                              )
                             }
                           >
                             批准 {message.tool ?? toolFromRequest(message.text)}（只开这个工具）
@@ -1595,7 +1624,7 @@ export default function ChatView({
                           )}
                         </div>
                       )}
-                    {!mine && message.intent === "ask_human" && (
+                    {!mine && !decision && message.intent === "ask_human" && (
                       <>
                         {answer ? (
                           <div className="approval-answered">已回复：{answer.text}</div>
@@ -1742,12 +1771,11 @@ export default function ChatView({
         onDragLeave={onComposerDragLeave}
         onDrop={onComposerDrop}
       >
-        {decisionTray.active.length + decisionTray.expired.length > 0 ? (
+        {decisionTray.active.length > 0 ? (
           <section
             className="decision-tray"
             aria-label="待决策事项"
             data-decision-active={decisionTray.active.length}
-            data-decision-expired={decisionTray.expired.length}
           >
             <div className="decision-tray-head">
               <div className="decision-tray-title">
@@ -1780,13 +1808,9 @@ export default function ChatView({
               </div>
             </div>
             <div className="decision-list">
-              {(trayExpanded
-                ? [
-                    ...decisionTray.active.map((decision) => ({ decision, expired: false })),
-                    ...decisionTray.expired.map((decision) => ({ decision, expired: true })),
-                  ]
-                : decisionTray.visibleActive.map((decision) => ({ decision, expired: false }))
-              ).map(({ decision, expired }) => renderDecisionCard(decision, expired))}
+              {(trayExpanded ? decisionTray.active : decisionTray.visibleActive).map((decision) =>
+                renderDecisionCard(decision),
+              )}
               {decisionTray.hiddenTotal > 0 && (
                 <button
                   type="button"
@@ -1795,11 +1819,7 @@ export default function ChatView({
                   aria-expanded={trayExpanded}
                   onClick={() => setTrayExpanded((value) => !value)}
                 >
-                  {trayExpanded
-                    ? "收起"
-                    : `还有 ${decisionTray.hiddenTotal} 项${
-                        decisionTray.expiredCount > 0 ? `（含 ${decisionTray.expiredCount} 项已过期）` : ""
-                      }`}
+                  {trayExpanded ? "收起" : `还有 ${decisionTray.hiddenTotal} 项`}
                 </button>
               )}
             </div>

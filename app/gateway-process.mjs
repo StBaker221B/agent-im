@@ -19,6 +19,7 @@ import { Store, dataDir as defaultDataDir } from "./store.mjs";
 import { FileSecretStore } from "./secrets.mjs";
 import { GatewayLease } from "./gateway-lease.mjs";
 import { createHost } from "./gateway-host.mjs";
+import { decisionContext, pendingDecisionsForAgent } from "./decision-invalidation.mjs";
 import { goalProgress } from "./goals.mjs";
 import { childSideTransport } from "./gateway-ipc.mjs";
 import {
@@ -49,6 +50,61 @@ function childTaskAwareness(dataDir, { roomId = null, agentId = null } = {}) {
   return readAwarenessRecords(dataDir, "tasks.json", "tasks")
     .filter((task) => !["done", "cancelled"].includes(task?.status))
     .filter((task) => (roomId && task.roomId === roomId) || (agentId && task.owner === agentId));
+}
+
+export function childDecisionAwareness(dataDir, { roomId = null, agentId = null, messages = [] } = {}) {
+  if (!roomId || !agentId) return null;
+  const statePath = join(dataDir, "state.json");
+  if (!existsSync(statePath)) return null;
+  try {
+    const state = JSON.parse(readFileSync(statePath, "utf8"));
+    const room = (state.rooms ?? []).find((item) => item?.id === roomId) ?? null;
+    const agent = (state.agents ?? []).find((item) => item?.id === agentId) ?? null;
+    if (!room || !agent) return null;
+    const agents = state.agents ?? [];
+    // The child process must read the parent-owned decision ledgers from disk:
+    // invalidations/answers are committed by the control plane, so the child's
+    // long-lived Store stays stale for them.
+    const store = {
+      state: {
+        ...state,
+        decisionInvalidations: state.decisionInvalidations ?? {},
+        decisionAnswers: state.decisionAnswers ?? {},
+      },
+      human: state.human ?? null,
+      agents,
+      agent(id) {
+        return agents.find((item) => item?.id === id) ?? null;
+      },
+    };
+    let approvals = null;
+    const approvalsPath = join(dataDir, "approvals.json");
+    if (existsSync(approvalsPath)) {
+      try {
+        const rawApprovals = JSON.parse(readFileSync(approvalsPath, "utf8"));
+        if (Array.isArray(rawApprovals?.approvals)) {
+          approvals = {
+            data: { approvals: rawApprovals.approvals },
+            records() {
+              return rawApprovals.approvals;
+            },
+          };
+        }
+      } catch {
+        // approvals fallback is best-effort; ledger state still filters
+      }
+    }
+    return pendingDecisionsForAgent({
+      store,
+      approvals,
+      room,
+      agent,
+      messages: Array.isArray(messages) ? messages : [],
+      ctx: decisionContext(store, room),
+    });
+  } catch {
+    return null;
+  }
 }
 
 function childGoalAwareness(dataDir, { roomId = null, agentId = null } = {}) {
@@ -188,6 +244,7 @@ export async function startGatewayProcess({
       onRoomInvite: (payload) => callParent("onRoomInvite", payload),
       onTurnError: (payload) => callParent("onTurnError", payload),
       onArtifact: (payload) => callParent("onArtifact", payload),
+      onDecisionInvalidate: (payload) => callParent("onDecisionInvalidate", payload),
       taskProvider: (payload) => childTaskAwareness(dataDir, payload),
       goalProvider: (payload) => childGoalAwareness(dataDir, payload),
       issueSink: (issue) => {
@@ -195,6 +252,7 @@ export async function startGatewayProcess({
           log(`experience issue report failed: ${err.message}`),
         );
       },
+      decisionProvider: (payload) => childDecisionAwareness(dataDir, payload),
       executionProvider: (payload) => callParent("resolveExecution", payload),
       onLeaseRenew: (payload) => callParent("renewLease", payload),
       onLeaseRelease: (payload) => callParent("releaseLease", payload),

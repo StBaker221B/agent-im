@@ -176,3 +176,122 @@ test("always-allow grants can be listed and revoked", (t) => {
   assert.equal(approvals.isAlwaysAllowed(base), false);
   assert.equal(approvals.revokeGrant({ agentId: base.agentId, roomId: base.roomId, tool: base.tool }), false);
 });
+
+test("withdraw moves pending/paused approvals to withdrawn and keeps decided ones", (t) => {
+  const { path, store: approvals } = store(t);
+  const pending = approvals.create(base);
+  const paused = approvals.create({ ...base, tool: "Write" });
+  approvals.decide(paused.id, { action: "pause" });
+  const approved = approvals.create({ ...base, tool: "Edit" });
+  approvals.decide(approved.id, { action: "allow", by: "@admin:localhost" });
+  const denied = approvals.create({ ...base, tool: "Read" });
+  approvals.decide(denied.id, { action: "deny", by: "@admin:localhost" });
+
+  const result = approvals.withdraw({
+    ids: [pending.id, paused.id, approved.id, denied.id, "apr_missing"],
+    by: "@agent:localhost",
+    reason: "问题已解决",
+    at: 1_700_000_000_000,
+  });
+  assert.deepEqual(result.withdrawn.sort(), [pending.id, paused.id].sort());
+  assert.deepEqual(result.alreadyDecided.sort(), [approved.id, denied.id].sort());
+  assert.equal(approvals.get(pending.id).status, "withdrawn");
+  assert.equal(approvals.get(pending.id).by ?? approvals.get(pending.id).decidedBy, "@agent:localhost");
+  assert.equal(approvals.get(pending.id).reason, "问题已解决");
+  assert.equal(approvals.get(paused.id).status, "withdrawn");
+  assert.equal(approvals.get(approved.id).status, "approved");
+  assert.equal(approvals.get(denied.id).status, "denied");
+  assert.equal(approvals.list({ status: "pending" }).length, 0);
+  assert.equal(approvals.list({ status: "paused" }).length, 0);
+  assert.equal(approvals.statusCounts().withdrawn, 2);
+  const reopened = new ApprovalStore({ path });
+  assert.equal(reopened.get(pending.id).status, "withdrawn");
+  // withdraw is idempotent; decided approvals are never rewritten by decide().
+  const again = reopened.withdraw({ ids: [pending.id], by: "x", reason: "again" });
+  assert.deepEqual(again, { withdrawn: [], alreadyDecided: [] });
+  assert.equal(reopened.decide(pending.id, { action: "allow" }).status, "withdrawn");
+});
+
+test("decide/tick append approvals outbox only for terminal decisions", (t) => {
+  let clock = 1_700_000_000_000;
+  const { path, store: approvals } = store(t, { now: () => clock });
+  const allowed = approvals.create(base);
+  approvals.decide(allowed.id, { action: "allow", by: "@admin:localhost" });
+  assert.deepEqual(approvals.outboxEntries(), [
+    { op: "decision_answer", approvalId: allowed.id, at: clock, by: "@admin:localhost", status: "approved" },
+  ]);
+  const paused = approvals.create({ ...base, tool: "Write" });
+  approvals.decide(paused.id, { action: "pause", by: "@admin:localhost" });
+  assert.equal(approvals.outboxEntries().length, 1, "pause is not terminal");
+  const denied = approvals.create({ ...base, tool: "Edit" });
+  approvals.decide(denied.id, { action: "deny", by: "@admin:localhost" });
+  assert.equal(approvals.outboxEntries().length, 2);
+  const timedOut = approvals.create({ ...base, tool: "PowerShell", timeoutMs: 1_000, timeoutAction: "deny" });
+  clock += 2_000;
+  approvals.tick();
+  const deniedEntry = approvals.outboxEntries().find((entry) => entry.approvalId === timedOut.id);
+  assert.equal(deniedEntry.status, "denied");
+  assert.equal(deniedEntry.by, "timeout");
+  const cleared = approvals.clearOutbox([deniedEntry]);
+  assert.equal(cleared, true);
+  assert.equal(
+    approvals.outboxEntries().some((entry) => entry.approvalId === timedOut.id),
+    false,
+  );
+  const reopened = new ApprovalStore({ path, now: () => clock });
+  assert.equal(Array.isArray(reopened.outboxEntries()), true);
+});
+
+test("legacy approvals.json normalizes outbox and decisionMessageId", (t) => {
+  const { path } = store(t);
+  writeFileSync(
+    path,
+    JSON.stringify({
+      version: 1,
+      approvals: [
+        {
+          id: "apr_legacy",
+          agentId: base.agentId,
+          roomId: base.roomId,
+          tool: "Bash",
+          risk: "high",
+          status: "approved",
+          createdAt: new Date().toISOString(),
+          expiresAt: Date.now() + 60_000,
+        },
+      ],
+      grants: [],
+    }),
+  );
+  const reopened = new ApprovalStore({ path });
+  assert.deepEqual(reopened.outboxEntries(), []);
+  assert.equal(reopened.get("apr_legacy").decisionMessageId, null);
+});
+
+test("isBlocked keeps tick from rewriting a pending approval while withdraw is pending", (t) => {
+  let clock = 1_700_000_000_000;
+  let blocked = true;
+  const { store: approvals } = store(t, {
+    now: () => clock,
+    isBlocked: () => blocked,
+  });
+  const approval = approvals.create({ ...base, timeoutMs: 1_000, timeoutAction: "deny" });
+  clock += 5_000;
+  assert.equal(approvals.tick(), 0, "blocked pending approval is skipped by tick");
+  assert.equal(approvals.get(approval.id).status, "pending");
+  blocked = false;
+  assert.equal(approvals.tick(), 1);
+  assert.equal(approvals.get(approval.id).status, "denied");
+  assert.equal(approvals.get(approval.id).reason, "timeout");
+});
+
+test("linkDecisionMessage stores and persists explicit card link", (t) => {
+  const { path, store: approvals } = store(t);
+  const approval = approvals.create(base);
+  assert.equal(approval.decisionMessageId, null);
+  const linked = approvals.linkDecisionMessage(approval.id, "$evt-1");
+  assert.equal(linked.decisionMessageId, "$evt-1");
+  const reopen = new ApprovalStore({ path });
+  assert.equal(reopen.get(approval.id).decisionMessageId, "$evt-1");
+  assert.equal(approvals.linkDecisionMessage("apr_missing", "$x"), null);
+});

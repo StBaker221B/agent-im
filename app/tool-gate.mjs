@@ -180,6 +180,18 @@ export function decideToolGate({
         message: "审批请求已失效或与当前工具调用不匹配",
       };
     }
+    const blockedByDecision =
+      requestedApproval.status === "withdrawn" || approvals.isBlocked?.(requestedApproval) === true;
+    if (blockedByDecision) {
+      return {
+        allow: false,
+        reason: "withdrawn",
+        approvalId: requestedApproval.id,
+        expiresAt: requestedApproval.expiresAt,
+        final: true,
+        message: `工具 ${tool} 的审批已被撤回`,
+      };
+    }
     if (requestedApproval.status === "approved") {
       const approved = approvals.consumeApproved?.({
         approvalId: requestedApproval.id,
@@ -222,6 +234,7 @@ export function decideToolGate({
       denied: "已拒绝",
       paused: "已暂停",
       stale: "已失效",
+      withdrawn: "已撤回",
     };
     return {
       allow: false,
@@ -254,6 +267,16 @@ export function decideToolGate({
             (approval.epoch ?? null) === (epoch ?? null))),
     );
   if (pending) {
+    if (approvals.isBlocked?.(pending) === true) {
+      return {
+        allow: false,
+        reason: "withdrawn",
+        approvalId: pending.id,
+        expiresAt: pending.expiresAt,
+        final: true,
+        message: `工具 ${tool} 的审批已被撤回`,
+      };
+    }
     return {
       allow: false,
       reason: "pending",

@@ -293,13 +293,13 @@ export default function InboxView({
       return (
         <div className="alert-actions">
           {entry.room?.name ? <span className="alert-room">{entry.room.name}</span> : null}
-          {message.intent === "tool_request" && onApproveTool ? (
+          {message.intent === "tool_request" && onApproveTool && !message.decision ? (
             <button
               type="button"
               className="primary small"
               onClick={async () => {
                 try {
-                  await onApproveTool(message.sender, message.tool ?? "工具", roomId);
+                  await onApproveTool(message.sender, message.tool ?? "工具", roomId, message.id);
                   await refresh();
                 } catch (err) {
                   setError(err.message);

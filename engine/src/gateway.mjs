@@ -290,6 +290,7 @@ export class Gateway {
     autoAcceptInvites = false,
     onTurnError = null,
     onArtifact = null,
+    onDecisionInvalidate = null,
     executionProvider = null,
     onLeaseRenew = null,
     onLeaseRelease = null,
@@ -449,6 +450,7 @@ export class Gateway {
     this.autoAcceptInvites = Boolean(autoAcceptInvites);
     this.onTurnError = onTurnError;
     this.onArtifact = onArtifact;
+    this.onDecisionInvalidate = onDecisionInvalidate;
     this.executionProvider = executionProvider;
     this.onLeaseRenew = onLeaseRenew;
     this.onLeaseRelease = onLeaseRelease;
@@ -3235,7 +3237,7 @@ export class Gateway {
     // TASK/CLAIM/ARTIFACT/etc. can mutate state.
     let reactionTarget = null;
     if (client && typeof client.getEvent === "function") {
-      const sideTypes = new Set(["task", "assign", "claim", "release", "artifact"]);
+      const sideTypes = new Set(["task", "assign", "claim", "release", "artifact", "invalidate_decision"]);
       const preflightActions = parseReplyAllDetailed(String(text ?? "")).actions;
       const terminalAction = preflightActions.find((item) => !sideTypes.has(item.type)) ?? null;
       if (terminalAction?.type === "reaction") {
@@ -4682,6 +4684,39 @@ export class Gateway {
     }
   }
 
+  /** Decision invalidation marker: side effect only, never emits a room message. */
+  async #applyDecisionInvalidateAction(action, { agentId, roomId, threadId }) {
+    if (typeof this.onDecisionInvalidate !== "function") {
+      this.audit.write({
+        kind: "decision_invalidate_error",
+        agentId,
+        roomId,
+        messageId: action?.messageId ?? "",
+        error: "callback unavailable",
+      });
+      return null;
+    }
+    try {
+      await this.onDecisionInvalidate({
+        agentId,
+        roomId,
+        threadId,
+        messageId: action?.messageId ?? "",
+        basis: action?.basis ?? "",
+        reason: action?.reason ?? "",
+      });
+    } catch (err) {
+      this.audit.write({
+        kind: "decision_invalidate_error",
+        agentId,
+        roomId,
+        messageId: action?.messageId ?? "",
+        error: String(err?.message ?? err),
+      });
+    }
+    return null;
+  }
+
   async #applySideAction(action, ctx) {
     if (action.type === "task") return this.#applyTaskAction(action, ctx);
     if (action.type === "assign") return this.#applyAssignAction(action, ctx);
@@ -4689,6 +4724,9 @@ export class Gateway {
       return this.#applyClaimReleaseAction(action, ctx);
     }
     if (action.type === "artifact") return this.#applyArtifactAction(action, ctx);
+    if (action.type === "invalidate_decision") {
+      return this.#applyDecisionInvalidateAction(action, ctx);
+    }
     return null;
   }
 
@@ -4712,7 +4750,7 @@ export class Gateway {
     // marker) supplies the room-facing effects; later terminals are dropped
     // with a receipt + audit. The terminal effect itself is evaluated after the
     // side effects; if a side effect appeared after it, that fact is audited.
-    const sideTypes = new Set(["task", "assign", "claim", "release", "artifact"]);
+    const sideTypes = new Set(["task", "assign", "claim", "release", "artifact", "invalidate_decision"]);
     const sideResults = [];
     const droppedTerminals = [];
     let terminal = null;
@@ -4743,6 +4781,17 @@ export class Gateway {
     let outbound;
     if (!terminal) {
       outbound = combineActionOutbounds(sideResults);
+      // INVALIDATE_DECISION is a side-effect-only marker: a reply containing
+      // only the marker produces no room message, while surrounding prose is
+      // still delivered as the original message body.
+      if (actions.some((item) => item.type === "invalidate_decision") && !sideResults.some(Boolean)) {
+        const prose = String(text ?? "")
+          .split(/\r?\n/)
+          .filter((line) => !/^\s*(?:>|#)?\s*INVALIDATE_DECISION\s*:/i.test(line))
+          .join("\n")
+          .trim();
+        if (prose) outbound = { type: "message", text: prose, intent: "chat" };
+      }
     } else if (action.type === "pass" || (action.type === "message" && !action.text.trim())) {
       outbound = { type: "pass" };
     } else if (action.type === "reaction") {

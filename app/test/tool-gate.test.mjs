@@ -30,6 +30,63 @@ test("safe tools and tool-allowlisted calls run without approval", () => {
   }
 });
 
+test("withdrawn or blocked approvals are final denials and never consumed", () => {
+  const { dir, approvals } = setup();
+  try {
+    const created = decideToolGate({
+      agent,
+      template,
+      tool: "Write",
+      roomId: "!r:localhost",
+      approvals,
+    });
+    assert.equal(created.reason, "created");
+    approvals.withdraw({ ids: [created.approvalId], by: "@a:localhost", reason: "问题已解决" });
+    assert.equal(
+      approvals.consumeApproved({ agentId: agent.id, roomId: "!r:localhost", tool: "Write" }),
+      null,
+    );
+    const denied = decideToolGate({
+      agent,
+      template,
+      tool: "Write",
+      roomId: "!r:localhost",
+      approvalId: created.approvalId,
+      approvals,
+    });
+    assert.equal(denied.allow, false);
+    assert.equal(denied.reason, "withdrawn");
+    assert.equal(denied.final, true);
+    assert.equal(denied.approvalId, created.approvalId);
+    assert.match(denied.message, /已被撤回/);
+
+    // isBlocked guard on a still-pending approval also returns withdrawn/final.
+    const pending = decideToolGate({
+      agent,
+      template,
+      tool: "Edit",
+      roomId: "!r:localhost",
+      approvals,
+    });
+    assert.equal(pending.reason, "created");
+    approvals.isBlocked = () => true;
+    const blocked = decideToolGate({
+      agent,
+      template,
+      tool: "Edit",
+      roomId: "!r:localhost",
+      approvalId: pending.approvalId,
+      approvals,
+    });
+    assert.equal(blocked.allow, false);
+    assert.equal(blocked.reason, "withdrawn");
+    assert.equal(blocked.final, true);
+    assert.match(blocked.message, /已被撤回/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("gated writes outside the workspace are denied", () => {
   const { dir, approvals } = setup();
   try {

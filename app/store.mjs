@@ -240,6 +240,7 @@ export class Store {
       }
       if (agent.autoHandoffPercent === undefined) agent.autoHandoffPercent = 0.9;
       if (!Array.isArray(agent.approvedTools)) agent.approvedTools = [];
+      if (!Number.isFinite(agent.runtimeRevision)) agent.runtimeRevision = 0;
       agent.tenantId = agent.tenantId ?? this.state.human.tenantId ?? "default";
       agent.ownerId = agent.ownerId ?? this.state.human.id;
       agent.visibility = agent.visibility ?? "private";
@@ -287,6 +288,27 @@ export class Store {
     }
     this.state.roomPrefs =
       this.state.roomPrefs && typeof this.state.roomPrefs === "object" ? this.state.roomPrefs : {};
+    this.state.decisionInvalidations =
+      this.state.decisionInvalidations && typeof this.state.decisionInvalidations === "object"
+        ? this.state.decisionInvalidations
+        : {};
+    this.state.decisionAnswers =
+      this.state.decisionAnswers && typeof this.state.decisionAnswers === "object"
+        ? this.state.decisionAnswers
+        : {};
+    const rawOutbox =
+      this.state.decisionOutbox && typeof this.state.decisionOutbox === "object"
+        ? this.state.decisionOutbox
+        : {};
+    this.state.decisionOutbox = {
+      approvalWithdraw: Array.isArray(rawOutbox.approvalWithdraw) ? rawOutbox.approvalWithdraw : [],
+      runtimeSync: Array.isArray(rawOutbox.runtimeSync)
+        ? rawOutbox.runtimeSync.map((entry) => ({
+            ...entry,
+            minRevision: Number.isFinite(Number(entry?.minRevision)) ? Number(entry.minRevision) : 0,
+          }))
+        : [],
+    };
     for (const agent of this.state.agents) {
       if (agent.status === "deleted" || !agent.agentHome) continue;
       this.ensureWorkspace({
@@ -637,6 +659,291 @@ export class Store {
     return pref;
   }
 
+  get decisionInvalidations() {
+    return (this.state.decisionInvalidations ??= {});
+  }
+
+  get decisionAnswers() {
+    return (this.state.decisionAnswers ??= {});
+  }
+
+  get decisionOutbox() {
+    return (this.state.decisionOutbox ??= { approvalWithdraw: [], runtimeSync: [] });
+  }
+
+  snapshotDecisionState() {
+    return {
+      decisionInvalidations: structuredClone(this.state.decisionInvalidations ?? {}),
+      decisionAnswers: structuredClone(this.state.decisionAnswers ?? {}),
+      decisionOutbox: structuredClone(this.state.decisionOutbox ?? {}),
+    };
+  }
+
+  restoreDecisionState(snapshot) {
+    this.state.decisionInvalidations = snapshot.decisionInvalidations;
+    this.state.decisionAnswers = snapshot.decisionAnswers;
+    this.state.decisionOutbox = snapshot.decisionOutbox;
+  }
+
+  saveDecisionState(snapshot) {
+    try {
+      this.save();
+    } catch (error) {
+      this.restoreDecisionState(snapshot);
+      throw error;
+    }
+  }
+
+  decisionInvalidation(roomId, messageId) {
+    return this.decisionInvalidations[roomId]?.[messageId] ?? null;
+  }
+
+  decisionAnswer(roomId, messageId) {
+    return this.decisionAnswers[roomId]?.[messageId] ?? null;
+  }
+
+  /** Shared, redacted terminal view attached to messages (R-DECISION-INVALIDATE-01). */
+  decisionStateOf(roomId, messageId) {
+    const invalid = this.decisionInvalidation(roomId, messageId);
+    if (invalid) {
+      return {
+        state: "invalidated",
+        basis: invalid.basis,
+        reason: invalid.reason,
+        by: invalid.by,
+        byKind: invalid.byKind,
+        at: invalid.at,
+      };
+    }
+    const answer = this.decisionAnswer(roomId, messageId);
+    if (answer) {
+      return {
+        state: "answered",
+        channel: answer.channel,
+        by: answer.by,
+        byKind: answer.byKind,
+        at: answer.at,
+      };
+    }
+    return null;
+  }
+
+  invalidateDecision(roomId, messageId, record, { withdrawApprovalIds = [] } = {}) {
+    const room = this.room(roomId);
+    if (!room) return { ok: false, room_missing: true };
+    const existingAnswer = this.decisionAnswer(roomId, messageId);
+    if (existingAnswer) return { ok: false, answered: existingAnswer };
+    const existing = this.decisionInvalidation(roomId, messageId);
+    if (existing) return { ok: false, existing };
+    const snapshot = this.snapshotDecisionState();
+    const stored = {
+      ...record,
+      messageId,
+      approvalIds: [...new Set((withdrawApprovalIds ?? []).map(String))],
+    };
+    (this.decisionInvalidations[roomId] ??= {})[messageId] = stored;
+    const outbox = this.decisionOutbox;
+    const withdraw = (outbox.approvalWithdraw ??= []);
+    for (const approvalId of stored.approvalIds) {
+      withdraw.push({
+        id: `out_${randomBytes(8).toString("hex")}`,
+        approvalId,
+        roomId,
+        messageId,
+        by: stored.by,
+        byKind: stored.byKind,
+        at: stored.at,
+        reason: stored.reason,
+      });
+    }
+    this.saveDecisionState(snapshot);
+    return { ok: true, invalidation: stored };
+  }
+
+  recordDecisionAnswer(roomId, messageId, record) {
+    const room = this.room(roomId);
+    if (!room) return { ok: false, room_missing: true };
+    const existingInvalidation = this.decisionInvalidation(roomId, messageId);
+    if (existingInvalidation) return { ok: false, invalidated: existingInvalidation };
+    const existing = this.decisionAnswer(roomId, messageId);
+    if (existing) return { ok: false, existing };
+    const snapshot = this.snapshotDecisionState();
+    const stored = { ...record, replyMessageId: record?.replyMessageId ?? null };
+    (this.decisionAnswers[roomId] ??= {})[messageId] = stored;
+    this.saveDecisionState(snapshot);
+    return { ok: true, answer: stored };
+  }
+
+  recordDecisionAnswerAndApproveTool(
+    roomId,
+    messageId,
+    record,
+    { agentId, tool = null, extraArgs, outboxId = null, now = null } = {},
+  ) {
+    const room = this.room(roomId);
+    if (!room) return { ok: false, room_missing: true };
+    const existingInvalidation = this.decisionInvalidation(roomId, messageId);
+    if (existingInvalidation) return { ok: false, invalidated: existingInvalidation };
+    const existing = this.decisionAnswer(roomId, messageId);
+    if (existing) return { ok: false, existing };
+    const agent = this.agent(agentId);
+    if (!agent) return { ok: false, agent_missing: true };
+    const at = Number(record?.at ?? now) || Date.now();
+    const snapshot = this.snapshotDecisionState();
+    const agentSnapshot = {
+      approvedTools: Object.prototype.hasOwnProperty.call(agent, "approvedTools")
+        ? { had: true, value: agent.approvedTools }
+        : { had: false },
+      extraArgs: Object.prototype.hasOwnProperty.call(agent, "extraArgs")
+        ? { had: true, value: agent.extraArgs }
+        : { had: false },
+      runtimeRevision: Object.prototype.hasOwnProperty.call(agent, "runtimeRevision")
+        ? { had: true, value: agent.runtimeRevision }
+        : { had: false },
+      lastReadTs:
+        room && Object.prototype.hasOwnProperty.call(room, "lastReadTs")
+          ? { had: true, value: room.lastReadTs }
+          : { had: false },
+    };
+    const stored = { ...record, at, replyMessageId: record?.replyMessageId ?? null };
+    (this.decisionAnswers[roomId] ??= {})[messageId] = stored;
+    const before = Array.isArray(agent.approvedTools) ? agent.approvedTools : [];
+    const added = Boolean(tool) && !before.includes(tool);
+    if (added) agent.approvedTools = [...before, tool];
+    if (extraArgs !== undefined) agent.extraArgs = extraArgs;
+    const prevRev = Number.isFinite(Number(agent.runtimeRevision)) ? Number(agent.runtimeRevision) : 0;
+    agent.runtimeRevision = prevRev + 1;
+    if (room) room.lastReadTs = Math.max(room.lastReadTs ?? 0, at);
+    const outbox = this.decisionOutbox;
+    const id = outboxId ?? `out_${randomBytes(8).toString("hex")}`;
+    (outbox.runtimeSync ??= []).push({
+      id,
+      agentId,
+      minRevision: agent.runtimeRevision,
+      reason: "approve_tool",
+      ...(tool ? { tool } : {}),
+      roomId,
+      messageId,
+      at,
+    });
+    try {
+      this.save();
+    } catch (error) {
+      this.restoreDecisionState(snapshot);
+      for (const key of ["approvedTools", "extraArgs", "runtimeRevision"]) {
+        if (agentSnapshot[key].had) agent[key] = agentSnapshot[key].value;
+        else delete agent[key];
+      }
+      if (room) {
+        if (agentSnapshot.lastReadTs.had) room.lastReadTs = agentSnapshot.lastReadTs.value;
+        else delete room.lastReadTs;
+      }
+      throw error;
+    }
+    return { ok: true, added, runtimeRevision: agent.runtimeRevision, outboxId: id, answer: stored };
+  }
+
+  bumpAgentRuntime(
+    agentId,
+    {
+      reason = "agent_config",
+      tool = null,
+      roomId = null,
+      messageId = null,
+      outboxId = null,
+      at = Date.now(),
+      save = true,
+    } = {},
+  ) {
+    const agent = this.agent(agentId);
+    if (!agent) return null;
+    const snapshot = this.snapshotDecisionState();
+    const hadRevision = Object.prototype.hasOwnProperty.call(agent, "runtimeRevision");
+    const prevRevisionValue = agent.runtimeRevision;
+    const prev = Number.isFinite(Number(agent.runtimeRevision)) ? Number(agent.runtimeRevision) : 0;
+    agent.runtimeRevision = prev + 1;
+    const outbox = this.decisionOutbox;
+    const id = outboxId ?? `out_${randomBytes(8).toString("hex")}`;
+    (outbox.runtimeSync ??= []).push({
+      id,
+      agentId,
+      minRevision: agent.runtimeRevision,
+      reason,
+      ...(tool ? { tool } : {}),
+      ...(roomId ? { roomId } : {}),
+      ...(messageId ? { messageId } : {}),
+      at: Number(at) || Date.now(),
+    });
+    if (save) {
+      try {
+        this.save();
+      } catch (error) {
+        this.restoreDecisionState(snapshot);
+        if (hadRevision) agent.runtimeRevision = prevRevisionValue;
+        else delete agent.runtimeRevision;
+        throw error;
+      }
+    }
+    return { runtimeRevision: agent.runtimeRevision, outboxId: id };
+  }
+
+  runtimeSyncEntriesFor(agentId) {
+    const entries = (this.decisionOutbox.runtimeSync ?? []).filter((entry) => entry.agentId === agentId);
+    return entries.sort(
+      (a, b) =>
+        (Number(a.minRevision) || 0) - (Number(b.minRevision) || 0) ||
+        String(a.id).localeCompare(String(b.id)),
+    );
+  }
+
+  finalizeDecisionAnswer(roomId, messageId, replyMessageId) {
+    const record = this.decisionAnswer(roomId, messageId);
+    if (!record) return { ok: false };
+    if (record.replyMessageId !== null && record.replyMessageId !== undefined) return { ok: false };
+    const snapshot = this.snapshotDecisionState();
+    record.replyMessageId = replyMessageId ?? null;
+    this.saveDecisionState(snapshot);
+    return { ok: true };
+  }
+
+  clearDecisionAnswerReservation(roomId, messageId) {
+    const record = this.decisionAnswer(roomId, messageId);
+    if (!record || record.replyMessageId !== null) return { ok: false };
+    const snapshot = this.snapshotDecisionState();
+    delete this.decisionAnswers[roomId][messageId];
+    this.saveDecisionState(snapshot);
+    return { ok: true };
+  }
+
+  clearDecisionOutbox(ids) {
+    const wanted = new Set((Array.isArray(ids) ? ids : [ids]).filter(Boolean).map(String));
+    if (!wanted.size) return false;
+    const outbox = this.decisionOutbox;
+    const beforeWithdraw = outbox.approvalWithdraw?.length ?? 0;
+    const beforeRuntime = outbox.runtimeSync?.length ?? 0;
+    const snapshot = this.snapshotDecisionState();
+    if (Array.isArray(outbox.approvalWithdraw)) {
+      outbox.approvalWithdraw = outbox.approvalWithdraw.filter((entry) => !wanted.has(String(entry?.id)));
+    }
+    if (Array.isArray(outbox.runtimeSync)) {
+      outbox.runtimeSync = outbox.runtimeSync.filter((entry) => !wanted.has(String(entry?.id)));
+    }
+    const changed =
+      (outbox.approvalWithdraw?.length ?? 0) !== beforeWithdraw ||
+      (outbox.runtimeSync?.length ?? 0) !== beforeRuntime;
+    if (changed) this.saveDecisionState(snapshot);
+    return changed;
+  }
+
+  restoreDecisionInvalidation(roomId, messageId) {
+    const roomInvalidations = this.decisionInvalidations[roomId];
+    if (!roomInvalidations || !roomInvalidations[messageId]) return { ok: true, removed: false };
+    const snapshot = this.snapshotDecisionState();
+    delete roomInvalidations[messageId];
+    this.saveDecisionState(snapshot);
+    return { ok: true, removed: true };
+  }
+
   markRead(id, ts, userId = null) {
     const room = this.room(id);
     if (!room) return null;
@@ -655,6 +962,17 @@ export class Store {
     this.state.rooms = this.state.rooms.filter((r) => r.id !== id);
     for (const prefs of Object.values(this.state.roomPrefs ?? {})) {
       if (prefs && typeof prefs === "object") delete prefs[id];
+    }
+    if (this.state.decisionInvalidations) delete this.state.decisionInvalidations[id];
+    if (this.state.decisionAnswers) delete this.state.decisionAnswers[id];
+    if (this.state.decisionOutbox) {
+      const matchesRoom = (entry) => entry?.roomId === id;
+      this.state.decisionOutbox.approvalWithdraw = (this.state.decisionOutbox.approvalWithdraw ?? []).filter(
+        (entry) => !matchesRoom(entry),
+      );
+      this.state.decisionOutbox.runtimeSync = (this.state.decisionOutbox.runtimeSync ?? []).filter(
+        (entry) => !matchesRoom(entry),
+      );
     }
     this.save();
     return this.state.rooms.length !== before;

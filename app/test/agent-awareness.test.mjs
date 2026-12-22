@@ -406,3 +406,56 @@ test("formatAgentAwareness returns an empty string without a context object", ()
   assert.equal(formatAgentAwareness(undefined), "");
   assert.equal(formatAgentAwareness("text"), "");
 });
+
+test("pendingDecisions is conditional, bounded, rendered before tasks and scrubbed", () => {
+  const waiting = Array.from({ length: 7 }, (_, index) => ({
+    id: `$evt-${index}`,
+    kind: index % 2 === 0 ? "ask_human" : "prose",
+    summary: `问题 ${index} token=secret-${index}`,
+    createdAt: NOW - (index + 1) * 3_600_000,
+  }));
+  const withoutPending = buildAgentAwareness({
+    room: roomFixture(),
+    self: selfFixture(),
+    members: membersFixture(),
+    tasks: [{ id: "task_1", title: "对账", status: "active", ownerId: "@claude-dev:hs" }],
+    now: NOW,
+  });
+  assert.equal("pendingDecisions" in withoutPending, false);
+  assert.equal("pendingDecisions" in withoutPending.truncated, false);
+
+  const context = buildAgentAwareness({
+    room: roomFixture(),
+    self: selfFixture(),
+    members: membersFixture(),
+    tasks: [{ id: "task_1", title: "对账", status: "active", ownerId: "@claude-dev:hs" }],
+    pendingDecisions: waiting,
+    now: NOW,
+  });
+  assert.equal(context.pendingDecisions.length, AWARENESS_LIMITS.pendingDecisions);
+  assert.equal(context.truncated.pendingDecisions, true);
+  assert.equal(context.pendingDecisions[0].id, "$evt-0");
+  assert.equal(context.pendingDecisions[0].summary.includes("secret-0"), false);
+  assert.match(context.pendingDecisions[0].summary, /token=\[redacted\]/);
+  const block = formatAgentAwareness(context);
+  assert.match(block, /你名下的未决询问（5 条，已截断；请自检是否仍有效，失效声明方式见回复标记说明）：/);
+  assert.match(block, /\[ask_human\] 1 小时前 \[id \$evt-0\]：/);
+  assert.match(block, /\[prose\] 2 小时前 \[id \$evt-1\]：/);
+  assert.equal(block.includes("secret-0"), false);
+  assert.ok(block.indexOf("你名下的未决询问") < block.indexOf("进行中的任务"));
+  assert.ok(Array.from(block).length <= AWARENESS_LIMITS.promptChars);
+
+  const exact = buildAgentAwareness({
+    room: roomFixture(),
+    self: selfFixture(),
+    members: membersFixture(),
+    pendingDecisions: [{ id: "$only", kind: "tool", summary: "申请工具：Bash", createdAt: NOW - 5 * 60_000 }],
+    now: NOW,
+  });
+  assert.equal(exact.pendingDecisions.length, 1);
+  assert.equal(exact.truncated.pendingDecisions, false);
+  const exactBlock = formatAgentAwareness(exact);
+  assert.match(exactBlock, /你名下的未决询问（1 条；/);
+  assert.match(exactBlock, /\[tool\] 5 分钟前 \[id \$only\]：申请工具：Bash/);
+  assert.equal(exactBlock.includes("快照已截断"), false);
+});

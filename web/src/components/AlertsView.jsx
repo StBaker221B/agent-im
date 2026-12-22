@@ -545,12 +545,17 @@ export default function AlertsView({
                 <p>{String(item.message.text ?? "").slice(0, 220)}</p>
                 <div className="alert-actions">
                   <span className="alert-room">{item.room.name}</span>
-                  {item.message.intent === "tool_request" && onApproveTool && (
+                  {item.message.intent === "tool_request" && onApproveTool && !item.message.decision && (
                     <button
                       type="button"
                       className="primary small"
                       onClick={async () => {
-                        await onApproveTool(item.message.sender, item.message.tool ?? "工具", item.room.id);
+                        await onApproveTool(
+                          item.message.sender,
+                          item.message.tool ?? "工具",
+                          item.room.id,
+                          item.message.id,
+                        );
                         await load();
                       }}
                     >

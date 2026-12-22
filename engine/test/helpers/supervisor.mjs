@@ -170,6 +170,7 @@ export async function createGatewayFromConfig(config, deps = {}) {
     onTaskClaim: deps.onTaskClaim ?? null,
     onTaskRelease: deps.onTaskRelease ?? null,
     onArtifact: deps.onArtifact ?? null,
+    onDecisionInvalidate: deps.onDecisionInvalidate ?? null,
     executionProvider: deps.executionProvider ?? null,
     onLeaseRenew: deps.onLeaseRenew ?? null,
     onLeaseRelease: deps.onLeaseRelease ?? null,

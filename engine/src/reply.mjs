@@ -105,6 +105,18 @@ export function parseStructuredReply(text) {
       const messageId = String(obj.messageId ?? obj.eventId ?? "").trim();
       return messageId ? { type: "ack", messageId } : null;
     }
+    case "invalidate_decision": {
+      // Always recognized as the action even with invalid/empty fields so the
+      // server can reject+audit it instead of posting the payload as chat.
+      return {
+        type: "invalidate_decision",
+        messageId: String(obj.messageId ?? "").trim(),
+        basis: String(obj.basis ?? "")
+          .trim()
+          .toLowerCase(),
+        reason: String(obj.reason ?? "").trim(),
+      };
+    }
     default:
       return null;
   }
@@ -287,11 +299,12 @@ If you only want to acknowledge a specific recent message, reply exactly: REACT:
 If you want to acknowledge a message without posting anything to the room, reply exactly: ACK: <messageId>.
 If you need a human decision, approval or permission, you MUST reply exactly: ASK_HUMAN: <question> | <option1> | <option2> (max 5 options; keep each short). Do not ask for approval only in prose; prose requests are not surfaced as decision buttons and may leave the team blocked.
 If you need a human decision but also need to send a longer report, keep the report and end with a final line: DECISION: <question> | <option1> | <option2> (max 5 options). The report stays as the message; that last line becomes decision buttons.
+如果你名下的未决询问已经失效（问题已解决/前提不成立/被新方案取代/关联请求已结束），用独立一行 INVALIDATE_DECISION: <messageId> basis=<resolved|premise_invalid|superseded|request_gone> reason=<一句> 声明；该标记不产生房间消息。只对你本人提问、且仍列在房间快照「你名下的未决询问」或最近消息中的卡片使用。
 If you produced a file/branch/PR/diff, reply exactly: ARTIFACT: <kind> <ref> | <title> (kind: file/branch/pr/diff/url/commit/other)
 If you are done, reply exactly: DONE: <summary>
 Machine actions may also be sent as a fenced "agentim" block containing one JSON object, for example:
 {"schema":"agentim/1","action":"done","summary":"..."}
-Supported actions: message/pass/task/done/block/fail/ask_human/tool_request/assign/room_request/reaction/artifact/invite. Use either this block or the text marker, not both.
+Supported actions: message/pass/task/done/block/fail/ask_human/tool_request/assign/room_request/reaction/artifact/invite/invalidate_decision. Use either this block or the text marker, not both.
 If another agent's point needs a concrete question, objection or addition, @ that agent and continue. Do not repeat or exchange pleasantries. PASS when you have nothing new.`;
 }
 
@@ -372,6 +385,21 @@ function parseMarkerLine(rawLine) {
       kind: (kind || "other").toLowerCase(),
       ref: refPart ?? "",
       title: titleParts.join(" | ").trim(),
+    };
+  }
+  if (/^INVALIDATE_DECISION\s*:/i.test(line)) {
+    const body = line.replace(/^INVALIDATE_DECISION\s*:/i, "").trim();
+    const match = /^(\S+)\s+basis=(\S+)\s+reason=(.+)$/i.exec(body);
+    if (!match) {
+      // Still recognized as the action (removed from outbound text) so the
+      // server can reject it with bad_marker audit instead of posting prose.
+      return { type: "invalidate_decision", messageId: "", basis: "", reason: "", invalid: true };
+    }
+    return {
+      type: "invalidate_decision",
+      messageId: match[1].trim(),
+      basis: match[2].trim().toLowerCase(),
+      reason: match[3].trim(),
     };
   }
   if (/^DONE\s*:/i.test(line)) return { type: "done", reason: line.replace(/^DONE\s*:/i, "").trim() };

@@ -522,9 +522,10 @@ test("Room snapshot stays bounded for oversized contexts", () => {
   });
   assert.match(prompt, /Room snapshot/);
   assert.match(prompt, /快照已截断/);
-  // The merged prompt also carries revision/task/claim instructions; keep the
-  // total bounded while allowing those marker lines.
-  assert.ok(prompt.length < 7500, `prompt too long: ${prompt.length}`);
+  // The merged prompt also carries revision/task/claim instructions and the
+  // INVALIDATE_DECISION marker line (R-DECISION-INVALIDATE-01, ~204 chars);
+  // keep the total bounded while allowing those marker lines.
+  assert.ok(prompt.length < 7800, `prompt too long: ${prompt.length}`);
 });
 
 test("parseReply accepts agentim structured JSON and falls back for bad blocks", () => {

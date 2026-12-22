@@ -202,3 +202,48 @@ test("provider failures leave the snapshot usable", async () => {
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("decisionProvider receives visible messages and renders pending decisions", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "agent-im-host-awareness-dec-"));
+  try {
+    const calls = [];
+    const host = await createHost({
+      store: makeStore(),
+      dataDir,
+      decisionProvider: (args) => {
+        calls.push(args);
+        return {
+          items: [
+            {
+              id: "$evt-1",
+              kind: "ask_human",
+              summary: "是否允许重启？",
+              createdAt: "2026-11-25T11:00:00.000Z",
+            },
+          ],
+          total: 1,
+          truncated: false,
+        };
+      },
+      log: () => {},
+    });
+    host.engine.addRoom({ id: ROOM, members: [HUMAN, DEV] });
+    const messages = [
+      {
+        id: "$evt-1",
+        sender: DEV,
+        threadId: "main",
+        intent: "ask_human",
+        text: "是否允许重启？",
+        createdAt: Date.parse("2026-11-25T11:00:00.000Z"),
+      },
+    ];
+    const context = host.engine.roomContextProvider({ roomId: ROOM, agentId: DEV, messages });
+    assert.deepEqual(calls.at(-1), { roomId: ROOM, agentId: DEV, messages });
+    assert.equal(context.pendingDecisions.length, 1);
+    assert.equal(context.truncated.pendingDecisions, false);
+    assert.match(formatAgentAwareness(context), /你名下的未决询问（1 条；/);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

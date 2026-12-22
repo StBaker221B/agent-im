@@ -15,17 +15,16 @@ export class LogPatrol {
 
   #baselineBySource() {
     const out = new Map();
-    let issues = [];
-    try {
-      issues = this.issueStore.list({ limit: 1000 });
-    } catch {
-      issues = [];
-    }
+    const issues = (() => {
+      try {
+        return this.issueStore.list({ limit: 1000 });
+      } catch {
+        return [];
+      }
+    })();
     for (const issue of issues) {
       if (!issue?.source || out.has(issue.source)) continue;
-      const raw = issue.source.startsWith("audit:")
-        ? issue.details?.count
-        : issue.details?.errorLines;
+      const raw = issue.source.startsWith("audit:") ? issue.details?.count : issue.details?.errorLines;
       const value = Number(raw);
       if (raw !== undefined && raw !== null && Number.isFinite(value)) out.set(issue.source, value);
     }

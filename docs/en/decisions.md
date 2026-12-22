@@ -127,7 +127,7 @@ Records key adopted architecture decisions; new decisions are appended, and hist
 
 ## ADR-020 Matrix and Lite (Decentralized) Modes Coexist
 
-- Decision: matrix branch is the main line with Matrix/Tuwunel mode + embedded org-network + full React UI + admin/ops/peer/runtime-host; it also keeps standalone `scripts/decentralized-node.mjs`, `decentralized-restore.mjs`, and `web/decentralized` UI (default web dir for standalone). The lite branch maintains the decentralized portable React UI and `package:decentralized`/installer. Capability/data/selection boundaries are documented in [matrix-vs-lite.md](matrix-vs-lite.md); data directories are not mixed.
+- Decision: Matrix mode is the main line (merged into the `main` branch on 2026-12-19; the old centralized line is preserved as the `centralized` branch and tag `centralized-final-2026-12-19`) with Matrix/Tuwunel mode + embedded org-network + full React UI + admin/ops/peer/runtime-host; it also keeps standalone `scripts/decentralized-node.mjs`, `decentralized-restore.mjs`, and `web/decentralized` UI (default web dir for standalone). The lite branch maintains the decentralized portable React UI and `package:decentralized`/installer. Capability/data/selection boundaries are documented in [matrix-vs-lite.md](matrix-vs-lite.md); data directories are not mixed.
 - Rationale: serve both full Matrix collaboration and zero-dependency portable decentralized nodes; keep docs/maintenance mode-specific.
 - Cost: shared code changes need cross-mode verification; two UIs/data models exist and migration uses per-mode backup/restore.
 

@@ -351,7 +351,7 @@ node scripts/federation-setup.mjs --data-dir /srv/agent-im/data \
 
 ## 16. Lite / Standalone Decentralized Mode & Packaging
 
-The matrix branch includes the standalone decentralized host launcher/restore entry (formal Lite portable releases use the `lite` branch UI/packagers; see [matrix-vs-lite.md](matrix-vs-lite.md)):
+The main branch includes the standalone decentralized host launcher/restore entry (formal Lite portable releases use the `lite` branch UI/packagers; see [matrix-vs-lite.md](matrix-vs-lite.md)):
 
 ```bash
 node scripts/decentralized-node.mjs      # or npm run decentralized:node

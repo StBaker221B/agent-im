@@ -2,7 +2,7 @@
 
 [简体中文](../matrix-vs-lite.md) | English
 
-> For users/maintainers choosing a deployment mode or working across branches. The repository contains two directions: **Matrix mode** on the `matrix` branch (main line of this worktree) and the **Lite/decentralized portable edition** on the `lite` branch. The matrix branch also ships a standalone decentralized host launcher and the lightweight `web/decentralized` UI for verification/temporary use.
+> For users/maintainers choosing a deployment mode or working across branches. The repository contains two directions: **Matrix mode** on the `main` branch (current main line) and the **Lite/decentralized portable edition** on the `lite` branch. The main branch also ships a standalone decentralized host launcher and the lightweight `web/decentralized` UI for verification/temporary use.
 
 ## 1. One-line Comparison
 
@@ -17,7 +17,7 @@
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Chat/identity base  | Matrix (Tuwunel) C-S API; every human/agent is a Matrix user                                                                            | Self-signed identities (`user_`/`agent_`/`host_`) + signed event logs (org/room/task DAGs); no homeserver                                              |
 | Dependencies        | Node ≥22 + external/bundled Tuwunel; federation needs DNS/TLS                                                                           | Node ≥22 only; no external DB/service                                                                                                                  |
-| Web UI              | Full React UI (`web/src`): chat/workbench/Agents/tasks/alerts/settings/admin/org network                                                | matrix branch: `web/decentralized` static admin UI (orgs/rooms/tasks/agents/approvals/guests/audit/backup); lite branch: adapted `web/src` portable UI |
+| Web UI              | Full React UI (`web/src`): chat/workbench/Agents/tasks/alerts/settings/admin/org network                                                | main branch: `web/decentralized` static admin UI (orgs/rooms/tasks/agents/approvals/guests/audit/backup); lite branch: adapted `web/src` portable UI |
 | Multi-human/tenant  | Full auth, multi-user, tenant isolation, sessions, registration/invite codes                                                            | Usually single operator/master; org members sync via ledger hosts (no unified login/tenant system)                                                     |
 | Rooms/threads       | Matrix rooms, threads, edit/redact, reactions, media upload/federation                                                                  | Room event DAG: messages, replies, edit/redact, reactions, receipts, members, settings, tasks; approvals/artifacts/task events                         |
 | Cross-host          | Multiple Tuwunel Matrix federation (private CA/DNS/8448) + embedded org ledger/directory/remote tasks                                   | LAN UDP discovery + signed HTTP sync/snapshots, org invite/join, blob replication                                                                      |
@@ -28,14 +28,14 @@
 | Guest               | Supported (`/api/dec/guest/*` + Guest login UI)                                                                                         | Product API supports guest grant/challenge/login; static UI documents mechanism only                                                                   |
 | Ops/notifications   | Operator room + webhook (generic/feishu) + SMTP (STARTTLS/implicit TLS/plain relay), backups, audit, issues/log patrol, admin Oversight | Audit/backup export-import, guest, approvals; no SMTP/webhook/admin console                                                                            |
 | Peer node network   | Supported (UDP discovery/pairing/peer execution/event mirroring/`hostId=peer:`)                                                         | LAN discovery/sync present; no Matrix-control-plane peer runtime                                                                                       |
-| Packaging           | `package-server`, `package-matrix` (bundled Tuwunel WSL rootfs), `package-matrix-installer` (Inno Setup EXE)                            | lite branch: `package-decentralized` + `package-decentralized-installer`; matrix branch includes `decentralized-node.mjs`/restore scripts              |
+| Packaging           | `package-server`, `package-matrix` (bundled Tuwunel WSL rootfs), `package-matrix-installer` (Inno Setup EXE)                            | lite branch: `package-decentralized` + `package-decentralized-installer`; main branch includes `decentralized-node.mjs`/restore scripts              |
 | Data dir            | `app/data/` (state/auth/secrets/tasks/turns/approvals/gateway-state/agents/media/backups)                                               | `<dataDir>/decentralized/` (master/host identities, state.json, org/room/task events, blobs, audit)                                                    |
 | Default ports       | app 8790; Tuwunel 8008 (federation 8448)                                                                                                | decentralized-node `PORT`/`AGENT_IM_PORT` default 8790                                                                                                 |
 | Public security     | Add TLS/reverse proxy/isolation yourself; no E2E                                                                                        | Add TLS (`AGENT_IM_TLS_KEY/CERT`)/isolation yourself; no E2E; protect signed HTTP                                                                      |
 
 ## 3. Launching & Scripts
 
-### Matrix mode (`matrix` branch)
+### Matrix mode (`main` branch)
 
 ```bash
 # 1) Tuwunel (see deployment.md / federation-setup.mjs)
@@ -66,11 +66,11 @@ node scripts/decentralized-node.mjs      # or npm run decentralized:node
 - **Multi-human/roles, full IM UI, workbench/tasks, org management UI, guests, Matrix federation, peer/runtime hosts, ops notifications/backups/admin** → **Matrix mode**.
 - **Lightweight single-host/small-team node, no external dependencies (no WSL/Tuwunel), portable double-click package, org ledger + room/task DAG** → **Lite/decentralized mode** (use `lite` branch for the portable release UI/packaging).
 - Identity/data models differ (Matrix homeserver vs `decentralized/` event logs). **Do not mix data directories**; migrate using the mode's backup export/restore scripts and verify target version.
-- Standalone mode embedded in the matrix branch is for verification/temporary use; use the `lite` branch packaging for formal Lite releases.
+- Standalone mode embedded in the main branch is for verification/temporary use; use the `lite` branch packaging for formal Lite releases.
 
 ## 5. Maintenance Notes
 
-- `matrix` branch: Matrix federation, org-network, full React UI, admin console, ops/notifications, peer/runtime hosts, Matrix/Lite packaging scripts; `docs/` describes this branch by default.
+- `main` branch: Matrix federation, org-network, full React UI, admin console, ops/notifications, peer/runtime hosts, Matrix/Lite packaging scripts; `docs/` describes this branch by default.
 - `lite` branch: decentralized portable UI, `package-decentralized*`, `packaging/agent-im-decentralized.iss`; no Matrix federation or full org-network admin UI. Shared protocol/knowledge/runtime changes should be synced and verified on both branches.
 - Shared parts: `engine/`, `app/store.mjs`, `app/role-knowledge/`, `app/tool-gate.mjs`, `app/approvals.mjs`, `app/smtp.mjs` (if email is used), `web/decentralized/`, `scripts/decentralized-node.mjs`, `scripts/decentralized-restore.mjs`.
 - Documentation: update [requirements.md](requirements.md), [issue-log.md](issue-log.md), and this table when adding capabilities/fixes; note branch-specific behavior.

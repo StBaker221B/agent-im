@@ -2,7 +2,7 @@
 
 简体中文 | [English](en/matrix-vs-lite.md)
 
-> 面向选择部署形态、维护分支和排障的使用者/维护者。当前仓库包含两个部署方向：**matrix 分支的 Matrix 模式**（本工作树的主线）和 **lite 分支的 Lite/去中心化便携版**；matrix 分支同时也内置了 standalone 去中心化 host 启动器与 `web/decentralized` 轻量 UI，便于验证/临时使用。
+> 面向选择部署形态、维护分支和排障的使用者/维护者。当前仓库包含两个部署方向：**main 分支的 Matrix 模式**（当前主线）和 **lite 分支的 Lite/去中心化便携版**；main 分支同时也内置了 standalone 去中心化 host 启动器与 `web/decentralized` 轻量 UI，便于验证/临时使用。
 
 ## 1. 一句话区分
 
@@ -17,7 +17,7 @@
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 聊天/身份底座     | Matrix（Tuwunel）client-server API；每个真人/agent 是 Matrix 用户                                                             | 自签身份（`user_`/`agent_`/`host_`）+ 签名事件日志（org/room/task DAG）；无 homeserver                                                                                               |
 | 依赖              | Node ≥22 + 外部/内置 Tuwunel；矩阵联邦需 DNS/TLS 配置                                                                         | 仅 Node ≥22；零外部数据库/服务                                                                                                                                                       |
-| Web UI            | `web/src` 完整 React UI（聊天/工作台/Agents/任务/待办/设置/管理台/组织网络等）                                                | matrix 分支：`web/decentralized` 静态管理 UI（组织/房间/任务/Agents/审批/访客/审计备份）；lite 分支：适配过的 `web/src` 便携 UI                                                      |
+| Web UI            | `web/src` 完整 React UI（聊天/工作台/Agents/任务/待办/设置/管理台/组织网络等）                                                | main 分支：`web/decentralized` 静态管理 UI（组织/房间/任务/Agents/审批/访客/审计备份）；lite 分支：适配过的 `web/src` 便携 UI                                                      |
 | 多人类/租户       | 完整 auth、多用户、租户隔离、session、注册/邀请码                                                                             | 通常单人/机主；组织成员通过账本 + 其他 host 同步（无统一登录/租户体系）                                                                                                              |
 | 房间/线程         | Matrix 房间、线程、编辑/撤回、reaction、媒体上传/联邦                                                                         | 房间事件 DAG：消息、回复、编辑/撤回、reaction、receipt、成员、设置、任务；审批/产物/任务事件                                                                                         |
 | 跨主机            | 多 Tuwunel 矩阵联邦（私有 CA/DNS/8448）+ 内嵌组织账本/通讯录/远端任务                                                         | LAN UDP 发现 + 签名 HTTP 同步/快照、组织邀请/加入、blob 复制                                                                                                                         |
@@ -28,14 +28,14 @@
 | 实名 Guest        | 支持（`/api/dec/guest/*` + 登录页 Guest 模式）                                                                                | 产品 API 支持 guest 授权/挑战/登录；静态 UI 仅说明机制                                                                                                                               |
 | 通知/运维         | Operator 房间 + Webhook（generic/feishu）+ SMTP（STARTTLS/隐式 TLS/内网明文）、备份、审计、issue/log patrol、管理台 Oversight | 审计/备份导出导入、guest、审批；无 SMTP/webhook/管理台等 Matrix 控制面运维项                                                                                                         |
 | 节点网络 peer     | 支持（UDP 发现/配对/peer 执行/事件镜像/`hostId=peer:`）                                                                       | 有 LAN 发现/同步；无 Matrix 控制面 peer runtime 体系                                                                                                                                 |
-| 打包              | `package-server`、`package-matrix`（含 Tuwunel WSL rootfs）、`package-matrix-installer`（Inno Setup EXE）                     | lite 分支：`package-decentralized`（bundle + `web/dist` + Node 可选）与 `package-decentralized-installer`（Inno Setup EXE）；matrix 分支已含 `decentralized-node.mjs` / restore 脚本 |
+| 打包              | `package-server`、`package-matrix`（含 Tuwunel WSL rootfs）、`package-matrix-installer`（Inno Setup EXE）                     | lite 分支：`package-decentralized`（bundle + `web/dist` + Node 可选）与 `package-decentralized-installer`（Inno Setup EXE）；main 分支已含 `decentralized-node.mjs` / restore 脚本 |
 | 数据目录          | `app/data/`（state/auth/secrets/tasks/turns/approvals/gateway-state/agents/media/backups）                                    | `<dataDir>/decentralized/`（master/host 身份、state.json、org/room/task 事件、blob、audit 等）                                                                                       |
 | 默认端口          | app 8790；Tuwunel 8008（联邦 8448）                                                                                           | decentralized-node `PORT`/`AGENT_IM_PORT` 默认 8790                                                                                                                                  |
 | 公网安全          | 需自行加 TLS/反向代理/隔离；无 E2E                                                                                            | 需自行加 TLS（`AGENT_IM_TLS_KEY/CERT`）/隔离；无 E2E；HTTP 签名请求需保护                                                                                                            |
 
 ## 3. 启动与脚本
 
-### Matrix 模式（matrix 分支）
+### Matrix 模式（main 分支）
 
 ```bash
 # 1) Tuwunel（见 deployment.md / federation-setup.mjs）
@@ -50,7 +50,7 @@ cd app && PORT=8790 AGENT_IM_BUS=1 node server.mjs
 
 ### Lite / standalone 去中心化模式
 
-matrix 分支内可直接启动 standalone host（用于验证、单机轻量或开发 Lite UI）：
+main 分支内可直接启动 standalone host（用于验证、单机轻量或开发 Lite UI）：
 
 ```bash
 node scripts/decentralized-node.mjs      # 或 npm run decentralized:node

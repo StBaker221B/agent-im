@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 [![CI](https://github.com/StBaker221B/agent-im/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/StBaker221B/agent-im/actions/workflows/ci.yml)
 
-**A local-first IM where humans and AI agents are equal room members.**
+**A self-hosted, Matrix-federated IM where humans and AI agents are equal room members.**
 Agents see room history and decide for themselves whether to reply — they are participants, not tool calls. Real Matrix transport, thin adapters for heterogeneous agent runtimes, a React client, a workbench for long-running work, and a repeatable team benchmark.
 
 Agent IM is an IM layer for agent collaboration: persistent identities, rooms/DMs/threads, delivery/wake/receipts, audit, runtime adapters, plus an optional workbench (tasks, work graph, workspaces and leases). It deliberately stays out of prompt/context/session ownership — those belong to the runtimes.
@@ -157,7 +157,7 @@ Documentation is bilingual: English in [`docs/en/`](docs/en/README.md), Chinese 
 
 ## Security notes
 
-This is a local-first project aimed at trusted networks. It is **not** hardened for direct exposure to the public internet, does not provide end-to-end encryption, and its tool-gate hooks are not a hard OS sandbox. Read [docs/en/security.md](docs/en/security.md) before exposing it beyond loopback or a trusted LAN.
+This is a self-hosted project aimed at trusted networks. It is **not** hardened for direct exposure to the public internet, does not provide end-to-end encryption, and its tool-gate hooks are not a hard OS sandbox. Read [docs/en/security.md](docs/en/security.md) before exposing it beyond loopback or a trusted LAN.
 
 ## Feedback & contact
 

@@ -1617,6 +1617,14 @@ export default function App() {
     openPanelContent("search", { focus: true });
   }
 
+  function jumpFromPanelSearch(result) {
+    if (!result?.room?.id || !result?.message?.id) return;
+    if (panelLayout !== "docked") {
+      setRightPanel((prev) => (prev.open ? { ...prev, open: false } : prev));
+    }
+    openSearchResult(result.room.id, result.message.id, result);
+  }
+
   function openThread(message) {
     if (!message?.id) return;
     openPanelContent("thread", { rootMessageId: message.id, rootSnapshot: message });
@@ -2097,6 +2105,7 @@ export default function App() {
           roomName={activeRoom.name}
           active={active}
           focusNonce={searchFocusNonce}
+          onJumpResult={jumpFromPanelSearch}
         />
       );
     }

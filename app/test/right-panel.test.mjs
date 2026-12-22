@@ -18,6 +18,7 @@ import {
   loadPanelWidth,
   openPanelTab,
   panelLayoutMode,
+  attachmentFromMessage,
   resolvePreviewKind,
   savePanelWidth,
   selectPanelTab,
@@ -441,4 +442,28 @@ test("T-TP-35 deriveAgentOverview matches the legacy ChatView logic", () => {
   assert.equal(agentToolDetail({ name: "X", input: { changes: [{ path: "c" }] } }), "c");
   assert.equal(agentToolDetail({ name: "X", input: { query: "q" } }), "q");
   assert.equal(agentToolDetail({ name: "X", input: { command: "a".repeat(120) } }).length, 90);
+});
+
+test("attachmentFromMessage builds preview payload from messageView", () => {
+  assert.equal(attachmentFromMessage(null), null);
+  assert.equal(attachmentFromMessage({ msgtype: "m.text", text: "hi" }), null);
+  assert.deepEqual(
+    attachmentFromMessage({
+      text: "fallback",
+      url: "mxc://localhost/a",
+      fileInfo: { name: "notes.md", mimetype: "text/markdown", size: 123 },
+    }),
+    {
+      url: "mxc://localhost/a",
+      name: "notes.md",
+      mimetype: "text/markdown",
+      size: 123,
+    },
+  );
+  assert.deepEqual(attachmentFromMessage({ text: "report.txt", url: "mxc://localhost/b" }), {
+    url: "mxc://localhost/b",
+    name: "report.txt",
+    mimetype: "",
+    size: null,
+  });
 });

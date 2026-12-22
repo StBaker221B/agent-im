@@ -6,6 +6,9 @@ import RightPanel from "./components/RightPanel";
 import ThreadPanelContent from "./components/panel/ThreadPanelContent";
 import AgentActivityContent from "./components/panel/AgentActivityContent";
 import RoomSearchPanel from "./components/panel/RoomSearchPanel";
+import MessageDetailPanel from "./components/panel/MessageDetailPanel";
+import FilePreviewPanel from "./components/panel/FilePreviewPanel";
+import TurnTraceModal from "./components/TurnTraceModal";
 import AgentsView from "./components/AgentsView";
 import ContactsView from "./components/ContactsView";
 import AgentSettingsView from "./components/AgentSettingsView";
@@ -44,6 +47,7 @@ import {
   closePanelTab as closePanelTabState,
   collapsePanel as collapsePanelState,
   effectivePanelWidth,
+  attachmentFromMessage,
   emptyPanelState,
   expandPanel as expandPanelState,
   loadPanelWidth,
@@ -186,6 +190,8 @@ export default function App() {
   const [focusMessageId, setFocusMessageId] = useState(null);
   const [focusNonce, setFocusNonce] = useState(0);
   const [jumpState, setJumpState] = useState(null);
+  const [replyRequest, setReplyRequest] = useState(null);
+  const [traceTurnId, setTraceTurnId] = useState(null);
   const jumpSeqRef = useRef(0);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -952,6 +958,7 @@ export default function App() {
     setModal(null);
     setFocusMessageId(null);
     setJumpState(null);
+    setReplyRequest(null);
     setHash(`#/room/${encodeURIComponent(roomId)}`);
   }
 
@@ -1630,6 +1637,50 @@ export default function App() {
     openPanelContent("thread", { rootMessageId: message.id, rootSnapshot: message });
   }
 
+  function openThreadFromMessage(message) {
+    if (!message?.id) return;
+    if (message.threadId && message.threadId !== "main") {
+      const root = messages.find((item) => item.id === message.threadId) ?? null;
+      openPanelContent("thread", {
+        rootMessageId: message.threadId,
+        rootSnapshot: root,
+        focusMessageId: message.id,
+      });
+      return;
+    }
+    openThread(message);
+  }
+
+  function openMessageDetail(message) {
+    if (!message?.id) return;
+    openPanelContent("message", { messageId: message.id, snapshot: message });
+  }
+
+  function openFilePreview(messageOrAttachment) {
+    const attachment = messageOrAttachment?.url
+      ? attachmentFromMessage(messageOrAttachment)
+      : messageOrAttachment;
+    if (!attachment?.url) return;
+    openPanelContent("file", {
+      messageId: messageOrAttachment?.id ?? null,
+      attachment,
+    });
+  }
+
+  function replyFromDetail(message) {
+    if (!message) return;
+    if (panelLayout !== "docked") {
+      setRightPanel((prev) => (prev.open ? { ...prev, open: false } : prev));
+    }
+    setReplyRequest({ message, nonce: Date.now() });
+  }
+
+  function jumpFromDetail(messageId) {
+    if (!activeRoomId || !messageId) return;
+    const snapshot = messages.find((item) => item.id === messageId) ?? null;
+    openSearchResult(activeRoomId, messageId, snapshot);
+  }
+
   async function sendThreadMessage(rootId, text) {
     if (!activeRoomId || !rootId) return false;
     try {
@@ -2109,6 +2160,36 @@ export default function App() {
         />
       );
     }
+    if (tab.type === "message") {
+      const messageId = tab.payload?.messageId ?? null;
+      const live = messageId ? messages.find((item) => item.id === messageId) : null;
+      const message = live ?? tab.payload?.snapshot ?? null;
+      const parentMessage = message?.replyTo
+        ? (messages.find((item) => item.id === message.replyTo) ?? null)
+        : null;
+      const reactionList = message ? (reactions?.[message.id] ?? []) : [];
+      return (
+        <MessageDetailPanel
+          room={activeRoom}
+          message={message}
+          snapshot={!live && Boolean(message)}
+          agentsById={agentsById}
+          parentMessage={parentMessage}
+          reactionList={reactionList}
+          onCopyLink={copyMessageLink}
+          onJump={jumpFromDetail}
+          onReply={replyFromDetail}
+          onOpenThread={openThreadFromMessage}
+          onOpenTask={openTaskFromChat}
+          onOpenFilePreview={openFilePreview}
+          onOpenTrace={(turnId) => setTraceTurnId(turnId)}
+          onClose={() => closePanel("message")}
+        />
+      );
+    }
+    if (tab.type === "file") {
+      return <FilePreviewPanel attachment={tab.payload?.attachment ?? null} active={active} />;
+    }
     return <p className="muted rp-placeholder">该内容类型将在后续迭代开放。</p>;
   };
   const showMobileAppbar = isMobile && mobilePane === "chat" && !activeChat;
@@ -2489,6 +2570,9 @@ export default function App() {
                 onEditMessage={editMessageById}
                 onDeleteMessage={deleteMessageById}
                 onOpenThread={openThread}
+                onOpenMessageDetail={openMessageDetail}
+                onOpenFilePreview={openFilePreview}
+                replyRequest={replyRequest}
                 onCopyLink={copyMessageLink}
                 sending={busy || uploading}
                 uploading={uploading}
@@ -2769,6 +2853,8 @@ export default function App() {
           onResetSession={profile.kind === "agent" ? resetAgentSession : null}
         />
       )}
+
+      {traceTurnId ? <TurnTraceModal turnId={traceTurnId} onClose={() => setTraceTurnId(null)} /> : null}
 
       {sessionsOpen ? (
         <SessionsModal

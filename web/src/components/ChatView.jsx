@@ -4,6 +4,7 @@ import Icon from "./Icon";
 import MarkdownText from "./Markdown";
 import RoomSettingsModal from "./RoomSettingsModal";
 import TurnTraceModal from "./TurnTraceModal";
+import { attachmentFromMessage, isPreviewableKind, resolvePreviewKind } from "../lib/right-panel.mjs";
 import { colorFor, dayLabel, preview, sameRun, shouldShowDay, timeShort } from "../format";
 import { runtimeLabel } from "../runtime";
 import {
@@ -144,7 +145,7 @@ function MediaImage({ src, alt, width, height }) {
   );
 }
 
-function renderContent(message, pattern, onOpenImage) {
+function renderContent(message, pattern, onOpenImage, onOpenFilePreview) {
   const fileName = message.fileInfo?.name || message.text || "文件";
   if (message.redacted) return <span className="msg-redacted">消息已撤回</span>;
   const caption = message.text && message.text !== fileName ? message.text : "";
@@ -187,6 +188,46 @@ function renderContent(message, pattern, onOpenImage) {
     );
   }
   if (message.msgtype === "m.file" && message.url) {
+    const attachment = attachmentFromMessage(message);
+    const previewable =
+      onOpenFilePreview &&
+      attachment &&
+      isPreviewableKind(
+        resolvePreviewKind({
+          mimetype: attachment.mimetype,
+          name: attachment.name,
+          size: attachment.size,
+        }),
+      );
+    if (previewable) {
+      return (
+        <div className="media-message">
+          <div className="file-card-row">
+            <button
+              type="button"
+              className="file-card"
+              onClick={() => onOpenFilePreview(message)}
+              aria-label={`预览文件 ${fileName}`}
+            >
+              <Icon name="paperclip" size={16} />
+              <span className="file-name">{fileName}</span>
+              <span className="file-size">{formatSize(message.fileInfo?.size)}</span>
+            </button>
+            <a
+              className="file-download"
+              href={mediaSrc(message.url)}
+              download={fileName}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={`下载 ${fileName}`}
+            >
+              下载
+            </a>
+          </div>
+          {caption && <div className="media-caption">{caption}</div>}
+        </div>
+      );
+    }
     return (
       <div className="media-message">
         <a
@@ -232,6 +273,9 @@ export default function ChatView({
   onReact,
   onUnreact,
   onOpenThread,
+  onOpenMessageDetail,
+  onOpenFilePreview,
+  replyRequest = null,
   onEditMessage,
   onDeleteMessage,
   onCopyLink,
@@ -295,6 +339,7 @@ export default function ChatView({
   const [inputEmojiOpen, setInputEmojiOpen] = useState(false);
   const [messageMenu, setMessageMenu] = useState(null);
   const messageMenuRef = useRef(null);
+  const lastReplyNonceRef = useRef(null);
   const messageMenuTriggerRef = useRef(null);
   const closeRoomSettings = useCallback(() => setRoomSettingsOpen(false), []);
   const logRef = useRef(null);
@@ -513,6 +558,14 @@ export default function ChatView({
       });
     }
   }
+
+  useEffect(() => {
+    if (!replyRequest?.message) return;
+    if (replyRequest.nonce === lastReplyNonceRef.current) return;
+    lastReplyNonceRef.current = replyRequest.nonce;
+    setReplyTarget(replyRequest.message);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [replyRequest]);
 
   useEffect(() => {
     if (!messageMenu) return undefined;
@@ -1431,6 +1484,20 @@ export default function ChatView({
                           </span>
                         )}
                         <span className="msg-time">{timeShort(message.createdAt)}</span>
+                        {onOpenMessageDetail ? (
+                          <button
+                            type="button"
+                            className="msg-detail-btn"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onOpenMessageDetail(message);
+                            }}
+                            aria-label="查看消息详情"
+                            title="查看消息详情"
+                          >
+                            详情
+                          </button>
+                        ) : null}
                         {message.edited && <span className="msg-edited">已编辑</span>}
                         {message.delivery?.total > 0 && (
                           <span
@@ -1464,14 +1531,19 @@ export default function ChatView({
                     <div
                       className={`bubble${mine ? " mine" : ""}${["m.image", "m.audio", "m.video"].includes(message.msgtype) ? " media" : ""}`}
                     >
-                      {renderContent(message, mentionPattern, (image) => {
-                        setInputEmojiOpen(false);
-                        setMessageMenu(null);
-                        const index = imageGallery.findIndex((item) => item.id === image.id);
-                        setImageLightbox(
-                          index >= 0 ? { images: imageGallery, index } : { images: [image], index: 0 },
-                        );
-                      })}
+                      {renderContent(
+                        message,
+                        mentionPattern,
+                        (image) => {
+                          setInputEmojiOpen(false);
+                          setMessageMenu(null);
+                          const index = imageGallery.findIndex((item) => item.id === image.id);
+                          setImageLightbox(
+                            index >= 0 ? { images: imageGallery, index } : { images: [image], index: 0 },
+                          );
+                        },
+                        onOpenFilePreview,
+                      )}
                     </div>
                     {decision && (
                       <div
@@ -2166,6 +2238,18 @@ export default function ChatView({
             >
               讨论{menuThreadCount > 0 ? ` ${menuThreadCount}` : ""}
               {menuThreadUnread > 0 ? ` · 新 ${menuThreadUnread}` : ""}
+            </button>
+          ) : null}
+          {onOpenMessageDetail ? (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                closeMessageMenu();
+                onOpenMessageDetail(menuMessage);
+              }}
+            >
+              查看详情
             </button>
           ) : null}
           {onCopyLink ? (

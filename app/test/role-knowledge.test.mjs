@@ -78,6 +78,7 @@ test("workspace/worktree rule is injected for every role", () => {
       approvedTools: [],
     });
     assert.match(prompt, /工作区与 worktree（所有角色）/);
+    assert.match(prompt, /及时清理自己的 worktree/);
     assert.match(prompt, /独立.*git worktree 与任务分支/);
     if (templateId !== "generic") assert.match(prompt, /工作区规范：.*独立 git worktree/);
   }

@@ -8,9 +8,9 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-export const ROLE_TEMPLATE_VERSION = "2026-12-22.1";
+export const ROLE_TEMPLATE_VERSION = "2026-12-22.2";
 export const WORKSPACE_WORKTREE_RULE =
-  "在自己的工作空间内工作；每个任务在自己的工作空间下创建/使用独立 git worktree 与任务分支，不直接改 main checkout，不共用 worktree";
+  "在自己的工作空间内工作；每个任务在自己的工作空间下创建/使用独立 git worktree 与任务分支，不直接改 main checkout，不共用 worktree；任务完成/PR 合并后及时清理自己的 worktree 与已合并分支";
 export const BRANCH_NAMING_RULE =
   "<type>/<kebab-case-scope>（feat/fix/docs/refactor/test/chore）；按任务命名，不按角色/人名；一任务一分支，从最新 main 创建，PR 合并后删除分支";
 const BRANCH_NAMING_ROLES = new Set([

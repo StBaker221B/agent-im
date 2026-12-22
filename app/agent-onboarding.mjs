@@ -64,6 +64,7 @@ function defaultAgentsMd(agent, template) {
 
 - 遵循系统提示中的角色卡、核心知识包（协作、隐私与安全、质量与检视）和角色知识包。
 - 已安装技能位于本目录的 \`skills/<id>/SKILL.md\`，请按需读取执行。
+- 工作区：只在自己的工作空间内工作；每个任务在自己的工作空间下创建/使用独立 git worktree 与任务分支，不直接改 main checkout、不共用 worktree；任务完成/PR 合并后及时清理自己的 worktree 与已合并分支。
 - 团队/部署专属策略（分支/PR 流程、环境、测试命令与端口等）放在本文件或 \`knowledge/\`，不要写进通用角色知识包。
 - 不把密钥、token、个人路径、内部主机名/IP 或未脱敏日志写入文档、消息或提交。
 - 初始化清单见 \`ONBOARDING.md\`；初始化状态见 \`${ONBOARDING_FILE}\`。
@@ -87,7 +88,7 @@ function checklistMd(agent, template, record) {
 - [ ] 阅读角色卡、核心知识包（协作 / 隐私与安全 / 质量与检视）
 - [ ] 确认技能文件存在且可读取
 - [ ] 检查工作目录、可用工具和权限范围符合角色
-- [ ] 确认自己的工作空间 / 每任务独立 worktree 用法（不改 main checkout、不共用 worktree）
+- [ ] 确认自己的工作空间 / 每任务独立 worktree 用法（不改 main checkout、不共用 worktree；任务完成后及时清理自己的 worktree）
 - [ ] 阅读团队/部署策略（如存在：本目录 AGENTS.md、knowledge/ 或项目文档）
 - [ ] 向管理员简要回报：角色、已安装技能、环境/工具检查结果
 

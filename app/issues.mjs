@@ -8,6 +8,13 @@ import { writeFileAtomic } from "../engine/src/atomic-write.mjs";
 const SEVERITIES = new Set(["low", "medium", "high", "critical"]);
 const STATUSES = new Set(["open", "triaged", "fixed", "dismissed"]);
 
+function displayMessage(message) {
+  return String(message ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 400);
+}
+
 function normalizeMessage(message) {
   return String(message ?? "")
     .replace(/0x[0-9a-f]+/gi, "0x…")
@@ -42,8 +49,9 @@ export class IssueStore {
 
   create({ source = "server", severity = "medium", message, details = {} } = {}) {
     if (!SEVERITIES.has(severity)) throw new Error("bad issue severity");
+    const readable = displayMessage(message);
     const clean = normalizeMessage(message);
-    if (!clean) throw new Error("issue message is required");
+    if (!readable || !clean) throw new Error("issue message is required");
     const fingerprint = createHash("sha256")
       .update(`${source}\n${clean}\n${String(details.fingerprint ?? "")}`)
       .digest("hex")
@@ -54,6 +62,7 @@ export class IssueStore {
     const now = this.now();
     if (existing) {
       existing.count += 1;
+      existing.message = readable;
       existing.lastSeen = new Date(now).toISOString();
       existing.details = { ...existing.details, ...details };
       this.#save();
@@ -64,7 +73,7 @@ export class IssueStore {
       fingerprint,
       source,
       severity,
-      message: clean,
+      message: readable,
       details,
       status: "open",
       count: 1,

@@ -348,12 +348,15 @@
 | R-UI-ROWMENU-01   | 会话列表操作入口：保留右键菜单、移除三点按钮                                                                   | P2（UI 调整）                                               | 已完成并合入 main（PR #36 @ `66e7197`：右键会话行打开现有菜单并移除 `.room-more` 按钮，保留键盘可达与焦点；rsi-reviewer APPROVE）。 | 实现 rsi-coder；验收 rsi-reviewer/lead                       | §8；web/src/components/Sidebar.jsx、styles.css                |
 | R-UI-THREEPANE-01 | 会话界面三栏布局与右侧面板（文档/详情/会话内搜索）设计 | P1 | 设计已合入 main（PR #51 @ `0b5e283`）；S1 面板宿主/讨论/活动迁移/拖拽折叠/响应式/快捷键已合入（PR #61 @ `e29d7aa`）；S3 会话内搜索面板执行与跳转已合入（PR #73 @ `37f1bdc`，复用 PR #72 搜索跳转 helper）；S2 消息详情与文件预览已实现并推分支 `feat/three-pane-s2-detail-preview`（MessageDetailPanel/FilePreviewPanel/详情与文件入口 + 测试，待独立复核/合并） | 设计 rsi-designer；实现 rsi-coder/Claude；复核 rsi-reviewer | §8；docs/design/three-pane.md；PR #51/#61/#73 |
 | R-UBUNTU-HUMAN-01 | Ubuntu 侧独立人类用户可用化（独立账号、登录、跨主机私聊/建群/邀请/与 Agent 协作）                              | P1（待 admin 确认账号与范围）                               | 待排期；账号名/角色与凭据由 admin 确认/创建；跨主机邀请入群验收被 R-IM-INVITE-01（blocked，P1）阻塞，需先修复                                                                                                  | 待派（ops/admin 建号 + rsi-coder/rsi-reviewer 验证）         | §8、§4.1；与 R-IM-INVITE-01 相关                              |
+| R-MENTION-HIGHLIGHT-01 | 会话内 @ 提及按查看者高亮与快速跳转（仅高亮 @ 当前用户的消息，@ 他人不高亮；Inbox/提及入口点击定位并强调） | P1（2026-12-22 admin 提出，先记需求） | 待排期：当前 `mentions` 数据已按查看者计算，但 ChatView 消息行未对 `@我` 做差异化高亮；Inbox/Mentions 跳转复用 `openSearchResult` 有界回填与 focus，但仍需确保从 @ 消息跳转时定位并持续高亮；验收需覆盖 Windows(@jack) 与 Ubuntu(@ubuntu) 各自视角 | 待拆 | §7、§8；R-SEARCH-01 S3 跳转 helper |
 
 **维护规则**：
 
 - 新需求/新问题先入本表（或对应章节）与 `issue-log`，再进任务板；状态变化回写本表；完成后保留条目并标明完成版本/证据，不覆盖旧记录。
 - scope/验收/优先级变更在对应章节记录原因、影响与批准人；未完成项不写“已完成”。
 - 当前临时任务板条目若与本表不一致，以需求文档 + issue-log 的验收口径为准，由 lead 核对闭环。
+
+> 2026-12-22 补充修复：日志巡检 `audit:turn_error` 系统问题重复计数虚增与 `N/Nh` 消息占位符已修复（分支 `fix/log-patrol-issue-dedupe`，仅在 24h 计数增加时记录，展示消息保留可读数字）。
 
 **下一批排期与状态（2026-12-22 更新，Claude 核对；以本节为准）**：
 

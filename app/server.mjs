@@ -236,6 +236,32 @@ import { canManageTask } from "./task-policy.mjs";
 import { countUnreadByThread } from "./threads.mjs";
 import { writeFileAtomic } from "../engine/src/atomic-write.mjs";
 import { FixedWindowLimiter, KeyedConcurrencyLimiter } from "./rate-limit.mjs";
+import {
+  MATRIX_DEADLINE_MS,
+  MATRIX_ORDER_RECENT,
+  MATRIX_UPSTREAM_MAX_CALLS,
+  SCAN_CONCURRENCY,
+  SCAN_DEADLINE_MS,
+  SCAN_ROOMS_MAX,
+  SCAN_SUPPLEMENT_MAX,
+  SEARCH_CONCURRENCY,
+  SEARCH_RATE_LIMIT,
+  classifyMessage,
+  decodeCursor,
+  emptySearchResponse,
+  encodeCursor,
+  fingerprintFor,
+  isLegacyCursor,
+  isOlderThan,
+  matchesSearch,
+  mergeHomePage,
+  messageMatchesFilters,
+  messageTimeKey,
+  orderRoomsForScan,
+  parseSearchQuery,
+  resultKey,
+  sortResults,
+} from "./search.mjs";
 import { OrgExecRuntimePool, streamRuntimeTurn } from "./org-exec-runtimes.mjs";
 import { TEMPLATE_IDS, TEMPLATE_LIST, getTemplate, publicTemplate } from "./role-templates.mjs";
 import { completeAgentOnboarding, ensureAgentOnboarding, onboardingView } from "./agent-onboarding.mjs";
@@ -439,6 +465,13 @@ const loginLimiter = new LoginLimiter();
 const writeLimiter = new FixedWindowLimiter({
   limit: Math.max(10, Number(process.env.AGENT_IM_WRITE_RATE_LIMIT) || 120),
   windowMs: 60_000,
+});
+const searchRateLimiter = new FixedWindowLimiter({
+  limit: Math.max(1, Number(process.env.AGENT_IM_SEARCH_RATE_LIMIT) || SEARCH_RATE_LIMIT),
+  windowMs: 60_000,
+});
+const searchConcurrencyLimiter = new KeyedConcurrencyLimiter({
+  limit: Math.max(1, Number(process.env.AGENT_IM_SEARCH_CONCURRENCY) || SEARCH_CONCURRENCY),
 });
 const agentTokens = new AgentTokenStore(join(dataDir, "agent-tokens.json"));
 const agentApiReadLimiter = new FixedWindowLimiter({
@@ -3208,6 +3241,510 @@ function messageView(m, roomId = null) {
     if (decision) view.decision = decision;
   }
   return view;
+}
+
+function searchRoomView(room) {
+  return { id: room.id, kind: room.kind, name: room.name };
+}
+
+function searchResultItem(room, message) {
+  const view = messageView(message, room.id);
+  return { room: searchRoomView(room), message: view, category: classifyMessage(view) };
+}
+
+function withSearchTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("search_timeout")), Math.max(1, ms));
+  });
+  return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer));
+}
+
+async function scanSearchRooms({ principal, principalId, query, filters, targetRoom, afterKey = null }) {
+  const warnings = new Set();
+  const scanned = { rooms: 0, pages: 0, events: 0 };
+  const deadline = Date.now() + SCAN_DEADLINE_MS;
+  const accessible = targetRoom ? [targetRoom] : store.rooms.filter((room) => canAccessRoom(principal, room));
+  let rooms = accessible;
+  if (!targetRoom) {
+    const ordered = orderRoomsForScan(accessible, SCAN_ROOMS_MAX);
+    rooms = ordered.rooms;
+    if (ordered.truncated) warnings.add("scan_truncated");
+  }
+  const hits = [];
+  const seen = new Set();
+  let budgetBreached = false;
+  let succeeded = 0;
+  let anyFailure = false;
+  const scanOne = async (room) => {
+    scanned.rooms += 1;
+    const clearedAt = store.roomPref(principalId, room.id)?.clearedAt ?? 0;
+    let from = null;
+    let roomOk = false;
+    for (let page = 0; page < query.pages; page += 1) {
+      if (Date.now() >= deadline) {
+        budgetBreached = true;
+        break;
+      }
+      let chunk;
+      try {
+        chunk = await roomMessagesPage(room.id, { limit: 100, from, viewer: principal });
+        roomOk = true;
+      } catch {
+        anyFailure = true;
+        warnings.add("scan_partial");
+        break;
+      }
+      scanned.pages += 1;
+      scanned.events += Number(chunk.rawCount ?? 0) || 0;
+      for (const message of [...(chunk.messages ?? []), ...(chunk.threadMessages ?? [])]) {
+        if (message.redacted) continue;
+        if (!matchesSearch(message, query.q)) continue;
+        const item = searchResultItem(room, message);
+        if (!messageMatchesFilters(item.message, filters, clearedAt)) continue;
+        if (afterKey && !isOlderThan(messageTimeKey(item), afterKey)) continue;
+        const key = resultKey(item);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        hits.push(item);
+      }
+      if (!chunk.next) break;
+      from = chunk.next;
+    }
+    if (roomOk) succeeded += 1;
+  };
+  let nextIndex = 0;
+  const worker = async () => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= rooms.length) return;
+      if (Date.now() >= deadline) {
+        budgetBreached = true;
+        return;
+      }
+      await scanOne(rooms[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(SCAN_CONCURRENCY, rooms.length) }, () => worker()));
+  if (budgetBreached) warnings.add("scan_budget");
+  const failedAll = anyFailure && rooms.length > 0 && succeeded === 0;
+  return { hits: sortResults(hits), scanned, warnings: [...warnings], failedAll };
+}
+
+async function collectMatrixSearchItems({
+  events,
+  principal,
+  principalId,
+  filters,
+  rxSet,
+  bt,
+  seenKeys,
+  warnings,
+  client,
+  deadline,
+}) {
+  const candidates = [];
+  const edits = new Map();
+  for (const event of events ?? []) {
+    if (!event) continue;
+    if (event.kind === "redaction" || event.redacted === true) continue;
+    if (event.kind === "edit") {
+      if (!event.targetId || !event.roomId) continue;
+      const key = `${event.roomId}|${event.targetId}`;
+      const previous = edits.get(key);
+      if (!previous || (Number(event.createdAt ?? 0) || 0) > (Number(previous.createdAt ?? 0) || 0)) {
+        edits.set(key, event);
+      }
+      continue;
+    }
+    if (event.kind === "reaction") continue;
+    candidates.push(event);
+  }
+  const editList = [...edits.values()];
+  const resolved = [];
+  let unresolved = false;
+  let nextEdit = 0;
+  const editWorker = async () => {
+    while (true) {
+      const index = nextEdit;
+      nextEdit += 1;
+      if (index >= editList.length) return;
+      const edit = editList[index];
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        unresolved = true;
+        continue;
+      }
+      try {
+        const target = await withSearchTimeout(
+          client.getEvent(edit.roomId, edit.targetId),
+          Math.min(500, remaining),
+        );
+        if (
+          !target ||
+          target.redacted === true ||
+          target.kind === "redaction" ||
+          target.kind === "edit" ||
+          target.kind === "reaction"
+        ) {
+          continue;
+        }
+        resolved.push({
+          ...target,
+          id: edit.targetId,
+          roomId: edit.roomId,
+          text: edit.text,
+          msgtype: edit.msgtype ?? target.msgtype,
+          mentions: edit.mentions ?? target.mentions,
+          edited: true,
+          editedAt: edit.createdAt,
+        });
+      } catch {
+        unresolved = true;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(2, editList.length) }, () => editWorker()));
+  if (unresolved) warnings.add("edit_unresolved");
+  const items = [];
+  // Resolved edits take precedence over the pre-edit event when both match.
+  for (const event of [...resolved, ...candidates]) {
+    const room = store.room(event.roomId);
+    if (!room) continue;
+    if (!canAccessRoom(principal, room)) continue;
+    const clearedAt = store.roomPref(principalId, room.id)?.clearedAt ?? 0;
+    const item = searchResultItem(room, event);
+    if (!messageMatchesFilters(item.message, filters, clearedAt)) continue;
+    const key = resultKey(item);
+    if (!key || seenKeys.has(key)) continue;
+    if (rxSet.has(key)) continue;
+    if (bt && !isOlderThan(messageTimeKey(item), bt)) continue;
+    seenKeys.add(key);
+    items.push(item);
+  }
+  return items;
+}
+
+async function executeSearch({ authUser, searchParams }) {
+  const principal = authEnabled ? authUser : store.human;
+  const principalId = principal?.matrixId ?? principal?.id ?? null;
+  if (!principal || !principalId) {
+    return { status: 503, body: { error: "principal_unavailable" } };
+  }
+  const rate = searchRateLimiter.check(principalId);
+  if (!rate.allowed) {
+    return {
+      status: 429,
+      retryAfter: Math.max(1, Math.ceil(rate.retryAfterMs / 1000)),
+      body: { error: "rate_limited" },
+    };
+  }
+  const roomIdRaw = String(searchParams.get("roomId") ?? "").trim() || null;
+  let targetRoom = null;
+  if (roomIdRaw) {
+    const room = store.room(roomIdRaw);
+    if (!room || !canAccessRoom(principal, room)) {
+      return { status: 404, body: { error: "room not found" } };
+    }
+    targetRoom = room;
+  }
+  const parsed = parseSearchQuery(searchParams);
+  if (!parsed.ok) return { status: 400, body: { error: parsed.code } };
+  const query = parsed.query;
+  const filters = {
+    roomId: targetRoom?.id ?? null,
+    sender: query.sender,
+    from: query.from,
+    to: query.to,
+    types: query.types,
+  };
+  const responseFilters = {
+    roomId: filters.roomId,
+    sender: filters.sender,
+    from: filters.from,
+    to: filters.to,
+    type: [...filters.types],
+  };
+  if (!query.q) {
+    return {
+      status: 200,
+      body: emptySearchResponse({ limit: query.limit, pages: query.pages, filters }),
+    };
+  }
+  const tenantId = principal.tenantId ?? "default";
+  const principalKey = principal.matrixId ?? principal.id;
+  const fp = fingerprintFor({
+    principalKey,
+    tenantId,
+    q: query.q,
+    roomId: filters.roomId,
+    sender: filters.sender,
+    from: filters.from,
+    to: filters.to,
+    types: filters.types,
+  });
+  let cursorMode = null;
+  let cursorObj = null;
+  const warnings = new Set();
+  if (query.cursor) {
+    const decoded = decodeCursor(query.cursor);
+    if (decoded.ok) {
+      if (decoded.cursor.fp !== fp) {
+        return { status: 400, body: { error: "invalid_cursor" } };
+      }
+      cursorMode = decoded.cursor.mode;
+      cursorObj = decoded.cursor;
+    } else if (isLegacyCursor(query.cursor)) {
+      cursorMode = "m";
+      cursorObj = { v: 1, fp, mode: "m", bs: query.cursor, rx: [] };
+      warnings.add("legacy_cursor");
+    } else {
+      return { status: 400, body: { error: "invalid_cursor" } };
+    }
+  }
+  if (!searchConcurrencyLimiter.tryAcquire(principalId)) {
+    return { status: 429, retryAfter: 1, body: { error: "search_busy" } };
+  }
+  try {
+    let matrixClient = null;
+    try {
+      matrixClient = (await senderContext(principal)).client;
+    } catch {
+      matrixClient = null;
+    }
+    const runMatrix = async (mode, cursor) => {
+      const startBs = mode === "m" && cursor ? cursor.bs : null;
+      let bs = startBs;
+      let resumeBs = startBs;
+      let noMore = false;
+      let calls = 0;
+      let matrixOk = false;
+      let matrixFailed = false;
+      let budgetExhausted = false;
+      const eligible = [];
+      const rxSet = new Set(mode === "m" && cursor?.rx ? cursor.rx : []);
+      const bt = mode === "m" && cursor?.bt ? cursor.bt : null;
+      const seenKeys = new Set();
+      const deadline = Date.now() + MATRIX_DEADLINE_MS;
+      while (eligible.length < query.limit) {
+        if (calls >= MATRIX_UPSTREAM_MAX_CALLS) {
+          budgetExhausted = true;
+          break;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          budgetExhausted = true;
+          break;
+        }
+        const need = query.limit - eligible.length;
+        let found;
+        try {
+          if (!matrixClient) throw new Error("matrix_unavailable");
+          found = await withSearchTimeout(
+            matrixClient.search({
+              term: query.q,
+              limit: need,
+              nextBatch: bs,
+              rooms: filters.roomId ? [filters.roomId] : undefined,
+              senders: filters.sender ? [filters.sender] : undefined,
+              orderBy: "recent",
+            }),
+            remaining,
+          );
+        } catch {
+          matrixFailed = true;
+          break;
+        }
+        calls += 1;
+        matrixOk = true;
+        const items = await collectMatrixSearchItems({
+          events: found?.events ?? [],
+          principal,
+          principalId,
+          filters,
+          rxSet,
+          bt,
+          seenKeys,
+          warnings,
+          client: matrixClient,
+          deadline,
+        });
+        for (const item of items) {
+          if (eligible.length >= query.limit) break;
+          eligible.push(item);
+        }
+        const nextBatch = found?.nextBatch ? String(found.nextBatch) : null;
+        if (!nextBatch) {
+          noMore = true;
+          resumeBs = null;
+          break;
+        }
+        if (bs && nextBatch === bs) {
+          noMore = true;
+          resumeBs = null;
+          break;
+        }
+        bs = nextBatch;
+        resumeBs = nextBatch;
+      }
+      if (
+        !matrixFailed &&
+        !noMore &&
+        resumeBs &&
+        eligible.length < query.limit &&
+        (calls >= MATRIX_UPSTREAM_MAX_CALLS || Date.now() >= deadline)
+      ) {
+        budgetExhausted = true;
+      }
+      return { eligible, resumeBs, noMore, matrixOk, matrixFailed, budgetExhausted };
+    };
+    const buildResponse = ({ results, nextCursor, source, scanned }) => {
+      const warningList = [...warnings];
+      const degraded = source === "scan" || warningList.length > 0;
+      return {
+        query: query.q,
+        results,
+        total: results.length,
+        totalExact: false,
+        visible: results.length,
+        nextCursor,
+        hasMore: Boolean(nextCursor),
+        pages: query.pages,
+        source,
+        limit: query.limit,
+        degraded,
+        filters: responseFilters,
+        warnings: warningList,
+        scanned,
+      };
+    };
+    if (cursorMode === "m") {
+      const run = await runMatrix("m", cursorObj);
+      if (run.matrixFailed) warnings.add("matrix_failed");
+      if (run.budgetExhausted) warnings.add("matrix_budget");
+      const results = sortResults(run.eligible);
+      let nextBt = cursorObj.bt ? [...cursorObj.bt] : null;
+      for (const item of results) {
+        const key = messageTimeKey(item);
+        if (!nextBt || isOlderThan(key, nextBt)) nextBt = key;
+      }
+      let nextCursor = null;
+      if (MATRIX_ORDER_RECENT) {
+        if (run.resumeBs) {
+          const payload = { v: 1, fp, mode: "m", bs: run.resumeBs };
+          if (nextBt) payload.bt = nextBt;
+          if (cursorObj.rx?.length) payload.rx = cursorObj.rx;
+          nextCursor = encodeCursor(payload);
+        }
+      } else {
+        warnings.add("order_not_recent");
+      }
+      return {
+        status: 200,
+        body: buildResponse({
+          results,
+          nextCursor,
+          source: run.matrixOk ? "matrix+scan" : "scan",
+          scanned: { rooms: 0, pages: 0, events: 0 },
+        }),
+      };
+    }
+    if (cursorMode === "s") {
+      const scan = await scanSearchRooms({
+        principal,
+        principalId,
+        query,
+        filters,
+        targetRoom,
+        afterKey: cursorObj.sk,
+      });
+      for (const warning of scan.warnings) warnings.add(warning);
+      warnings.add("matrix_failed");
+      if (scan.failedAll) warnings.add("search_unavailable");
+      const sorted = scan.hits;
+      const results = sorted.slice(0, query.limit);
+      let nextCursor = null;
+      if (sorted.length > results.length) {
+        nextCursor = encodeCursor({
+          v: 1,
+          fp,
+          mode: "s",
+          sk: messageTimeKey(results[results.length - 1]),
+        });
+      }
+      return {
+        status: 200,
+        body: buildResponse({ results, nextCursor, source: "scan", scanned: scan.scanned }),
+      };
+    }
+    const run = await runMatrix("m", null);
+    if (run.matrixOk) {
+      if (run.matrixFailed) warnings.add("matrix_failed");
+      if (run.budgetExhausted) warnings.add("matrix_budget");
+      const scan = await scanSearchRooms({
+        principal,
+        principalId,
+        query,
+        filters,
+        targetRoom,
+      });
+      for (const warning of scan.warnings) warnings.add(warning);
+      const merged = mergeHomePage({
+        matrixHits: run.eligible,
+        scanHits: scan.hits,
+        hardMax: 100,
+        supplementMax: SCAN_SUPPLEMENT_MAX,
+      });
+      if (merged.capped) warnings.add("scan_supplement_capped");
+      let nextCursor = null;
+      if (MATRIX_ORDER_RECENT) {
+        if (run.resumeBs) {
+          const payload = { v: 1, fp, mode: "m", bs: run.resumeBs };
+          if (merged.bt) payload.bt = merged.bt;
+          if (merged.rx.length) payload.rx = merged.rx;
+          nextCursor = encodeCursor(payload);
+        }
+      } else {
+        warnings.add("order_not_recent");
+      }
+      return {
+        status: 200,
+        body: buildResponse({
+          results: merged.results,
+          nextCursor,
+          source: "matrix+scan",
+          scanned: scan.scanned,
+        }),
+      };
+    }
+    warnings.add("matrix_failed");
+    const scan = await scanSearchRooms({
+      principal,
+      principalId,
+      query,
+      filters,
+      targetRoom,
+    });
+    for (const warning of scan.warnings) warnings.add(warning);
+    if (scan.failedAll) warnings.add("search_unavailable");
+    const results = scan.hits.slice(0, query.limit);
+    let nextCursor = null;
+    if (scan.hits.length > results.length) {
+      nextCursor = encodeCursor({
+        v: 1,
+        fp,
+        mode: "s",
+        sk: messageTimeKey(results[results.length - 1]),
+      });
+    }
+    return {
+      status: 200,
+      body: buildResponse({ results, nextCursor, source: "scan", scanned: scan.scanned }),
+    };
+  } finally {
+    searchConcurrencyLimiter.release(principalId);
+  }
 }
 
 function hasDecisionOutboxWork() {
@@ -15219,80 +15756,9 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === "GET" && url.pathname === "/api/search") {
-    const q = String(url.searchParams.get("q") ?? "").trim();
-    if (!q) return json(res, 200, { query: "", results: [], total: 0, hasMore: false });
-    const cursor = String(url.searchParams.get("cursor") ?? "").trim() || null;
-    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
-    const sender = await senderContext(authUser);
-    const combined = [];
-    const seen = new Set();
-    let matrixTotal = 0;
-    let nextCursor = null;
-    let matrixOk = false;
-    try {
-      const found = await sender.client.search({ term: q, limit, nextBatch: cursor });
-      matrixOk = true;
-      matrixTotal = Number(found.count) || 0;
-      nextCursor = found.nextBatch ?? null;
-      for (const m of found.events) {
-        const room = store.room(m.roomId);
-        if (!room) continue;
-        if (authEnabled && !canAccessRoom(authUser, room)) continue;
-        const viewerId = authUser?.matrixId ?? authUser?.id ?? null;
-        const clearedAt = viewerId ? (store.roomPref(viewerId, room.id)?.clearedAt ?? 0) : 0;
-        if ((m.createdAt ?? 0) <= clearedAt) continue;
-        const key = `${room.id}|${m.id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        combined.push({
-          room: { id: room.id, kind: room.kind, name: room.name },
-          message: messageView(m, room.id),
-        });
-      }
-    } catch (err) {
-      log(`[app] matrix search failed, scan fallback: ${err.message}`);
-    }
-
-    // Always merge a bounded local scan: Matrix indexes new events with a lag,
-    // so a just-sent message can otherwise be missing from search.
-    const needle = q.toLowerCase();
-    const pages = Math.min(5, Math.max(1, Number(url.searchParams.get("pages")) || 1));
-    for (const room of store.rooms) {
-      if (authEnabled && !canAccessRoom(authUser, room)) continue;
-      let from = null;
-      for (let page = 0; page < pages; page++) {
-        let chunk;
-        try {
-          chunk = await roomMessagesPage(room.id, { limit: 100, from, viewer: authUser });
-        } catch {
-          break;
-        }
-        for (const m of chunk.messages) {
-          if (!m.text?.toLowerCase().includes(needle)) continue;
-          const key = `${room.id}|${m.id}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          combined.push({
-            room: { id: room.id, kind: room.kind, name: room.name },
-            message: messageView(m, room.id),
-          });
-        }
-        if (!chunk.next) break;
-        from = chunk.next;
-      }
-    }
-    combined.sort((a, b) => (b.message.createdAt ?? 0) - (a.message.createdAt ?? 0));
-    return json(res, 200, {
-      query: q,
-      results: combined,
-      total: Math.max(matrixTotal, combined.length),
-      visible: combined.length,
-      nextCursor,
-      hasMore: Boolean(nextCursor),
-      pages,
-      source: matrixOk ? "matrix+scan" : "scan",
-      limit,
-    });
+    const result = await executeSearch({ authUser, searchParams: url.searchParams });
+    if (result.retryAfter) res.setHeader("Retry-After", String(result.retryAfter));
+    return json(res, result.status, result.body);
   }
 
   if (req.method === "POST" && parts[1] === "rooms" && parts[3] === "reactions" && parts.length === 4) {

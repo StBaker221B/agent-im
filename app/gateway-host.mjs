@@ -520,6 +520,29 @@ export async function createHost({
   requireToolGate = process.env.AGENT_IM_REQUIRE_TOOL_GATE === "1",
   log = console.log,
 }) {
+  // Admin UI persists the parallel scheduler choice in policy.parallelismMode.
+  // Emergency env rollback still wins; env mode remains the fallback when unset.
+  const policyParallelRaw = String(store?.policy?.parallelismMode ?? "")
+    .trim()
+    .toLowerCase();
+  const policyParallelMode = ["off", "production", "rollback"].includes(policyParallelRaw)
+    ? policyParallelRaw
+    : null;
+  if (
+    String(process.env.AGENT_IM_LANE_SCHEDULER ?? "")
+      .trim()
+      .toLowerCase() === "rollback"
+  ) {
+    laneSchedulerMode = "rollback";
+  } else if (policyParallelMode) {
+    laneSchedulerMode = policyParallelMode;
+  }
+  if (String(laneSchedulerMode).trim().toLowerCase() === "production") {
+    // The UI switch implies the prerequisites the gate requires; env vars are still
+    // honored for legacy deployments and emergency rollback.
+    busMode = true;
+    requireToolGate = true;
+  }
   const humanId = store.human.id;
   const kinds = sharedKinds ?? new Map();
   kinds.set(humanId, "human");
@@ -686,7 +709,9 @@ export async function createHost({
       ? { leaderId: room.leaderId ?? null, speakingMode: room.speakingMode ?? "lead", kind: room.kind }
       : null;
   };
-  const sharedMemoryEnabled = process.env.AGENT_IM_SHARED_MEMORY === "1";
+  const sharedMemoryEnabled =
+    process.env.AGENT_IM_SHARED_MEMORY === "1" ||
+    String(laneSchedulerMode).trim().toLowerCase() === "production";
   const sharedMemoryBroker = sharedMemoryEnabled
     ? new MemoryBroker({
         agentHomeFor: (agentId) => {

@@ -104,6 +104,11 @@ const SETTINGS_GROUPS = [
         keywords: "自治 自主 策略 autonomy",
       },
       {
+        id: "settings-parallelism",
+        title: "并行执行",
+        keywords: "并行 并发 调度 parity parallelism lane 多会话",
+      },
+      {
         id: "settings-recovery",
         title: "自动恢复",
         keywords: "自动恢复 恢复 recovery",
@@ -219,6 +224,17 @@ export default function SettingsView({
   const [teamMessage, setTeamMessage] = useState("");
   const approval = data?.policy?.approval ?? {};
   const humanId = data?.human?.id;
+  const isAdmin = !auth?.enabled || auth?.user?.role === "admin";
+  const parallelSavedMode = ["off", "production", "rollback"].includes(data?.policy?.parallelismMode)
+    ? data.policy.parallelismMode
+    : null;
+  const parallelEffective = data?.parallelism ?? {};
+  const parallelEffectiveOn = Number(parallelEffective.effectiveParallelism || 1) > 1;
+  const parallelToggleValue =
+    (parallelSavedMode ?? (parallelEffectiveOn ? "production" : "off")) === "production" ? "on" : "off";
+  const parallelPendingRestart =
+    (parallelSavedMode === "production" && !parallelEffectiveOn) ||
+    (parallelSavedMode === "off" && parallelEffectiveOn);
   // offline=deny is rejected by the API (no presence tracking); always
   // normalize the stored value back to the only implemented behavior.
   const updateApproval = (patch) =>
@@ -1368,6 +1384,43 @@ export default function SettingsView({
               </select>
             </label>
           </div>
+
+          {isAdmin ? (
+            <div
+              className="settings-section"
+              id="settings-parallelism"
+              data-settings-section="settings-parallelism"
+            >
+              <h3>并行执行</h3>
+              <p className="settings-note">
+                同一 Agent 可在不同房间/线程同时运行 turn（每 Agent 默认并行度 2、整机默认上限
+                4；同房间同线程仍串行）。 仅支持多会话与中断的本地 runtime
+                生效，script/远端自动降级串行。保存后需要重启 Agent IM 服务生效；紧急回滚可设
+                AGENT_IM_LANE_SCHEDULER=rollback 后重启。
+              </p>
+              <label className="field compact">
+                <span>并行调度器</span>
+                <select
+                  value={parallelToggleValue}
+                  onChange={(e) =>
+                    onUpdatePolicy?.({
+                      parallelismMode: e.target.value === "on" ? "production" : "off",
+                    })
+                  }
+                >
+                  <option value="off">关闭（默认，串行）</option>
+                  <option value="on">开启（保存后需重启服务）</option>
+                </select>
+              </label>
+              <p className="settings-note">
+                当前生效：
+                {parallelEffectiveOn
+                  ? `已开启（${parallelEffective.featureState ?? "p3_production"}，整机并发 ${parallelEffective.effectiveParallelism}）`
+                  : `关闭（${parallelEffective.featureState ?? "p0_config_only"}）`}
+                {parallelPendingRestart ? " · 已保存新设置，重启服务后生效" : ""}
+              </p>
+            </div>
+          ) : null}
 
           <div className="settings-section" id="settings-recovery" data-settings-section="settings-recovery">
             <h3>自动恢复</h3>

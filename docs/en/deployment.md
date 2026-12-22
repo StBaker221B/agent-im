@@ -167,9 +167,13 @@ Full list can be found by searching the code for `AGENT_IM_`.
 **Parallelism and production activation**: defaults are `laneSchedulerMode=off`,
 `featureState=p0_config_only`, and `effectiveParallelism=1`. `configuredParallelism`
 is only configuration, not proof of active parallelism. Production parallelism is
-allowed only after admin approval on an isolated/target instance by setting
-`AGENT_IM_BUS=1`, `AGENT_IM_LANE_SCHEDULER=production`, `AGENT_IM_SHARED_MEMORY=1`,
-and `AGENT_IM_REQUIRE_TOOL_GATE=1`, then restarting. Gateway additionally requires
+allowed only after admin approval and a restart: (1) in the UI, an admin toggles
+Settings → Automation & notifications → Parallel execution (persists
+`state.policy.parallelismMode` as `production` or `off`; takes effect after restart;
+`production` implies BUS, shared memory and tool-gate prerequisites); (2) env vars
+(compatibility/emergency rollback): `AGENT_IM_BUS=1`, `AGENT_IM_LANE_SCHEDULER=production`,
+`AGENT_IM_SHARED_MEMORY=1`, `AGENT_IM_REQUIRE_TOOL_GATE=1`; `AGENT_IM_LANE_SCHEDULER=rollback`
+always takes precedence. Gateway additionally requires
 `featureState=p3_production`, shared-memory `snapshot+ingestTurn`, TurnStore,
 cost-budget checks, and node/queue protection. Any missing prerequisite keeps
 `effectiveParallelism=1` and reports `missing`/`blockedReason` under

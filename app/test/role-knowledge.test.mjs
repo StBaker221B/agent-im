@@ -58,3 +58,27 @@ test("committer template loads its own knowledge pack", () => {
   assert.match(prompt, /合入官/);
   assert.match(prompt, /CI 未通过/);
 });
+
+test("workspace/worktree rule is injected for every role", () => {
+  for (const templateId of [
+    "generic",
+    "coder",
+    "verifier",
+    "reviewer",
+    "architect",
+    "product-manager",
+    "doc-keeper",
+  ]) {
+    const prompt = composeSystemPrompt({
+      templateId,
+      systemPrompt: "base",
+      agentHome: null,
+      runtime: "claude",
+      toolsMode: "off",
+      approvedTools: [],
+    });
+    assert.match(prompt, /工作区与 worktree（所有角色）/);
+    assert.match(prompt, /独立.*git worktree 与任务分支/);
+    if (templateId !== "generic") assert.match(prompt, /工作区规范：.*独立 git worktree/);
+  }
+});

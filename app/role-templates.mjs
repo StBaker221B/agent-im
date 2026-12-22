@@ -8,7 +8,9 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-export const ROLE_TEMPLATE_VERSION = "2026-12-19.1";
+export const ROLE_TEMPLATE_VERSION = "2026-12-22.1";
+export const WORKSPACE_WORKTREE_RULE =
+  "在自己的工作空间内工作；每个任务在自己的工作空间下创建/使用独立 git worktree 与任务分支，不直接改 main checkout，不共用 worktree";
 export const BRANCH_NAMING_RULE =
   "<type>/<kebab-case-scope>（feat/fix/docs/refactor/test/chore）；按任务命名，不按角色/人名；一任务一分支，从最新 main 创建，PR 合并后删除分支";
 const BRANCH_NAMING_ROLES = new Set([
@@ -630,6 +632,7 @@ export function renderRoleCard(template) {
     ...template.boundaries.map((x) => `- ${x}`),
     `决策权：${(template.decisionRights ?? []).join("；") || "无特殊决策权"}`,
     ...(branchNamingFor(template) ? [`分支规范：${branchNamingFor(template)}`] : []),
+    `工作区规范：${WORKSPACE_WORKTREE_RULE}`,
     `思维方式：${template.thinkingStyle}`,
     `沟通方式：${template.communicationStyle}`,
     `交接：需要时找 ${template.handoff?.ask ?? "对应角色"}；完成标准：${template.handoff?.done ?? "职责内闭环"}`,

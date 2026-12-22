@@ -437,7 +437,10 @@ test("T-DI-05/14 parent sender resolution applies prose reply-to-agent rule in c
     replyTo: parentHuman.id,
     createdAt: 1_600,
   });
-  assert.equal(resolveReplyParentSender({ event: { replyTo: "$p" }, messages: [{ id: "$p", sender: AGENT }] }), AGENT);
+  assert.equal(
+    resolveReplyParentSender({ event: { replyTo: "$p" }, messages: [{ id: "$p", sender: AGENT }] }),
+    AGENT,
+  );
   assert.equal(resolveReplyParentSender({ event: { replyTo: "$p" }, messages: [], explicit: HUMAN }), HUMAN);
   assert.equal(resolveReplyParentSender({ event: { replyTo: "$p" }, messages: [] }), null);
   assert.equal(resolveReplyParentSender({ event: {}, messages: [{ id: "$p", sender: AGENT }] }), null);

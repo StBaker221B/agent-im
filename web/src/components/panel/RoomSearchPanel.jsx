@@ -1,13 +1,70 @@
 import { useEffect, useRef, useState } from "react";
+import { api } from "../../api";
+import Avatar from "../Avatar";
+import { timeShort } from "../../format";
+import { makeSnippet, splitHighlight } from "../../lib/highlight.js";
+import { categoryLabel, degradedNotice, displayText, searchErrorMessage } from "../../lib/search-filters.mjs";
 
-// S1 shell for the in-room search tab: owns the input/focus/Esc semantics so
-// the panel host, header button and Ctrl/Cmd+Shift+F shortcut are complete.
-// Search execution over GET /api/search?roomId=... lands in S3 on the same
-// component/state contract.
-export default function RoomSearchPanel({ roomId = null, roomName = "", active = true, focusNonce = 0 }) {
+function dedupeResults(list) {
+  const seen = new Set();
+  const out = [];
+  for (const item of Array.isArray(list) ? list : []) {
+    if (!item?.room?.id || !item?.message?.id || item.message.redacted) continue;
+    const key = `${item.room.id}|${item.message.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+function renderSnippet(snippet, query) {
+  return splitHighlight(snippet, query).map((part, index) =>
+    part.hit ? (
+      <mark key={index} className="search-hit">
+        {part.text}
+      </mark>
+    ) : (
+      <span key={index}>{part.text}</span>
+    ),
+  );
+}
+
+export default function RoomSearchPanel({
+  roomId = null,
+  roomName = "",
+  active = true,
+  focusNonce = 0,
+  onJumpResult,
+}) {
   const [query, setQuery] = useState("");
+  const [submittedQuery, setSubmittedQuery] = useState("");
+  const [results, setResults] = useState([]);
+  const [nextCursor, setNextCursor] = useState(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState("");
+  const [warnings, setWarnings] = useState([]);
+  const [activeId, setActiveId] = useState(null);
+  const [retryKey, setRetryKey] = useState(0);
   const inputRef = useRef(null);
   const lastNonceRef = useRef(focusNonce);
+  const requestSeq = useRef(0);
+
+  useEffect(() => {
+    setQuery("");
+    setSubmittedQuery("");
+    setResults([]);
+    setNextCursor(null);
+    setHasMore(false);
+    setLoading(false);
+    setLoadingMore(false);
+    setError("");
+    setWarnings([]);
+    setActiveId(null);
+    requestSeq.current += 1;
+  }, [roomId]);
 
   useEffect(() => {
     if (!active) return;
@@ -16,16 +73,123 @@ export default function RoomSearchPanel({ roomId = null, roomName = "", active =
     inputRef.current?.focus();
   }, [active, focusNonce]);
 
-  const trimmed = query.trim();
+  useEffect(() => {
+    if (!active || !roomId || !submittedQuery) {
+      if (!submittedQuery) {
+        setResults([]);
+        setNextCursor(null);
+        setHasMore(false);
+        setWarnings([]);
+        setError("");
+        setLoading(false);
+      }
+      return undefined;
+    }
+    const seq = ++requestSeq.current;
+    const controller = new AbortController();
+    let alive = true;
+    setLoading(true);
+    setError("");
+    api
+      .search(submittedQuery, {
+        roomId,
+        limit: 20,
+        pages: 5,
+        signal: controller.signal,
+      })
+      .then((res) => {
+        if (!alive || seq !== requestSeq.current) return;
+        setResults(dedupeResults(res?.results ?? []));
+        setNextCursor(res?.nextCursor ?? null);
+        setHasMore(Boolean(res?.hasMore));
+        setWarnings(Array.isArray(res?.warnings) ? res.warnings : []);
+      })
+      .catch((err) => {
+        if (!alive || seq !== requestSeq.current || err?.name === "AbortError") return;
+        setError(searchErrorMessage(err));
+        setResults([]);
+        setNextCursor(null);
+        setHasMore(false);
+        setWarnings([]);
+      })
+      .finally(() => {
+        if (alive && seq === requestSeq.current) setLoading(false);
+      });
+    return () => {
+      alive = false;
+      controller.abort();
+    };
+  }, [active, roomId, submittedQuery, retryKey]);
+
+  function submitSearch(raw) {
+    const term = String(raw ?? "").trim();
+    if (!term) {
+      setSubmittedQuery("");
+      setResults([]);
+      setNextCursor(null);
+      setHasMore(false);
+      setError("");
+      setWarnings([]);
+      return;
+    }
+    setActiveId(null);
+    if (term === submittedQuery) setRetryKey((value) => value + 1);
+    else setSubmittedQuery(term);
+  }
+
+  function clearSearch() {
+    setQuery("");
+    setSubmittedQuery("");
+    setResults([]);
+    setNextCursor(null);
+    setHasMore(false);
+    setError("");
+    setWarnings([]);
+    setActiveId(null);
+    requestSeq.current += 1;
+    inputRef.current?.focus();
+  }
+
+  async function loadMore() {
+    if (!roomId || !submittedQuery || !nextCursor || loadingMore) return;
+    const seq = requestSeq.current;
+    setLoadingMore(true);
+    try {
+      const res = await api.search(submittedQuery, {
+        roomId,
+        cursor: nextCursor,
+        limit: 20,
+        pages: 5,
+      });
+      if (seq !== requestSeq.current) return;
+      setResults((prev) => dedupeResults([...prev, ...(res?.results ?? [])]));
+      setNextCursor(res?.nextCursor ?? null);
+      setHasMore(Boolean(res?.hasMore));
+      setWarnings((prev) => [...new Set([...prev, ...(Array.isArray(res?.warnings) ? res.warnings : [])])]);
+    } catch (err) {
+      if (err?.name !== "AbortError") setError(searchErrorMessage(err));
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  const trimmedInput = query.trim();
+  const notice = degradedNotice(warnings);
 
   return (
     <div className="rp-search" data-room-id={roomId ?? undefined}>
-      <div className="rp-search-bar">
+      <form
+        className="rp-search-bar rp-search-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          submitSearch(query);
+        }}
+      >
         <input
           ref={inputRef}
           data-rp-search-input
           type="search"
-          name="room-search"
+          name="room-panel-search"
           aria-label="在会话内搜索"
           placeholder="在会话内搜索…"
           value={query}
@@ -37,26 +201,119 @@ export default function RoomSearchPanel({ roomId = null, roomName = "", active =
             setQuery("");
           }}
         />
+        <button type="submit" className="ghost small" disabled={!trimmedInput}>
+          搜索
+        </button>
         <button
           type="button"
           className="ghost small"
-          onClick={() => setQuery("")}
-          disabled={!query}
+          onClick={clearSearch}
+          disabled={!query && !submittedQuery}
           aria-label="清空搜索"
         >
           清空
         </button>
-      </div>
+      </form>
       <p className="muted rp-search-hint">仅搜索当前会话的可见历史（最多每次 20 条）</p>
-      {trimmed ? (
-        <p className="muted rp-search-empty" role="status">
-          会话内搜索将在后续迭代接入；当前输入「{trimmed.slice(0, 60)}」。
+
+      {notice ? (
+        <p className="rp-search-warning" role="status">
+          {notice}
         </p>
-      ) : (
+      ) : null}
+
+      {error ? (
+        <div className="inline-error rp-search-error" role="alert">
+          <span className="form-error">{error}</span>
+          <button type="button" className="ghost small" onClick={() => setRetryKey((value) => value + 1)}>
+            重试
+          </button>
+        </div>
+      ) : null}
+
+      {loading ? (
         <p className="muted rp-search-empty" role="status">
-          输入关键词开始搜索「{roomName || "当前会话"}」。
+          搜索中…
         </p>
-      )}
+      ) : null}
+
+      {!loading && submittedQuery && !results.length && !error ? (
+        <p className="muted rp-search-empty" role="status">
+          没有找到包含「{submittedQuery}」的消息。结果来自服务端搜索与最近消息扫描。
+        </p>
+      ) : null}
+
+      {!loading && !submittedQuery ? (
+        <p className="muted rp-search-empty" role="status">
+          输入关键词搜索「{roomName || "当前会话"}」的可见历史。
+        </p>
+      ) : null}
+
+      {results.length ? (
+        <div className="rp-search-results" role="list" aria-label="会话内搜索结果">
+          {results.map((result) => {
+            const message = result.message;
+            const key = `${result.room.id}|${message.id}`;
+            const snippet = makeSnippet(displayText(message), submittedQuery);
+            const badges = [
+              categoryLabel(result.category),
+              message.threadId && message.threadId !== "main" ? "讨论" : "",
+            ].filter(Boolean);
+            return (
+              <button
+                type="button"
+                role="listitem"
+                key={key}
+                className={`rp-search-result${activeId === key ? " active" : ""}`}
+                aria-current={activeId === key ? "true" : undefined}
+                onClick={() => {
+                  setActiveId(key);
+                  onJumpResult?.(result);
+                }}
+              >
+                <Avatar
+                  name={message.senderName}
+                  src={message.avatarUrl ?? null}
+                  alt={message.displayName || message.senderName || "发送者"}
+                  size={28}
+                />
+                <span className="rp-search-result-body">
+                  <span className="rp-search-result-meta">
+                    <strong>{message.displayName || message.senderName || message.sender}</strong>
+                    <span className="rp-search-result-right">
+                      {badges.map((badge) => (
+                        <span key={badge} className="search-badge">
+                          {badge}
+                        </span>
+                      ))}
+                      <span>{timeShort(message.createdAt)}</span>
+                    </span>
+                  </span>
+                  <span className="rp-search-result-text">{renderSnippet(snippet, submittedQuery)}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {submittedQuery && results.length ? (
+        <p className="muted rp-search-hint rp-search-count" role="status">
+          已显示 {results.length} 条{hasMore ? " · 还有更多" : ""}
+        </p>
+      ) : null}
+
+      {hasMore ? (
+        <div className="rp-search-more">
+          <button type="button" className="ghost small" disabled={loadingMore} onClick={loadMore}>
+            {loadingMore ? "加载中…" : "加载更多"}
+          </button>
+        </div>
+      ) : submittedQuery && results.length && !loading ? (
+        <p className="muted rp-search-hint">
+          已显示最近 {results.length} 条匹配；更早历史由服务端搜索索引覆盖。
+        </p>
+      ) : null}
     </div>
   );
 }

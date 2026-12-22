@@ -1020,8 +1020,8 @@ async function runSearch(conn, state, step, context) {
     view.results > 0 || view.empty,
     view.results > 0 ? `${view.results} result cards` : "empty state rendered",
   );
-  const summary = view.states.find((line) => line.includes("服务端命中")) ?? "";
-  check("search summary rendered", summary.includes("服务端命中"), summary || "missing 服务端命中");
+  const summary = view.states.find((line) => line.includes("已显示")) ?? "";
+  check("search summary rendered", summary.includes("已显示"), summary || "missing 已显示");
   check(
     "search payload matches UI",
     view.results === (payload?.results?.length ?? -1),

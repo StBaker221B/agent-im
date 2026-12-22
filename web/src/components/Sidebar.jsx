@@ -411,15 +411,26 @@ export default function Sidebar({
         <section className="side-group" data-group="session" aria-label="会话">
           <div className="side-group-head">
             <span>会话</span>
-            <button
-              type="button"
-              className="icon-btn side-add"
-              onClick={onNew}
-              title="新建会话"
-              aria-label="新建会话"
-            >
-              <Icon name="plus" size={16} />
-            </button>
+            <div className="side-group-actions">
+              <button
+                type="button"
+                className="icon-btn side-search-btn"
+                onClick={() => onSearch?.("")}
+                title="搜索聊天记录"
+                aria-label="搜索聊天记录"
+              >
+                <Icon name="search" size={16} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn side-add"
+                onClick={onNew}
+                title="新建会话"
+                aria-label="新建会话"
+              >
+                <Icon name="plus" size={16} />
+              </button>
+            </div>
           </div>
           <div className="search">
             <Icon name="search" size={16} />

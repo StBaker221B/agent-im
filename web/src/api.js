@@ -454,10 +454,33 @@ export const api = {
       method: "POST",
       body: {},
     }),
-  search: (q, { cursor = null, limit = 50 } = {}) =>
-    request(
-      `/api/search?q=${encodeURIComponent(q)}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
-    ),
+  search: (
+    q,
+    {
+      cursor = null,
+      limit = 50,
+      pages = null,
+      roomId = null,
+      sender = null,
+      from = null,
+      to = null,
+      type = null,
+      signal,
+    } = {},
+  ) => {
+    const params = new URLSearchParams();
+    params.set("q", q ?? "");
+    params.set("limit", String(limit ?? 50));
+    if (cursor) params.set("cursor", cursor);
+    if (pages !== null && pages !== undefined && pages !== "") params.set("pages", String(pages));
+    if (roomId) params.set("roomId", roomId);
+    if (sender) params.set("sender", sender);
+    if (from !== null && from !== undefined && from !== "") params.set("from", String(from));
+    if (to !== null && to !== undefined && to !== "") params.set("to", String(to));
+    const typeValue = Array.isArray(type) ? type.filter(Boolean).join(",") : type;
+    if (typeValue) params.set("type", String(typeValue));
+    return request(`/api/search?${params.toString()}`, { signal });
+  },
   invite: (roomId, agentIds, userIds = []) =>
     request(`/api/rooms/${encodeURIComponent(roomId)}/members`, {
       method: "POST",

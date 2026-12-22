@@ -53,6 +53,13 @@ import {
   selectPanelTab as selectPanelTabState,
 } from "./lib/right-panel.mjs";
 import { countWorkingAgents, deriveAgentOverview } from "./lib/room-activity.mjs";
+import {
+  buildSearchHash,
+  clearSearchHistory,
+  emptyFilters,
+  normalizeFilters,
+  parseSearchHash,
+} from "./lib/search-filters.mjs";
 
 function isBlockingDialogOpen() {
   if (typeof document === "undefined") return false;
@@ -174,6 +181,7 @@ export default function App() {
   const [profile, setProfile] = useState(null);
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchFilters, setSearchFilters] = useState(() => emptyFilters());
   const [focusMessageId, setFocusMessageId] = useState(null);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -772,7 +780,8 @@ export default function App() {
 
   useEffect(() => {
     const applyHash = () => {
-      const path = decodeURIComponent(location.hash.replace(/^#/, ""));
+      const rawPath = location.hash.replace(/^#/, "");
+      const path = decodeURIComponent(rawPath);
       const match = path.match(/^\/room\/([^/]+)(?:\/message\/(.+))?$/);
       if (match) {
         setRightPanel(emptyPanelState());
@@ -826,8 +835,10 @@ export default function App() {
       } else if (path === "/mentions") {
         setView("mentions");
         setMobilePane("chat");
-      } else if (path.startsWith("/search?q=")) {
-        setSearchQuery(path.slice("/search?q=".length));
+      } else if (rawPath === "/search" || rawPath.startsWith("/search?")) {
+        const parsed = parseSearchHash(`#${rawPath}`);
+        setSearchQuery(parsed?.q ?? "");
+        setSearchFilters(parsed?.filters ?? emptyFilters());
         setView("search");
         setMobilePane("chat");
       }
@@ -926,12 +937,14 @@ export default function App() {
     return res;
   }
 
-  function openSearch(q) {
-    const trimmed = q.trim();
+  function openSearch(q, filters = null) {
+    const trimmed = String(q ?? "").trim();
+    const nextFilters = normalizeFilters(filters ?? {});
     setSearchQuery(trimmed);
+    setSearchFilters(nextFilters);
     setView("search");
     setMobilePane("chat");
-    setHash(trimmed ? `#/search?q=${encodeURIComponent(trimmed)}` : "#/search");
+    setHash(buildSearchHash({ q: trimmed, filters: nextFilters }));
   }
 
   function openSettings() {
@@ -1859,6 +1872,9 @@ export default function App() {
     setActiveRoomId(null);
     setMessages([]);
     setRightPanel(emptyPanelState());
+    setSearchQuery("");
+    setSearchFilters(emptyFilters());
+    clearSearchHistory();
     setView("chat");
     setMobilePane("list");
     setHash("#/");
@@ -2316,12 +2332,15 @@ export default function App() {
           ) : view === "search" ? (
             <SearchView
               query={searchQuery}
-              onSearch={(query) => {
+              filters={searchFilters}
+              rooms={data?.rooms ?? []}
+              humans={data?.humans ?? []}
+              agents={data?.agents ?? []}
+              onSearch={(query, filters) => {
                 closeMobileDrawer();
-                openSearch(query);
+                openSearch(query, filters);
               }}
               onOpenResult={openSearchResult}
-              onOpenRoom={openRoom}
               onBack={backToSessionList}
             />
           ) : view === "settings" ? (

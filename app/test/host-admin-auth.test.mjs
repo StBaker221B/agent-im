@@ -267,6 +267,28 @@ test("global admin/settings endpoints reject cross-tenant admins but stay usable
   assert.equal(clearedWebhook.status, 200, JSON.stringify(clearedWebhook.data));
   assert.equal(clearedWebhook.data.policy.operator.webhookUrl, null);
 
+  const badParallel = await apiJson(app.base, "/api/settings", {
+    method: "PATCH",
+    token: hostAdmin,
+    body: { policy: { parallelismMode: "invalid" } },
+  });
+  assert.equal(badParallel.status, 400);
+  const savedParallel = await apiJson(app.base, "/api/settings", {
+    method: "PATCH",
+    token: hostAdmin,
+    body: { policy: { parallelismMode: "production" } },
+  });
+  assert.equal(savedParallel.status, 200, JSON.stringify(savedParallel.data));
+  assert.equal(savedParallel.data.policy.parallelismMode, "production");
+  assert.equal(savedParallel.data.restartRequired, true);
+  const clearedParallel = await apiJson(app.base, "/api/settings", {
+    method: "PATCH",
+    token: hostAdmin,
+    body: { policy: { parallelismMode: "off" } },
+  });
+  assert.equal(clearedParallel.status, 200, JSON.stringify(clearedParallel.data));
+  assert.equal(clearedParallel.data.policy.parallelismMode, "off");
+
   // Local mode (auth disabled) keeps these endpoints usable.
   await app.stop();
   const localPort = await freePort();

@@ -339,6 +339,9 @@ export class Store {
       agentRooms: "open",
       agentContact: "open",
       ...policy,
+      parallelismMode: ["off", "production", "rollback"].includes(policy.parallelismMode)
+        ? policy.parallelismMode
+        : null,
       operator: {
         roomId: null,
         webhookUrl: null,

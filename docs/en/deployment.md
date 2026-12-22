@@ -167,16 +167,20 @@ Full list can be found by searching the code for `AGENT_IM_`.
 **Parallelism and production activation**: defaults are `laneSchedulerMode=off`,
 `featureState=p0_config_only`, and `effectiveParallelism=1`. `configuredParallelism`
 is only configuration, not proof of active parallelism. Production parallelism is
-allowed only after admin approval on an isolated/target instance by setting
-`AGENT_IM_BUS=1`, `AGENT_IM_LANE_SCHEDULER=production`, `AGENT_IM_SHARED_MEMORY=1`,
-and `AGENT_IM_REQUIRE_TOOL_GATE=1`, then restarting. Gateway additionally requires
+allowed only after admin approval and a restart: (1) in the UI, an admin toggles
+Settings → Automation & notifications → Parallel execution (persists
+`state.policy.parallelismMode` as `production` or `off`; takes effect after restart;
+`production` implies BUS, shared memory and tool-gate prerequisites); (2) env vars
+(compatibility/emergency rollback): `AGENT_IM_BUS=1`, `AGENT_IM_LANE_SCHEDULER=production`,
+`AGENT_IM_SHARED_MEMORY=1`, `AGENT_IM_REQUIRE_TOOL_GATE=1`; `AGENT_IM_LANE_SCHEDULER=rollback`
+always takes precedence. Gateway additionally requires
 `featureState=p3_production`, shared-memory `snapshot+ingestTurn`, TurnStore,
 cost-budget checks, and node/queue protection. Any missing prerequisite keeps
 `effectiveParallelism=1` and reports `missing`/`blockedReason` under
 `/api/health.laneScheduler`. Only local runtimes supporting `multi_session && interrupt`
 can actually run more than one slot; script, remote, peer, and org runtimes lacking
 either capability degrade to 1. `/api/agents` and `/api/health` expose configured and
-effective values separately. Invalid `AGENT_IM_*PARALLELISM*` env refuses startup;
+effective values separately. Under `AGENT_IM_REQUIRE_TOOL_GATE=1`, tool-enabled agents without `toolGate` are skipped (`unprotected_tools_blocked`); `fullAccess=true` is an explicit admin trust decision that bypasses toolGate by design and is therefore allowed in production parallel mode too (the admin accepts concurrent tool side effects). Protected non-fullAccess agents still need `claude`/`codex` + `toolGate` or `toolsMode=off`. Invalid `AGENT_IM_*PARALLELISM*` env refuses startup;
 invalid agent API values return 400.
 
 **Emergency rollback**: do not enable parallelism on production directly; rehearse in an

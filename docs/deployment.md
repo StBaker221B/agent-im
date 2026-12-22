@@ -167,14 +167,15 @@ npm --prefix web run build
 
 **并行状态与生产启用说明**：默认 `laneSchedulerMode=off`、`featureState=p0_config_only`、
 `effectiveParallelism=1`；`configuredParallelism` 只是配置，不代表正在并行。
-生产并行只允许由 admin 批准后在隔离/目标实例显式设置
-`AGENT_IM_BUS=1`、`AGENT_IM_LANE_SCHEDULER=production`、`AGENT_IM_SHARED_MEMORY=1`、
-`AGENT_IM_REQUIRE_TOOL_GATE=1` 并重启加载。Gateway 还会校验
+生产并行只允许由 admin 批准后显式开启并重启加载：
+① 界面：管理员在「设置 → 自动化与通知 → 并行执行」切换（写入 `state.policy.parallelismMode` 为 `production` 或 `off`，保存后需重启服务生效；`production` 会自动启用 BUS、共享记忆与工具门禁前置）；
+② 环境变量（兼容/紧急回滚）：`AGENT_IM_BUS=1`、`AGENT_IM_LANE_SCHEDULER=production`、`AGENT_IM_SHARED_MEMORY=1`、`AGENT_IM_REQUIRE_TOOL_GATE=1`；`AGENT_IM_LANE_SCHEDULER=rollback` 始终优先。Gateway 还会校验
 `featureState=p3_production`、共享记忆 `snapshot+ingestTurn`、TurnStore、
 成本预算检查和节点/队列保护；任一项缺失即保持 `effectiveParallelism=1`，并在
 `/api/health.laneScheduler` 返回 `missing`/`blockedReason`。只有支持 `multi_session &&
 interrupt` 的本地 runtime 实际获得并行度；script、remote/peer/org 能力不足仍自动降级。
 `/api/agents` 与 `/api/health` 分开展示 `configuredParallelism/effectiveParallelism/featureState`。
+`AGENT_IM_REQUIRE_TOOL_GATE=1` 下，未开启 `toolGate` 且未关闭工具的 Agent 会被跳过（`unprotected_tools_blocked`）；`fullAccess=true` 是显式管理员信任决定，按设计绕过 toolGate，在生产并行中同样放行（并发工具副作用风险由管理员承担）。非 fullAccess 的受保护 Agent 仍需 `claude`/`codex` + `toolGate` 或 `toolsMode=off`。
 `AGENT_IM_*PARALLELISM*` 配置非法时服务拒绝启动；agent API 非法值返回 400。
 
 **紧急回滚**：不要把生产实例直接改成并行。先在隔离实例演练。生产活跃时，admin 先调用

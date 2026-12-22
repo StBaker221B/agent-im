@@ -13681,6 +13681,15 @@ async function handleApi(req, res, url) {
       }
       patch.approval = next;
     }
+    if (body.policy?.parallelismMode !== undefined) {
+      const mode = String(body.policy.parallelismMode ?? "")
+        .trim()
+        .toLowerCase();
+      if (!["off", "production", "rollback"].includes(mode)) {
+        throw Object.assign(new Error("bad policy.parallelismMode"), { status: 400 });
+      }
+      patch.parallelismMode = mode;
+    }
     for (const key of ["autoReplay", "autoRetry"]) {
       if (body.policy?.[key] !== undefined) patch[key] = Boolean(body.policy[key]);
     }
@@ -13693,7 +13702,19 @@ async function handleApi(req, res, url) {
     }
     const updated = store.updatePolicy(patch);
     applyAutoRecoveryPolicy(host.gateway, updated);
-    return json(res, 200, { policy: updated });
+    if (patch.parallelismMode !== undefined) {
+      writeAudit({
+        kind: "parallelism_setting_updated",
+        mode: patch.parallelismMode,
+        restartRequired: true,
+        by: authUser?.id ?? "local",
+        tenantId: authUser?.tenantId ?? store.human.tenantId ?? "default",
+      });
+    }
+    return json(res, 200, {
+      policy: updated,
+      ...(patch.parallelismMode !== undefined ? { restartRequired: true } : {}),
+    });
   }
 
   if (req.method === "POST" && parts[1] === "team-templates" && parts[3] === "create" && parts.length === 4) {

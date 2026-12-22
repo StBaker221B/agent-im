@@ -50,6 +50,8 @@ test("remote org directory agents carry host/org/visibility metadata and no loca
   assert.equal(entry.status, "remote");
   assert.equal(entry.remoteHostId, "host_ubuntu");
   assert.equal(entry.remoteHostName, "ubuntu-server");
+  assert.equal(entry.templateId, "generic");
+  assert.equal(entry.templateName, "通用助手");
   assert.equal(entry.orgName, "lan-org");
   assert.equal(entry.visibility, "public");
   assert.equal(agentLocationLabel(entry), "远端 · ubuntu-server");

@@ -383,7 +383,8 @@ export default function ContactsView({ data, onDm, onNew, onBack, onNotify }) {
                     {agents.map((agent) => {
                       const name = agent.displayName || agent.name || "Agent";
                       const handle = agent.name || agent.id;
-                      const role = agent.role || agent.templateName || "Agent";
+                      const role =
+                        agent.templateName || (agent.role === "generic" ? "通用助手" : agent.role) || "Agent";
                       const visibility = visibilityLabel(agent);
                       const location = agentLocationLabel(agent, data?.nodePeers ?? [], data?.orgHosts ?? []);
                       const orgNames = uniqueList([agent.orgName, ...(agent.orgNames ?? [])]);

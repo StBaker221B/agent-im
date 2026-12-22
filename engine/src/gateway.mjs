@@ -6152,6 +6152,9 @@ export class Gateway {
   #agentToolProtected(agentId) {
     const agent = this.engine.agents.get(agentId);
     if (!agent) return true;
+    // fullAccess is an explicit admin trust decision: those agents bypass
+    // toolGate by design and must not be silently blocked in parallel mode.
+    if (agent.fullAccess) return true;
     if ((agent.toolsMode ?? "off") === "off") return true;
     return Boolean(agent.toolGate) && ["claude", "codex"].includes(agent.runtime);
   }

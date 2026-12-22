@@ -70,6 +70,7 @@ function engineProfile(agent, humanId, busMode = false) {
     parallelism: agent.parallelism ?? 1,
     toolsMode: agent.toolsMode,
     toolsEnabled: Boolean(agent.toolsEnabled),
+    fullAccess: Boolean(agent.fullAccess),
     toolGate: Boolean(agent.toolGate && !agent.fullAccess),
     canInvite: "allowlist",
     allowlist: [],

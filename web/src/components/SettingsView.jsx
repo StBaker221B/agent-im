@@ -1394,8 +1394,9 @@ export default function SettingsView({
               <h3>并行执行</h3>
               <p className="settings-note">
                 同一 Agent 可在不同房间/线程同时运行 turn（每 Agent 默认并行度 2、整机默认上限
-                4；同房间同线程仍串行）。 仅支持多会话与中断的本地 runtime
-                生效，script/远端自动降级串行。保存后需要重启 Agent IM 服务生效；紧急回滚可设
+                4；同房间同线程仍串行）。仅支持多会话与中断的本地 runtime 生效，script/远端自动降级串行。 非
+                fullAccess 的 Agent 需开启 toolGate 或关闭工具；fullAccess Agent
+                按显式信任放行（并发工具风险自担）。 保存后需要重启 Agent IM 服务生效；紧急回滚可设
                 AGENT_IM_LANE_SCHEDULER=rollback 后重启。
               </p>
               <label className="field compact">

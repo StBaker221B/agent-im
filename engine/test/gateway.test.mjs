@@ -1329,6 +1329,36 @@ test("a turn error blocks its task-bound message", async () => {
   }
 });
 
+test("requireToolGate allows fullAccess agents without toolGate", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-toolgate-fullaccess-"));
+  try {
+    const built = await setup(dir, { busMode: true, requireToolGate: true });
+    const agent = built.engine.agents.get(CLAUDE);
+    agent.toolsMode = "template";
+    agent.toolsEnabled = true;
+    agent.toolGate = false;
+    agent.fullAccess = true;
+    await built.gateway.start();
+    await waitFor(() => built.engine.rooms.has(GROUP), "room ensured");
+    const { eventId } = await built.bus.send(HUMAN, GROUP, {
+      text: "@claude-dev full access",
+      mentions: [CLAUDE],
+    });
+    await waitFor(
+      () =>
+        built.gateway
+          .inboxList({ agentId: CLAUDE })
+          .some((item) => item.eventId === eventId && item.status === "processed"),
+      "fullAccess turn processed",
+    );
+    assert.ok(built.mock.calls.length >= 1, "fullAccess agent must run");
+    await built.gateway.stop();
+    await built.bus.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("requireToolGate blocks tool-enabled unprotected runtimes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-toolgate-"));
   try {

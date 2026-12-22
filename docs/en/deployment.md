@@ -180,7 +180,7 @@ cost-budget checks, and node/queue protection. Any missing prerequisite keeps
 `/api/health.laneScheduler`. Only local runtimes supporting `multi_session && interrupt`
 can actually run more than one slot; script, remote, peer, and org runtimes lacking
 either capability degrade to 1. `/api/agents` and `/api/health` expose configured and
-effective values separately. Invalid `AGENT_IM_*PARALLELISM*` env refuses startup;
+effective values separately. Under `AGENT_IM_REQUIRE_TOOL_GATE=1`, tool-enabled agents without `toolGate` are skipped (`unprotected_tools_blocked`); `fullAccess=true` is an explicit admin trust decision that bypasses toolGate by design and is therefore allowed in production parallel mode too (the admin accepts concurrent tool side effects). Protected non-fullAccess agents still need `claude`/`codex` + `toolGate` or `toolsMode=off`. Invalid `AGENT_IM_*PARALLELISM*` env refuses startup;
 invalid agent API values return 400.
 
 **Emergency rollback**: do not enable parallelism on production directly; rehearse in an

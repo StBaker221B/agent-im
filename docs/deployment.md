@@ -175,6 +175,7 @@ npm --prefix web run build
 `/api/health.laneScheduler` 返回 `missing`/`blockedReason`。只有支持 `multi_session &&
 interrupt` 的本地 runtime 实际获得并行度；script、remote/peer/org 能力不足仍自动降级。
 `/api/agents` 与 `/api/health` 分开展示 `configuredParallelism/effectiveParallelism/featureState`。
+`AGENT_IM_REQUIRE_TOOL_GATE=1` 下，未开启 `toolGate` 且未关闭工具的 Agent 会被跳过（`unprotected_tools_blocked`）；`fullAccess=true` 是显式管理员信任决定，按设计绕过 toolGate，在生产并行中同样放行（并发工具副作用风险由管理员承担）。非 fullAccess 的受保护 Agent 仍需 `claude`/`codex` + `toolGate` 或 `toolsMode=off`。
 `AGENT_IM_*PARALLELISM*` 配置非法时服务拒绝启动；agent API 非法值返回 400。
 
 **紧急回滚**：不要把生产实例直接改成并行。先在隔离实例演练。生产活跃时，admin 先调用

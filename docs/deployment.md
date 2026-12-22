@@ -403,3 +403,4 @@ node scripts/decentralized-restore.mjs --backup backup.json --data-dir app/data 
 ## CI（Gitee Go）
 
 Gitee Go 流水线定义位于 `.workflow/pr-pipeline.yml`（PR 目标 main 触发）与 `.workflow/main-pipeline.yml`（push main 触发），使用 Node 20.10.0 执行依赖安装、脱敏扫描、lint、app/engine 测试与 web 构建。需在 Gitee「服务 → Gitee Go」关联/启用；PR 触发读取源分支最新提交的 `.workflow`。
+**Matrix Windows 安装包 WSL2 排障**：若 `start.cmd` 报 `HCS_E_SERVICE_NOT_AVAILABLE` 或 `wsl --import` 失败：以管理员运行安装目录下 `enable-wsl.cmd`（启用 WSL 与 Virtual Machine Platform、设置 hypervisorlaunchtype auto、安装 WSL2 内核），重启 Windows；确认 BIOS/UEFI 已开启 Intel VT-x/AMD-V；若当前 Windows 运行在虚拟机内，请在宿主虚拟机设置中开启嵌套虚拟化；重启后用 `wsl --status` 与 `systeminfo` 的 Hyper-V Requirements 复核。原始错误写入 `app/data/wsl-error.txt`。

@@ -34,9 +34,16 @@ function fail(message, details = "") {
 
 function decodeOutput(buffer) {
   if (!buffer || !buffer.length) return "";
-  // wsl.exe --list emits UTF-16LE; commands emit UTF-8.
-  const utf16 = buffer.length > 1 && buffer[1] === 0;
-  return (utf16 ? buffer.toString("utf16le") : buffer.toString("utf8")).replace(/\0/g, "");
+  // Force UTF-8 from wsl.exe when supported (WSL_UTF8=1); older builds may
+  // still emit UTF-16LE, so detect null bytes in the odd positions as fallback.
+  const sample = buffer.subarray(0, Math.min(buffer.length, 512));
+  let oddNulls = 0;
+  for (let i = 1; i < sample.length; i += 2) if (sample[i] === 0) oddNulls += 1;
+  const hasBom = sample.length >= 2 && sample[0] === 0xff && sample[1] === 0xfe;
+  const utf16 = hasBom || (sample.length >= 4 && oddNulls >= Math.ceil(sample.length / 4));
+  return (utf16 ? buffer.toString("utf16le") : buffer.toString("utf8"))
+    .replace(/^\uFEFF/, "")
+    .replace(/\0/g, "");
 }
 
 function runWsl(args, options = {}) {
@@ -45,6 +52,7 @@ function runWsl(args, options = {}) {
     timeout: options.timeout ?? 30_000,
     windowsHide: true,
     input: options.input,
+    env: { ...process.env, WSL_UTF8: "1" },
   });
 }
 
@@ -53,9 +61,30 @@ function outputOf(result) {
 }
 
 function wslHelp(reason) {
+  const detail = String(reason ?? "").trim();
+  const virtualizationUnavailable =
+    /HCS_E_SERVICE_NOT_AVAILABLE|HCS_E_HYPERV_NOT_INSTALLED|HCS_E_OPERATION_SYSTEM_SETUP|无法检测嵌套虚拟化|nested virtualization|hypervisor/i.test(
+      detail,
+    );
+  if (virtualizationUnavailable) {
+    return [
+      "WSL2 virtual machine support is not available on this PC.",
+      "",
+      "WSL is installed, but the Hyper-V Host Compute Service (HCS) needed by WSL2 is unavailable.",
+      "Typical causes: Virtual Machine Platform / Hyper-V is not enabled, BIOS/UEFI virtualization",
+      "(Intel VT-x or AMD-V) is disabled, or this Windows is a VM without nested virtualization enabled.",
+      "",
+      "Please follow these steps:",
+      "  1. Run enable-wsl.cmd in the install directory as Administrator (enables WSL + Virtual",
+      "     Machine Platform and installs the WSL2 kernel), then reboot Windows;",
+      "  2. Enable Intel VT-x / AMD-V (SVM) in BIOS/UEFI;",
+      "  3. If this Windows runs inside a VM, enable nested virtualization in the host VM settings;",
+      "  4. After reboot check `wsl --status` and `systeminfo` (Hyper-V requirements), then run start.cmd again.",
+      "",
+      "Details were saved to app\\data\\wsl-error.txt.",
+    ].join("\n");
+  }
   return [
-    `Cannot use WSL2: ${reason}`,
-    "",
     "Matrix mode needs WSL2 to run the bundled Tuwunel homeserver. Please follow these steps:",
     "  1. Open PowerShell as Administrator;",
     "  2. Run: wsl --install --no-distribution",
@@ -65,6 +94,8 @@ function wslHelp(reason) {
     "",
     "You can also double-click enable-wsl.cmd in the install directory (it requests administrator rights).",
     "If WSL is installed but still fails, run `wsl --status` for details.",
+    "",
+    `WSL output: ${detail}`,
   ].join("\n");
 }
 

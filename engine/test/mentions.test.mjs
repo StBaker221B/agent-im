@@ -128,3 +128,31 @@ test("display names colliding with a duplicated localpart are ambiguous too", ()
   assert.deepEqual(parseMentionIds("@admin hi", members, opts), []);
   assert.deepEqual(parseMentionIds("@one hi", members, opts), ["@admin:a.test"]);
 });
+
+test("explicit-shaped tokens do not leak a bare-alias prefix and can still resolve a colon display name", () => {
+  const members = ["@alice:a.test", "@bob:a.test", "@admin:x.test", "@admin:y.test"];
+  const names = {
+    "@alice:a.test": "Alice",
+    "@bob:a.test": "Bob",
+    "@admin:x.test": "foo:bar",
+    "@admin:y.test": "other",
+  };
+  const opts = { localpartOf, displayNameOf: (id) => names[id] ?? localpartOf(id), agentOf: () => null };
+  assert.deepEqual(
+    parseMentionIds("@alice:stranger.test hi", members, opts),
+    [],
+    "non-member explicit token must not hit the bare @alice alias",
+  );
+  assert.deepEqual(parseMentionIds("@foo:bar hi", members, opts), ["@admin:x.test"]);
+  assert.deepEqual(parseMentionIds("@all:stranger.test hi", members, { ...opts, includeAll: true }), []);
+  assert.deepEqual(
+    parseMentionIds("@all:x.test hey", ["@all:x.test", "@bob:a.test"], {
+      localpartOf,
+      displayNameOf: localpartOf,
+      agentOf: () => null,
+      includeAll: true,
+    }),
+    ["@all:x.test"],
+    "an explicit member called all:server is not a broadcast",
+  );
+});

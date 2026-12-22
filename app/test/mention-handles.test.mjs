@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mentionTokenFor } from "../../web/src/lib/mention-handles.js";
+import { mentionHighlightNames, mentionTokenFor } from "../../web/src/lib/mention-handles.js";
 
 const winAdmin = {
   id: "@admin:wdpc00066.agentim.lan",
@@ -45,4 +45,34 @@ test("a display name that collides with some localpart is not used as a handle",
 test("@all candidate keeps the @all token", () => {
   const all = { id: "__all__", name: "all", displayName: "全员", kind: "mention-all" };
   assert.equal(mentionTokenFor(all, [winAdmin, ubuntuAdmin]), "@all");
+});
+
+test("a real member whose localpart or display name is all never emits the reserved @all", () => {
+  const other = { id: "@bob:a.test", name: "bob", displayName: "Bob" };
+  const localAll = { id: "@all:a.test", name: "all", displayName: "All Person" };
+  assert.equal(mentionTokenFor(localAll, [localAll, other]), "@All Person");
+  const displayAll = { id: "@all:a.test", name: "all", displayName: "all" };
+  assert.equal(mentionTokenFor(displayAll, [displayAll, other]), "@all:a.test");
+});
+
+test("display name colliding with another member's role alias falls back to the Matrix ID", () => {
+  const a = { id: "@admin:a.test", name: "admin", displayName: "one" };
+  const b = { id: "@admin:b.test", name: "admin", displayName: "reviewer" };
+  const c = { id: "@rev:a.test", name: "rev", displayName: "Rev", role: "reviewer" };
+  assert.equal(mentionTokenFor(b, [a, b, c]), "@admin:b.test");
+});
+
+test("highlight names include the id-derived localpart, display name and roles", () => {
+  const names = mentionHighlightNames([
+    { id: "@alice:a.test", name: "Alice", displayName: "Alice W", role: "coder", roles: ["reviewer"] },
+  ]);
+  for (const expected of ["Alice", "Alice W", "coder", "reviewer", "alice", "alice:a.test"]) {
+    assert.ok(names.includes(expected), expected);
+  }
+});
+
+test("an MXID-shaped unique display name is emitted and can be resolved as an alias", () => {
+  const a = { id: "@admin:a.test", name: "admin", displayName: "foo:bar" };
+  const b = { id: "@admin:b.test", name: "admin", displayName: "other" };
+  assert.equal(mentionTokenFor(a, [a, b]), "@foo:bar");
 });

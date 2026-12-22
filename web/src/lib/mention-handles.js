@@ -1,7 +1,9 @@
-// Pick a mention token that engine/src/mentions.mjs resolves unambiguously.
-// A localpart is usable only when exactly one room member claims it. A display
-// name is usable only when it is unique and does not collide with any
-// member's localpart. Otherwise fall back to the explicit Matrix ID.
+// Pick mention tokens that engine/src/mentions.mjs resolves unambiguously.
+// A localpart is usable only when exactly one room member claims it and it is
+// not the reserved `all` broadcast. A display name is usable only when it is
+// unique, is not `all`, and does not collide with any localpart or with
+// another member's display-name/role alias. Otherwise fall back to the
+// explicit Matrix ID.
 
 export function mentionLocalpart(id) {
   return String(id ?? "")
@@ -9,38 +11,75 @@ export function mentionLocalpart(id) {
     .split(":")[0];
 }
 
+function normalize(value) {
+  return String(value ?? "")
+    .trim()
+    .toLowerCase();
+}
+
+function claimKeys(member) {
+  const keys = new Set();
+  const add = (value) => {
+    const key = normalize(value);
+    if (key) keys.add(key);
+  };
+  add(member?.displayName);
+  add(member?.role);
+  if (Array.isArray(member?.roles)) {
+    for (const role of member.roles) add(role);
+  }
+  return keys;
+}
+
+export function mentionHighlightNames(members = []) {
+  const list = Array.isArray(members) ? members : [];
+  const names = new Set();
+  const add = (value) => {
+    const name = String(value ?? "").trim();
+    if (name) names.add(name);
+  };
+  for (const member of list) {
+    const id = String(member?.id ?? member?.matrixId ?? "");
+    add(member?.name);
+    add(member?.displayName);
+    if (member?.role && member.role !== "generic") add(member.role);
+    if (Array.isArray(member?.roles)) {
+      for (const role of member.roles) if (role && role !== "generic") add(role);
+    }
+    add(mentionLocalpart(id));
+    add(id.replace(/^@/, ""));
+  }
+  return [...names];
+}
+
 export function mentionTokenFor(member, members = []) {
   if (!member) return "@";
   if (member.kind === "mention-all" || member.id === "__all__") return "@all";
   const list = Array.isArray(members) ? members : [];
   const memberId = String(member.id ?? member.matrixId ?? "");
-  const memberLocalpart = mentionLocalpart(memberId).trim().toLowerCase();
+  const memberLocalpart = normalize(mentionLocalpart(memberId));
   const localpartCounts = new Map();
+  const localparts = new Set();
   for (const item of list) {
-    const key = mentionLocalpart(item?.id ?? item?.matrixId ?? "")
-      .trim()
-      .toLowerCase();
-    if (key) localpartCounts.set(key, (localpartCounts.get(key) ?? 0) + 1);
+    const key = normalize(mentionLocalpart(item?.id ?? item?.matrixId ?? ""));
+    if (!key) continue;
+    localparts.add(key);
+    localpartCounts.set(key, (localpartCounts.get(key) ?? 0) + 1);
   }
-  if (memberLocalpart && localpartCounts.get(memberLocalpart) === 1) {
+  // `@all` is reserved for the broadcast candidate; never emit it for a
+  // real member whose localpart happens to be `all`.
+  if (memberLocalpart && memberLocalpart !== "all" && localpartCounts.get(memberLocalpart) === 1) {
     return `@${mentionLocalpart(memberId)}`;
   }
   const displayName = String(member.displayName ?? "").trim();
-  const nameKey = displayName.toLowerCase();
-  if (nameKey) {
-    const sameName = list.filter(
-      (item) =>
-        String(item?.displayName ?? "")
-          .trim()
-          .toLowerCase() === nameKey,
-    ).length;
-    const collidesWithLocalpart = list.some(
-      (item) =>
-        mentionLocalpart(item?.id ?? item?.matrixId ?? "")
-          .trim()
-          .toLowerCase() === nameKey,
-    );
-    if (sameName === 1 && !collidesWithLocalpart) return `@${displayName}`;
+  const nameKey = normalize(displayName);
+  if (nameKey && nameKey !== "all" && !localparts.has(nameKey)) {
+    const targetId = String(member.id ?? member.matrixId ?? "");
+    const otherClaims = list.some((item) => {
+      const id = String(item?.id ?? item?.matrixId ?? "");
+      return id !== targetId && claimKeys(item).has(nameKey);
+    });
+    if (!otherClaims) return `@${displayName}`;
   }
   return memberId.startsWith("@") ? memberId : `@${memberId}`;
 }

@@ -17,7 +17,7 @@ import { CHAT_EMOJIS, insertEmojiAt } from "../emoji-input.mjs";
 import { uploadHint } from "../upload-meta.mjs";
 import { emojiOnlyClass } from "../emoji-only.mjs";
 import { readRoomDraft, writeRoomDraft } from "../room-drafts.mjs";
-import { mentionTokenFor } from "../lib/mention-handles";
+import { mentionHighlightNames, mentionTokenFor } from "../lib/mention-handles";
 import ImageLightbox from "./ImageLightbox";
 
 const MAX_ATTACHMENTS = 9;
@@ -408,14 +408,7 @@ export default function ChatView({
     return ids.filter((id) => messageById.has(id));
   }, [room, messageById]);
   const mentionPattern = useMemo(() => {
-    const names = members
-      .flatMap((m) => [
-        m.name,
-        m.displayName,
-        m.role === "generic" ? null : m.role,
-        m.id ? String(m.id).replace(/^@/, "") : null,
-      ])
-      .filter(Boolean)
+    const names = mentionHighlightNames(members)
       .map(escapeRegExp)
       .sort((a, b) => b.length - a.length);
     if (room?.kind !== "dm") names.unshift("all");

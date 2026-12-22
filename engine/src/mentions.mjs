@@ -106,7 +106,16 @@ export function parseMentionIds(
     const re = new RegExp(`@(${aliases.join("|")})(?![\\p{L}\\p{N}._=-])`, "giu");
     for (const m of withoutExplicitIds.matchAll(re)) add(byAlias.get(m[1].toLowerCase()));
   }
-  // Explicit Matrix IDs remain accepted even if no alias was indexed.
-  for (const id of explicitIds) add(id);
+  // Explicit Matrix IDs resolve to that member. If no member has that ID, the
+  // same token may still be a unique display-name/role alias (for example a
+  // display name that contains ":"); do not leak its prefix to a bare alias.
+  for (const id of explicitIds) {
+    if (memberSet.has(id)) {
+      add(id);
+      continue;
+    }
+    const aliasTarget = byAlias.get(id.slice(1).toLowerCase());
+    if (aliasTarget) add(aliasTarget);
+  }
   return out;
 }

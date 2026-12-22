@@ -1136,7 +1136,6 @@ async function startServerFixture(
   } = {},
 ) {
   const dataDir = mkdtempSync(join(tmpdir(), "agentim-exp-server-"));
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const matrix = await startFakeMatrix(t);
   writeServerFixture(dataDir, matrix.port, { legacyMirror });
   if (corruptLedger || terminalTask) {
@@ -1180,7 +1179,28 @@ async function startServerFixture(
   }
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
-  const child = spawn(process.execPath, [serverScript, "--port", String(port)], {
+  let child = null;
+  t.after(async () => {
+    if (child && child.exitCode === null) {
+      child.kill();
+      await new Promise((resolveExit) => {
+        const timer = setTimeout(() => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // already gone
+          }
+          resolveExit();
+        }, 3000);
+        child.once("exit", () => {
+          clearTimeout(timer);
+          resolveExit();
+        });
+      });
+    }
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  child = spawn(process.execPath, [serverScript, "--port", String(port)], {
     env: {
       ...process.env,
       AGENT_IM_DATA_DIR: dataDir,
@@ -1200,15 +1220,6 @@ async function startServerFixture(
   });
   child.stderr.on("data", (chunk) => {
     logs += chunk;
-  });
-  t.after(async () => {
-    if (child.exitCode === null) {
-      child.kill();
-      await new Promise((resolveExit) => {
-        child.once("exit", resolveExit);
-        setTimeout(resolveExit, 2000);
-      });
-    }
   });
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {

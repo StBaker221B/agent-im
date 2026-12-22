@@ -84,6 +84,7 @@ test("onboarding installs role skills, injects first-run prompt, completes and i
     const prompt = composeSystemPrompt(agent);
     assert.match(prompt, /核心隐私与安全规范|核心质量与检视规范/);
     assert.match(prompt, /初始化 \/ Onboarding（待完成）/);
+    assert.match(prompt, /独立.*git worktree 与任务分支/);
     const completed = completeAgentOnboarding(agent);
     assert.equal(completed.status, "completed");
     agent.onboarding = completed;

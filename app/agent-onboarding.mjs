@@ -87,6 +87,7 @@ function checklistMd(agent, template, record) {
 - [ ] 阅读角色卡、核心知识包（协作 / 隐私与安全 / 质量与检视）
 - [ ] 确认技能文件存在且可读取
 - [ ] 检查工作目录、可用工具和权限范围符合角色
+- [ ] 确认自己的工作空间 / 每任务独立 worktree 用法（不改 main checkout、不共用 worktree）
 - [ ] 阅读团队/部署策略（如存在：本目录 AGENTS.md、knowledge/ 或项目文档）
 - [ ] 向管理员简要回报：角色、已安装技能、环境/工具检查结果
 

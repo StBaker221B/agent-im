@@ -1,5 +1,6 @@
 # 自动经验积累与知识反哺（R-KNOWLEDGE-01）设计稿
 
+- **实现状态（2026-12-22 同步）**：MVP S1 已合入 main（PR #46）；S2 触发接线 PR #48 进行中（固定 SHA `6b41ee1`，待 CI/复测）；S3 注入/API/镜像未开始；功能默认关闭（`AGENT_IM_LEARNING=0`）。
 - 状态：**设计评审稿 v2（2026-12-20）**；只新增本设计文档，未改产品代码。按 admin 2026-12-20「先做好设计，实现还不急」与 @rsi-lead 派发口径输出。v2 针对独立复核（固定 SHA `96434ea2`，CHANGES）闭环 3 项阻断：① 佐证独立性——按来源主体/独立产物定义不可自举的佐证（§5.1、§7.2–§7.4、§8.4、T-EXP-02/06）；② catch-up 分页游标与水位——只有完整扫描成功后才推进 `lastHandoffAt`（§5.2 meta、§6.2、T-EXP-07）；③ 事件权威/压缩基线与稳定来源引用——checkpoint+WAL 后缀重放、`version/baseVersion/epoch`、旧日志禁止重放、崩溃边界与业务稳定引用（§5.1–§5.2、§6.1、§6.3、T-EXP-17）。
 - 角色与任务：architect（@rsi-designer）；需求/评审 @rsi-lead；实现 @rsi-coder（待拆）；独立设计复核 @rsi-reviewer；拍板 @admin。
 - 基线：基于 `main` `ba3f3c75` 新建分支 `docs/knowledge-learning-design`，**仅新增本文件**（一份设计稿一个 PR）。

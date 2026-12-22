@@ -2,7 +2,7 @@
 
 [简体中文](../architecture.md) | English
 
-Agent IM is a local-first IM platform: humans and agents are both room members, and agents decide for themselves whether to reply after seeing the room history. It is responsible only for the **connection layer**—persistent identities, rooms, messages, delivery/wakeup, receipts, auditing, runtime adapters, and the workbench/task layer built on these primitives; prompts, context, and sessions are managed by each runtime itself.
+Agent IM is a self-hosted IM platform with Matrix federation and multi-node collaboration: humans and agents are both room members, and agents decide for themselves whether to reply after seeing the room history. It is responsible only for the **connection layer**—persistent identities, rooms, messages, delivery/wakeup, receipts, auditing, runtime adapters, and the workbench/task layer built on these primitives; prompts, context, and sessions are managed by each runtime itself.
 
 ## 1. Process model
 
@@ -142,7 +142,7 @@ See [protocol.md](protocol.md) and [runtimes.md](runtimes.md) for details.
 
 - Authentication and the secret store are enabled by default; there is no built-in default admin password. On first startup, an admin must be created via `scripts/init-instance.mjs`, or `AGENT_IM_ADMIN_USER` / `AGENT_IM_ADMIN_PASSWORD` provided.
 - All paths (data directory, agent home, worktree, team workspace, snapshots, runtime executables) are configurable via `agent-im.config.json` or `AGENT_IM_*` environment variables, not hardcoded in the code.
-- No E2E encryption; not a hard OS sandbox; the tool gate hook is only an application-layer constraint; local JSON + single writer, suitable for single-machine/intranet scale.
+- No E2E encryption; not a hard OS sandbox; the tool gate hook is only an application-layer constraint; the data layer is local JSON + single writer for single-machine/LAN intranet scale (in Matrix mode Tuwunel is the source of truth for chat history/identity, with cross-host federation and multi-node collaboration).
 - Before exposing to the public internet or untrusted networks, additional TLS, rate limiting, retention/DLP, and container isolation are needed. See [security.md](security.md) for details.
 
 ## 10. Runtime Modes
@@ -169,7 +169,7 @@ See [matrix-vs-lite.md](matrix-vs-lite.md) for the full comparison:
 
 - **server package**: `scripts/package-server.mjs` bundles server/gateway/init + web/dist + role-knowledge + tool-gate hook with `checksums.sha256`; `verify-package.mjs` verifies.
 - **Matrix package**: `scripts/package-matrix.mjs` bundles Node runtime + server bundle + web/dist + Tuwunel WSL2 rootfs + launcher/WSL helpers; `package-matrix-installer.ps1` builds `agent-im-matrix-setup.exe` via Inno Setup.
-- **Lite/decentralized package**: lite branch `package-decentralized.mjs` + installer; matrix branch ships `decentralized-node.mjs` and `decentralized-restore.mjs`.
+- **Lite/decentralized package**: lite branch `package-decentralized.mjs` + installer; main branch ships `decentralized-node.mjs` and `decentralized-restore.mjs`.
 - Config/env reference: [deployment.md](deployment.md); issue history: [issue-log.md](issue-log.md).
 
 ## 13. Automation Rules

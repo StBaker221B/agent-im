@@ -358,7 +358,7 @@ node scripts/init-instance.mjs --server-name node-a.agentim.lan \
 
 ## 16. Lite / standalone 去中心化模式与打包
 
-Matrix 分支内置 standalone 去中心化 host 的启动与恢复入口（正式 Lite 便携发行使用 `lite` 分支的 UI/打包器；完整对照见 [matrix-vs-lite.md](matrix-vs-lite.md)）：
+main 分支内置 standalone 去中心化 host 的启动与恢复入口（正式 Lite 便携发行使用 `lite` 分支的 UI/打包器；完整对照见 [matrix-vs-lite.md](matrix-vs-lite.md)）：
 
 ```bash
 # 启动 standalone host（无需 Matrix/Tuwunel）

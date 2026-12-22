@@ -1,5 +1,6 @@
 # 系统/控制身份（R-CONTROL-IDENTITY-01）设计稿
 
+- **实现状态（2026-12-22 同步）**：S1/S2/S2b 已合入 main（PR #40/#43/#44）；S3 前端/UI 待排期。目标实例需 admin 运行 `scripts/system-identity.mjs init` 并重启后启用（8791 当前尚未初始化，控制消息仍走 legacy admin 发送）。
 - 状态：**设计评审稿 v4（2026-12-20）**；只写设计文档，未改产品代码。v2 回应 v1（`7f495d6b`）；v3 回应 v2（`20580ef3`）；v4 回应 v3（`41827738`）复核的 2 项 P1：见下方「修订记录」。
 - 角色与任务：architect（@rsi-designer）；需求/评审 @rsi-lead；实现 @rsi-coder；独立复核 @rsi-reviewer；拍板 @admin。
 - 基线：基于 `main` `1e5c1b9`（含 #32 #33 #34）新建分支 `docs/control-identity`，**仅新增本文件**；`R-CONTROL-IDENTITY-01` 由 PR #35 登记到 `docs/requirements.md` §8/§14 与 `docs/en/requirements.md`，本稿按该需求卡与 admin 2026-12-20 的确认口径设计。

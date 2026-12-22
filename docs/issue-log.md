@@ -2,7 +2,7 @@
 
 简体中文 | [English](en/issue-log.md)
 
-> 目的：把开发、联调、实机暴力测试中发现过的问题、根因、修复方法、验证方式沉淀下来，作为以后修改代码/文档/环境的参考。新问题请追加条目（含现象、根因、修复、验证/提交号、是否影响 Matrix/Lite）。当前基线日期：2026-12-18。
+> 目的：把开发、联调、实机暴力测试中发现过的问题、根因、修复方法、验证方式沉淀下来，作为以后修改代码/文档/环境的参考。新问题请追加条目（含现象、根因、修复、验证/提交号、是否影响 Matrix/Lite）。当前基线日期：2026-12-22。
 
 ## 1. 使用说明
 
@@ -553,3 +553,6 @@
 - **DM 删除与重复创建修复（2026-12-22，分支 `fix/dm-rooms`）**：① 删除/退出私聊报 403 `cannot remove the service human from this room`：`removeHumanMemberLocked` 把 `store.human.id` 当作独立 service human 禁止离开；Web Setup 后 master 即 store.human，改为允许本人（actor 与 memberId 相同）离开，并在私聊最后一名人类离开时删除该 DM 而不是留下已暂停空壳。② 同一对象连点「私聊」会并发创建多个 DM 房间（3 个 DM 在 42ms 内创建）：`createDm` 的存在性检查在 await `admin.createRoom` 之前，并发请求全部穿透；改为按 `caller|target` 使用 `createKeyedSerialQueue` 串行包装 `createDm`，并在发现重复旧 DM 时保留最早一个、删除多余；前端 `handleCreateDm` 增加同目标 in-flight promise 去重，创建返回后先乐观插入 room 立即打开（不再等 bootstrap）。回归：`app/test/chat-room-dm-functional.test.mjs` 增加并发创建只产生一个 DM、以及 master 离开 DM 后房间被删除的断言；测试通过，web 构建通过。
 
 - **所有角色的工作区/worktree 通用规范（2026-12-22，分支 `feat/role-workspace-worktree`）**：按 admin 要求固化安全操作方式：`app/role-knowledge/core-collaboration.md` 新增「工作区与 worktree（所有角色）」——每个 Agent 只在自己的工作空间工作、每任务在自己的工作空间下创建/使用独立 git worktree 与任务分支、不直接改 main checkout、不共用 worktree、产物放自己的工作空间、不自行合并/部署；`app/role-templates.mjs` 的角色卡渲染对非 generic 角色追加「工作区规范」并升级 `ROLE_TEMPLATE_VERSION` 为 `2026-12-22.1`；onboarding 默认 AGENTS.md/清单加入该规则；`docs/requirements.md` §11（中英）同步说明；新增 `role-knowledge.test.mjs` 全角色覆盖测试。验证：role-knowledge/role-onboarding/team-templates 14/14 通过。
+
+- **2026-12-21/22 合并与状态同步（main `ed6c5be`）**：PR #36（`66e7197` R-UI-ROWMENU-01）、#38（`4e2e664` R-UI-CMD-01）、#39（`ba3f3c7` R-UI-DRAFT-01）、#40/#43/#44（R-CONTROL-IDENTITY-01 S1/S2/S2b）、#45（状态记录）、#46/#47（R-KNOWLEDGE-01 S1 实现与验收记录）、#49（`ed6c5be` mentions 重名 localpart 歧义修复）已依次合并 main；PR #48（R-KNOWLEDGE-01 S2）open，2026-12-22 复测 CHANGES 修复后推固定 SHA `6b41ee1` 待复测；分支 `docs/three-pane-design`（R-UI-THREEPANE-01 设计稿 v1.2，`7935053`）已获 rsi-reviewer APPROVE、待 admin 合并；`feat/decision-invalidation`（R-DECISION-INVALIDATE-01）实现中。文档同步：补齐英文版缺失的 2026-12-21/22 条目；修正 main 文档中“matrix 分支”旧称谓、测试基线（2026-12-22 实测 app 835 用例、engine 272 用例）、§14 状态表与设计稿实现状态；8791 已于 2026-12-22 12:48 重启加载 main `ed6c5be`（此前“生产仍 `30eb567`”说明作废），8790 以实际部署为准。
+- **PR #49 mentions 重名 localpart 修复（2026-12-22，`ed6c5be`）**：现象：不同主机的同名 localpart（如两个 `@admin`）按先到先得解析，`@admin` 可能静默指向错误成员或消息发送者自身；显示名/别名与显式 MXID 也可能被部分匹配。处理：`engine/src/mentions.mjs` 将重复 localpart 视为歧义并丢弃（不猜测），冲突字符串不再作为显示名回退；`web/src/lib/mention-handles.js` 与 `ChatView.jsx` 在 localpart 冲突时展示/插入显示名（否则显式 MXID），保留 `@all` 且不把真实成员名当广播；显式 MXID 先掩码再做别名匹配，避免 `@localpart:server` 误命中裸别名；补充 `engine/test/mentions.test.mjs`、`app/test/mention-handles.test.mjs` 回归。已合并 main `ed6c5be`；8791 已重启生效（8790 以实际部署为准）。

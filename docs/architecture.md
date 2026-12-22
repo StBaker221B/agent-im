@@ -2,7 +2,7 @@
 
 简体中文 | [English](en/architecture.md)
 
-Agent IM 是一个本地优先的 IM 平台：人类和 agent 都是房间成员，agent 看到房间历史后自行决定是否回复。它只负责 **连接层**——持久身份、房间、消息、投递/唤醒、回执、审计、runtime adapter，以及基于这些原语的工作台/任务层；prompt、上下文和 session 归各 runtime 自己管理。
+Agent IM 是一个可自托管、支持 Matrix 联邦与多节点协作的 IM 平台：人类和 agent 都是房间成员，agent 看到房间历史后自行决定是否回复。它只负责 **连接层**——持久身份、房间、消息、投递/唤醒、回执、审计、runtime adapter，以及基于这些原语的工作台/任务层；prompt、上下文和 session 归各 runtime 自己管理。
 
 ## 1. 进程模型
 
@@ -142,7 +142,7 @@ Matrix homeserver（默认 127.0.0.1:8008，如 Tuwunel）
 
 - 默认开启认证与 secret store；不内置默认管理员密码，首次启动必须通过 `scripts/init-instance.mjs` 创建管理员，或提供 `AGENT_IM_ADMIN_USER` / `AGENT_IM_ADMIN_PASSWORD`。
 - 所有路径（数据目录、agent home、worktree、团队工作区、快照、runtime 可执行文件）都可以通过 `agent-im.config.json` 或 `AGENT_IM_*` 环境变量配置，不写死在代码里。
-- 无 E2E 加密；不是硬 OS 沙箱；工具门禁 hook 只是应用层约束；本地 JSON + 单写者，适合单机/内网规模。
+- 无 E2E 加密；不是硬 OS 沙箱；工具门禁 hook 只是应用层约束；数据层为本地 JSON + 单写者，面向单机/局域网内网规模（Matrix 模式下聊天历史/身份以 Tuwunel 为真相来源，可跨主机联邦与多节点协作）。
 - 面向公网或不可信网络前需要额外的 TLS、限流、retention/DLP 与容器隔离。详见 [security.md](security.md)。
 
 ## 10. 运行模式
@@ -171,7 +171,7 @@ Agent IM 支持多种部署形态，详细对照见 [matrix-vs-lite.md](matrix-v
 
 - **server package**：`scripts/package-server.mjs` 用 rolldown 打包 server/gateway/init + web/dist + role-knowledge + tool-gate hook，生成 `checksums.sha256`，`verify-package.mjs` 校验。
 - **Matrix package**：`scripts/package-matrix.mjs` 打包 Node runtime + server bundle + web/dist + Tuwunel WSL2 rootfs + 启动/WSL 辅助脚本；`package-matrix-installer.ps1` 用 Inno Setup 生成 `agent-im-matrix-setup.exe`。
-- **Lite/decentralized package**：lite 分支 `package-decentralized.mjs` + `package-decentralized-installer.ps1`；matrix 分支提供 `scripts/decentralized-node.mjs` 与 `decentralized-restore.mjs` 作为 standalone 启动/恢复入口。
+- **Lite/decentralized package**：lite 分支 `package-decentralized.mjs` + `package-decentralized-installer.ps1`；main 分支提供 `scripts/decentralized-node.mjs` 与 `decentralized-restore.mjs` 作为 standalone 启动/恢复入口。
 - 所有路径/端口/环境变量配置见 [deployment.md](deployment.md)；问题与修复历史见 [issue-log.md](issue-log.md)。
 
 ## 13. 自动化规则

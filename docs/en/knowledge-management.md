@@ -77,7 +77,7 @@
 
 - Private knowledge/identity files live under `app/data/` and are included in backups and data-dir migration; `role-knowledge` lives in the app code directory and ships with the deployment/installer.
 - Soft-deleting an agent keeps its agent home (including knowledge) on disk; restore reuses it; delete `agents/<name>/` manually for complete removal.
-- Lite/decentralized mode (matrix branch `decentralized-node.mjs` / lite branch) does not use Matrix agent homes; knowledge injection is used by the Matrix app `app/store.mjs`; shared `role-knowledge` ships with packages.
+- Lite/decentralized mode (main branch `decentralized-node.mjs` / lite branch) does not use Matrix agent homes; knowledge injection is used by the Matrix app `app/store.mjs`; shared `role-knowledge` ships with packages.
 
 ### 4.6 Knowledge management page/API and handoff archive (implemented 2026-12-19)
 

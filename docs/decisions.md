@@ -127,7 +127,7 @@
 
 ## ADR-020 Matrix 与 Lite（去中心化）双模式并存
 
-- 决策：Matrix 分支作为主线，提供 Matrix/Tuwunel 模式 + 内嵌 org-network + 完整 React UI + 管理/运维/peer/runtime-host；同时在 matrix 分支保留 standalone `scripts/decentralized-node.mjs`、`scripts/decentralized-restore.mjs` 与 `web/decentralized` 轻量 UI，默认托管 `web/decentralized`。lite 分支维护去中心化便携 React UI 与 `package:decentralized`/安装器；两模式通过 [matrix-vs-lite.md](matrix-vs-lite.md) 明确能力/数据/选型边界，不直接混用数据目录。
+- 决策：Matrix 模式作为主线（2026-12-19 起合入 `main` 分支；旧中心化主线保留为 `centralized` 分支与 tag `centralized-final-2026-12-19`），提供 Matrix/Tuwunel 模式 + 内嵌 org-network + 完整 React UI + 管理/运维/peer/runtime-host；同时在 matrix 分支保留 standalone `scripts/decentralized-node.mjs`、`scripts/decentralized-restore.mjs` 与 `web/decentralized` 轻量 UI，默认托管 `web/decentralized`。lite 分支维护去中心化便携 React UI 与 `package:decentralized`/安装器；两模式通过 [matrix-vs-lite.md](matrix-vs-lite.md) 明确能力/数据/选型边界，不直接混用数据目录。
 - 理由：同时满足“完整 Matrix 组织协作平台”和“零依赖便携去中心化节点”两类使用场景；文档与维护按模式区分，避免把 Matrix 能力误写到 Lite 或把 Lite 打包脚本缺失当作隐藏行为。
 - 代价：共享代码（协议/知识库/runtime/toolgate）改动需考虑两边验证；两套 UI（React vs static decentralized）与数据模型存在差异，迁移需按模式备份/恢复。
 

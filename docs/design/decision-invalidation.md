@@ -1,5 +1,6 @@
 # 决策显式失效（R-DECISION-INVALIDATE-01）设计稿
 
+- **实现状态（2026-12-22 同步）**：rsi-coder 在分支 `feat/decision-invalidation` 实现中（本地提交 `c0f33f4`，待推送/独立复核/合并）。
 - 状态：**设计评审稿 v4（已按 @rsi-reviewer 2026-12-20 三轮复核意见修订：v2 修 4 项原阻断；v3 修 `approve-tool` 3 项缺口；v4 修 runtime 并发与 PATCH 入口 2 项阻断）**；只写设计文档，未改产品代码。
 - v2 修订摘要（回应 REQUEST CHANGES 第 1 轮）：① 移除 500 条裁剪，记录保留期与源消息一致（§4.4）；② `approve-tool` 纳入同一回答状态机、解析目标 `messageId`，覆盖两种先后顺序（§5.3.1）；③ 用「单提交点 + 事务 outbox + 读侧守卫」取代「两次写 + 启动对账」（§5.4）；④ `answered` 作为脱敏共享状态随消息返回，多人类房间一致且不可再操作（§4.5、§8）。
 - v3 修订摘要（回应 REQUEST CHANGES 第 2 轮，均落在 `approve-tool` 契约）：⑤ `messageId` 改为**必填**，删除窗口扫描/「找不到候选=无卡片」的隐式授权；无卡片授权走现有 admin 配置入口 `PATCH /api/agents/:id` 的 `approvedTools`（§5.3.1）；⑥ 幂等重试改为**纯回放**，不再回补 `approvedTools`，不复活已被撤销的工具权限；⑦ 新增 `decisionOutbox.runtimeSync` 持久待办 + 幂等 reconcile，确保 `host.updateAgent` 最终与账本/`approvedTools` 一致；确认消息与授权持久化解耦（§4.1、§5.3.1、§5.4.2）。

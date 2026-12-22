@@ -79,7 +79,7 @@
 
 - 私有知识/身份文件位于 `app/data/`，随备份（`/api/admin/backup`、`backups/`）与数据目录迁移一起保留；`role-knowledge` 位于应用代码目录，不随 `app/data` 备份，由部署/安装包提供。
 - 软删除 agent（`DELETE /api/agents/:id`）只隐藏/退出房间，agent home（含 knowledge）仍在磁盘上，恢复 agent 后可继续使用；如需彻底删除请手动清理 `agents/<name>/` 目录。
-- Lite/去中心化模式（matrix 分支的 `decentralized-node.mjs` / lite 分支便携包）不包含 `app/data/agents/<name>` 这套 Matrix agent home 机制，知识注入逻辑仅通过 `app/store.mjs` 在 Matrix app 中使用；共享的 `role-knowledge` 仍随包分发。
+- Lite/去中心化模式（main 分支的 `decentralized-node.mjs` / lite 分支便携包）不包含 `app/data/agents/<name>` 这套 Matrix agent home 机制，知识注入逻辑仅通过 `app/store.mjs` 在 Matrix app 中使用；共享的 `role-knowledge` 仍随包分发。
 
 ### 4.6 知识管理页面/API 与 handoff 归档（2026-12-19 实现）
 

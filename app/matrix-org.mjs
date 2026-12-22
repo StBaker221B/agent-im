@@ -2,6 +2,8 @@
 // Matrix agent → decentralized directory card mapping. These are pure helpers
 // so Matrix org behavior can be tested without starting a Matrix server.
 
+import { getTemplate } from "./role-templates.mjs";
+
 export function buildOrgView({ auth, store, user = null }) {
   const tenantId = user?.tenantId ?? store.human?.tenantId ?? "default";
   const tenant = store.tenant?.(tenantId) ?? {
@@ -49,21 +51,26 @@ export function buildMatrixAgentCards(store) {
   return (store.agents ?? [])
     .filter((agent) => agent && agent.status !== "deleted")
     .filter((agent) => (agent.visibility ?? "public") !== "private")
-    .map((agent) => ({
-      agentId: agent.id,
-      name: agent.name ?? agent.id,
-      displayName: agent.displayName || agent.name || agent.id,
-      ownerId: agent.ownerId ?? null,
-      visibility: agent.visibility ?? "public",
-      teams: Array.isArray(agent.teams) ? agent.teams : [],
-      capabilities: ["chat"],
-      runtime: agent.runtime ?? null,
-      model: agent.model ?? null,
-      access: agent.access ?? {
-        callers: "tenant",
-        approval: agent.toolGate ? "first" : "none",
-      },
-    }));
+    .map((agent) => {
+      const template = getTemplate(agent.templateId) ?? getTemplate("generic");
+      return {
+        agentId: agent.id,
+        name: agent.name ?? agent.id,
+        displayName: agent.displayName || agent.name || agent.id,
+        ownerId: agent.ownerId ?? null,
+        visibility: agent.visibility ?? "public",
+        teams: Array.isArray(agent.teams) ? agent.teams : [],
+        capabilities: ["chat"],
+        runtime: agent.runtime ?? null,
+        model: agent.model ?? null,
+        templateId: agent.templateId ?? "generic",
+        templateName: template?.name ?? null,
+        access: agent.access ?? {
+          callers: "tenant",
+          approval: agent.toolGate ? "first" : "none",
+        },
+      };
+    });
 }
 
 /** Map Matrix agents into the legacy conversations contact view. */

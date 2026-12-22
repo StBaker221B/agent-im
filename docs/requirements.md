@@ -247,7 +247,7 @@
 
 ## 11. 角色模板、技能包与 Agent Onboarding（2026-12-19，已实现）
 
-- 通用产品层与团队/部署策略分离：核心知识包（协作/隐私安全/质量检视）自动注入所有 Agent；角色卡保留通用职责与必要角色知识，并统一包含「工作区/worktree」通用规范（每 Agent 在自己的工作空间工作、每任务在自己的工作空间下创建独立 git worktree、不直接改 main checkout、不共用 worktree）；P3/P4、测试环境、团队专属的分支/PR 流程与具体脱敏项等仍放到团队策略层（agentHome `AGENTS.md`/`knowledge/` 或团队文档），不写入通用角色知识包。
+- 通用产品层与团队/部署策略分离：核心知识包（协作/隐私安全/质量检视）自动注入所有 Agent；角色卡保留通用职责与必要角色知识，并统一包含「工作区/worktree」通用规范（每 Agent 在自己的工作空间工作、每任务在自己的工作空间下创建独立 git worktree、不直接改 main checkout、不共用 worktree、任务完成/PR 合并后及时清理自己的 worktree）；P3/P4、测试环境、团队专属的分支/PR 流程与具体脱敏项等仍放到团队策略层（agentHome `AGENTS.md`/`knowledge/` 或团队文档），不写入通用角色知识包。
 - 角色技能安装与版本：`app/role-skills/*.md` 按模板安装到 agentHome；`ROLE_TEMPLATE_VERSION` 版本化；模板/知识包/skill 变更需测试与 PR。
 - Onboarding 流程：创建 Agent、切换模板或手动刷新时安装/刷新技能，写 `onboarding.json`/`ONBOARDING.md`/初始 `AGENTS.md`，待完成时在系统提示注入初始化清单；Agent 设置页/API 可刷新或标记完成；`npm run sync:agent-onboarding` 同步存量 Agent 并备份 state。
 - 机器约束：CI/PR 脱敏扫描（个人路径/密钥/token/内部主机名）、模板-知识包/技能引用校验、禁止通用角色包包含 P3/P4/部署专属标记、protected main + PR + verify。

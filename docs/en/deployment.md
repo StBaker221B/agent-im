@@ -389,3 +389,7 @@ node scripts/decentralized-restore.mjs --backup backup.json --data-dir app/data 
 - SMTP: 465 implicit TLS / 587 STARTTLS / plain internal relay; `AUTH LOGIN` (USER/PASS optional); credentials only in server env, never state/logs/prompts; failures don't block issue creation; verified with local/remote SMTP sinks, a real Ethereal 587 STARTTLS account and IMAP receipt.
 - Desktop notification is browser-side (permission + settings toggle + localStorage); background unread tabs call browser `Notification` (OS toast governed by browser/OS).
 - Troubleshooting: `/api/issues`, log patrol/runtime status, `/api/health`, `GET /api/alerts`.
+
+## CI (Gitee Go)
+
+Gitee Go workflow definitions live in `.workflow/pr-pipeline.yml` (PRs targeting `main`) and `.workflow/main-pipeline.yml` (push to `main`). Both run on Node 20.10.0: dependency install, redaction scan, lint, app/engine tests and web build. Binds are managed in Gitee under Services → Gitee Go; PR triggers read `.workflow` from the source branch HEAD.

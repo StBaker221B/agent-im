@@ -1,6 +1,6 @@
 # 会话三栏布局与右侧面板（R-UI-THREEPANE-01）设计稿
 
-- 状态：**设计评审稿 v1（2026-12-22）**；只新增本设计文档，未改产品代码。
+- 状态：**设计评审稿 v1.1（2026-12-22，评审 CHANGES 修订）**；只新增本设计文档，未改产品代码。
 - 角色与任务：architect（@rsi-designer）；任务 `task-mxy8lcds-70066e`；需求/评审 @rsi-lead；独立复核 @rsi-reviewer；拍板 @admin。
 - 基线：以评审时最新 `origin/main` 为准（2026-12-22 12:45 领航播报 `main` = `ed6c5be`）；设计分支 `docs/three-pane-design`，**仅新增本文件**（一份设计稿一个 PR）。
 - 依据：`docs/requirements.md` §8 `R-UI-THREEPANE-01`（会话界面三栏布局：右侧面板扩展设计）、§14 排期总表、§4.8 界面与交互、§7 界面信息架构路线；`docs/design/ui-redesign-v0.md`（默认风格 S1「经典 IM 优先」、§7 旧入口对照、§9.19 阶段 3 决定）；以及 §2 列出的源码事实。
@@ -20,12 +20,12 @@
 3. **右面板是会话视图唯一的右侧停靠区**：现有 `ThreadPanel` 迁入为「讨论」页签；现有浮层 `agent-activity-panel` 迁入为「活动」页签，不再有第二个右侧浮层与层次冲突（§4.4、§7.2–7.3）。
 4. **MVP 五类内容**：讨论（线程）、活动、消息详情、文件预览、会话内搜索；**每种每房间单实例**（再次打开同类型只更新 payload 并激活），页签条仅在 ≥2 个内容时出现；打开、切换、关闭、折叠语义见 §6–§7。
 5. **入口不删旧路径、只加新入口**：会话头新增「搜索」与「面板」图标按钮；消息右键菜单（及行内 hover「详情」）新增「查看详情」；`m.file` 文件卡片对可预览类型改为点击打开「文件预览」并保留独立「下载」；「讨论」「活动」沿用现有入口并改为打开右面板页签；不改变消息点击/选择/复制、图片 lightbox、音视频内联（§7）。
-6. **响应式**：≥1120px 停靠并排（拖拽 320–560）；861–1099px 右覆盖抽屉（宽 `min(420px, 100%)`，不挤压聊天，从搜索结果/定位跳转时先折叠面板再高亮）；≤860px 全屏 sheet（覆盖聊天区、隐藏底栏、头带返回/关闭、焦点陷阱；复用现有移动抽屉的焦点/归还模式）（§4.1–4.3、§7.10）。
+6. **响应式**：≥1120px 停靠并排（拖拽范围 320–`effectiveMax`，`effectiveMax` 随视口收紧：1120px 视口为 406px，≥1274px 才到 560px）；861–1119px 右覆盖抽屉（宽 `min(420px, 100%)`，不挤压聊天，从搜索结果/定位跳转时先折叠面板再高亮）；≤860px 全屏 sheet（覆盖聊天区、隐藏底栏、头带「返回会话」与「×」、焦点陷阱；复用现有移动抽屉的焦点/归还模式）；`×` 在三种模式下统一为关闭当前页签，「折叠/返回会话」才保留状态（§4.1–4.4、§7.10）。
 7. **状态持久化**：仅宽度写入 `localStorage`（`agentim.rightPanel.width`，全局用户偏好，校验失败回落 380）；页签集合、激活项、搜索词、预览文件、消息快照**只在内存中按房间保存**，切房/刷新即清空（避免敏感内容落盘与跨房间串数据）（§6.3）。
-8. **会话内搜索契约**：扩展 `GET /api/search` 支持可选 `roomId`（服务端强制同房间 + 成员/租户校验 + `clearedAt` 过滤 + 去重排序，响应形状不变、向后兼容）；结果点击跳转主聊天区并高亮，目标不在已加载窗口时**有界回填（≤10 页 / 1000 条）**后定位，失败/撤回/超限给明确提示；命中线程回复时打开「讨论」页签定位（§7.6、§7.7、§8.1）。与 `R-SEARCH-01` 的边界：本面板是搜索能力的一个消费端，MVP 只加 `roomId` 作用域，不建索引、不做筛选器；`R-SEARCH-01` 落地的筛选/跨会话能力由同一 `RoomSearchPanel` 复用（§7.9）。
+8. **会话内搜索契约**：扩展 `GET /api/search` 支持可选 `roomId`（服务端强制同房间 + 成员/租户校验 + `clearedAt` 过滤 + 去重排序，响应形状不变、向后兼容；本地回退扫描同时覆盖主时间线与线程回复，§8.1）；结果点击跳转主聊天区并高亮，目标不在已加载窗口时**有界回填（≤10 页 / 1000 条）**后定位，失败/撤回/超限给明确提示；命中线程回复时打开「讨论」页签定位（§7.6、§7.7、§8.1）。与 `R-SEARCH-01` 的边界：本面板是搜索能力的一个消费端，MVP 只加 `roomId` 作用域，不建索引、不做筛选器；`R-SEARCH-01` 落地的筛选/跨会话能力由同一 `RoomSearchPanel` 复用（§7.9）。
 9. **文件预览只针对 `m.file` 文档**：文本类（≤512 KiB）经 `/api/media` 拉取后以 `<pre>` 文本节点展示；PDF 用 iframe 指向 `/api/media?uri=...`（加下载/新标签兜底）；**HTML/SVG 永不内联**（仅下载）；其他二进制/超大给元数据卡 + 下载。不新增服务端端点、不改 `/api/media` 安全头、不写审计/状态；文本与 URL 不落盘（§7.5、§8.2、§8.3）。
 10. **消息详情**：基于已加载消息 + 传入快照，显示发送者/时间/正文/附件/回复引用/线程/任务卡/已读明细/回应，操作复用现有「回复/定位/讨论/查看过程/复制链接」；「查看过程」仍用现有 `TurnTraceModal`；不在已加载窗口的消息用快照模式 + 「加载并定位」升级；不新增按 id 拉取端点（P1 候选）（§7.4）。
-11. **焦点与键盘**：打开搜索聚焦输入，打开其他内容聚焦面板标题；关闭页签/面板按规则归还焦点（触发点或会话头「面板」按钮）；拖拽条为可聚焦 `separator`（←/→ ±16px、Shift ±48px、Home/End、双击重置）；快捷键 `Ctrl/Cmd+Shift+F`（会话内搜索）与 `Ctrl/Cmd+Shift+\`（有页签时折叠/展开），有 modal/lightbox/命令栏时不触发；Esc 在面板内按「先清空/退出输入态、再关闭」处理（§7.11）。
+11. **焦点与键盘**：打开搜索聚焦输入，打开其他内容聚焦面板标题；关闭页签/面板按规则归还焦点（触发点或会话头「面板」按钮）；拖拽条为可聚焦 `separator`（←/→ ±16px、Shift ±48px、Home=320、End=当前 `effectiveMax`、双击重置 380；仅 docked 渲染）；快捷键 `Ctrl/Cmd+Shift+F`（会话内搜索）与 `Ctrl/Cmd+Shift+\`（有页签时折叠/展开），有 modal/lightbox/命令栏时不触发；Esc 在面板内按「先清空/退出输入态、再关闭」处理（§7.11）。
 12. **拆分与风险**：三片串行交付（同一批文件：`App.jsx`/`ChatView.jsx`/`styles.css`）：**S1** 宿主 + 讨论/活动迁移 + 拖拽折叠/持久化 + 响应式 + 焦点键盘（无新 API）；**S2** 消息详情 + 文件预览；**S3** 会话内搜索 + 跳转回填 + `/api/search?roomId`。S1 是纯重构迁移（既有 `browser-functional` 全量回归），S2 无服务端变更，S3 含一个向后兼容的服务端参数扩展；每片独立 PR、独立验收、可独立回退，不做数据迁移（§11）。
 
 ---
@@ -49,7 +49,7 @@
 | R4 | 状态持久化 | 宽度 → `localStorage`（全局）；页签/内容/开合 → 按房间内存；切房/刷新清空（§6.3） |
 | R5 | 快捷键与焦点管理 | 两个全局快捷键 + 面板内 Esc 规则 + 焦点进入/归还/Tab 陷阱（§7.11） |
 | R6 | 空态/加载/错误态 | 通用规范 + 每类内容的状态矩阵（§7.12） |
-| R7 | 桌面与窄屏/移动端适配（移动端可全屏抽屉） | docked ≥1120 / overlay 861–1099 / sheet ≤860；sheet 复用移动抽屉的焦点与关闭模式（§4.1–4.3、§7.10） |
+| R7 | 桌面与窄屏/移动端适配（移动端可全屏抽屉） | docked ≥1120 / overlay 861–1119（含 1100–1119）/ sheet ≤860；sheet 复用移动抽屉的焦点与关闭模式（§4.1–4.4、§7.10） |
 | R8 | 与 `R-UI-01` 的边界与联动 | 不改侧栏分组/⌘K/工作台/收件箱；面板只在 chat 视图；主题/皮肤沿用现有 tokens；页签入口与未来 S1 分组不冲突（§7.9） |
 | R9 | 与 `R-SEARCH-01` 的边界与联动 | 面板内搜索 = `R-SEARCH-01` 的一个 UI 消费端；MVP 只加 `GET /api/search?roomId` 作用域，不建索引/筛选器（§7.6、§8.1、§7.9） |
 | R10 | 场景：右侧打开会话内搜索并跳转定位消息 | 搜索面板 + 跳转/有界回填/线程回复定位（§7.6–7.7，T-TP-19..22） |
@@ -193,10 +193,10 @@
 ```
 
 - 网格：`.chat-wrap.has-panel.docked { grid-template-columns: minmax(0, 1fr) 6px var(--rp-width); }`；无面板/折叠时回到 `minmax(0,1fr)`。
-- `--rp-width` 由有效宽度决定：`effectiveWidth = min(storedWidth, viewportWidth - 328 - 6 - 380)` 并夹到 `[320, 560]`（§6.2）；主聊天区因此始终 ≥380px，不出现横向滚动。
+- `--rp-width` 由有效宽度决定：`effectiveMax = clamp(viewportWidth − 328 − 6 − 380, 320, 560)`（1120px 视口 = 406px；≥1274px = 560px），`effectiveWidth = clamp(storedWidth, 320, effectiveMax)`（§6.2）；拖拽/键盘/持久化都不得越过当前 `effectiveMax`；主聊天区因此始终 ≥380px，不出现横向滚动。
 - 面板内部三行：header（44–48px）/ 可选 tab 条 / 内容区（`minmax(0,1fr)`，各自滚动）；需要底部输入的内容（讨论）用 `auto minmax(0,1fr) auto`。
 
-### 4.2 中屏（861–1099px）：右覆盖抽屉（overlay）
+### 4.2 中屏（861–1119px，含 1100–1119px）：右覆盖抽屉（overlay）
 
 ```
 ┌────────────────────┬───────────────────────────────────────────────┐
@@ -212,7 +212,7 @@
 └────────────────────┴───────────────────────────────────────────────┘
 ```
 
-- 面板 `position:absolute; top:0; right:0; bottom:0; width:min(420px, 100%); z-index:12`（相对 `.chat-wrap`），**不设遮罩**（左侧聊天仍可见，可继续阅读/滚动）；`×`/折叠/Esc 关闭。
+- 面板 `position:absolute; top:0; right:0; bottom:0; width:min(420px, 100%); z-index:12`（相对 `.chat-wrap`），**不设遮罩**（左侧聊天仍可见，可继续阅读/滚动）。关闭语义与全局一致：「折叠」（header chevron）= 收起覆盖呈现并保留页签/内容状态（可从会话头「面板」按钮重开）；`×` 与 Esc = 关闭当前页签（最后一个页签关闭 → 面板收起回聊天）；本模式无拖拽条（宽度固定 `min(420px, 100%)`）。
 - 在该模式下**所有「跳转/定位」动作（搜索结果点击、消息详情「在会话中定位」）先折叠面板、再滚动并高亮主聊天消息**（面板保持页签与内容状态，可从会话头「面板」按钮重新展开）；这样用户一定能看到高亮，不需要在覆盖层下面猜位置。
 
 ### 4.3 移动端（≤860px）：全屏抽屉 sheet
@@ -233,7 +233,7 @@
 ```
 
 - `.right-panel` 相对 `.chat-wrap` 绝对定位铺满：`inset:0; z-index:8; width:100%; border-left:0`；聊天区（`.chat`）在 sheet 打开时加 `inert`（不支持时退化为焦点陷阱 + `aria-hidden`），滚动锁不变。
-- 头部左侧是「返回会话」按钮（复用 `icon back`，`aria-label="返回会话"`），右侧「关闭面板」×；两者都关闭 sheet 并归还焦点。Esc 同样关闭。
+- 头部左侧是「返回会话」按钮（复用 `icon back`，`aria-label="返回会话"`）= 收起 sheet 并**保留**页签、`activeTabId` 与内容状态（会话头「面板」按钮可重开）；右侧 `×` = 关闭当前页签（多页签时只关当前页签、激活邻居、sheet 保持打开；最后一个页签关闭 → sheet 关闭回到聊天并归还焦点）；Esc 规则同 `×`（搜索输入非空先清空；§7.11）。两者关闭后都按 §7.1 归还焦点。
 - 不改变 `mobilePane`（仍为 `chat`）、不改变底部 4 项导航结构（`showMobileBottomNav` 在 `chat-view` 下已为 false）。
 - 原有 `≤900px` 线程覆盖规则（`styles.css:992-1005`）与 `.app.chat-view .chat-wrap.has-thread .thread { display:none }`（`styles.css:6405-6407`）由本统一的 sheet 规则替换（§11 迁移清单）。
 
@@ -241,7 +241,7 @@
 
 **面板 header（固定 44–48px）**：`[内容 icon] 标题 [n] … [折叠] [关闭]`
 - 标题随激活页签：讨论（"讨论" + 根消息作者）、活动（"Agent 活动" + "N 个在跑 / 全部空闲"）、消息详情（"消息详情"）、文件预览（文件名，溢出省略 + `title`）、会话内搜索（"会话内搜索" + 房间名副标题）。
-- 「折叠」按钮（chevron）+「关闭」按钮（×）。docked 下折叠=隐藏面板保留状态；overlay/sheet 下折叠=关闭当前呈现（保留状态，可从会话头/页签入口重开）；「关闭」=关闭当前页签（最后一个页签关闭时面板关闭）。
+- 「折叠/收起」+「关闭」（×）。docked/overlay 是 header chevron 折叠；sheet 是左侧「← 返回会话」。三者语义统一：**折叠/返回 = 收起当前呈现并保留** `tabs`/`activeTabId` 与内容状态（docked 隐藏面板、聊天占满；overlay/sheet 收起回聊天，可由会话头「面板」按钮重开）；**`×` = 关闭当前页签**（三种模式一致；其它页签保留并激活邻居；最后一个页签关闭 → 面板/覆盖/sheet 一并关闭并回到聊天）。Esc 在 panel 内按 §7.11 规则（搜索输入非空先清空，否则同 `×`）。
 
 **页签条**：仅当 `tabs.length >= 2` 时出现；`role="tablist"`，每项 `role="tab" aria-selected aria-controls`，`<button>` 支持 ←/→/Home/End；每项 `[icon] 短标题`（讨论 / 活动 / 详情 / 文件 / 搜索），可选小徽标（活动运行数）。隐藏的非激活页签用 `hidden` 保持挂载（保留搜索词/结果滚动/线程状态），`role="tabpanel"`。
 
@@ -265,11 +265,11 @@
 | 项 | 值 | 说明 |
 | --- | --- | --- |
 | 侧栏 | 328px（不变） | `styles.css:256` |
-| docked 阈值 | ≥1120px | 1120 − 328 − 6 − 380 = 406px 聊天 |
-| 主聊天最小宽（docked） | 380px | 拖拽上限 = `min(560, viewport − 328 − 6 − 380)` |
-| 面板宽 | 默认 380，min 320，max 560 | 仅宽度写 `localStorage` |
-| 拖拽条 | 6px（视觉 1px 线 + 6px 命中区） | `role="separator"`；hover/focus 高亮 `--accent-text` |
-| overlay 阈值 | 861–1099px | 面板 `min(420px, 100%)` |
+| docked 阈值 | ≥1120px | 1120 − 328 − 6 − 380 = 406px 聊天；1119px 起为 overlay |
+| 主聊天最小宽（docked） | 380px | 拖拽/键盘上限 `effectiveMax = clamp(viewport − 328 − 6 − 380, 320, 560)`（1120px→406；≥1274px→560） |
+| 面板宽 | 默认 380，min 320，max 560 | 仅宽度写 `localStorage`；实际显示宽 = `clamp(stored, 320, effectiveMax)` |
+| 拖拽条 | 6px（视觉 1px 线 + 6px 命中区） | `role="separator"`；hover/focus 高亮 `--accent-text`；仅 docked 渲染 |
+| overlay 阈值 | 861–1119px（含 1100–1119px） | 面板 `min(420px, 100%)`；无拖拽条 |
 | sheet 阈值 | ≤860px | 与现有 `isMobile` 一致 |
 | 颜色/圆角/阴影 | 只用现有 tokens：`--panel/--chat-bg/--bg/--line/--line-strong/--ink/--muted/--faint/--hover/--active/--accent-text/--shadow` | 不新增硬编码色值；三套主题 + 四套皮肤（含 compact）自动适配 |
 | 字号/对比度 | 正文 ≥12px、次要文字 `--muted`（≥4.5:1）、分组标题 ≥12px | 按 `ui-redesign-v0.md` §8.2 |
@@ -372,13 +372,16 @@ export function expandPanel(state)   // tabs.length ? { ...state, open:true, act
 export function clampPanelWidth(value, { minWidth=320, maxWidth=560, fallback=380 } = {})
 export function loadPanelWidth(storage = globalThis.localStorage) // try/catch；Number.isFinite 后 clamp；否则 fallback
 export function savePanelWidth(width, storage = globalThis.localStorage) // try/catch；写字符串
-export function effectivePanelWidth(storedWidth, viewportWidth, { sidebarWidth=328, resizerWidth=6, minChatWidth=380 } = {})
-export function panelLayoutMode(viewportWidth) // >=1120 docked；>860 overlay；<=860 sheet
+export function effectiveMaxWidth(viewportWidth, { sidebarWidth=328, resizerWidth=6, minChatWidth=380, minWidth=320, maxWidth=560 } = {})
+  // max(minWidth, min(maxWidth, viewportWidth - sidebarWidth - resizerWidth - minChatWidth))；1120→406，≥1274→560
+export function effectivePanelWidth(storedWidth, viewportWidth, opts = {}) // clamp(storedWidth, minWidth, effectiveMaxWidth(viewportWidth, opts))
+export function stepPanelWidth(currentWidth, delta, viewportWidth, opts = {}) // clamp(currentWidth + delta, minWidth, effectiveMaxWidth(...))；拖拽与键盘共用上界
+export function panelLayoutMode(viewportWidth) // >=1120 docked；861–1119 overlay（>860）；<=860 sheet
 export function resolvePreviewKind({ mimetype, name, size, maxTextBytes=512*1024 }) // "text"|"pdf"|"download-only"|"blocked"（§7.5）
 ```
 
 - 宽度状态：`App` 内存 `panelWidth = loadPanelWidth()`；拖拽/键盘过程中更新（不写盘），`onCommit` 时 `savePanelWidth`；窗口 resize 时用 `effectivePanelWidth` 计算 CSS 宽度（不改写已存值，回到宽屏恢复用户原宽度）。
-- 单测（`app/test/right-panel.test.mjs`）覆盖：空状态、打开/替换/追加、激活邻居选择、关闭最后一项、折叠/展开（无页签不展开）、宽度夹取/非法输入、`effectivePanelWidth` 边界（1120/1099/861/860 视口）、`panelLayoutMode`、`resolvePreviewKind` 全表（§10 T-TP-35）。
+- 单测（`app/test/right-panel.test.mjs`）覆盖：空状态、打开/替换/追加、激活邻居选择、关闭最后一项、折叠/展开（无页签不展开）、宽度夹取/非法输入、`effectiveMaxWidth`/`effectivePanelWidth`/`stepPanelWidth` 边界（1120/1119/1100/861/860/1273/1274 视口；1120 视口上限 406，`End`/`→`/拖拽不越过 `effectiveMax`）、`panelLayoutMode`（1119=overlay、1120=docked、861=overlay、860=sheet）、`resolvePreviewKind` 全表（§10 T-TP-35）。
 
 ### 6.3 持久化矩阵
 
@@ -390,7 +393,7 @@ export function resolvePreviewKind({ mimetype, name, size, maxTextBytes=512*1024
 | 布局模式 | 派生（`panelLayoutMode(window.innerWidth)` + `useMediaQuery`） | 随视口变化 | 不持久化；跨断点时保留页签/内容 |
 | `threadCounts`/`threadUnread`/`messages` 等聊天状态 | 现有 `App` 状态 | 不变 | 不被面板状态影响 |
 
-- 「折叠」语义：`collapsePanel` 仅置 `open=false`，**保留** `tabs`/`activeTabId` 与内容组件本地状态（搜索词、结果、线程列表）。实现统一为：折叠时 `RightPanel` 仍挂载并加 `hidden`（CSS `display:none`），不卸载内容组件——重新展开可恢复原状态；同时避免后台空转：`ThreadPanelContent` 接收 `active` prop（仅当「面板展开且该页签激活」时为 true），非激活/折叠时停止轮询，恢复时立即拉取一次；搜索/预览的进行中请求在折叠时 abort，已得结果保留。overlay/sheet 下折叠=关闭当前呈现，语义相同；重新展开由会话头「面板」按钮或对应内容入口触发。
+- 「折叠/收起」语义：`collapsePanel` 仅置 `open=false`，**保留** `tabs`/`activeTabId` 与内容组件本地状态（搜索词、结果、线程列表）。实现统一为：折叠时 `RightPanel` 仍挂载并加 `hidden`（CSS `display:none`），不卸载内容组件——重新展开可恢复原状态；同时避免后台空转：`ThreadPanelContent` 接收 `active` prop（仅当「面板展开且该页签激活」时为 true），非激活/折叠时停止轮询，恢复时立即拉取一次；搜索/预览的进行中请求在折叠时 abort，已得结果保留。overlay 的折叠按钮与 sheet 的「返回会话」都等价 `collapsePanel`（收起当前呈现、保留状态），重新展开由会话头「面板」按钮或对应内容入口触发。`×` 是 `closePanelTab`（关闭当前页签并卸载该内容状态；最后一个页签关闭时 `open=false` 且 sheet/overlay 一并收起）——与折叠是两条不同迁移，不混用。
 - 页签切换时非激活内容用 `hidden` 保留挂载（线程轮询仅在「激活且面板展开」时开启）；关闭页签即卸载，释放轮询与状态。
 
 ### 6.4 与现有状态的迁移
@@ -421,7 +424,7 @@ export function resolvePreviewKind({ mimetype, name, size, maxTextBytes=512*1024
 | 快捷键 `Ctrl/Cmd+Shift+\` | 同「面板」按钮（有页签时） | 见 §7.11 |
 
 - **打开时焦点规则**：`search` → 聚焦搜索输入框；`message`/`file`/`thread`/`activity` → 聚焦面板标题（`<h2 tabIndex={-1}>`，屏幕阅读器读出上下文）并让 `aside` 可用 `aria-labelledby` 关联；从折叠/关闭状态打开时才移动焦点，重复点击已激活页签的入口不抢焦点（搜索按钮除外，它聚焦输入）。
-- **关闭/切换**：`×` = 关闭当前页签；`tabs` 为空 → 面板关闭并恢复聊天区整宽；关闭后焦点优先级：触发元素（若仍在 DOM）→ 会话头「面板」按钮（若仍在）→ 会话头「搜索」按钮 → 主聊天区（`#main`）。关闭非激活页签不移动焦点。
+- **关闭/切换**：`×` = 关闭当前页签（docked/overlay/sheet 统一）；`tabs` 为空 → 面板关闭并恢复聊天区整宽（overlay/sheet 收起回聊天）；关闭后焦点优先级：触发元素（若仍在 DOM）→ 会话头「面板」按钮（若仍在）→ 会话头「搜索」按钮 → 主聊天区（`#main`）。关闭非激活页签不移动焦点。折叠/收起（docked/overlay chevron、sheet「返回会话」、会话头「面板」/快捷键）保留页签与状态；`×` 与面板内 Esc 才关闭页签（§4.4、§7.11）。
 - **页签切换**：点击/键盘（←/→/Home/End）仅改 `activeTabId`；DOM 中所有打开的页签内容保持挂载、非激活 `hidden`；`aria-selected`/`aria-controls`/`aria-labelledby` 正确对应。
 - **会话头按钮状态**：`搜索` 在 `open && activeTabId==="search"` 时加 `on` 类与 `aria-expanded="true"`（其余 false）；`面板` 按钮 `aria-expanded={open}`；`活动` 按钮 `aria-expanded={open && activeTabId==="activity"}`。
 - **响应式行为**：见 §4.2/§4.3 与 §7.10。
@@ -432,7 +435,7 @@ export function resolvePreviewKind({ mimetype, name, size, maxTextBytes=512*1024
 - 头部标题「讨论」，副标题/根消息标签显示根消息作者（原 `.thread-root-label`）；`×` 关闭即卸载并停止轮询（等价原 `onClose`）。
 - 新增可选 `focusMessageId`（S3 搜索命中线程回复时）：拉取到该回复后滚动并高亮 2.5s（复用 `.focus` 样式）。
 - 失败/错误：加载失败显示 inline error + 重试（保留原 `form-error` 位置语义）；发送失败保留输入并可重试（保持原 `ThreadPanel.submit` 行为；发送中禁用按钮）。
-- 移动端：sheet 全屏显示；「返回会话」/× 关闭 sheet 回到聊天；根消息较长时在 sheet 内自然滚动。
+- 移动端：sheet 全屏显示；「返回会话」收起 sheet 并保留讨论页签与状态（可从会话头「面板」重开）；`×` 关闭当前页签（最后一个 → 关闭 sheet 回聊天）；根消息较长时在 sheet 内自然滚动。
 
 ### 7.3 「活动」页签（Agent 活动迁移）
 
@@ -504,7 +507,7 @@ export function resolvePreviewKind({ mimetype, name, size, maxTextBytes=512*1024
 - 约束：仅在当前 `activeRoomId === roomId` 时应用结果；切换房间/关闭/新查询通过一个 `jumpSeq` 取消（每次新跳转递增；异步返回后若序号过期或房间已变则丢弃）；加载期间按钮/结果行显示「正在定位…」且禁用重复触发；不影响常规 1.5s 轮询与已有 `historyNext` 语义（回填会推进 `historyNext`，等价多次点「加载更早」——这是预期副作用，记录在验收）。
 - 成功后：设置 `focusRequest={id, nonce:nonce+1}` → `ChatView` effect 滚动到 `[data-id]` 并加 `.focus` 2.5s（同一条可反复触发）；`block:"center"`；若消息行被其他浮层遮挡（dock 下无覆盖；消息菜单已关闭）正常可见。
 - 失败提示：`exhausted` → 「消息不在已加载历史中（可能更早或已被清理）」；404/错误 → 「定位失败：<原因>」+ 重试（重试重跑一次，最多一次）。
-- 线程回复定位：`ThreadPanelContent` 接受 `focusMessageId`，在 `messages`（回复列表）加载后查找并滚动高亮；若首次轮询未含（分页只取最近 100 条）→ 支持「加载更早」或提示「该回复在更早的讨论记录中」；验收按 T-TP-21（允许 MVP 降级到根消息定位并注明）。
+- 线程回复定位：`ThreadPanelContent` 接受 `focusMessageId`，在 `messages`（回复列表）加载后查找并滚动高亮；若首次轮询未含（分页只取最近 100 条）→ 支持「加载更早」或提示「该回复在更早的讨论记录中」；根消息回填耗尽/找不到时在搜索面板内明确提示，不静默；验收按 T-TP-21。
 
 ### 7.8 与现有交互的关系（不改变的行为）
 
@@ -531,8 +534,8 @@ export function resolvePreviewKind({ mimetype, name, size, maxTextBytes=512*1024
 | 视口 | 模式 | 面板呈现 | 主聊天 | 跳转行为 | 焦点/关闭 |
 | --- | --- | --- | --- | --- | --- |
 | ≥1120px | docked | 网格第 3 轨，宽 `var(--rp-width)`；6px 拖拽条 | 保持 ≥380px | 保持面板打开；滚动+高亮 | `role="complementary"`（或 `region`）；非模态，不锁焦点 |
-| 861–1099px | overlay | 绝对定位覆盖聊天右侧，`min(420px, 100%)`，阴影+左边界，无遮罩 | 布局不变（全宽） | 先折叠面板 → 滚动+高亮 | 非模态；Esc/×/折叠关闭；折叠保留页签；焦点回触发点 |
-| ≤860px | sheet | 绝对定位铺满聊天区，`z-index:8`；`role="dialog" aria-modal="true"` + `aria-labelledby` | 被覆盖；`.chat` 加 `inert`（不支持则焦点陷阱）；轮询继续 | 先关闭 sheet → 回到聊天并滚动+高亮 | 复用 `App.jsx:211-266` 模式：记录触发、Tab 陷阱、Esc 关闭、关闭后归还焦点；底栏保持隐藏 |
+| 861–1119px（含 1100–1119） | overlay | 绝对定位覆盖聊天右侧，`min(420px, 100%)`，阴影+左边界，无遮罩 | 布局不变（全宽） | 先折叠面板（保留状态） → 滚动+高亮 | 非模态；折叠（chevron）= 收起并保留页签/状态；Esc 与 `×` = 关闭当前页签（最后一个 → 收起面板）；焦点回触发点 |
+| ≤860px | sheet | 绝对定位铺满聊天区，`z-index:8`；`role="dialog" aria-modal="true"` + `aria-labelledby` | 被覆盖；`.chat` 加 `inert`（不支持则焦点陷阱）；轮询继续 | 先收起 sheet（保留状态）→ 回到聊天并滚动+高亮 | 复用 `App.jsx:211-266` 模式：记录触发、Tab 陷阱；「返回会话」收起并保留页签/状态；Esc 与 `×` = 关闭当前页签（最后一个 → 关闭 sheet）；关闭后归还焦点；底栏保持隐藏 |
 
 - 跨断点：`useMediaQuery("(min-width: 1120px)")` 与现有 `isMobile` 决定 `mode`；视口变化时仅切换呈现，`tabs/activeTabId/宽度` 保留；从 docked 切到 overlay/sheet 时若面板打开不丢内容；从 overlay/sheet 切到 docked 面板以停靠形态显示。
 - 移动端头部拥挤：会话头新增 2 个图标按钮（搜索、面板[有页签时]）。实现时在 390×844 走查 chat-head 是否横向溢出：若溢出，优先隐藏 `.head-action-label` 文本（仅图标，保留 `title`/`aria-label`）但不得删除按钮；若现有浏览器验收断言依赖文本，则改为把「搜索/面板」收进一个 `⋯` 溢出菜单。两种都不改变桌面行为。
@@ -543,9 +546,9 @@ export function resolvePreviewKind({ mimetype, name, size, maxTextBytes=512*1024
 | --- | --- |
 | `Ctrl/Cmd+Shift+F`（全局，仅 chat 视图有 `activeRoom` 时；`dialogOpen` 时不触发；`isComposing`/`repeat` 忽略） | 打开/激活会话内搜索并聚焦输入；`preventDefault` |
 | `Ctrl/Cmd+Shift+\`（同上；仅当 `tabs.length>0`） | 折叠/展开面板；`preventDefault` |
-| 拖拽条键盘（聚焦 `role="separator"`, `tabIndex=0`） | `←`/`→` 减/增 16px；`Shift+←/→` 48px；`Home` 320；`End` 560；`Enter`/`dblclick` 重置 380；`aria-valuenow` 实时更新；`onCommit` 落盘（键盘步进后立即） |
+| 拖拽条键盘（仅 docked 渲染；聚焦 `role="separator"`, `tabIndex=0`） | `←`/`→` 减/增 16px；`Shift+←/→` 48px；`Home` 320；`End` = 当前 `effectiveMax`（1120px 视口 = 406px，≥1274px = 560px）；`Enter`/`dblclick` 重置 380；每次步进/End/重置都夹到 `[320, effectiveMax]`（聊天区始终 ≥380px）；`aria-valuemin=320`、`aria-valuemax=effectiveMax`、`aria-valuenow` 实时更新；`onCommit` 把当前有效宽度（夹到 320–560）写为 `storedWidth` 并落盘（键盘步进后立即）；窗口 resize 只重算 `effectiveWidth`，不改写已存值 |
 | 页签条（`role=tablist`） | `←/→` 移动并激活（自动激活）；`Home/End` 首尾；`Tab` 进入激活 tabpanel 内容 |
-| 面板内 `Esc` | 焦点在搜索输入且查询非空 → 清空查询（保持面板）；在搜索输入且为空 → 关闭当前页签/面板；其他位置 → 关闭当前页签（sheet/overlay 同）；事件不冒泡到全局（`onKeyDown` 在面板根节点处理，`stopPropagation`），不影响 modal/菜单的 Esc |
+| 面板内 `Esc` | 焦点在搜索输入且查询非空 → 清空查询（保持面板）；在搜索输入且为空 → 关闭当前页签/面板；其他位置 → 关闭当前页签（docked/overlay/sheet 同；最后一个页签 → 面板/覆盖/sheet 关闭回聊天）；事件不冒泡到全局（`onKeyDown` 在面板根节点处理，`stopPropagation`），不影响 modal/菜单的 Esc |
 | 折叠 | 焦点移到会话头「面板」按钮（若不可用则「搜索」按钮） |
 | 关闭页签（×） | 激活项被关 → 焦点移到新激活页签（`tab`）或面板标题；最后一个 → 归还规则（§7.1） |
 | 打开面板 | 搜索 → 输入框；其他 → 面板标题 `tabIndex=-1`；不把焦点移出面板之外的其余聊天 |
@@ -561,7 +564,7 @@ export function resolvePreviewKind({ mimetype, name, size, maxTextBytes=512*1024
 | 活动 | 无在跑：「全部空闲」+ 每行空闲态/等待消息 | 随现有 bootstrap（无额外 loading） | 无（数据由 App 驱动） | 成员列表为空 → 「暂无 agent 成员」 |
 | 消息详情 | 无目标/无快照 → 「消息不可用或已被清理」+ 关闭 | 回填中「正在定位…」 | 回填失败提示 + 重试（一次） | 快照模式标注部分详情不可得；redacted 占位 |
 | 文件预览 | —（总是有目标） | 骨架 + 「正在加载文件…」（`aria-busy`） | 403/404/413/网络 → 映射文案 + 重试 | 过大/二进制/HTML/SVG/PDF 失败 → 下载兜底卡 |
-| 会话内搜索 | 空查询引导 | 「搜索中…」骨架/条 | 搜索失败 inline error + 重试（保留 query） | 无结果空态；无 cursor 提示；Matrix 不可用时服务端 `source:"scan"` 仍返回本地结果 |
+| 会话内搜索 | 空查询引导 | 「搜索中…」骨架/条 | 搜索失败 inline error + 重试（保留 query） | 无结果空态；无 cursor 提示；Matrix 不可用时服务端 `source:"scan"` 仍返回本地结果（扫描窗口内的主时间线 + 线程回复，§8.1） |
 | 跳转/回填 | — | 结果行/按钮「正在定位…」 | 定位失败提示 + 重试（一次） | 超 10 页/无更多 → 「不在已加载历史中」 |
 | 整个面板请求失败（如房间被删） | — | — | toast（现有 `notify`）+ 关闭面板 | 切房/房间消失时 effect 自动重置 |
 
@@ -581,20 +584,20 @@ GET /api/search?q=<term>[&roomId=<roomId>][&limit=<1..100>][&cursor=<opaque>][&p
 | `roomId` | 可选；存在时限定只搜索该房间。向后兼容：缺省时行为与当前完全一致 |
 | `limit` | 1–100；默认沿用现状 50（面板传 20） |
 | `cursor` | 不透明游标（现有 Matrix `nextBatch`）；客户端在换查询/换房间/刷新时丢弃，不跨作用域复用 |
-| `pages` | 本地有界扫描页数 1–5（默认 1；面板可传 5，即最多最近 500 条）；`roomId` 存在时只扫描该房间 |
+| `pages` | 本地有界扫描页数 1–5（默认 1；面板传 5 即最多最近 500 个房间事件，同时覆盖主时间线与线程回复）；`roomId` 存在时只扫描该房间 |
 
 **权限与作用域（服务端硬校验，不能只靠前端）**：
 
 1. 带 `roomId` 时先查 `store.room(roomId)`；房间不存在、跨租户或 `authEnabled && !canAccessRoom(authUser, room)` → 统一 `404 {error:"room not found"}`（与“不存在”不可区分，不泄露存在性）。
 2. Matrix 搜索结果：**始终用 `m.roomId === roomId` 后过滤**（即使向 Matrix 搜索传 `room_id` 过滤，也不依赖服务端支持）；`canAccessRoom` 与 viewer `clearedAt` 过滤沿用现状。
-3. 本地扫描：`roomId` 存在时只调用 `roomMessagesPage(roomId, { limit: 100, from, viewer: authUser })` 循环 `pages` 页；不存在时保持现状扫描全部可见房间。
-4. 响应形状不变：`{ query, results: [{ room: {id, kind, name}, message }], total, visible, nextCursor, hasMore, pages, source, limit }`；去重键仍 `room|id`，按 `message.createdAt` 倒序。
+3. 本地扫描：`roomId` 存在时只调用 `roomMessagesPage(roomId, { limit: 100, from, viewer: authUser })` 循环 `pages` 页；**每页同时收集 `chunk.messages`（主时间线）与 `chunk.threadMessages`（该页事件窗口内的线程回复，`threadId !== "main"`）**——现有 `roomMessagesPage()`（`app/server.mjs:2882-2889`）把线程回复与主时间线分开放；两者都过 `clearedAt` 过滤（`visibleMessages`），线程回复再经 `messageView(m)` 输出（保留 `threadId`，供面板「讨论」标记与 §7.6/§7.7 跳转规则使用）；同一 `room|id` 只收一次（与 Matrix 结果共用 `seen` 去重）。不需要额外 `getThread` 请求，代价是只覆盖本次扫描窗口（最近 `pages×100` 个房间事件）；窗口外的更早线程回复在 Matrix 不可用时不可见（已知边界，见下方「限制」）。**不存在 `roomId` 时保持现状**：只扫描主时间线、行为逐字段不变（全局搜索的线程回复覆盖留给 `R-SEARCH-01`）。
+4. 响应形状不变：`{ query, results: [{ room: {id, kind, name}, message }], total, visible, nextCursor, hasMore, pages, source, limit }`；线程回复以 `message.threadId !== "main"` 区分（不新增字段）；去重键仍 `room|id`，按 `message.createdAt` 倒序。
 5. `total`：带 `roomId` 时必须是作用域内口径——仅当 Matrix 侧确实按房间过滤（`room_id` 生效）时采用其房间内 `count`；否则 `total = visible`（`combined.length`），避免把全站命中数当成本房间命中数。
 6. `source`：`"matrix+scan"` 或 `"scan"`（Matrix 失败时扫描兜底，现有语义）。
 7. 不写审计、不改状态、无持久化（沿用 `GET` 语义）。
 8. 回归：不带 `roomId` 的既有响应与过滤逐字段不变（现有全局搜索测试 + 新增对照测试）。
 
-**限制与已知取舍**：仍不建索引；Matrix 索引有延迟（由本地有界扫描补最近窗口，现状语义）；`nextCursor` 只覆盖 Matrix 结果，本地扫描结果在首次加载即返回；更早历史依赖 Matrix 搜索可用性。筛选（发送者/时间/类型）与跨会话由 `R-SEARCH-01` 后续通过向后兼容的新参数扩展，本面板先预留 `RoomSearchPanel` 的查询适配层（`api.search` 单一入口，未来替换/扩展不牵动布局）。
+**限制与已知取舍**：仍不建索引；Matrix 索引有延迟（由本地有界扫描补最近窗口，现状语义）；`nextCursor` 只覆盖 Matrix 结果，本地扫描结果在首次加载即返回；更早历史（含更早的线程回复）依赖 Matrix 搜索可用性——Matrix 不可用时，线程回复只在最近 `pages×100` 个房间事件窗口内可见（默认 `pages=5` 即最近 500 个事件；面板不承诺全量历史，空态/说明行按 §7.6 文案）。筛选（发送者/时间/类型）与跨会话由 `R-SEARCH-01` 后续通过向后兼容的新参数扩展，本面板先预留 `RoomSearchPanel` 的查询适配层（`api.search` 单一入口，未来替换/扩展不牵动布局）。
 
 ### 8.2 `GET /api/media`（不变）
 
@@ -631,14 +634,14 @@ GET /api/search?q=<term>[&roomId=<roomId>][&limit=<1..100>][&cursor=<opaque>][&p
 | F3 | 搜索结果目标不在已加载窗口 | 有界回填（≤10 页）→ 命中定位；耗尽/超限 → 明确提示，按钮恢复可用，不无限加载 | T-TP-20 |
 | F4 | 搜索结果目标已被撤回/清理/不可见 | 回填后找不到或 redacted → 提示「消息不可用」；不报错、不卡「正在定位…」 | T-TP-22/25 |
 | F5 | 回填期间用户切房/新查询/关闭面板 | `jumpSeq` 递增或页面切换后丢弃迟到响应；已合并的旧消息不串到新房间（`App.messages` 本就按 `activeRoomId` 重置） | T-TP-20 |
-| F6 | 搜索 API 失败 / Matrix 不可用 | 服务端已有 scan 兜底（`source:"scan"`）；客户端 error 态 + 重试；换查询 abort 旧请求；迟到响应不覆盖新查询 | T-TP-16/17 |
+| F6 | 搜索 API 失败 / Matrix 不可用 | 服务端已有 scan 兜底（`source:"scan"`），`roomId` 作用域下同时扫描主时间线与窗口内线程回复；窗口外线程回复不可见属已知边界（§8.1）；客户端 error 态 + 重试；换查询 abort 旧请求；迟到响应不覆盖新查询 | T-TP-16/17/21/37 |
 | F7 | `cursor` 失效/跨查询复用 | 客户端在换查询/换房间重置 cursor；服务端对无效 cursor 的现有错误/空结果行为不导致崩溃，展示错误+重试 | T-TP-18 |
 | F8 | 预览文件 403/404/413/网络失败/超时 | 对应文案 + 重试；不显示半截错误 HTML；不把失败内容写入 DOM | T-TP-26 |
 | F9 | 预览 HTML/SVG/可执行内容 | `blocked`：不内联、不 `srcdoc`、不 blob 渲染；仅下载 | T-TP-27/28 |
 | F10 | 预览文本超 512 KiB 或二进制伪装文本 | 大小上限检查（fileInfo.size 与读取后长度）+ `content-type` 判定；超限/解码失败 → 下载兜底卡（不展示乱码） | T-TP-26/27 |
 | F11 | 同一文件页签连续切换文件（慢请求后返回） | 旧请求 abort + 校验当前 payload url 才写入；不会旧文件覆盖新文件 | T-TP-29 |
 | F12 | 线程轮询与折叠/切页签 | 仅激活且展开时轮询；折叠/切走暂停、返回立即拉一次；关闭卸载；不泄漏 interval | T-TP-10/05/36 |
-| F13 | 视口跨断点（docked↔overlay↔sheet） | 模式切换即时生效；页签/内容/宽度保留；sheet 打开时焦点陷阱与 `inert` 生效、关闭后归还；无白屏/横向滚动 | T-TP-15/14 |
+| F13 | 视口跨断点（docked↔overlay↔sheet；边界 1119/1120、860/861） | 模式切换即时生效（1119 及以下含 1100–1119 为 overlay）；页签/内容/宽度保留，宽度按 `effectiveMax` 重算但不改写已存值；sheet 打开时焦点陷阱与 `inert` 生效、关闭后归还；无白屏/横向滚动 | T-TP-15/14 |
 | F14 | `localStorage` 不可用/写入失败/值损坏 | `try/catch`；值非数字/越界 → 默认 380 或夹取；本次会话用内存宽度，不抛错、不阻塞面板 | T-TP-04 |
 | F15 | 连续快速打开不同内容 | 纯函数状态迁移同步；最后一次动作生效；页签顺序稳定；无重复页签 | T-TP-07 |
 | F16 | 关闭页签后焦点丢失（触发元素已卸载） | 按 §7.11 回退到「面板」→「搜索」→ `#main`；不落到 `body` | T-TP-05/30 |
@@ -656,26 +659,26 @@ GET /api/search?q=<term>[&roomId=<roomId>][&limit=<1..100>][&cursor=<opaque>][&p
 | ID | 场景与断言 | 方式 |
 | --- | --- | --- |
 | T-TP-01 | docked（≥1120）：打开任一内容后 `.chat-wrap` 三轨（chat / 6px resizer / panel）；面板宽 = 有效宽度；聊天 ≥380px；无横向滚动条 | B |
-| T-TP-02 | 拖拽 resizer：宽度在 320–560 实时变化；聊天不被挤到 <380；松手写入 `agentim.rightPanel.width`；拖拽中不触发消息列表重排 | B + U |
-| T-TP-03 | resizer 键盘：`→/←` ±16、`Shift` ±48、`Home`=320、`End`=560、双击/`Enter`=380；`aria-valuenow` 同步；`role="separator"` 可 Tab 聚焦 | B |
+| T-TP-02 | 拖拽 resizer：宽度在 `[320, effectiveMax]` 内实时变化（1120px 视口上限 406px；≥1274px 上限 560px）；聊天不被挤到 <380；松手写入 `agentim.rightPanel.width`（夹到 320–560）；拖拽中不触发消息列表重排 | B + U |
+| T-TP-03 | resizer 键盘：`→/←` ±16、`Shift` ±48、`Home`=320、`End`=当前 `effectiveMax`（1120px 视口断言 406、聊天仍 ≥380；1274px 起断言 560）、双击/`Enter`=380；步进/End 不越过 `effectiveMax`；`aria-valuenow`/`aria-valuemax` 同步；`role="separator"` 可 Tab 聚焦；overlay/sheet 无 resizer | B |
 | T-TP-04 | 宽度持久化与容错：刷新恢复；`"abc"/-1/9999/空/缺失` → 380 或夹取到边界；`localStorage` 抛错不崩；不同视口下有效宽度不超上限且不改写已存值 | U + B |
 | T-TP-05 | 折叠/展开：面板头折叠 → 面板隐藏、聊天占满、焦点到会话头「面板」按钮；再点/快捷键恢复同一页签与内容状态（搜索词、结果、线程） | B |
-| T-TP-06 | 页签与关闭：≥2 内容出现 tablist（`role=tab/tabpanel`、`aria-selected`）；切换保留非激活内容状态；× 关当前页签；最后页签关闭后归还焦点（触发点→面板按钮→搜索→`#main`） | B |
+| T-TP-06 | 页签与关闭：≥2 内容出现 tablist（`role=tab/tabpanel`、`aria-selected`）；切换保留非激活内容状态；× 关当前页签（docked/overlay/sheet 一致；多页签时激活邻居，最后页签关闭后归还焦点：触发点→面板按钮→搜索→`#main`） | B |
 | T-TP-07 | 单实例：依次打开消息 B、C 仍只有 1 个「详情」页签且内容为 C；依次打开两个讨论仍 1 个「讨论」页签且新 root 生效；无重复页签 | U + B |
 | T-TP-08 | 切房重置：打开面板（搜索词/详情/预览）→ 切另一房间 → 面板关闭、无旧房间内容闪现、无旧请求写回 | B |
 | T-TP-09 | 房间删除/退出/隐藏/清空历史时面板不崩溃并关闭或给出提示 | B |
 | T-TP-10 | 讨论迁移：消息菜单「讨论」→ 右面板「讨论」；根消息/回复/2s 轮询/加载更早/空态/发送回复/关闭等价旧 `ThreadPanel`；折叠或切页签时轮询暂停、返回立即刷新一次；旧 `.thread-panel` 外框/`.has-thread` 残留清理 | B |
 | T-TP-11 | 活动迁移：会话头「活动 N」→「活动」页签；行内容/状态/工具/停止按钮与旧浮层等价；DOM 不再出现 `.agent-activity-panel` 浮层；无在跑时可开且显示「全部空闲」；每行停止与头部「停止」仍生效 | B |
 | T-TP-12 | 活动切换语义：活动已激活时再点「活动」→ 关闭该页签（其他页签保留，否则面板关闭）；从其他页签点「活动」→ 切回活动 | B |
-| T-TP-13 | overlay（861–1099）：面板覆盖聊天右侧 `min(420px,100%)`、无遮罩、有阴影/左边界；主聊天不重排仍全宽；Esc/× 关闭；搜索/定位点击先折叠面板并在主聊天高亮目标 | B |
-| T-TP-14 | sheet（≤860）：全屏覆盖聊天区；底栏保持隐藏；头部有返回会话/关闭；焦点陷阱 + 背景 `inert`/`aria-hidden`；Esc/返回关闭后焦点归还；背景聊天不进入 Tab 序 | B |
-| T-TP-15 | 跨断点：面板打开时拖窗口跨 1120/860 → docked↔overlay↔sheet 即时切换，页签/内容/宽度保留，无白屏/横向滚动，焦点不丢 | B |
+| T-TP-13 | overlay（861–1119，含 1100–1119）：面板覆盖聊天右侧 `min(420px,100%)`、无遮罩、有阴影/左边界；主聊天不重排仍全宽；折叠/Esc/× 语义同 §4.2（折叠保留状态、×/Esc 关当前页签）；搜索/定位点击先折叠面板并在主聊天高亮目标 | B |
+| T-TP-14 | sheet（≤860）：全屏覆盖聊天区；底栏保持隐藏；焦点陷阱 + 背景 `inert`/`aria-hidden`，背景聊天不进入 Tab 序；「返回会话」收起 sheet 并保留页签与内容状态（会话头「面板」可重开且状态一致）；`×` 只关当前页签（多页签时 sheet 保持打开并激活邻居；最后页签 → sheet 关闭、焦点归还）；Esc 同 ×（搜索输入非空先清空） | B |
+| T-TP-15 | 跨断点：面板打开时拖窗口跨 1119/1120 与 860/861（含 1100–1119 归 overlay）→ docked↔overlay↔sheet 即时切换，页签/内容/宽度保留（宽度按 `effectiveMax` 重算），无白屏/横向滚动，焦点不丢 | B |
 | T-TP-16 | 搜索状态机：空查询引导；提交 loading→结果/空/错误重试；仅 Enter/按钮/加载更多触发请求（非逐键）；新查询 abort 旧请求；关闭/切房后迟到响应不写回 | B + U |
-| T-TP-17 | 搜索作用域与权限：`roomId` 只返回该房间；非成员/不存在/跨租户统一 404；`clearedAt` 之前不返回；去重、倒序；无其他房间泄漏；不带 `roomId` 的既有行为回归不变 | R |
+| T-TP-17 | 搜索作用域与权限：`roomId` 只返回该房间（含其线程回复）；非成员/不存在/跨租户统一 404；`clearedAt` 之前不返回（主时间线与线程回复同）；去重、倒序；无其他房间泄漏；不带 `roomId` 的既有行为回归不变 | R |
 | T-TP-18 | 搜索分页：>limit 时有「加载更多」，`nextCursor` 追加去重；换查询/换房间重置 cursor；失败可重试且不丢已有结果 | R + B |
 | T-TP-19 | 搜索跳转（已加载）：docked 点击结果 → 主聊天滚动到目标并高亮 ≥2.5s、面板保持；结果行 active；同一条再次点击仍重新高亮（nonce） | B |
 | T-TP-20 | 搜索跳转（未加载回填）：显示「正在定位…」→ ≤10 页回填 → 命中定位；切房/新查询/关闭可取消（迟到结果丢弃）；耗尽/超限提示且按钮恢复；不无限加载 | B + U |
-| T-TP-21 | 搜索命中线程回复：结果带「讨论」标记；点击 → 打开「讨论」页签并定位到该回复（根消息不在窗口时先回填）；失败给提示；若 MVP 评审同意降级为根消息定位，则测试断言对应降级文案 | B |
+| T-TP-21 | 搜索命中线程回复：`roomId` 扫描（含 Matrix 不可用 `source:"scan"`）返回窗口内线程回复，`message.threadId !== "main"`、结果带「讨论」标记；点击 → 打开「讨论」页签并定位到该回复（根消息不在窗口时先有界回填）；根消息回填耗尽/找不到 → 面板内明确提示，不静默 | R + B |
 | T-TP-22 | 定位目标已撤回或被清理：不崩溃，提示「消息不可用」；定位状态结束 | B |
 | T-TP-23 | 消息详情（已加载）：右键菜单/长按/键盘菜单「查看详情」与行内「详情」按钮均可打开；显示发送者/时间/正文/回复引用/线程/任务卡/已读明细/回应；「查看过程」打开 `TurnTraceModal`；「回复」聚焦输入并带入引用；「定位」滚动高亮 | B |
 | T-TP-24 | 消息详情（快照）：从搜索结果次级「详情」打开未加载消息 → 快照字段 + 标注部分详情；「加载并定位」成功后升级为完整详情并滚动高亮；失败提示 | B |
@@ -685,13 +688,13 @@ GET /api/search?q=<term>[&roomId=<roomId>][&limit=<1..100>][&cursor=<opaque>][&p
 | T-TP-28 | 预览安全：无 `dangerouslySetInnerHTML`/`innerHTML`/`srcdoc`/blob HTML；PDF 仅 iframe `/api/media` + 下载兜底；预览不写库/审计/消息；不写 localStorage；文本按 React 文本节点渲染 | B + 代码评审 |
 | T-TP-29 | 预览切换与竞态：文件页签内切换附件替换 payload；旧慢请求不覆盖新文件（abort + url 校验）；关闭重开重新拉取 | B + U |
 | T-TP-30 | 快捷键与 Esc：`Ctrl/Cmd+Shift+F` 打开/聚焦搜索；`Ctrl/Cmd+Shift+\` 折叠/展开（有页签时）；modal/lightbox/命令栏打开时不触发；面板内 Esc 规则（搜索非空先清空→空再关；非输入区关闭）；关闭后焦点回触发点/面板按钮 | B |
-| T-TP-31 | 语义/ARIA：docked/overlay `role="complementary"` 或 region + `aria-label`；sheet `role="dialog" aria-modal="true"` + `aria-labelledby`；`tablist/tab/tabpanel` 关联正确；触发按钮 `aria-expanded`/`aria-controls`；resizer `separator` + valuemin/max/now；loading `aria-busy`、error `role=alert`/`status` | B |
+| T-TP-31 | 语义/ARIA：docked/overlay `role="complementary"` 或 region + `aria-label`；sheet `role="dialog" aria-modal="true"` + `aria-labelledby`；`tablist/tab/tabpanel` 关联正确；触发按钮 `aria-expanded`/`aria-controls`；resizer `separator` + valuemin=320 / valuemax=effectiveMax / valuenow（动态）；loading `aria-busy`、error `role=alert`/`status` | B |
 | T-TP-32 | 主题/皮肤：light/dark/warm × default/cyan/rose/compact 下面板文本对比度 ≥4.5:1、字号 ≥12px、无新增硬编码颜色；compact 下不破布局 | B（截图核对 + 样式检查） |
 | T-TP-33 | 移动端 390×844：五类内容打开/切换/关闭均可用；无横向溢出；触控目标 ≥44px；sheet 覆盖聊天且底栏不出现；chat-head 不溢出（兜底见 §7.10） | B |
 | T-TP-34 | 回归：决策托盘、输入草稿、附件上传（含分片）、图片 lightbox、音视频内联、消息菜单/键盘菜单/焦点归还、房间设置、`TurnTraceModal`、`Ctrl+K` 命令栏、线程既有行为；既有 `browser-functional` 全部检查保持通过 | B + V |
-| T-TP-35 | 纯函数单测：`right-panel.mjs` 全 API 分支；`deriveAgentOverview` 与旧逻辑等价；`highlight` 抽出后 `SearchView` 行为不变 | U + V |
+| T-TP-35 | 纯函数单测：`right-panel.mjs` 全 API 分支（含 `effectiveMaxWidth`/`stepPanelWidth` 与 `panelLayoutMode` 的 1119/1120、861/860、1100 边界）；`deriveAgentOverview` 与旧逻辑等价；`highlight` 抽出后 `SearchView` 行为不变 | U + V |
 | T-TP-36 | 性能/资源：无新增轮询；非激活/折叠页签不轮询；关闭/切房 abort 请求、卸载 interval；拖拽用 rAF/仅改 CSS 变量，不使消息列表整体重渲染 | B（Performance/代码评审） |
-| T-TP-37 | 服务端回归（S3）：`/api/search?roomId` 的 401/404/无权/clearedAt/分页/`total` 口径/`source`；无 `roomId` 时既有全局搜索逐字段不变 | R + V |
+| T-TP-37 | 服务端回归（S3）：`/api/search?roomId` 的 401/404/无权/clearedAt/分页/`total` 口径/`source`；Matrix 不可用时 `source:"scan"` 返回扫描窗口内的主时间线 + 线程回复且 `room|id` 去重；无 `roomId` 时既有全局搜索逐字段不变（仍只扫主时间线） | R + V |
 
 ---
 
@@ -730,10 +733,10 @@ GET /api/search?q=<term>[&roomId=<roomId>][&limit=<1..100>][&cursor=<opaque>][&p
 | # | 问题 | 默认口径（推荐） | 备选/影响 |
 | --- | --- | --- | --- |
 | Q1 | 「活动」是否在 S1 就迁入右面板页签（删除浮层）？ | **是**：一个右侧区域，消除浮层层次冲突；DOM/行为等价 | 保留浮层 + 按 §4.4 fallback 限制宽度；S1 仍可先收编线程 |
-| Q2 | 中屏（861–1099px）用「覆盖抽屉 + 跳转先折叠」还是「挤压并排」？ | **覆盖抽屉**：主聊天保持全宽可读，不出现 200px 窄列 | 挤压并排需把 docked 阈值降到 1000 并把聊天最小宽降到 360（偏离「最小可用」） |
+| Q2 | 中屏（861–1119px）用「覆盖抽屉 + 跳转先折叠」还是「挤压并排」？ | **覆盖抽屉**：主聊天保持全宽可读，不出现 200px 窄列 | 挤压并排需把 docked 阈值降到 1000 并把聊天最小宽降到 360（偏离「最小可用」） |
 | Q3 | 是否接受在 `/api/search` 增加可选 `roomId`（S3）？接口归属本任务还是 `R-SEARCH-01`？ | **接受**；作为 `R-SEARCH-01` 的前置/子集，参数向后兼容；若 `R-SEARCH-01` 提前启动，由其统一设计筛选参数、本面板消适配层 | 若归属 `R-SEARCH-01`，S3 等其接口；S1/S2 可先合 |
 | Q4 | 文件预览 MVP 类型范围与 HTML/SVG 处理？ | **文本（≤512KiB）+ PDF + 其余下载兜底；HTML/SVG 永不内联** | 可去掉 PDF（仅文本）降低首版复杂度；不建议放开 HTML/SVG 内联 |
-| Q5 | 会话内搜索是否覆盖线程回复（点击打开讨论并定位）？ | **允许**（命中线程回复时打开讨论页签定位；根消息需回填）；若排期紧可先降级为定位到根消息并在结果行注明 | 若不做，搜索结果过滤掉非 main 线程回复或标记不可跳转（体验差） |
+| Q5 | 会话内搜索是否覆盖线程回复（点击打开讨论并定位）？ | **覆盖**（已定）：服务端 `roomId` 扫描同时收集 `messages` + `threadMessages`（§8.1），Matrix 不可用时窗口内线程回复仍可检索；点击打开讨论页签定位，根消息不在窗口时先回填 | 仅当实现确需缩范围时才由评审正式改口径（结果过滤非 main 回复并同步改 §8.1/T-TP-21）；窗口外更早线程回复依赖 Matrix 索引（已知边界） |
 | Q6 | 默认宽度 380px、范围 320–560px、宽度全局持久化是否认可？ | **认可**；仅宽度跨会话/刷新持久化（单浏览器 `localStorage`，不跨设备、不同步服务端） | 可改默认 400/范围 320–600；需重跑 T-TP-01/02/04 |
 | Q7 | 消息详情里的「查看过程」保持 `TurnTraceModal` 还是迁入面板内子视图？ | **保持 modal**（改动最小、现有测试不变）；P1 可内嵌 | 迁入面板需处理面板内加载/错误/层级，增加 S2 范围 |
 | Q8 | 会话头新增「搜索」「面板」图标按钮；移动端若 390px 溢出怎么办？ | **桌面保留图标按钮；390px 走查溢出时隐藏既有 `.head-action-label` 文本（仅图标）或把新入口收进 header 溢出菜单** | 若现有浏览器断言依赖文本，选溢出菜单方案；不减少任何功能 |
@@ -745,4 +748,5 @@ GET /api/search?q=<term>[&roomId=<roomId>][&limit=<1..100>][&cursor=<opaque>][&p
 ## 13. 变更记录
 
 - 2026-12-22：v1 设计评审稿（@rsi-designer）。基于 `docs/requirements.md` §8 `R-UI-THREEPANE-01` / §14 排期（rsi-lead 2026-12-22 派发，任务 `task-mxy8lcds-70066e`）与 `docs/design/ui-redesign-v0.md`（S1 默认风格）输出：现状源码核对、方案 A/B/C 对比、三断点线框、组件拆分与状态模型、五类内容交互与状态、`/api/search?roomId` 契约、失败模式、T-TP-01..37 验收矩阵、S1–S3 切片、开放问题 Q1–Q10。
+- 2026-12-22：v1.1 修订（@rsi-designer，响应评审 CHANGES，绑定 `c8b5e71`）：① §8.1 本地扫描明确同时收集 `roomMessagesPage()` 的 `messages` 与 `threadMessages`（线程回复，`clearedAt` 过滤、`room|id` 去重），补 `R` 测试 T-TP-17/21/37 与已知边界；② 新增 `effectiveMaxWidth`/`stepPanelWidth`，§4.1/§4.5/§6.2/§7.11 与 T-TP-02/03/31/35 统一键盘/拖拽上限为当前 `effectiveMax`（1120px→406、≥1274px→560）；③ 断点统一为 docked ≥1120 / overlay 861–1119（含 1100–1119）/ sheet ≤860，覆盖 §1.2/§4.2/§4.5/§6.2/§7.10/T-TP-13/15/35/Q2；④ 统一关闭语义：`×` 在 docked/overlay/sheet 均为关闭当前页签，折叠/「返回会话」为收起并保留状态；Esc 同 `×`，更新 §4.2–§4.4/§6.3/§7.1/§7.2/§7.11 与 T-TP-06/14/21。
 

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, setUnauthorizedHandler } from "./api";
 import Sidebar from "./components/Sidebar";
+import AppRail from "./components/AppRail";
+import CockpitView from "./components/CockpitView";
 import ChatView from "./components/ChatView";
 import RightPanel from "./components/RightPanel";
 import ThreadPanelContent from "./components/panel/ThreadPanelContent";
@@ -200,6 +202,7 @@ export default function App() {
   const [orgInvites, setOrgInvites] = useState([]);
   const [mobilePane, setMobilePane] = useState("list");
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [s3SessionsOpen, setS3SessionsOpen] = useState(false);
   const [removedRoomIds, setRemovedRoomIds] = useState(() => {
     try {
       const raw = JSON.parse(localStorage.getItem("agentim.removedRoomIds") || "[]");
@@ -254,6 +257,10 @@ export default function App() {
     // reserved for manual selection in updateAppearance (with explicit marker).
     applyAppearance(appearance, undefined, { prefersDark });
   }, [appearance, prefersDark]);
+
+  useEffect(() => {
+    if (appearance.style !== "s3") setS3SessionsOpen(false);
+  }, [appearance.style]);
 
   useEffect(() => {
     if (!isMobile && mobileDrawerOpen) {
@@ -893,6 +900,9 @@ export default function App() {
         setWorkbenchTab("tasks");
         setView("workbench");
         setMobilePane("chat");
+      } else if (path === "/cockpit") {
+        setView("cockpit");
+        setMobilePane("chat");
       } else if (path === "/workbench") {
         setWorkbenchFocusId(null);
         setWorkbenchTab("tasks");
@@ -1038,6 +1048,12 @@ export default function App() {
     setView("activity");
     setMobilePane("chat");
     setHash("#/activity");
+  }
+
+  function openCockpit() {
+    setView("cockpit");
+    setMobilePane("chat");
+    setHash("#/cockpit");
   }
 
   function openWorkbench(tab = "tasks") {
@@ -2222,7 +2238,8 @@ export default function App() {
 
   return (
     <div
-      className={`app${mobilePane === "chat" ? " mobile-chat" : " mobile-list"}${activeChat ? " chat-view" : ""}${mobileDrawerOpen ? " drawer-open" : ""}${showMobileAppbar ? " has-mobile-appbar" : ""}`}
+      className={`app${mobilePane === "chat" ? " mobile-chat" : " mobile-list"}${activeChat ? " chat-view" : ""}${mobileDrawerOpen ? " drawer-open" : ""}${showMobileAppbar ? " has-mobile-appbar" : ""}${s3SessionsOpen ? " s3-sessions-open" : ""}`}
+      data-style={appearance.style}
     >
       <a
         className="skip-link"
@@ -2292,6 +2309,55 @@ export default function App() {
       {isMobile && mobileDrawerOpen ? (
         <div className="mobile-drawer-overlay" role="presentation" onClick={closeMobileDrawer} />
       ) : null}
+      {appearance.style !== "s1" ? (
+        <AppRail
+          variant={appearance.style}
+          data={data}
+          view={view}
+          connected={connected}
+          alertCount={alertCount}
+          mentionCount={mentionCount}
+          isAdmin={isAdmin}
+          onCockpit={openCockpit}
+          onWorkbench={() => openWorkbench("tasks")}
+          onSessions={() => {
+            if (appearance.style === "s3") setS3SessionsOpen((open) => !open);
+            else {
+              setView("chat");
+              setMobilePane("list");
+            }
+          }}
+          onAlerts={() => openAlerts("all")}
+          onAgents={() => {
+            setView("agents");
+            setMobilePane("chat");
+            setHash("#/agents");
+          }}
+          onContacts={() => {
+            setView("contacts");
+            setMobilePane("chat");
+            setHash("#/contacts");
+          }}
+          onOrg={data ? openOrg : null}
+          onAdmin={
+            isAdmin
+              ? () => {
+                  openAdminRooms();
+                }
+              : null
+          }
+          onActivity={
+            isAdmin
+              ? () => {
+                  openActivity();
+                }
+              : null
+          }
+          onSettings={openSettings}
+          onProfile={(member) => openProfile(member)}
+          onOpenPalette={() => setCommandOpen(true)}
+        />
+      ) : null}
       <Sidebar
         data={data}
         activeRoomId={activeRoomId}
@@ -2299,6 +2365,7 @@ export default function App() {
         connected={connected}
         onSelectRoom={(roomId) => {
           closeMobileDrawer();
+          setS3SessionsOpen(false);
           openRoom(roomId);
         }}
         onNew={() => {
@@ -2408,7 +2475,20 @@ export default function App() {
           </div>
         ) : null}
         <div className="main-inner">
-          {view === "workbench" ? (
+          {view === "cockpit" ? (
+            <CockpitView
+              data={data}
+              live={live}
+              onOpenRoom={openRoom}
+              onOpenWorkbench={openWorkbench}
+              onAlerts={openAlerts}
+              onAgents={() => {
+                setView("agents");
+                setMobilePane("chat");
+                setHash("#/agents");
+              }}
+            />
+          ) : view === "workbench" ? (
             <WorkbenchView
               data={data}
               onOpenRoom={openRoom}

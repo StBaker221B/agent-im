@@ -20,20 +20,20 @@ export const APPEARANCE_STYLES = [
   {
     id: "s1",
     label: "S1 经典 IM 优先",
-    description: "左分组侧栏 + 会话列表（当前生效）",
+    description: "左分组侧栏 + 会话列表 + 主聊天区（默认）",
     available: true,
   },
   {
     id: "s2",
-    label: "S2 三栏工作台优先（占位）",
-    description: "后续阶段开放，当前仅记录偏好",
-    available: false,
+    label: "S2 三栏工作台优先",
+    description: "左侧图标导航栏 + 会话列表列 + 主工作区",
+    available: true,
   },
   {
     id: "s3",
-    label: "S3 Agent 指挥台（占位）",
-    description: "后续阶段开放，当前仅记录偏好",
-    available: false,
+    label: "S3 Agent 指挥台",
+    description: "深色侧边导航 + 指挥台总览（Agent/目标/会话/快速入口）",
+    available: true,
   },
 ];
 

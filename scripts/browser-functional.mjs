@@ -1155,7 +1155,7 @@ async function runAppearance(conn, state) {
     `style=${section.style} theme=${section.theme} skin=${section.skin} labels=${section.themeLabels.join(",")}`,
   );
   check(
-    "style options include S1 and placeholder S2/S3",
+    "style options include S1/S2/S3",
     ["s1", "s2", "s3"].every((id) => section.styleOptions.includes(id)),
     `style=${section.styleOptions.join(",")} theme=${section.themeOptions.join(",")} skin=${section.skinOptions.join(",")}`,
   );
@@ -1196,7 +1196,7 @@ async function runAppearance(conn, state) {
   check("skin cyan changes computed accent", cyan.own !== dark.own, `${dark.own} -> ${cyan.own}`);
 
   check(
-    "style placeholder S2 selectable",
+    "style S2 selectable",
     await setAppearanceSelect(conn, '#settings-appearance select[name="style"]', "s2"),
   );
   await waitFor(conn, `document.documentElement.dataset.style === "s2"`, "s2 style data attribute");

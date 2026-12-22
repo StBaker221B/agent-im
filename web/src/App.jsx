@@ -2324,9 +2324,6 @@ export default function App() {
         <ProfileModal
           profile={profile}
           auth={auth}
-          appearance={appearance}
-          prefersDark={prefersDark}
-          onAppearanceChange={updateAppearance}
           notifications={notifications}
           peers={data?.nodePeers ?? []}
           orgHosts={data?.orgHosts ?? []}

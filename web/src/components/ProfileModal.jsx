@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import Avatar from "./Avatar";
 import Icon from "./Icon";
-import AppearanceControls from "./AppearanceControls";
 import { api } from "../api";
 import { runtimeLabel } from "../runtime";
 import { agentLocationLabel, visibilityLabel } from "../agent-meta";
@@ -38,9 +37,6 @@ function asItems(value) {
 export default function ProfileModal({
   profile,
   auth,
-  appearance = null,
-  prefersDark = false,
-  onAppearanceChange = null,
   notifications = false,
   peers = [],
   orgHosts = [],
@@ -472,19 +468,6 @@ export default function ProfileModal({
                 </dl>
                 {!isSelf && <p className="profile-note">这是同一房间里的其他人类成员。</p>}
               </div>
-
-              {isSelf && appearance && onAppearanceChange ? (
-                <div className="profile-section">
-                  <h4>外观快捷切换</h4>
-                  <AppearanceControls
-                    appearance={appearance}
-                    onChange={onAppearanceChange}
-                    prefersDark={prefersDark}
-                    compact
-                    idPrefix="profile"
-                  />
-                </div>
-              ) : null}
 
               {isSelf && auth?.enabled ? (
                 <>

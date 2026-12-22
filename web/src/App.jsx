@@ -59,6 +59,7 @@ import {
   selectPanelTab as selectPanelTabState,
 } from "./lib/right-panel.mjs";
 import { countWorkingAgents, deriveAgentOverview } from "./lib/room-activity.mjs";
+import { useI18n } from "./i18n-react.js";
 import { jumpNoticeFor, loadUntilMessage } from "./lib/search-jump.mjs";
 import {
   buildSearchHash,
@@ -132,6 +133,7 @@ function EmptyChat({ onNew }) {
 }
 
 export default function App() {
+  const { t } = useI18n();
   const [data, setData] = useState(null);
   const [auth, setAuth] = useState({ loading: true, enabled: false, user: null, setupRequired: false });
 
@@ -2212,18 +2214,19 @@ export default function App() {
   const showMobileBottomNav = isMobile && !(mobilePane === "chat" && activeChat);
   const inboxBadge = alertCount + mentionCount;
   const mobileViewTitles = {
-    workbench: "工作台",
-    alerts: "收件箱·待办",
-    settings: "设置",
-    agents: "Agents",
-    contacts: "通讯录",
-    org: "组织网络",
-    "admin-rooms": "管理台",
-    activity: "活动与审计",
-    search: "搜索",
-    mentions: "提到我",
-    "agent-settings": "Agent 设置",
-    tasks: "任务",
+    cockpit: t("nav.cockpit"),
+    workbench: t("nav.workbench"),
+    alerts: t("nav.alerts"),
+    settings: t("nav.settings"),
+    agents: t("nav.agents"),
+    contacts: t("nav.contacts"),
+    org: t("nav.org"),
+    "admin-rooms": t("nav.admin"),
+    activity: t("nav.activity"),
+    search: t("nav.search"),
+    mentions: t("nav.inbox"),
+    "agent-settings": "Agent Settings",
+    tasks: t("nav.workbench"),
   };
   const mobileTitle = mobileViewTitles[view] ?? "Agent IM";
   const mobileNavActive = mobileDrawerOpen

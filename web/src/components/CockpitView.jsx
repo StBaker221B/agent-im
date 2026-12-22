@@ -1,8 +1,9 @@
 import Avatar from "./Avatar";
 import Icon from "./Icon";
+import { useI18n } from "../i18n-react.js";
 
-function goalTitle(goal) {
-  return goal?.title || goal?.name || goal?.summary || goal?.id || "未命名目标";
+function goalTitle(goal, t) {
+  return goal?.title || goal?.name || goal?.summary || goal?.id || t("cockpit.untitledGoal");
 }
 
 function roomTitle(room) {
@@ -13,6 +14,7 @@ function roomTitle(room) {
 }
 
 export default function CockpitView({ data, live, onOpenRoom, onOpenWorkbench, onAlerts, onAgents }) {
+  const { t } = useI18n();
   const agents = data?.agents ?? [];
   const goals = data?.goals ?? [];
   const rooms = (data?.rooms ?? []).filter((room) => !room.hidden);
@@ -26,24 +28,24 @@ export default function CockpitView({ data, live, onOpenRoom, onOpenWorkbench, o
     <section className="cockpit-view">
       <header className="view-head">
         <div className="view-title">
-          <h2>指挥台</h2>
+          <h2>{t("cockpit.title")}</h2>
           <p>
-            Agent 队伍 · 目标 · 任务流 · 实时活动
-            {activeAgents.length ? ` · ${activeAgents.length} 个运行中` : " · 当前全部空闲"}
+            {t("cockpit.subtitle")}
+            {activeAgents.length ? t("cockpit.running", { n: activeAgents.length }) : t("cockpit.allIdle")}
           </p>
         </div>
         <div className="view-actions">
           <button type="button" className="ghost small" onClick={() => onOpenWorkbench?.("overview")}>
-            工作台概览
+            {t("cockpit.overview")}
           </button>
           <button type="button" className="primary small" onClick={() => onOpenWorkbench?.("tasks")}>
-            任务
+            {t("cockpit.tasks")}
           </button>
         </div>
       </header>
 
       <section className="cockpit-card">
-        <h3>Agent 队伍</h3>
+        <h3>{t("cockpit.team")}</h3>
         {agents.length ? (
           <div className="cockpit-agent-grid">
             {agents.map((agent) => {
@@ -65,7 +67,7 @@ export default function CockpitView({ data, live, onOpenRoom, onOpenWorkbench, o
                       </span>
                     </div>
                     <span className={`cockpit-agent-state${working ? " working" : ""}`}>
-                      {working ? "进行中" : "空闲"}
+                      {working ? t("cockpit.working") : t("cockpit.idle")}
                     </span>
                   </div>
                   <p className="cockpit-agent-line">
@@ -81,25 +83,25 @@ export default function CockpitView({ data, live, onOpenRoom, onOpenWorkbench, o
             })}
           </div>
         ) : (
-          <p className="muted">还没有 Agent。可在 Agents 页面创建。</p>
+          <p className="muted">{t("cockpit.noAgents")}</p>
         )}
         {onAgents ? (
           <button type="button" className="ghost small" onClick={onAgents}>
-            管理 Agents
+            {t("cockpit.manageAgents")}
           </button>
         ) : null}
       </section>
 
       <div className="cockpit-columns">
         <section className="cockpit-card">
-          <h3>目标</h3>
+          <h3>{t("cockpit.goals")}</h3>
           {goals.length ? (
             <ul className="cockpit-list">
               {goals.slice(0, 6).map((goal) => (
                 <li key={goal.id}>
                   <button type="button" className="cockpit-row" onClick={() => onOpenWorkbench?.("goals")}>
                     <span>
-                      <strong>{goalTitle(goal)}</strong>
+                      <strong>{goalTitle(goal, t)}</strong>
                       <span className="muted">
                         {[goal.status, goal.ownerName || goal.ownerId].filter(Boolean).join(" · ")}
                       </span>
@@ -110,12 +112,12 @@ export default function CockpitView({ data, live, onOpenRoom, onOpenWorkbench, o
               ))}
             </ul>
           ) : (
-            <p className="muted">暂无目标。</p>
+            <p className="muted">{t("cockpit.noGoals")}</p>
           )}
         </section>
 
         <section className="cockpit-card">
-          <h3>最近会话</h3>
+          <h3>{t("cockpit.recentRooms")}</h3>
           {rooms.length ? (
             <ul className="cockpit-list">
               {rooms.slice(0, 8).map((room) => (
@@ -138,25 +140,25 @@ export default function CockpitView({ data, live, onOpenRoom, onOpenWorkbench, o
               ))}
             </ul>
           ) : (
-            <p className="muted">暂无会话。</p>
+            <p className="muted">{t("cockpit.noRooms")}</p>
           )}
         </section>
       </div>
 
       <section className="cockpit-card">
-        <h3>快速入口</h3>
+        <h3>{t("cockpit.quick")}</h3>
         <div className="cockpit-quick">
           <button type="button" className="ghost small" onClick={() => onOpenWorkbench?.("tasks")}>
-            任务列表
+            {t("cockpit.quickTasks")}
           </button>
           <button type="button" className="ghost small" onClick={() => onOpenWorkbench?.("goals")}>
-            目标管理
+            {t("cockpit.quickGoals")}
           </button>
           <button type="button" className="ghost small" onClick={() => onOpenWorkbench?.("leases")}>
-            工作区与租约
+            {t("cockpit.quickLeases")}
           </button>
           <button type="button" className="ghost small" onClick={() => onAlerts?.("all")}>
-            收件箱
+            {t("cockpit.quickInbox")}
           </button>
         </div>
       </section>

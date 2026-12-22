@@ -188,6 +188,7 @@ export async function startGatewayProcess({
       onRoomInvite: (payload) => callParent("onRoomInvite", payload),
       onTurnError: (payload) => callParent("onTurnError", payload),
       onArtifact: (payload) => callParent("onArtifact", payload),
+      onDecisionInvalidate: (payload) => callParent("onDecisionInvalidate", payload),
       taskProvider: (payload) => childTaskAwareness(dataDir, payload),
       goalProvider: (payload) => childGoalAwareness(dataDir, payload),
       issueSink: (issue) => {

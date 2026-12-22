@@ -185,6 +185,22 @@ import {
 } from "./room-lifecycle.mjs";
 import { isMembershipLeftError } from "./matrix-errors.mjs";
 import { ApprovalStore } from "./approvals.mjs";
+import { createRuntimeSyncQueue } from "./runtime-sync.mjs";
+import {
+  applyDecisionEffects,
+  approveToolDecision,
+  decisionApprovalGuard,
+  decisionBlockedForApproval,
+  decisionContext,
+  decisionKindOf,
+  finalizeDecisionAnswer,
+  invalidateDecision,
+  pendingDecisionsForAgent,
+  reserveDecisionAnswer,
+  restoreDecisionInvalidation,
+  resolveApproveToolTarget,
+  rollbackDecisionAnswer,
+} from "./decision-invalidation.mjs";
 import { BackupManager } from "./backups.mjs";
 import { rotateAuditLog } from "./audit-log.mjs";
 import { HostStore } from "./hosts.mjs";
@@ -468,7 +484,10 @@ const agentLeases = new AgentLeaseStore({
 const agentLeaseSweepTimer = setInterval(() => agentLeases.sweep(), 500);
 agentLeaseSweepTimer.unref?.();
 const agentWriteLocks = new Map();
-const approvals = new ApprovalStore({ path: join(dataDir, "approvals.json") });
+const approvals = new ApprovalStore({
+  path: join(dataDir, "approvals.json"),
+  isBlocked: (approval) => decisionBlockedForApproval({ store, approval }),
+});
 const backups = new BackupManager({ dataDir, key: process.env.AGENT_IM_BACKUP_KEY ?? null });
 const hosts = new HostStore({ path: join(dataDir, "hosts.json") });
 const mediaIndex = new MediaIndex({ path: join(dataDir, "media-index.json") });
@@ -1706,7 +1725,9 @@ async function performAgentHandoff(agent, { reason = "manual", percent = null } 
   const rooms = [];
   for (const room of store.rooms.filter((item) => item.memberIds?.includes(agent.id))) {
     try {
-      const messages = (await roomMessages(room.id, 10, null, agentReadClient(agent))).map(messageView);
+      const messages = (await roomMessages(room.id, 10, null, agentReadClient(agent))).map((m) =>
+        messageView(m, room.id),
+      );
       rooms.push({ id: room.id, name: room.name, kind: room.kind, messages });
     } catch {
       // skip unreadable room
@@ -1752,8 +1773,15 @@ async function performAgentHandoff(agent, { reason = "manual", percent = null } 
   // (after the old session store was cleared) to inject it into the next turn.
   let reloaded = false;
   try {
-    await host.updateAgent(agent);
-    reloaded = true;
+    const synced = await runtimeSync.schedule(agent.id, { source: "handoff" });
+    reloaded = synced?.state === "converged";
+    if (!reloaded) {
+      writeAudit({
+        kind: "session_handoff_reload_error",
+        agentId: agent.id,
+        error: `runtime sync ${synced?.state ?? "unknown"}`,
+      });
+    }
   } catch (err) {
     writeAudit({ kind: "session_handoff_reload_error", agentId: agent.id, error: String(err) });
     log(`[app] handoff runtime reload failed ${agent.id}: ${err.message}`);
@@ -2189,6 +2217,73 @@ function goalAwarenessFor({ roomId = null, agentId = null } = {}) {
 }
 
 const experienceIssueSink = createIssueSink(issues);
+async function decisionInvalidatedByAgent(payload = {}) {
+  const agentId = String(payload.agentId ?? "");
+  const roomId = String(payload.roomId ?? "");
+  const messageId = String(payload.messageId ?? "").trim();
+  const room = store.room(roomId);
+  const agent = store.agent(agentId);
+  if (!room || !agent) {
+    writeAudit({
+      kind: "decision_invalidate_rejected",
+      roomId: roomId || null,
+      messageId: messageId || null,
+      by: agentId || null,
+      byKind: "agent",
+      source: "agent_marker",
+      reason: "not_member",
+    });
+    return { ok: false, status: 404, code: "not_member" };
+  }
+  let target = null;
+  if (messageId) {
+    try {
+      const reader = await readClientFor(null);
+      target = await reader.getEvent(roomId, messageId);
+    } catch {
+      // target stays null -> rejected as not_found
+    }
+  }
+  let recentMessages = [];
+  try {
+    recentMessages = await roomMessages(roomId, 200, null);
+  } catch {
+    // legacy reply fallback simply unavailable
+  }
+  return invalidateDecision({
+    store,
+    approvals,
+    runtimeSync,
+    roomId,
+    messageId,
+    target,
+    actor: { id: agentId, byKind: "agent" },
+    basis: payload.basis,
+    reason: payload.reason,
+    source: "agent_marker",
+    recentMessages,
+    now: Date.now(),
+    ctx: decisionCtxForRoom(room),
+    writeAudit,
+  });
+}
+
+function decisionAwarenessFor({ roomId, agentId, messages = [] } = {}) {
+  const room = store.room(roomId);
+  const agent = store.agent(agentId);
+  if (!room || !agent) return null;
+  return pendingDecisionsForAgent({
+    store,
+    approvals,
+    room,
+    agent,
+    messages,
+    now: Date.now(),
+    limit: 5,
+    ctx: decisionCtxForRoom(room),
+  });
+}
+
 const hostHandlers = {
   taskProvider: taskAwarenessFor,
   goalProvider: goalAwarenessFor,
@@ -2196,6 +2291,8 @@ const hostHandlers = {
     if (payload?.issue) experienceIssueSink?.(payload.issue);
     return { ok: true };
   },
+  decisionProvider: decisionAwarenessFor,
+  onDecisionInvalidate: decisionInvalidatedByAgent,
   onEvent: (event) => {
     if (event?.type === "progress") {
       observeAgentEvent(event);
@@ -2325,6 +2422,12 @@ if (typeof host.setSystemIds === "function") {
   );
 }
 await refreshParallelismGateCache();
+const runtimeSync = createRuntimeSyncQueue({
+  store,
+  host,
+  writeAudit: (entry) => writeAudit(entry),
+  maxRounds: Number(process.env.AGENT_IM_RUNTIME_SYNC_MAX_ROUNDS) || 8,
+});
 applyAutoRecoveryPolicy(host.gateway, store.policy);
 for (const room of store.rooms) {
   if (room.paused) {
@@ -2435,6 +2538,7 @@ function recordHostApproval({ hostId, turnId, agentId, roomId, threadId, request
 // safely and a later duplicate returns {duplicate:true}.
 function deliverHostApproval(approval) {
   if (!approval || !isHostApprovalRecord(approval)) return null;
+  if (decisionBlockedForApproval({ store, approval })) return null;
   const action = HOST_APPROVAL_ACTIONS[approval.status];
   if (!action) return null;
   const binding = hostTurns.bindingForApproval(approval.id);
@@ -2659,8 +2763,8 @@ async function refreshPeerAgentRuntimes(peerNodeId) {
   const target = `peer:${peerNodeId}`;
   for (const agent of store.agents) {
     if (agent.status === "deleted" || agent.hostId !== target) continue;
-    await host
-      .updateAgent(agent)
+    await runtimeSync
+      .schedule(agent.id, { source: "peer_refresh" })
       .catch((err) => log(`[app] refresh peer runtime ${agent.name} failed: ${err.message}`));
   }
 }
@@ -3048,15 +3152,21 @@ async function roomThreadPage(roomId, rootId, { limit = 100, from = null, viewer
     });
   }
   return {
-    root: messageView(root),
-    messages: page.messages.filter((m) => m.text),
+    root: messageView(root, roomId),
+    messages: page.messages.filter((m) => m.text).map((m) => withDecision(m, roomId)),
     reactions,
     next: page.next ?? null,
   };
 }
 
-function messageView(m) {
-  return {
+function withDecision(object, roomId) {
+  if (!object || !roomId) return object;
+  const decision = store.decisionStateOf(roomId, object.id);
+  return decision ? { ...object, decision } : object;
+}
+
+function messageView(m, roomId = null) {
+  const view = {
     id: m.id,
     sender: m.sender,
     senderName: nameOf.get(m.sender) ?? localpart(m.sender),
@@ -3088,9 +3198,57 @@ function messageView(m) {
     createdAt: m.createdAt,
     envelope: toEnvelope(m),
   };
+  const resolvedRoomId = roomId ?? m.roomId ?? null;
+  if (resolvedRoomId) {
+    const decision = store.decisionStateOf(resolvedRoomId, m.id);
+    if (decision) view.decision = decision;
+  }
+  return view;
+}
+
+function hasDecisionOutboxWork() {
+  const outbox = store.decisionOutbox;
+  return (
+    (outbox.approvalWithdraw?.length ?? 0) > 0 ||
+    (outbox.runtimeSync?.length ?? 0) > 0 ||
+    (approvals.outboxEntries?.().length ?? 0) > 0
+  );
+}
+
+async function drainDecisionEffects() {
+  if (!hasDecisionOutboxWork()) return null;
+  return applyDecisionEffects({
+    store,
+    approvals,
+    runtimeSync,
+    writeAudit,
+    messagesFor: async (roomId) => {
+      try {
+        return await roomMessages(roomId, 200, null);
+      } catch {
+        return [];
+      }
+    },
+  });
+}
+
+function decisionCtxForRoom(room) {
+  return decisionContext(store, room);
+}
+
+function decisionByKindForHuman(authUser, senderId = null) {
+  if (!authEnabled) return "local";
+  if (authUser?.role === "admin") return "admin";
+  if (senderId && (senderId === store.human.id || senderId === store.human.matrixId)) return "admin";
+  return "human";
 }
 
 async function roomSummary(room, viewer = null) {
+  try {
+    await drainDecisionEffects();
+  } catch (err) {
+    log(`[app] decision outbox drain failed: ${err.message}`);
+  }
   let messages = [];
   let olderToken = null;
   try {
@@ -3124,15 +3282,19 @@ async function roomSummary(room, viewer = null) {
     }
   }
   const unread = unreadMessages.length;
-  const mentionUnread = unreadMessages.filter(
-    (m) =>
+  const mentionUnread = unreadMessages.filter((m) => {
+    if (m.intent === "ask_human" && store.decisionStateOf(room.id, m.id)) {
+      return false;
+    }
+    return (
       m.mentions?.includes(viewerId) ||
       (viewerName &&
         String(m.text ?? "")
           .toLowerCase()
           .includes(`@${viewerName.toLowerCase()}`)) ||
-      ["ask_human", "tool_request", "room_request"].includes(m.intent),
-  ).length;
+      ["ask_human", "tool_request", "room_request"].includes(m.intent)
+    );
+  }).length;
   const pref = store.roomPref(viewerId, room.id) ?? {};
   let roomName = room.name;
   if (room.kind === "dm") {
@@ -3172,7 +3334,7 @@ async function roomSummary(room, viewer = null) {
         auth.listUsers().find((item) => item.id === room.leaderId)?.displayName ??
         room.leaderId)
       : null,
-    lastMessage: last ? messageView(last) : null,
+    lastMessage: last ? messageView(last, room.id) : null,
     unread,
     mentionUnread,
     activity: host.roomActivity(room.id),
@@ -3204,7 +3366,10 @@ async function mentionsSummary(viewer, limit = 100, { includeRead = false } = {}
         if (!mentioned) continue;
         out.push({
           room: { id: room.id, name: room.name, kind: room.kind },
-          message: { ...messageView(message), delivery: deliveryFor(message.id, message.mentions) },
+          message: {
+            ...messageView(message, room.id),
+            delivery: deliveryFor(message.id, message.mentions),
+          },
           unread: (message.createdAt ?? 0) > readTs,
         });
       }
@@ -4056,7 +4221,11 @@ async function updateAgent(agentId, body, actor = null) {
   }
 
   let toolsMode = agent.toolsMode ?? (agent.toolsEnabled ? "template" : "off");
-  let approvedTools = Array.isArray(agent.approvedTools) ? agent.approvedTools : [];
+  const approvedBefore = Array.isArray(agent.approvedTools) ? agent.approvedTools : [];
+  let approvedTools = approvedBefore;
+  let addedTools = [];
+  let removedTools = [];
+  let approvedToolsChanged = false;
   let fullAccess = Boolean(agent.fullAccess);
   let fullAccessChanged = false;
   if (body.fullAccess !== undefined) {
@@ -4075,9 +4244,12 @@ async function updateAgent(agentId, body, actor = null) {
   }
   if (body.approvedTools !== undefined) {
     const next = normalizeApprovedTools(body.approvedTools);
+    addedTools = next.filter((item) => !approvedBefore.includes(item));
+    removedTools = approvedBefore.filter((item) => !next.includes(item));
+    approvedToolsChanged = addedTools.length > 0 || removedTools.length > 0;
     patch.approvedTools = next;
     approvedTools = next;
-    toolsChanged = true;
+    if (approvedToolsChanged) toolsChanged = true;
   }
   const toolsEnabled = toolsMode !== "off";
   if (toolsEnabled !== Boolean(agent.toolsEnabled)) {
@@ -4295,7 +4467,36 @@ async function updateAgent(agentId, body, actor = null) {
     }
     await admin.setDisplayName(agent.accessToken, agent.id, patch.displayName).catch(() => {});
   }
+  const runtimeRelated =
+    promptChanged ||
+    templateChanged ||
+    toolsChanged ||
+    cwdChanged ||
+    modelChanged ||
+    sessionScopeChanged ||
+    toolGateChanged ||
+    fullAccessChanged ||
+    hostChanged;
+  const runtimeReason = approvedToolsChanged ? "agent_patch" : "agent_config";
+  const runtimeTool = approvedToolsChanged ? (addedTools[0] ?? removedTools[0] ?? null) : null;
+  if (runtimeRelated) {
+    store.bumpAgentRuntime(agent.id, {
+      reason: runtimeReason,
+      tool: runtimeTool,
+      save: false,
+    });
+  }
   store.save();
+  if (approvedToolsChanged) {
+    writeAuditBestEffort({
+      kind: "agent_tool_granted",
+      agentId: agent.id,
+      added: addedTools,
+      removed: removedTools,
+      by: actor?.id ?? "local",
+      source: "agent_patch",
+    });
+  }
   if (driverSwitch) {
     writeAudit({
       kind: "agent_driver_changed",
@@ -4318,18 +4519,9 @@ async function updateAgent(agentId, body, actor = null) {
     if (templateChanged) engineAgent.role = template.role;
     if (fullAccessChanged) engineAgent.toolGate = Boolean(agent.toolGate && !agent.fullAccess);
   }
-  if (
-    promptChanged ||
-    templateChanged ||
-    toolsChanged ||
-    cwdChanged ||
-    modelChanged ||
-    sessionScopeChanged ||
-    toolGateChanged ||
-    fullAccessChanged ||
-    hostChanged
-  )
-    await host.updateAgent(agent);
+  if (runtimeRelated) {
+    await runtimeSync.schedule(agent.id, { source: runtimeReason });
+  }
   if (parallelismChanged || hostChanged) auditParallelism(agent, actor?.id ?? "local");
   log(`[app] agent updated ${agent.id}`);
   refreshNodeDiscovery();
@@ -4376,27 +4568,163 @@ async function approveTool(agentId, body, authUser = null) {
   if (!agent) throw Object.assign(new Error("agent not found"), { status: 404 });
   const room = store.room(String(body.roomId ?? ""));
   if (!room) throw Object.assign(new Error("room not found"), { status: 404 });
-  const tool = String(body.tool ?? "").trim() || "工具";
-  const template = getTemplate(agent.templateId);
-  const before = new Set(agent.approvedTools ?? []);
-  agent.approvedTools = normalizeApprovedTools([...(agent.approvedTools ?? []), tool]);
-  const addedTool = agent.approvedTools.find((item) => !before.has(item)) ?? tool;
-  agent.extraArgs = toolArgsFor(template, agent.toolsMode, agent.runtime, agent.approvedTools);
-  store.save();
-  await host.updateAgent(agent);
-  store.markRead(room.id, Date.now());
+  const rawTool = String(body.tool ?? "").trim();
   const actor = actorFromUser(authUser ?? store.human);
-  const sent = await sendControlMessage(
-    room.id,
-    {
-      threadId: "main",
-      text: `已批准使用 ${addedTool}，请继续完成刚才的任务。（操作人：${actor?.name ?? displayOf(store.human.id)}）`,
-      mentions: [agent.id],
-    },
-    { event: "tool_approved", actor },
+  const by = decisionViewerId(authUser);
+  const byKind = decisionByKindForHuman(authUser);
+  const reject = (status, code, messageId = null) => {
+    writeAudit({
+      kind: "decision_answer_rejected",
+      source: "approve_tool",
+      roomId: room.id,
+      messageId: messageId ?? (typeof body.messageId === "string" ? body.messageId.trim() || null : null),
+      agentId: agent.id,
+      tool: rawTool || null,
+      code,
+      by,
+    });
+    return {
+      status,
+      body: {
+        error: code === "message_id_required" ? "messageId is required" : code,
+        code,
+        ...(messageId ? { messageId } : {}),
+      },
+    };
+  };
+  if (!rawTool) return reject(400, "invalid_request");
+  const rawMessageId = typeof body.messageId === "string" ? body.messageId.trim() : "";
+  if (!rawMessageId) return reject(400, "message_id_required");
+  if (rawMessageId.length > 200 || /\s/.test(rawMessageId)) {
+    return reject(400, "invalid_request", rawMessageId);
+  }
+  let target = null;
+  try {
+    const reader = await readClientFor(authUser ?? null);
+    target = await reader.getEvent(room.id, rawMessageId);
+  } catch {
+    // target stays null -> 404 message_not_found
+  }
+  const resolved = resolveApproveToolTarget({
+    room,
+    agentId: agent.id,
+    tool: rawTool,
+    messageId: rawMessageId,
+    target,
+  });
+  if (!resolved.ok) {
+    return reject(resolved.status, resolved.code, resolved.messageId ?? rawMessageId);
+  }
+  const effectiveTool = resolved.tool;
+  const template = getTemplate(agent.templateId) ?? getTemplate(agent.role) ?? getTemplate("generic");
+  const nextApproved = normalizeApprovedTools([...(agent.approvedTools ?? []), effectiveTool]);
+  const extraArgs = toolArgsFor(
+    template,
+    agent.toolsMode,
+    agent.runtime,
+    nextApproved,
+    Boolean(agent.fullAccess),
   );
-  log(`[app] tool approved ${agent.id} ${tool}`);
-  return { ok: true, eventId: sent.eventId, toolsMode: agent.toolsMode, approvedTools: agent.approvedTools };
+  const outboxId = `out_${randomBytes(8).toString("hex")}`;
+  const result = approveToolDecision({
+    store,
+    approvals,
+    room,
+    agent,
+    tool: effectiveTool,
+    target: resolved.target,
+    by,
+    byKind,
+    now: Date.now(),
+    extraArgs,
+    outboxId,
+    writeAudit,
+  });
+  if (!result.ok) {
+    return {
+      status: result.status,
+      body: {
+        error: result.code,
+        code: result.code,
+        messageId: result.messageId ?? rawMessageId,
+      },
+    };
+  }
+  if (result.idempotent) {
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        idempotent: true,
+        eventId: result.eventId ?? null,
+        toolsMode: agent.toolsMode,
+        approvedTools: result.approvedTools ?? agent.approvedTools ?? [],
+        messageId: result.messageId,
+        decision: result.decision,
+      },
+    };
+  }
+  // Runtime sync: single attempt; failures keep the durable runtimeSync entry
+  // and are retried by startup/drain paths without failing the HTTP request.
+  let syncState = "converged";
+  try {
+    const synced = await runtimeSync.schedule(agent.id, { source: "approve_tool" });
+    syncState = synced?.state ?? "converged";
+  } catch (err) {
+    writeAudit({
+      kind: "decision_outbox_apply_failed",
+      op: "runtime_sync",
+      agentId: agent.id,
+      tool: effectiveTool,
+      roomId: room.id,
+      messageId: result.messageId,
+      error: String(err?.message ?? err),
+    });
+  }
+  // Confirmation message is a best-effort notification side effect, decoupled
+  // from persisted authorization; failures are audited and never retried.
+  let eventId = null;
+  try {
+    const sent = await sendControlMessage(
+      room.id,
+      {
+        threadId: "main",
+        text: `已批准使用 ${effectiveTool}，请继续完成刚才的任务。（操作人：${actor?.name ?? displayOf(store.human.id)}）`,
+        mentions: [agent.id],
+      },
+      { event: "tool_approved", actor },
+    );
+    eventId = sent.eventId ?? null;
+    finalizeDecisionAnswer({
+      store,
+      roomId: room.id,
+      messageId: result.messageId,
+      replyMessageId: eventId,
+    });
+  } catch (err) {
+    writeAudit({
+      kind: "decision_answer_reply_failed",
+      roomId: room.id,
+      messageId: result.messageId,
+      agentId: agent.id,
+      tool: effectiveTool,
+      error: String(err?.message ?? err),
+    });
+  }
+  log(`[app] tool approved ${agent.id} ${effectiveTool}`);
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      idempotent: false,
+      eventId,
+      toolsMode: agent.toolsMode,
+      approvedTools: store.agent(agent.id)?.approvedTools ?? agent.approvedTools ?? [],
+      messageId: result.messageId,
+      decision: result.decision,
+      runtimeSync: syncState,
+    },
+  };
 }
 
 const INTAKE_PROMPT = `你是 Agent IM 的需求评估顾问。人类会把一个问题或想法交给你。
@@ -4457,16 +4785,18 @@ async function ensureIntakeAgent() {
     }
     if (agent.systemPrompt !== INTAKE_PROMPT) {
       agent.systemPrompt = INTAKE_PROMPT;
+      store.bumpAgentRuntime(agent.id, { reason: "agent_config", save: false });
       store.save();
-      await host.updateAgent(agent);
+      await runtimeSync.schedule(agent.id, { source: "agent_config" });
     }
     if (agent.toolsMode !== "off" || agent.toolsEnabled) {
       // Intake is a planner, not an executor; keep it tool-free even if a
       // bulk "all agents full" operation touched it.
       agent.toolsMode = "off";
       agent.toolsEnabled = false;
+      store.bumpAgentRuntime(agent.id, { reason: "agent_config", save: false });
       store.save();
-      await host.updateAgent(agent);
+      await runtimeSync.schedule(agent.id, { source: "agent_config" });
     }
     return agent;
   }
@@ -4571,14 +4901,19 @@ async function setAllToolsMode(mode) {
     agent.toolsMode = mode;
     agent.toolsEnabled = mode !== "off";
     agent.extraArgs = toolArgsFor(template, mode, agent.runtime, agent.approvedTools ?? []);
+    store.bumpAgentRuntime(agent.id, { reason: "agent_config", save: false });
     try {
-      await host.updateAgent(agent);
-      count += 1;
+      store.save();
+      const synced = await runtimeSync.schedule(agent.id, { source: "agent_config" });
+      if (synced?.state === "error") {
+        failed.push({ id: agent.id, error: "runtime sync failed; outbox retained" });
+      } else {
+        count += 1;
+      }
     } catch (err) {
       failed.push({ id: agent.id, error: err.message });
     }
   }
-  store.save();
   log(`[app] tools-mode=${mode} agents=${count} failed=${failed.length}`);
   return { ok: true, mode, count, failed };
 }
@@ -4726,6 +5061,11 @@ function directory(searchParams, user = null) {
 }
 
 async function alertsSummary(user = null) {
+  try {
+    await drainDecisionEffects();
+  } catch (err) {
+    log(`[app] decision outbox drain failed: ${err.message}`);
+  }
   const since = Date.now() - 24 * 60 * 60_000;
   const requests = [];
   for (const room of store.rooms) {
@@ -4739,9 +5079,10 @@ async function alertsSummary(user = null) {
     for (const message of messages) {
       if (!["tool_request", "room_request"].includes(message.intent)) continue;
       if ((message.createdAt ?? 0) < since) continue;
+      if (store.decisionStateOf(room.id, message.id)) continue;
       requests.push({
         room: { id: room.id, name: room.name, kind: room.kind },
-        message: messageView(message),
+        message: messageView(message, room.id),
       });
     }
   }
@@ -5375,8 +5716,9 @@ async function createAgentWorktree(agentId, body) {
     });
     agent.cwd = wt.path;
     agent.worktree = wt;
+    store.bumpAgentRuntime(agent.id, { reason: "agent_config", save: false });
     store.save();
-    await host.updateAgent(agent);
+    await runtimeSync.schedule(agent.id, { source: "agent_config" });
     log(`[app] agent ${agent.id} worktree ${wt.branch} -> ${wt.path}`);
     return { ok: true, ...wt };
   } catch (err) {
@@ -5398,8 +5740,9 @@ async function removeAgentWorktree(agentId) {
   }
   agent.cwd = null;
   delete agent.worktree;
+  store.bumpAgentRuntime(agent.id, { reason: "agent_config", save: false });
   store.save();
-  await host.updateAgent(agent);
+  await runtimeSync.schedule(agent.id, { source: "agent_config" });
   return { ok: true };
 }
 
@@ -12532,11 +12875,17 @@ async function handleApi(req, res, url) {
     const changed = [];
     for (const agentId of agentIds) {
       const agent = store.agent(agentId);
-      if ((agent.hostId ?? "local") !== id) changed.push(agent);
+      const hostChanged = (agent.hostId ?? "local") !== id;
+      if (hostChanged) changed.push(agent);
       agent.hostId = id;
+      if (hostChanged) {
+        store.bumpAgentRuntime(agent.id, { reason: "agent_config", save: false });
+      }
     }
     store.save();
-    for (const agent of changed) await host.updateAgent(agent);
+    for (const agent of changed) {
+      await runtimeSync.schedule(agent.id, { source: "agent_config" });
+    }
     for (const record of hosts.list()) {
       if (record.id === id) continue;
       if (record.agents?.some((agentId) => agentIds.includes(agentId))) {
@@ -12770,6 +13119,11 @@ async function handleApi(req, res, url) {
 
   if (req.method === "GET" && url.pathname === "/api/approvals") {
     requireAdminOrLocal(authUser);
+    try {
+      await drainDecisionEffects();
+    } catch (err) {
+      log(`[app] decision outbox drain failed: ${err.message}`);
+    }
     const status = String(url.searchParams.get("status") ?? "").trim() || null;
     const list = approvals
       .list({ status, limit: 100 })
@@ -12849,6 +13203,25 @@ async function handleApi(req, res, url) {
       });
     }
     const body = await readBody(req);
+    const decisionGuard = decisionApprovalGuard({ store, approvals, approval });
+    if (decisionGuard.blocked) {
+      writeAudit({
+        kind: "decision_answer_rejected",
+        source: "approval_decide",
+        roomId: approval.roomId ?? null,
+        messageId: approval.decisionMessageId ?? null,
+        approvalId: approval.id,
+        code: decisionGuard.code,
+        by: authUser?.id ?? "local",
+        agentId: approval.agentId ?? null,
+        tool: approval.tool ?? null,
+      });
+      return json(res, 409, {
+        error: decisionGuard.code,
+        code: decisionGuard.code,
+        approvalId: approval.id,
+      });
+    }
     if (approval.status === "stale") {
       return json(res, 409, {
         error: "approval is stale; the target turn or lane is no longer active",
@@ -12929,6 +13302,23 @@ async function handleApi(req, res, url) {
         alwaysAllow: Boolean(body?.alwaysAllow),
         choice: decided.choice,
       });
+      try {
+        await applyDecisionEffects({
+          store,
+          approvals,
+          runtimeSync,
+          writeAudit,
+          messagesFor: async (roomId) => {
+            try {
+              return await roomMessages(roomId, 200, null);
+            } catch {
+              return [];
+            }
+          },
+        });
+      } catch (err) {
+        log(`[app] decision outbox drain after decide failed: ${err.message}`);
+      }
       clearHostApprovalTimeout(decided.id);
       const hostDelivery = deliverHostApproval(decided);
       if (
@@ -13499,7 +13889,7 @@ async function handleApi(req, res, url) {
     return json(res, 200, {
       room: adminRoomView(room, authUser),
       scope,
-      messages: page.messages.map((message) => messageView(message)),
+      messages: page.messages.map((message) => messageView(message, roomId)),
       next: oversightNextCursor({ pageEnd: page.next, before, rawCount: page.rawCount }),
       page: oversightPageMeta({
         rawCount: page.rawCount,
@@ -14783,7 +15173,7 @@ async function handleApi(req, res, url) {
         seen.add(key);
         combined.push({
           room: { id: room.id, kind: room.kind, name: room.name },
-          message: messageView(m),
+          message: messageView(m, room.id),
         });
       }
     } catch (err) {
@@ -14811,7 +15201,7 @@ async function handleApi(req, res, url) {
           seen.add(key);
           combined.push({
             room: { id: room.id, kind: room.kind, name: room.name },
-            message: messageView(m),
+            message: messageView(m, room.id),
           });
         }
         if (!chunk.next) break;
@@ -14873,6 +15263,11 @@ async function handleApi(req, res, url) {
   if (req.method === "GET" && parts[1] === "rooms" && parts[3] === "messages" && parts.length === 4) {
     const roomId = decodeURIComponent(parts[2]);
     if (!store.room(roomId)) return json(res, 404, { error: "room not found" });
+    try {
+      await drainDecisionEffects();
+    } catch (err) {
+      log(`[app] decision outbox drain failed: ${err.message}`);
+    }
     const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 100));
     const from = url.searchParams.get("from") || null;
     const page = await roomMessagesPage(roomId, { limit, from, viewer: authUser });
@@ -14883,7 +15278,7 @@ async function handleApi(req, res, url) {
     const threadUnread = countUnreadByThread(page.threadMessages, readTs);
     return json(res, 200, {
       messages: page.messages.map((m) => ({
-        ...messageView(m),
+        ...messageView(m, roomId),
         delivery: deliveryFor(m.id, m.mentions),
       })),
       reactions: page.reactions,
@@ -14938,6 +15333,96 @@ async function handleApi(req, res, url) {
     store.markRead(roomId, Date.now(), viewerId);
     writeAudit({ kind: "room_clear_history", roomId, by: viewerId });
     return json(res, 200, { ok: true, clearedAt: pref?.clearedAt ?? Date.now() });
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "rooms" &&
+    parts[3] === "decisions" &&
+    parts.length === 6 &&
+    (parts[5] === "invalidate" || parts[5] === "restore")
+  ) {
+    const roomId = decodeURIComponent(parts[2]);
+    const messageId = decodeURIComponent(parts[4]);
+    const action = parts[5];
+    try {
+      requireAdminOrLocal(authUser);
+    } catch {
+      return json(res, 403, { error: "admin_required", code: "admin_required" });
+    }
+    const room = store.room(roomId);
+    if (!room) return json(res, 404, { error: "room not found", code: "room_not_found" });
+    if (authEnabled && !canAccessRoom(authUser, room)) {
+      return json(res, 404, { error: "room not found", code: "room_not_found" });
+    }
+    const body = await readBody(req);
+    const actor = {
+      id: decisionViewerId(authUser),
+      byKind: authEnabled ? "admin" : "local",
+    };
+    if (action === "restore") {
+      const result = restoreDecisionInvalidation({
+        store,
+        room,
+        messageId,
+        actor,
+        now: Date.now(),
+        writeAudit,
+      });
+      if (!result.ok) {
+        return json(res, result.status ?? 400, { error: result.code, code: result.code });
+      }
+      return json(res, 200, {
+        ok: true,
+        restored: Boolean(result.restored),
+        decision: result.decision ?? null,
+      });
+    }
+    const basis = typeof body?.basis === "string" ? body.basis.trim() : "";
+    const reason = typeof body?.reason === "string" ? body.reason.trim() : "";
+    let target = null;
+    try {
+      const reader = await readClientFor(authUser);
+      target = await reader.getEvent(roomId, messageId);
+    } catch {
+      // target stays null -> 404 message_not_found
+    }
+    let recentMessages = [];
+    try {
+      recentMessages = await roomMessages(roomId, 200, authUser);
+    } catch {
+      // legacy reply fallback simply unavailable
+    }
+    const result = invalidateDecision({
+      store,
+      approvals,
+      runtimeSync,
+      roomId,
+      messageId,
+      target,
+      actor,
+      basis,
+      reason,
+      source: "admin_api",
+      recentMessages,
+      now: Date.now(),
+      ctx: decisionCtxForRoom(room),
+      writeAudit,
+    });
+    if (!result.ok) {
+      return json(res, result.status ?? 400, {
+        error: result.code,
+        code: result.code,
+        messageId: result.messageId ?? messageId,
+      });
+    }
+    return json(res, 200, {
+      ok: true,
+      idempotent: Boolean(result.idempotent),
+      approvalWithdrawPending: Boolean(result.approvalWithdrawPending),
+      invalidation: result.invalidation,
+      decision: result.decision,
+    });
   }
 
   if (
@@ -15026,6 +15511,47 @@ async function handleApi(req, res, url) {
       if (!root?.text) return json(res, 404, { error: "thread root not found" });
     }
     const sender = await senderContext(authUser);
+    // Decision first-wins: a reply to an invalidated card is just an ordinary
+    // message (no answer ledger entry, no awaiting-task resume). A reply to a
+    // still-pending decision card reserves the shared answer before sending so
+    // a concurrent invalidation cannot also win.
+    const replyDecisionState = replyTo ? store.decisionStateOf(roomId, replyTo) : null;
+    const replyInvalidated = replyDecisionState?.state === "invalidated";
+    let answerReservation = null;
+    if (replyTo && !replyDecisionState) {
+      let target = null;
+      try {
+        target = await sender.client.getEvent(roomId, replyTo);
+      } catch {
+        // not a resolvable card target; keep legacy behavior
+      }
+      if (target) {
+        const parentSender = null;
+        const kind = decisionKindOf(target, {
+          ...decisionCtxForRoom(room),
+          replyParentSender: parentSender,
+        });
+        if (kind) {
+          const reserved = reserveDecisionAnswer({
+            store,
+            roomId,
+            messageId: replyTo,
+            actor: { id: sender.id, byKind: decisionByKindForHuman(authUser, sender.id) },
+            channel: "reply",
+            at: Date.now(),
+          });
+          if (reserved.created) answerReservation = replyTo;
+        }
+      }
+    }
+    if (replyInvalidated) {
+      writeAudit({
+        kind: "decision_answer_after_invalidation",
+        roomId,
+        messageId: replyTo,
+        by: sender.id,
+      });
+    }
     // Short, explicit stop commands pause the whole room. Do this before
     // sending so the gateway cannot wake agents from this message.
     const stopCommand =
@@ -15035,14 +15561,16 @@ async function handleApi(req, res, url) {
       store.updateRoom(roomId, { paused: true, pausedReason: "stop_command" });
       await host.setRoomPaused({ roomId, paused: true, by: sender.id });
     }
-    const awaiting = tasks
-      .list()
-      .filter(
-        (task) =>
-          task.roomId === roomId &&
-          task.status === "awaiting" &&
-          (!task.owner || room.memberIds.includes(task.owner)),
-      );
+    const awaiting = replyInvalidated
+      ? []
+      : tasks
+          .list()
+          .filter(
+            (task) =>
+              task.roomId === roomId &&
+              task.status === "awaiting" &&
+              (!task.owner || room.memberIds.includes(task.owner)),
+          );
     const resumeTask = awaiting.length === 1 ? awaiting[0] : null;
     if (resumeTask) {
       tasks.update(resumeTask.id, { status: "active", needsAttention: false, lastError: null });
@@ -15058,6 +15586,9 @@ async function handleApi(req, res, url) {
         ...(resumeTask ? { taskId: resumeTask.id, taskOwner: resumeTask.owner } : {}),
       });
     } catch (err) {
+      if (answerReservation) {
+        rollbackDecisionAnswer({ store, roomId, messageId: answerReservation });
+      }
       if (isMembershipLeftError(err)) {
         const dropped = await dropStaleRoomMember(roomId, sender.id);
         return json(res, 403, {
@@ -15068,6 +15599,22 @@ async function handleApi(req, res, url) {
         });
       }
       throw err;
+    }
+    if (answerReservation) {
+      finalizeDecisionAnswer({
+        store,
+        roomId,
+        messageId: answerReservation,
+        replyMessageId: sent.eventId,
+      });
+      writeAudit({
+        kind: "decision_answer_recorded",
+        roomId,
+        messageId: answerReservation,
+        by: sender.id,
+        channel: "reply",
+        replyMessageId: sent.eventId,
+      });
     }
     store.markRead(roomId, Date.now(), sender.id);
     return json(res, 200, {
@@ -15628,7 +16175,8 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && parts[1] === "agents" && parts[3] === "approve-tool" && parts.length === 4) {
     const agentId = decodeURIComponent(parts[2]);
     const body = await readBody(req);
-    return json(res, 200, await approveTool(agentId, body, authUser));
+    const result = await approveTool(agentId, body, authUser);
+    return json(res, result.status ?? 200, result.body ?? result);
   }
 
   if (req.method === "GET" && parts[1] === "agents" && parts[3] === "knowledge" && parts.length === 4) {
@@ -15649,9 +16197,11 @@ async function handleApi(req, res, url) {
   ) {
     const agent = store.agent(decodeURIComponent(parts[2]));
     if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
-    await host.updateAgent(agent);
+    store.bumpAgentRuntime(agent.id, { reason: "agent_config", save: false });
+    store.save();
+    const synced = await runtimeSync.schedule(agent.id, { source: "agent_config" });
     writeAudit({ kind: "knowledge_reloaded", agentId: agent.id, by: authUser?.id ?? "local" });
-    return json(res, 200, { ok: true, reloaded: true });
+    return json(res, 200, { ok: true, reloaded: synced?.state === "converged" });
   }
 
   if (req.method === "PUT" && parts[1] === "agents" && parts[3] === "knowledge" && parts.length === 5) {
@@ -15698,8 +16248,9 @@ async function handleApi(req, res, url) {
     const agent = store.agent(decodeURIComponent(parts[2]));
     if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
     agent.onboarding = ensureAgentOnboarding(agent, { home: agent.agentHome, reason: "manual_refresh" });
+    store.bumpAgentRuntime(agent.id, { reason: "agent_config", save: false });
     store.save();
-    await host.updateAgent(agent);
+    await runtimeSync.schedule(agent.id, { source: "agent_config" });
     writeAudit({ kind: "agent_onboarding_refreshed", agentId: agent.id, by: authUser?.id ?? "local" });
     return json(res, 200, { ok: true, onboarding: onboardingView(agent.onboarding) });
   }
@@ -15715,8 +16266,9 @@ async function handleApi(req, res, url) {
     if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
     try {
       agent.onboarding = completeAgentOnboarding(agent, { home: agent.agentHome });
+      store.bumpAgentRuntime(agent.id, { reason: "agent_config", save: false });
       store.save();
-      await host.updateAgent(agent);
+      await runtimeSync.schedule(agent.id, { source: "agent_config" });
       writeAudit({ kind: "agent_onboarding_completed", agentId: agent.id, by: authUser?.id ?? "local" });
       return json(res, 200, { ok: true, onboarding: onboardingView(agent.onboarding) });
     } catch (err) {
@@ -15912,6 +16464,14 @@ const requestHandler = async (req, res) => {
     json(res, status, { error: err.message ?? String(err), ...(err.code ? { code: err.code } : {}) });
   }
 };
+
+// Replay durable decision outboxes (approval withdraw, approval-answer mirror,
+// runtime sync) before serving HTTP requests (R-DECISION-INVALIDATE-01 §5.4.2).
+try {
+  await drainDecisionEffects();
+} catch (err) {
+  log(`[app] startup decision outbox drain failed: ${err.message}`);
+}
 
 const secure = tlsOptions();
 const server = secure ? createHttpsServer(secure, requestHandler) : createServer(requestHandler);

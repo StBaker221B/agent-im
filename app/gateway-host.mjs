@@ -167,6 +167,19 @@ function resolveAwarenessProvider(provider, args, label, log) {
   }
 }
 
+function resolveDecisionProvider(provider, args, log) {
+  if (typeof provider !== "function") return null;
+  try {
+    const value = provider(args);
+    if (Array.isArray(value)) return value;
+    if (value && typeof value === "object" && Array.isArray(value.items)) return value;
+    return null;
+  } catch (err) {
+    log(`[gateway] decision awareness provider failed: ${err.message}`);
+    return null;
+  }
+}
+
 function turnTimeoutMsFor(agent) {
   const perAgent = Number(agent?.turnTimeoutMs);
   if (Number.isFinite(perAgent) && perAgent > 0) return perAgent;
@@ -207,6 +220,7 @@ export function buildRoomContext({
   tasks = null,
   goals = null,
   artifacts = null,
+  pendingDecisions = null,
   now = Date.now(),
 } = {}) {
   const room = store.room(roomId);
@@ -245,6 +259,7 @@ export function buildRoomContext({
     tasks,
     goals,
     artifacts,
+    pendingDecisions,
     now,
   });
 }
@@ -479,6 +494,7 @@ export async function createHost({
   onInviteReceived = null,
   onTurnError = null,
   onArtifact = null,
+  onDecisionInvalidate = null,
   executionProvider = null,
   onLeaseRenew = null,
   onLeaseRelease = null,
@@ -489,6 +505,7 @@ export async function createHost({
   issueSink = null,
   goalProvider = null,
   artifactProvider = null,
+  decisionProvider = null,
   memberRefreshMs = null,
   remoteTurnBroker = null,
   hostStore = null,
@@ -516,7 +533,13 @@ export async function createHost({
   if (effectiveSystem?.id) remoteSystemIds.add(effectiveSystem.id);
 
   let engine = null;
-  const roomContextProvider = ({ roomId, agentId, memberIds = null, membershipChanges = [] }) =>
+  const roomContextProvider = ({
+    roomId,
+    agentId,
+    memberIds = null,
+    membershipChanges = [],
+    messages = [],
+  }) =>
     buildRoomContext({
       store,
       engine,
@@ -528,6 +551,7 @@ export async function createHost({
       tasks: resolveAwarenessProvider(taskProvider, { roomId, agentId }, "task", log),
       goals: resolveAwarenessProvider(goalProvider, { roomId, agentId }, "goal", log),
       artifacts: resolveAwarenessProvider(artifactProvider, { roomId, agentId }, "artifact", log),
+      pendingDecisions: resolveDecisionProvider(decisionProvider, { roomId, agentId, messages }, log),
       now: Date.now(),
     });
   const policy = store.policy ?? {};
@@ -733,6 +757,7 @@ export async function createHost({
     onInviteReceived,
     onTurnError,
     onArtifact,
+    onDecisionInvalidate,
     executionProvider,
     onLeaseRenew,
     onLeaseRelease,

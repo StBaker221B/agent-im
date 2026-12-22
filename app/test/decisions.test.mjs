@@ -1,15 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import * as decisionsModule from "../../web/src/lib/decisions.js";
 import {
   DECISION_DISMISS_CHUNK_SIZE,
-  DECISION_TTL_MS,
   TRAY_VISIBLE,
   chunkDecisionIds,
   classifyProseDecision,
   composeDecisionTray,
   decisionChoices,
+  decisionState,
+  decisionWaitLabel,
   dismissDecisionChunks,
   extractDecisionOptions,
+  filterPendingDecisions,
+  isDecisionTerminal,
   looksLikeDecision,
   proseDecisionVerdict,
 } from "../../web/src/lib/decisions.js";
@@ -206,79 +210,162 @@ test("T-F7 fenced code blocks and quote lines are stripped before matching", () 
   });
 });
 
-test("T-F8 TTL boundary is strictly greater than the configured age", () => {
-  assert.deepEqual(DECISION_TTL_MS, {
-    prose: 60 * 60_000,
-    ask_human: 24 * 60 * 60_000,
-    tool: 24 * 60 * 60_000,
-  });
+test("T-DI-01 TTL is removed: old pending cards stay active and dismissable", () => {
+  assert.equal("DECISION_TTL_MS" in decisionsModule, false);
   const now = Date.parse("2026-12-19T10:00:00.000Z");
-  for (const kind of ["prose", "ask_human", "tool"]) {
-    const ttl = DECISION_TTL_MS[kind];
-    const cards = [
-      { kind, message: { id: "before", createdAt: now - (ttl - 1) } },
-      { kind, message: { id: "edge", createdAt: now - ttl } },
-      { kind, message: { id: "after", createdAt: now - (ttl + 1) } },
-    ];
-    const tray = composeDecisionTray(cards, { now });
-    assert.deepEqual(
-      tray.active.map((card) => card.message.id),
-      ["before", "edge"],
-      kind,
-    );
-    assert.deepEqual(
-      tray.expired.map((card) => card.message.id),
-      ["after"],
-      kind,
-    );
-  }
+  const cards = [
+    { kind: "prose", message: { id: "$old-prose", createdAt: now - 2 * 60 * 60_000 } },
+    { kind: "ask_human", message: { id: "$old-ask", createdAt: now - 25 * 60 * 60_000 } },
+    { kind: "tool", message: { id: "$old-tool", createdAt: now - 30 * 24 * 60 * 60_000 } },
+  ];
+  const tray = composeDecisionTray(cards, { now });
+  assert.deepEqual(
+    tray.active.map((card) => card.message.id),
+    ["$old-prose", "$old-ask", "$old-tool"],
+  );
+  assert.deepEqual(tray.dismissIds, ["$old-prose", "$old-ask", "$old-tool"]);
+  assert.equal("expired" in tray, false);
+  assert.equal("expiredCount" in tray, false);
+  assert.equal(tray.hiddenTotal, 0);
 });
 
-test("T-F9 tray visible limit, folding counts, expiration-only and dismiss ids", () => {
+test("T-DI-02 neutral wait label never affects tray counts", () => {
+  const now = Date.parse("2026-12-19T10:00:00.000Z");
+  assert.equal(decisionWaitLabel(now - 59 * 60_000, now), "");
+  assert.equal(decisionWaitLabel(now - 60 * 60_000, now), "已等待 1 小时");
+  assert.equal(decisionWaitLabel(now - 5 * 60 * 60_000, now), "已等待 5 小时");
+  assert.equal(decisionWaitLabel(now - 47 * 60 * 60_000, now), "已等待 47 小时");
+  assert.equal(decisionWaitLabel(now - 48 * 60 * 60_000, now), "已等待 2 天");
+  assert.equal(decisionWaitLabel(0, now), "");
+  const cards = [
+    { kind: "ask_human", message: { id: "$old", createdAt: now - 72 * 60 * 60_000 } },
+    { kind: "prose", message: { id: "$new", createdAt: now - 10_000 } },
+  ];
+  const tray = composeDecisionTray(cards, { now });
+  assert.equal(tray.active.length, 2);
+  assert.equal(tray.visibleActive.length, 2);
+});
+
+test("T-F9 tray visible limit, folding counts and dismiss ids", () => {
   assert.equal(TRAY_VISIBLE, 3);
   const now = Date.parse("2026-12-19T10:00:00.000Z");
   const activeCards = Array.from({ length: 7 }, (_, index) => ({
     kind: "prose",
     message: { id: `a${index}`, createdAt: now - index * 1_000 },
   }));
-  const tray = composeDecisionTray(activeCards, { now });
+  const tray = composeDecisionTray(activeCards);
   assert.equal(tray.active.length, 7);
-  assert.equal(tray.expired.length, 0);
   assert.deepEqual(
     tray.visibleActive.map((card) => card.message.id),
     ["a0", "a1", "a2"],
   );
   assert.equal(tray.hiddenActiveCount, 4);
   assert.equal(tray.hiddenTotal, 4);
-  assert.equal(tray.expiredCount, 0);
   assert.deepEqual(tray.dismissIds, ["a0", "a1", "a2", "a3", "a4", "a5", "a6"]);
+});
 
-  const expiredOnly = [
-    { kind: "ask_human", message: { id: "e0", createdAt: now - DECISION_TTL_MS.ask_human - 1 } },
-    { kind: "tool", message: { id: "e1", createdAt: now - DECISION_TTL_MS.tool - 1 } },
+test("T-DI-17 terminal messages are filtered from pending cards and legacy fallback stays", () => {
+  const now = Date.parse("2026-12-19T10:00:00.000Z");
+  assert.deepEqual(decisionState({ decision: { state: "invalidated", basis: "resolved" } }), {
+    state: "invalidated",
+    basis: "resolved",
+  });
+  assert.equal(decisionState({}), null);
+  assert.equal(isDecisionTerminal({ decision: { state: "answered" } }), true);
+  assert.equal(isDecisionTerminal({}), false);
+
+  const messages = [
+    {
+      id: "$ask-invalidated",
+      sender: "@a:localhost",
+      intent: "ask_human",
+      text: "是否允许重启？",
+      createdAt: now,
+      decision: { state: "invalidated", basis: "resolved", reason: "done", by: "@a:localhost" },
+    },
+    {
+      id: "$ask-answered",
+      sender: "@a:localhost",
+      intent: "ask_human",
+      text: "是否允许重启？",
+      createdAt: now,
+      decision: { state: "answered", channel: "reply", by: "@admin:localhost" },
+    },
+    {
+      id: "$ask-pending",
+      sender: "@a:localhost",
+      intent: "ask_human",
+      text: "是否允许重启？",
+      createdAt: now,
+    },
+    {
+      id: "$ask-open",
+      sender: "@a:localhost",
+      intent: "ask_human",
+      text: "是否允许重启？",
+      createdAt: now - 1000,
+    },
+    {
+      id: "$ask-dismissed",
+      sender: "@a:localhost",
+      intent: "ask_human",
+      text: "是否允许重启？",
+      createdAt: now,
+    },
+    {
+      id: "$ask-legacy",
+      sender: "@a:localhost",
+      intent: "ask_human",
+      text: "是否允许重启？",
+      createdAt: now,
+    },
+    { id: "$reply-legacy", sender: "@admin:localhost", replyTo: "$ask-legacy", text: "允许", createdAt: now },
+    { id: "$ask-reply", sender: "@admin:localhost", replyTo: "$ask-pending", text: "允许", createdAt: now },
+    {
+      id: "$tool-approved",
+      sender: "@a:localhost",
+      intent: "tool_request",
+      tool: "Bash",
+      text: "申请工具：Bash",
+      createdAt: now,
+    },
+    {
+      id: "$tool-full",
+      sender: "@full:localhost",
+      intent: "tool_request",
+      tool: "Bash",
+      text: "申请工具：Bash",
+      createdAt: now,
+    },
+    {
+      id: "$tool-pending",
+      sender: "@a:localhost",
+      intent: "tool_request",
+      tool: "Write",
+      text: "申请工具：Write",
+      createdAt: now,
+    },
+    { id: "$room", sender: "@a:localhost", intent: "room_request", text: "创建私聊", createdAt: now },
+    { id: "$self", sender: "@admin:localhost", intent: "ask_human", text: "mine", createdAt: now },
   ];
-  const onlyExpired = composeDecisionTray(expiredOnly, { now });
-  assert.deepEqual(onlyExpired.active, []);
-  assert.deepEqual(onlyExpired.visibleActive, []);
-  assert.equal(onlyExpired.hiddenTotal, 2);
-  assert.equal(onlyExpired.expiredCount, 2);
+  const agentsById = new Map([
+    ["@a:localhost", { toolsMode: "template", approvedTools: ["Bash"] }],
+    ["@full:localhost", { toolsMode: "full", approvedTools: [] }],
+  ]);
+  const pending = filterPendingDecisions(messages, {
+    humanId: "@admin:localhost",
+    agentsById,
+    agentIds: ["@a:localhost", "@full:localhost"],
+    messageById: new Map(messages.map((message) => [message.id, message])),
+    dismissedDecisions: ["$ask-dismissed"],
+  });
   assert.deepEqual(
-    onlyExpired.expired.map((card) => card.message.id),
-    ["e0", "e1"],
-  );
-  assert.deepEqual(onlyExpired.dismissIds, ["e0", "e1"]);
-
-  const mixed = composeDecisionTray(
+    pending.map((card) => [card.kind, card.message.id]),
     [
-      ...activeCards.slice(0, 4),
-      { kind: "ask_human", message: { id: "x0", createdAt: now - DECISION_TTL_MS.ask_human - 1 } },
+      ["ask_human", "$ask-open"],
+      ["tool", "$tool-pending"],
     ],
-    { now },
   );
-  assert.equal(mixed.visibleActive.length, 3);
-  assert.equal(mixed.hiddenTotal, 2);
-  assert.equal(mixed.hiddenActiveCount, 1);
-  assert.equal(mixed.expiredCount, 1);
 });
 
 test("F3 dismiss-all chunks ids at 200 and stops on the first failed chunk", async () => {
@@ -332,7 +419,7 @@ test("F3 dismiss-all chunks ids at 200 and stops on the first failed chunk", asy
   assert.deepEqual(thrown, { ok: false, completed: 1, total: 2 });
 });
 
-test("T-F10 tray ordering is newest-first with id tiebreak and injectable now", () => {
+test("T-F10 tray ordering is newest-first with id tiebreak", () => {
   const now = Date.parse("2026-12-19T10:00:00.000Z");
   const sameTime = now - 1_000;
   const cards = [
@@ -341,19 +428,12 @@ test("T-F10 tray ordering is newest-first with id tiebreak and injectable now", 
     { kind: "prose", message: { id: "$c", createdAt: sameTime } },
     { kind: "prose", message: { id: "$new", createdAt: now - 10 } },
   ];
-  const tray = composeDecisionTray(cards, { now });
+  const tray = composeDecisionTray(cards);
   assert.deepEqual(
     tray.active.map((card) => card.message.id),
     ["$new", "$a", "$b", "$c"],
   );
-  const createdAt = now;
-  const boundaryCard = [{ kind: "prose", message: { id: "$x", createdAt } }];
-  assert.equal(
-    composeDecisionTray(boundaryCard, { now: createdAt + DECISION_TTL_MS.prose }).active.length,
-    1,
-  );
-  assert.equal(
-    composeDecisionTray(boundaryCard, { now: createdAt + DECISION_TTL_MS.prose + 1 }).expired.length,
-    1,
-  );
+  assert.deepEqual(tray.dismissIds, ["$new", "$a", "$b", "$c"]);
+  assert.equal(tray.hiddenTotal, 1);
+  assert.equal(tray.hiddenActiveCount, 1);
 });

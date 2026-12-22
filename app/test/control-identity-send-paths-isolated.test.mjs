@@ -56,6 +56,24 @@ function createFakeMatrix() {
   const members = new Map([[ROOM, new Set([ADMIN, U2, AGENT, EXT])]]);
   const sent = [];
   const calls = { join: [], leave: [], invite: [] };
+  const events = new Map([
+    [
+      `${ROOM}|$tool-card-1`,
+      {
+        event_id: "$tool-card-1",
+        sender: AGENT,
+        origin_server_ts: Date.now(),
+        type: "m.room.message",
+        content: {
+          msgtype: "m.text",
+          body: "申请工具：Bash（测试）",
+          "com.agentim.intent": "tool_request",
+          "com.agentim.tool": "Bash",
+          "com.agentim.schema": "1",
+        },
+      },
+    ],
+  ]);
   let roomSeq = 0;
   const server = createServer(async (req, res) => {
     const chunks = [];
@@ -98,6 +116,13 @@ function createFakeMatrix() {
     }
     if (req.method === "GET" && url.pathname.includes("/messages")) {
       return send(200, { chunk: [], start: "s0", end: null });
+    }
+    const eventMatch = url.pathname.match(/\/rooms\/([^/]+)\/event\/([^/]+)$/);
+    if (req.method === "GET" && eventMatch) {
+      const key = `${decodeURIComponent(eventMatch[1])}|${decodeURIComponent(eventMatch[2])}`;
+      const event = events.get(key);
+      if (!event) return send(404, { errcode: "M_NOT_FOUND" });
+      return send(200, event);
     }
     if (req.method === "GET" && url.pathname.endsWith("/sync")) {
       return send(200, { next_batch: "s1", rooms: { join: {} }, presence: { events: [] } });
@@ -366,11 +391,11 @@ test("real C1-C10 business send paths use the system identity and concurrent C7 
     }
   }, "server health");
 
-  // Real C3 path: approve-tool HTTP endpoint.
+  // Real C3 path: approve-tool HTTP endpoint (messageId is required since v3).
   const approved = await fetch(`${base}/api/agents/${encodeURIComponent(AGENT)}/approve-tool`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ roomId: ROOM, tool: "Bash" }),
+    body: JSON.stringify({ roomId: ROOM, tool: "Bash", messageId: "$tool-card-1" }),
   });
   assert.equal(approved.status, 200);
   await waitFor(

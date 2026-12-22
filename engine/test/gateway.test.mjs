@@ -88,6 +88,7 @@ async function setup(
     onTaskBlocked = null,
     onTaskFailed = null,
     onArtifact = null,
+    onDecisionInvalidate = null,
     onRoomRequest = null,
     onRoomInvite = null,
     onEvent = null,
@@ -141,6 +142,7 @@ async function setup(
     onTaskBlocked,
     onTaskFailed,
     onArtifact,
+    onDecisionInvalidate,
     onRoomRequest,
     onRoomInvite,
     onEvent,
@@ -192,6 +194,99 @@ test("ARTIFACT marker calls the onArtifact callback", async () => {
     assert.equal(artifacts[0].agentId, CLAUDE);
     assert.equal(artifacts[0].kind, "pr");
     assert.equal(artifacts[0].ref, "https://example/pr/1");
+    await gateway.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("T-DI-15 INVALIDATE_DECISION marker is side-effect only and never sends a room message", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-invalidate-"));
+  try {
+    const calls = [];
+    const { gateway, bus } = await setup(dir, {
+      mockReply: () => "INVALIDATE_DECISION: $evt-1 basis=resolved reason=问题已解决",
+      onDecisionInvalidate: (payload) => {
+        calls.push(payload);
+        return { ok: true };
+      },
+    });
+    await gateway.start();
+    await bus.clientFor(HUMAN).send(GROUP, { text: "@claude-dev 自检", mentions: [CLAUDE] });
+    await waitFor(() => calls.length > 0, "decision invalidate callback");
+    assert.deepEqual(calls[0], {
+      agentId: CLAUDE,
+      roomId: GROUP,
+      threadId: "main",
+      messageId: "$evt-1",
+      basis: "resolved",
+      reason: "问题已解决",
+    });
+    await sleep(120);
+    const agentMessages = bus.events.filter((event) => event.sender === CLAUDE);
+    assert.equal(agentMessages.length, 0, "marker-only reply must not post a room message");
+    assert.equal(calls.length, 1);
+    await gateway.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("T-DI-15 prose + INVALIDATE_DECISION sends only the original prose", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-invalidate-prose-"));
+  try {
+    const calls = [];
+    const { gateway, bus } = await setup(dir, {
+      mockReply: () => "已经处理完。\nINVALIDATE_DECISION: $evt-2 basis=superseded reason=新方案已上线",
+      onDecisionInvalidate: (payload) => {
+        calls.push(payload);
+        return { ok: true };
+      },
+    });
+    await gateway.start();
+    await bus.clientFor(HUMAN).send(GROUP, { text: "@claude-dev 自检", mentions: [CLAUDE] });
+    await waitFor(() => calls.length > 0, "decision invalidate callback");
+    await waitFor(
+      () => bus.events.some((event) => event.sender === CLAUDE && event.text.includes("已经处理完。")),
+      "prose message",
+    );
+    const agentMessages = bus.events.filter((event) => event.sender === CLAUDE);
+    assert.equal(agentMessages.length, 1);
+    assert.equal(agentMessages[0].text.includes("INVALIDATE_DECISION"), false);
+    assert.equal(agentMessages[0].text.includes("basis="), false);
+    assert.equal(calls[0].messageId, "$evt-2");
+    assert.equal(calls[0].basis, "superseded");
+    await gateway.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("T-DI-15 callback failure is audited and does not block prose delivery", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-invalidate-err-"));
+  try {
+    const entries = [];
+    const { gateway, bus } = await setup(dir, {
+      mockReply: () => "普通正文\nINVALIDATE_DECISION: $evt-3 basis=resolved reason=x",
+      onDecisionInvalidate: () => {
+        throw new Error("callback exploded");
+      },
+      audit: {
+        write(entry) {
+          entries.push(entry);
+        },
+      },
+    });
+    await gateway.start();
+    await bus.clientFor(HUMAN).send(GROUP, { text: "@claude-dev 自检", mentions: [CLAUDE] });
+    await waitFor(
+      () => bus.events.some((event) => event.sender === CLAUDE && event.text.includes("普通正文")),
+      "prose message",
+    );
+    assert.equal(
+      entries.some((entry) => entry.kind === "decision_invalidate_error" && entry.agentId === CLAUDE),
+      true,
+    );
     await gateway.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });

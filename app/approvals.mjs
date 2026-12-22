@@ -9,25 +9,34 @@ import { existsSync, readFileSync } from "node:fs";
 import { writeFileAtomic } from "../engine/src/atomic-write.mjs";
 
 const ACTIONS = new Set(["allow", "deny", "pause"]);
-const STATUSES = new Set(["pending", "approved", "denied", "paused", "stale"]);
+const STATUSES = new Set(["pending", "approved", "denied", "paused", "stale", "withdrawn"]);
 const DEFAULT_CONSUME_TTL_MS = 10 * 60 * 1000;
 
 export class ApprovalStore {
-  constructor({ path, now = Date.now }) {
+  constructor({ path, now = Date.now, isBlocked = null }) {
     if (!path) throw new Error("ApprovalStore requires path");
     this.path = path;
     this.now = now;
+    this.isBlocked = typeof isBlocked === "function" ? isBlocked : null;
     this.data = this.#read();
     this.tick();
   }
 
   #read() {
-    if (!existsSync(this.path)) return { version: 1, approvals: [], grants: [] };
+    if (!existsSync(this.path)) return { version: 1, approvals: [], grants: [], outbox: [] };
     const raw = JSON.parse(readFileSync(this.path, "utf8"));
     if (!raw || !Array.isArray(raw.approvals) || !Array.isArray(raw.grants)) {
       throw new Error(`invalid approval store: ${this.path}`);
     }
-    return { version: 1, approvals: raw.approvals, grants: raw.grants };
+    return {
+      version: 1,
+      approvals: raw.approvals.map((approval) => ({
+        ...approval,
+        decisionMessageId: approval?.decisionMessageId ?? null,
+      })),
+      grants: raw.grants,
+      outbox: Array.isArray(raw.outbox) ? raw.outbox : [],
+    };
   }
 
   #save() {
@@ -69,6 +78,7 @@ export class ApprovalStore {
     timeoutMs = 10 * 60 * 1000,
     timeoutAction = "pause",
     waitForApproval = false,
+    decisionMessageId = null,
   }) {
     if (!agentId) throw new Error("agentId is required");
     if (!tool) throw new Error("tool is required");
@@ -94,6 +104,7 @@ export class ApprovalStore {
       expiresAt: now + Math.max(1_000, Number(timeoutMs) || 10 * 60 * 1000),
       timeoutAction,
       waitForApproval: Boolean(waitForApproval),
+      decisionMessageId: decisionMessageId ?? null,
       decidedBy: null,
       decidedAt: null,
       reason: null,
@@ -133,8 +144,82 @@ export class ApprovalStore {
     if (action === "allow" && alwaysAllow) {
       this.#grant(approval, grantTtlMs);
     }
+    if (approval.status === "approved" || approval.status === "denied") {
+      this.data.outbox.push({
+        op: "decision_answer",
+        approvalId: approval.id,
+        at: now,
+        by: by ?? null,
+        status: approval.status,
+      });
+    }
     this.#save();
     return approval;
+  }
+
+  /** Withdraw pending/paused approvals (decision invalidation). Idempotent. */
+  withdraw({ ids = [], by = null, reason = "", at = null } = {}) {
+    const wanted = new Set((Array.isArray(ids) ? ids : []).map(String));
+    if (!wanted.size) return { withdrawn: [], alreadyDecided: [] };
+    const now = Number.isFinite(Number(at)) && at !== null ? Number(at) : this.now();
+    const withdrawn = [];
+    const alreadyDecided = [];
+    for (const approval of this.data.approvals) {
+      if (!wanted.has(approval.id)) continue;
+      if (approval.status === "pending" || approval.status === "paused") {
+        approval.status = "withdrawn";
+        approval.decidedBy = by;
+        approval.decidedAt = new Date(now).toISOString();
+        approval.reason = String(reason ?? "").trim() || null;
+        withdrawn.push(approval.id);
+      } else if (approval.status === "approved" || approval.status === "denied") {
+        alreadyDecided.push(approval.id);
+      }
+    }
+    if (withdrawn.length) this.#save();
+    return { withdrawn, alreadyDecided };
+  }
+
+  linkDecisionMessage(approvalId, messageId) {
+    const approval = this.#find(approvalId);
+    if (!approval) return null;
+    const next = String(messageId ?? "").trim() || null;
+    if (approval.decisionMessageId === next) return approval;
+    approval.decisionMessageId = next;
+    this.#save();
+    return approval;
+  }
+
+  records() {
+    return this.data.approvals;
+  }
+
+  outboxEntries() {
+    return (this.data.outbox ??= []);
+  }
+
+  /** Remove applied decision_answer outbox entries. Identity/keys both accepted. */
+  clearOutbox(entries = []) {
+    const list = this.outboxEntries();
+    const wanted = new Set(Array.isArray(entries) ? entries : []);
+    const before = list.length;
+    this.data.outbox = list.filter((entry) => {
+      if (wanted.has(entry)) return false;
+      for (const candidate of wanted) {
+        if (
+          candidate &&
+          entry?.op === candidate.op &&
+          entry?.approvalId === candidate.approvalId &&
+          entry?.at === candidate.at
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+    const changed = this.data.outbox.length !== before;
+    if (changed) this.#save();
+    return changed;
   }
 
   #grant(approval, grantTtlMs) {
@@ -269,10 +354,27 @@ export class ApprovalStore {
     for (const approval of this.data.approvals) {
       if (approval.status !== "pending") continue;
       if (Number(approval.expiresAt) > now) continue;
+      // A decision invalidation may have committed its terminal state while
+      // the approval withdraw outbox entry is still pending; never let the
+      // timeout rewrite such an approval before the withdraw applies.
+      try {
+        if (this.isBlocked?.(approval) === true) continue;
+      } catch {
+        // guard is best-effort; timeout still follows persisted state
+      }
       approval.status = approval.timeoutAction === "deny" ? "denied" : "paused";
       approval.decidedBy = "timeout";
       approval.decidedAt = new Date(now).toISOString();
       approval.reason = approval.timeoutAction === "deny" ? "timeout" : "timeout_paused";
+      if (approval.status === "denied") {
+        this.data.outbox.push({
+          op: "decision_answer",
+          approvalId: approval.id,
+          at: now,
+          by: "timeout",
+          status: "denied",
+        });
+      }
       changed += 1;
     }
     if (changed > 0) this.#save();

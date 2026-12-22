@@ -1230,11 +1230,29 @@ export default function App() {
     }
   }
 
-  async function approveTool(agentId, tool, roomId = activeRoomId) {
+  async function approveTool(agentId, tool, roomId = activeRoomId, messageId = null) {
     if (!roomId) return;
     try {
-      await api.approveTool(agentId, tool, roomId);
+      await api.approveTool(agentId, tool, roomId, messageId);
       await loadBootstrap();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function restoreDecisionInvalidation(messageId, roomId = activeRoomId) {
+    if (!roomId) return;
+    try {
+      const res = await api.restoreDecisionInvalidation(roomId, messageId);
+      setMessages((prev) =>
+        prev.map((message) => {
+          if (message.id !== messageId) return message;
+          if (res.decision) return { ...message, decision: res.decision };
+          const rest = { ...message };
+          delete rest.decision;
+          return rest;
+        }),
+      );
     } catch (err) {
       notify(err.message);
     }
@@ -2133,6 +2151,9 @@ export default function App() {
                 onDismissDecision={dismissDecision}
                 onDismissDecisions={dismissDecisions}
                 onRestoreDecisions={restoreDecisions}
+                onRestoreDecisionInvalidation={
+                  !auth?.enabled || auth.user?.role === "admin" ? restoreDecisionInvalidation : undefined
+                }
                 onApproveRoom={approveRoom}
                 onDenyTool={denyTool}
                 onDenyRoom={denyRoom}

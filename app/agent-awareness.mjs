@@ -19,6 +19,7 @@ export const AWARENESS_LIMITS = Object.freeze({
   tasks: 10,
   goals: 4,
   artifacts: 10,
+  pendingDecisions: 5,
   promptChars: 3000,
 });
 
@@ -62,7 +63,7 @@ function localpartOf(id) {
   return match ? match[1] : value;
 }
 
-function cleanText(value, max) {
+export function cleanText(value, max) {
   if (value === null || value === undefined) return null;
   let text = String(value).replace(/\s+/g, " ").trim();
   if (!text) return null;
@@ -199,6 +200,19 @@ function normalizeArtifact(artifact) {
   };
 }
 
+function normalizePendingDecision(item) {
+  const id = cleanText(item?.id, 200);
+  if (!id) return null;
+  const rawKind = cleanText(item?.kind, 20) ?? "prose";
+  const kind = ["ask_human", "tool", "prose"].includes(rawKind) ? rawKind : "prose";
+  return {
+    id,
+    kind,
+    summary: cleanText(item?.summary, 120) ?? "",
+    createdAt: isoTimestamp(item?.createdAt),
+  };
+}
+
 function normalizeGoal(goal) {
   const id = cleanText(goal?.id, 120);
   if (!id) return null;
@@ -253,6 +267,7 @@ export function buildAgentAwareness({
   tasks,
   goals,
   artifacts,
+  pendingDecisions = null,
   now = Date.now(),
 } = {}) {
   if (!room || typeof room !== "object") throw new Error("agent awareness requires room");
@@ -294,6 +309,21 @@ export function buildAgentAwareness({
     ? [...artifacts].sort(compareRawArtifacts).map(normalizeArtifact).filter(Boolean)
     : null;
 
+  let rawPending = null;
+  let pendingTruncatedFlag = false;
+  if (Array.isArray(pendingDecisions)) {
+    rawPending = pendingDecisions;
+  } else if (
+    pendingDecisions &&
+    typeof pendingDecisions === "object" &&
+    Array.isArray(pendingDecisions.items)
+  ) {
+    rawPending = pendingDecisions.items;
+    pendingTruncatedFlag = pendingDecisions.truncated === true;
+  }
+  const pendingList = rawPending ? rawPending.map(normalizePendingDecision).filter(Boolean) : null;
+  const pendingSliced = pendingList ? pendingList.slice(0, AWARENESS_LIMITS.pendingDecisions) : null;
+
   return {
     contextVersion: AGENT_AWARENESS_VERSION,
     generatedAt: new Date(nowMillis(now)).toISOString(),
@@ -302,6 +332,7 @@ export function buildAgentAwareness({
     members: sortedMembers.slice(0, AWARENESS_LIMITS.members),
     ...(directoryList ? { directory: directoryList.slice(0, AWARENESS_LIMITS.directory) } : {}),
     membershipChanges: normalizedChanges.slice(0, AWARENESS_LIMITS.membershipChanges),
+    ...(pendingSliced ? { pendingDecisions: pendingSliced } : {}),
     ...(openTasks ? { tasks: openTasks.slice(0, AWARENESS_LIMITS.tasks) } : {}),
     ...(goalList ? { goals: goalList.slice(0, AWARENESS_LIMITS.goals) } : {}),
     ...(artifactList ? { artifacts: artifactList.slice(0, AWARENESS_LIMITS.artifacts) } : {}),
@@ -309,6 +340,11 @@ export function buildAgentAwareness({
       members: sortedMembers.length > AWARENESS_LIMITS.members,
       ...(directoryList ? { directory: directoryList.length > AWARENESS_LIMITS.directory } : {}),
       membershipChanges: normalizedChanges.length > AWARENESS_LIMITS.membershipChanges,
+      ...(pendingList
+        ? {
+            pendingDecisions: pendingTruncatedFlag || pendingList.length > AWARENESS_LIMITS.pendingDecisions,
+          }
+        : {}),
       tasks: openTasks ? openTasks.length > AWARENESS_LIMITS.tasks : false,
       goals: goalList ? goalList.length > AWARENESS_LIMITS.goals : false,
       artifacts: artifactList ? artifactList.length > AWARENESS_LIMITS.artifacts : false,
@@ -400,6 +436,26 @@ function formatGoalLine(goal) {
   return `- [${status}] ${title}（${parts.join("，")}）${acceptance ? `\n  验收：${acceptance}` : ""}`;
 }
 
+function formatPendingAge(createdAt, referenceIso) {
+  const created = timeValue(createdAt);
+  if (!created) return "未知时间";
+  const reference = timeValue(referenceIso) || Date.now();
+  const age = Math.max(0, reference - created);
+  const minutes = Math.floor(age / 60_000);
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  return `${Math.floor(hours / 24)} 天前`;
+}
+
+function formatPendingDecisionLine(item, referenceIso) {
+  const kind = cleanText(item?.kind, 20) ?? "prose";
+  const id = cleanText(item?.id, 200) ?? "未知 id";
+  const summary = cleanText(item?.summary, 120) ?? "（无摘要）";
+  return `- [${kind}] ${formatPendingAge(item?.createdAt, referenceIso)} [id ${id}]：${summary}`;
+}
+
 function boundBlock(block) {
   const chars = Array.from(block);
   if (chars.length <= AWARENESS_LIMITS.promptChars) return block;
@@ -426,6 +482,8 @@ export function formatAgentAwareness(context) {
   const goals = rawGoals.slice(0, AWARENESS_LIMITS.goals);
   const rawArtifacts = Array.isArray(context.artifacts) ? context.artifacts : [];
   const artifacts = rawArtifacts.slice(0, AWARENESS_LIMITS.artifacts);
+  const rawPending = Array.isArray(context.pendingDecisions) ? context.pendingDecisions : [];
+  const pendingDecisions = rawPending.slice(0, AWARENESS_LIMITS.pendingDecisions);
   const truncated = context.truncated && typeof context.truncated === "object" ? context.truncated : {};
   const lines = [];
 
@@ -436,6 +494,8 @@ export function formatAgentAwareness(context) {
   if (truncated.members === true || rawMembers.length > members.length) markTruncated("成员");
   if (truncated.directory === true || rawDirectory.length > directory.length) markTruncated("agent 目录");
   if (truncated.membershipChanges === true || rawChanges.length > changes.length) markTruncated("成员变化");
+  if (truncated.pendingDecisions === true || rawPending.length > pendingDecisions.length)
+    markTruncated("未决询问");
   if (truncated.tasks === true || rawTasks.length > tasks.length) markTruncated("任务");
   if (truncated.goals === true || rawGoals.length > goals.length) markTruncated("目标");
   if (truncated.artifacts === true || rawArtifacts.length > artifacts.length) markTruncated("产物");
@@ -487,6 +547,17 @@ export function formatAgentAwareness(context) {
     const changesTruncated = truncated.membershipChanges === true || rawChanges.length > changes.length;
     lines.push(`最近成员变化（${changes.length}${changesTruncated ? "，已截断" : ""}）：`);
     for (const change of changes) lines.push(formatChangeLine(change));
+  }
+
+  if (pendingDecisions.length) {
+    const pendingTruncated =
+      truncated.pendingDecisions === true || rawPending.length > pendingDecisions.length;
+    lines.push(
+      `你名下的未决询问（${pendingDecisions.length} 条${pendingTruncated ? "，已截断" : ""}；请自检是否仍有效，失效声明方式见回复标记说明）：`,
+    );
+    for (const item of pendingDecisions) {
+      lines.push(formatPendingDecisionLine(item, context.generatedAt));
+    }
   }
 
   if (tasks.length) {

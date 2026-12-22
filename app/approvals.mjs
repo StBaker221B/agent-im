@@ -43,6 +43,15 @@ export class ApprovalStore {
     writeFileAtomic(this.path, JSON.stringify(this.data, null, 2) + "\n");
   }
 
+  #commit(snapshot) {
+    try {
+      this.#save();
+    } catch (error) {
+      this.data = snapshot;
+      throw error;
+    }
+  }
+
   #find(id) {
     return this.data.approvals.find((approval) => approval.id === id) ?? null;
   }
@@ -110,8 +119,9 @@ export class ApprovalStore {
       reason: null,
       choice: null,
     };
+    const snapshot = structuredClone(this.data);
     this.data.approvals.push(approval);
-    this.#save();
+    this.#commit(snapshot);
     return approval;
   }
 
@@ -131,6 +141,14 @@ export class ApprovalStore {
     const approval = this.#find(id);
     if (!approval) return null;
     if (approval.status !== "pending" && approval.status !== "paused") return approval;
+    // A decision invalidation whose outbox apply is still pending (or whose
+    // ledger commit already landed) must never let a stale approval decide.
+    try {
+      if (this.isBlocked?.(approval) === true) return approval;
+    } catch {
+      // guard is best-effort; terminal state check above still applies
+    }
+    const snapshot = structuredClone(this.data);
     const now = this.now();
     approval.status = action === "allow" ? "approved" : action === "deny" ? "denied" : "paused";
     approval.decidedBy = by;
@@ -153,7 +171,7 @@ export class ApprovalStore {
         status: approval.status,
       });
     }
-    this.#save();
+    this.#commit(snapshot);
     return approval;
   }
 
@@ -164,6 +182,7 @@ export class ApprovalStore {
     const now = Number.isFinite(Number(at)) && at !== null ? Number(at) : this.now();
     const withdrawn = [];
     const alreadyDecided = [];
+    const snapshot = structuredClone(this.data);
     for (const approval of this.data.approvals) {
       if (!wanted.has(approval.id)) continue;
       if (approval.status === "pending" || approval.status === "paused") {
@@ -176,7 +195,7 @@ export class ApprovalStore {
         alreadyDecided.push(approval.id);
       }
     }
-    if (withdrawn.length) this.#save();
+    if (withdrawn.length) this.#commit(snapshot);
     return { withdrawn, alreadyDecided };
   }
 
@@ -185,8 +204,9 @@ export class ApprovalStore {
     if (!approval) return null;
     const next = String(messageId ?? "").trim() || null;
     if (approval.decisionMessageId === next) return approval;
+    const snapshot = structuredClone(this.data);
     approval.decisionMessageId = next;
-    this.#save();
+    this.#commit(snapshot);
     return approval;
   }
 
@@ -203,6 +223,7 @@ export class ApprovalStore {
     const list = this.outboxEntries();
     const wanted = new Set(Array.isArray(entries) ? entries : []);
     const before = list.length;
+    const snapshot = structuredClone(this.data);
     this.data.outbox = list.filter((entry) => {
       if (wanted.has(entry)) return false;
       for (const candidate of wanted) {
@@ -218,7 +239,7 @@ export class ApprovalStore {
       return true;
     });
     const changed = this.data.outbox.length !== before;
-    if (changed) this.#save();
+    if (changed) this.#commit(snapshot);
     return changed;
   }
 
@@ -252,11 +273,13 @@ export class ApprovalStore {
 
   revokeGrant({ agentId, roomId = null, tool }) {
     const before = this.data.grants.length;
-    this.data.grants = this.data.grants.filter(
+    const next = this.data.grants.filter(
       (grant) => !(grant.agentId === agentId && grant.roomId === roomId && grant.tool === tool),
     );
-    if (this.data.grants.length === before) return false;
-    this.#save();
+    if (next.length === before) return false;
+    const snapshot = structuredClone(this.data);
+    this.data.grants = next;
+    this.#commit(snapshot);
     return true;
   }
 
@@ -293,8 +316,9 @@ export class ApprovalStore {
         String(b.decidedAt ?? b.createdAt).localeCompare(String(a.decidedAt ?? a.createdAt)),
       )[0];
     if (!approval) return null;
+    const snapshot = structuredClone(this.data);
     approval.consumedAt = new Date(now).toISOString();
-    this.#save();
+    this.#commit(snapshot);
     return approval;
   }
 
@@ -310,6 +334,7 @@ export class ApprovalStore {
     if (!agentId || (!turnId && !laneKey)) return [];
     const now = this.now();
     const stale = [];
+    const snapshot = structuredClone(this.data);
     for (const approval of this.data.approvals) {
       if (!["pending", "paused", "approved"].includes(approval.status)) continue;
       if (approval.consumedAt) continue;
@@ -324,7 +349,7 @@ export class ApprovalStore {
       approval.reason = String(reason || "turn_ended");
       stale.push(approval);
     }
-    if (stale.length) this.#save();
+    if (stale.length) this.#commit(snapshot);
     return stale;
   }
 
@@ -341,15 +366,19 @@ export class ApprovalStore {
 
   #pruneGrants() {
     const before = this.data.grants.length;
-    this.data.grants = this.data.grants.filter(
+    const next = this.data.grants.filter(
       (grant) => grant.expiresAt == null || Number(grant.expiresAt) > this.now(),
     );
-    if (this.data.grants.length !== before) this.#save();
+    if (next.length === before) return;
+    const snapshot = structuredClone(this.data);
+    this.data.grants = next;
+    this.#commit(snapshot);
   }
 
   /** Expire pending approvals according to their timeoutAction. */
   tick() {
     const now = this.now();
+    const snapshot = structuredClone(this.data);
     let changed = 0;
     for (const approval of this.data.approvals) {
       if (approval.status !== "pending") continue;
@@ -377,7 +406,7 @@ export class ApprovalStore {
       }
       changed += 1;
     }
-    if (changed > 0) this.#save();
+    if (changed > 0) this.#commit(snapshot);
     return changed;
   }
 

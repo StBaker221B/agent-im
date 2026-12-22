@@ -3217,7 +3217,7 @@ function hasDecisionOutboxWork() {
 
 async function drainDecisionEffects() {
   if (!hasDecisionOutboxWork()) return null;
-  return applyDecisionEffects({
+  const result = await applyDecisionEffects({
     store,
     approvals,
     runtimeSync,
@@ -3230,6 +3230,22 @@ async function drainDecisionEffects() {
       }
     },
   });
+  const runtimeAgents = result?.runtimeSync?.agents ?? {};
+  const runtimeSync = Object.values(runtimeAgents).filter(
+    (entry) => entry?.state === "converged" || entry?.state === "agent_missing",
+  ).length;
+  const count = (result?.approvalWithdraw ?? 0) + (result?.decisionAnswer ?? 0) + runtimeSync;
+  if (count > 0 || (result?.conflicts ?? 0) > 0) {
+    writeAudit({
+      kind: "decision_outbox_replayed",
+      count,
+      conflicts: result?.conflicts ?? 0,
+      approvalWithdraw: result?.approvalWithdraw ?? 0,
+      decisionAnswer: result?.decisionAnswer ?? 0,
+      runtimeSync,
+    });
+  }
+  return result;
 }
 
 function decisionCtxForRoom(room) {
@@ -4446,6 +4462,15 @@ async function updateAgent(agentId, body, actor = null) {
   if (body.triage !== undefined) {
     patch.triage = { ...(agent.triage ?? {}), ...normalizeTriage(body.triage) };
   }
+  const updateRollback = {
+    agent: structuredClone(agent),
+    decisionOutbox: structuredClone(store.state.decisionOutbox ?? {}),
+    dmNames: new Map(
+      store.rooms
+        .filter((room) => room.kind === "dm" && room.peerId === agent.id)
+        .map((room) => [room.id, room.name]),
+    ),
+  };
   Object.assign(agent, patch);
   if (templateChanged) {
     try {
@@ -4486,7 +4511,18 @@ async function updateAgent(agentId, body, actor = null) {
       save: false,
     });
   }
-  store.save();
+  try {
+    store.save();
+  } catch (error) {
+    for (const key of Object.keys(agent)) delete agent[key];
+    Object.assign(agent, updateRollback.agent);
+    store.state.decisionOutbox = updateRollback.decisionOutbox;
+    for (const [roomId, name] of updateRollback.dmNames) {
+      const room = store.room(roomId);
+      if (room) room.name = name;
+    }
+    throw error;
+  }
   if (approvedToolsChanged) {
     writeAuditBestEffort({
       kind: "agent_tool_granted",

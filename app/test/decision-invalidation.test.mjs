@@ -22,6 +22,7 @@ import {
   toolFromRequest,
 } from "../decision-invalidation.mjs";
 import { buildAgentAwareness, formatAgentAwareness } from "../agent-awareness.mjs";
+import { childDecisionAwareness } from "../gateway-process.mjs";
 import { buildAgentPrompt, parseReplyAll, parseStructuredReply } from "../../engine/src/reply.mjs";
 
 const HUMAN = "@admin:localhost";
@@ -760,15 +761,153 @@ test("T-DI-12 outbox crash injection, mirror replay and reconcile conflict", asy
     tool: "Bash",
     risk: "high",
   });
+  const originalSaveC = envC.store.save.bind(envC.store);
   envC.store.save = () => {
     throw new Error("state disk full");
   };
   assert.throws(() => invalidateAs(envC, targetC), /state disk full/);
+  // Failed commit must not leak mutations into the live process: neither the
+  // invalidation nor the withdraw outbox entry may block approvals or be
+  // flushed by a later unrelated save.
+  assert.equal(envC.store.decisionInvalidation(ROOM, targetC.id), null);
+  assert.equal(envC.store.decisionStateOf(ROOM, targetC.id), null);
+  assert.equal(envC.store.decisionOutbox.approvalWithdraw.length, 0);
+  assert.equal(envC.approvals.get(approvalC.id).status, "pending");
+  assert.equal(envC.approvals.get(approvalC.id).decisionMessageId, null);
+  assert.equal(decisionBlockedForApproval({ store: envC.store, approval: approvalC }), false);
+  assert.equal(decisionApprovalGuard({ store: envC.store, approval: approvalC }).blocked, false);
+  const decidedInMemoryC = envC.approvals.decide(approvalC.id, { action: "allow", by: HUMAN });
+  assert.equal(decidedInMemoryC.status, "approved");
+  envC.store.save = originalSaveC;
+  envC.store.save();
   const restartedC = envC.reload();
   assert.equal(restartedC.store.decisionInvalidation(ROOM, targetC.id), null);
-  assert.equal(restartedC.approvals.get(approvalC.id).status, "pending");
-  const decidedC = restartedC.approvals.decide(approvalC.id, { action: "allow", by: HUMAN });
-  assert.equal(decidedC.status, "approved");
+  assert.equal(restartedC.store.decisionOutbox.approvalWithdraw.length, 0);
+  assert.equal(restartedC.approvals.get(approvalC.id).status, "approved");
+
+  // Same rollback contract for answer/approve-tool commits and runtime bumps.
+  const envC2 = makeEnv(t);
+  const targetC2 = toolAt("$before-commit-answer", { turnId: "$turn-c2" });
+  const agentC2 = envC2.store.agent(AGENT);
+  const beforeToolsC2 = [...(agentC2.approvedTools ?? [])];
+  const beforeExtraC2 = agentC2.extraArgs;
+  const beforeRevC2 = agentC2.runtimeRevision;
+  const beforeReadC2 = envC2.room.lastReadTs;
+  const originalSaveC2 = envC2.store.save.bind(envC2.store);
+  envC2.store.save = () => {
+    throw new Error("state disk full");
+  };
+  assert.throws(
+    () =>
+      envC2.store.recordDecisionAnswerAndApproveTool(
+        ROOM,
+        targetC2.id,
+        {
+          by: HUMAN,
+          byKind: "admin",
+          at: 1_700_000_600_000,
+          channel: "approve_tool",
+          replyMessageId: null,
+        },
+        { agentId: AGENT, tool: "Bash", extraArgs: ["--x"], outboxId: "out_c2" },
+      ),
+    /state disk full/,
+  );
+  assert.equal(envC2.store.decisionAnswer(ROOM, targetC2.id), null);
+  assert.equal(envC2.store.decisionOutbox.runtimeSync.length, 0);
+  assert.deepEqual(agentC2.approvedTools, beforeToolsC2);
+  assert.equal(agentC2.extraArgs, beforeExtraC2);
+  assert.equal(agentC2.runtimeRevision, beforeRevC2);
+  assert.equal(envC2.room.lastReadTs, beforeReadC2);
+  assert.throws(
+    () =>
+      envC2.store.recordDecisionAnswer(ROOM, "$answer-save-fail", {
+        by: HUMAN,
+        byKind: "admin",
+        at: 1_700_000_601_000,
+        channel: "reply",
+        replyMessageId: null,
+      }),
+    /state disk full/,
+  );
+  assert.equal(envC2.store.decisionAnswer(ROOM, "$answer-save-fail"), null);
+  assert.throws(
+    () => envC2.store.bumpAgentRuntime(AGENT, { reason: "agent_patch", outboxId: "out_bump_fail" }),
+    /state disk full/,
+  );
+  assert.equal(agentC2.runtimeRevision, beforeRevC2);
+  assert.equal(envC2.store.decisionOutbox.runtimeSync.length, 0);
+  assert.throws(
+    () =>
+      envC2.store.invalidateDecision(
+        ROOM,
+        "$invalidation-save-fail",
+        {
+          messageId: "$invalidation-save-fail",
+          kind: "ask_human",
+          basis: "resolved",
+          reason: "save failed",
+          by: HUMAN,
+          byKind: "admin",
+          at: 1_700_000_602_000,
+        },
+        { withdrawApprovalIds: [] },
+      ),
+    /state disk full/,
+  );
+  envC2.store.save = originalSaveC2;
+  // An unrelated later save must not flush any failed mutation to disk.
+  envC2.store.save();
+  const restartedC2 = envC2.reload();
+  assert.equal(restartedC2.store.decisionAnswer(ROOM, targetC2.id), null);
+  assert.equal(restartedC2.store.decisionAnswer(ROOM, "$answer-save-fail"), null);
+  assert.equal(restartedC2.store.decisionInvalidation(ROOM, "$invalidation-save-fail"), null);
+  assert.equal(restartedC2.store.decisionOutbox.runtimeSync.length, 0);
+  assert.equal(restartedC2.store.decisionOutbox.approvalWithdraw.length, 0);
+  assert.equal(restartedC2.store.agent(AGENT).runtimeRevision, beforeRevC2);
+
+  // ApprovalStore writes also roll back in-memory state if the file write fails,
+  // and decide() consults the invalidation guard before mutating.
+  const envC3 = makeEnv(t);
+  const approvalC3 = envC3.approvals.create({
+    agentId: AGENT,
+    roomId: ROOM,
+    turnId: "$turn-c3",
+    tool: "Bash",
+    risk: "high",
+  });
+  const goodApprovalsPath = envC3.approvals.path;
+  envC3.approvals.path = join(envC3.dir, "approvals.json", "nested.json");
+  assert.throws(() => envC3.approvals.withdraw({ ids: [approvalC3.id], by: AGENT, reason: "rollback" }));
+  assert.equal(envC3.approvals.get(approvalC3.id).status, "pending");
+  envC3.approvals.path = goodApprovalsPath;
+  envC3.store.invalidateDecision(
+    ROOM,
+    "$guard-direct",
+    {
+      messageId: "$guard-direct",
+      kind: "tool",
+      basis: "resolved",
+      reason: "guard direct",
+      by: AGENT,
+      byKind: "agent",
+      at: 1_700_000_700_000,
+    },
+    { withdrawApprovalIds: [approvalC3.id] },
+  );
+  assert.equal(envC3.approvals.get(approvalC3.id).status, "pending");
+  // Outbox pending: direct ApprovalStore.decide() must be a no-op (guard).
+  const directDecidePending = envC3.approvals.decide(approvalC3.id, { action: "allow", by: HUMAN });
+  assert.equal(directDecidePending.status, "pending");
+  assert.equal(
+    envC3.approvals.outboxEntries().some((entry) => entry.approvalId === approvalC3.id),
+    false,
+  );
+  // Once the withdraw applies, decide() still refuses to rewrite withdrawn.
+  envC3.approvals.withdraw({ ids: [approvalC3.id], by: AGENT, reason: "applied" });
+  assert.equal(envC3.approvals.get(approvalC3.id).status, "withdrawn");
+  const directDecideWithdrawn = envC3.approvals.decide(approvalC3.id, { action: "allow", by: HUMAN });
+  assert.equal(directDecideWithdrawn.status, "withdrawn");
 
   // (d) replay sees already-decided approval -> keeps decision, audits conflict, clears entry.
   const envD = makeEnv(t);
@@ -977,6 +1116,57 @@ test("T-DI-14/T-DI-26 first-wins answer vs invalidate and shared answered state"
     byKind: "admin",
     at: 10,
   });
+});
+
+test("T-DI-16 process-mode child awareness reads parent-owned decision ledgers from disk", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agentim-di-child-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const messages = [
+    at("$child-pending", { createdAt: 1_000 }),
+    at("$child-invalidated", { createdAt: 1_100 }),
+    at("$child-answered", { createdAt: 1_200 }),
+  ];
+  const state = baseState({
+    decisionInvalidations: {
+      [ROOM]: {
+        "$child-invalidated": {
+          messageId: "$child-invalidated",
+          kind: "ask_human",
+          basis: "resolved",
+          reason: "done",
+          by: AGENT,
+          byKind: "agent",
+          at: 2_000,
+          approvalIds: [],
+        },
+      },
+    },
+    decisionAnswers: {
+      [ROOM]: {
+        "$child-answered": {
+          by: HUMAN,
+          byKind: "admin",
+          at: 2_100,
+          channel: "reply",
+          replyMessageId: null,
+        },
+      },
+    },
+  });
+  writeFileSync(join(dir, "state.json"), JSON.stringify(state));
+  const awareness = childDecisionAwareness(dir, { roomId: ROOM, agentId: AGENT, messages });
+  assert.deepEqual(
+    awareness.items.map((item) => item.id),
+    ["$child-pending"],
+  );
+  assert.equal(awareness.total, 1);
+  assert.equal(awareness.truncated, false);
+  // Missing files/rooms fail closed instead of throwing inside the child.
+  assert.equal(
+    childDecisionAwareness(join(dir, "missing"), { roomId: ROOM, agentId: AGENT, messages }),
+    null,
+  );
+  assert.equal(childDecisionAwareness(dir, { roomId: "!none:localhost", agentId: AGENT, messages }), null);
 });
 
 test("T-DI-16 pendingDecisionsForAgent list, ordering, limit and awareness rendering", (t) => {

@@ -352,6 +352,39 @@ test("chat, room, attachment, thread and DM API flows work end-to-end", async (t
   assert.equal(dmAgain.data.room.id, dmId);
   assert.equal(dmAgain.data.existing, true);
 
+  // Concurrent DM creation for the same target must yield one room (no duplicates).
+  const createdAgent2 = await apiJson(base, "/api/agents", {
+    method: "POST",
+    token,
+    body: { username: "helper2", displayName: "Helper2", runtime: "script", templateId: "generic" },
+  });
+  assert.equal(createdAgent2.status, 200, JSON.stringify(createdAgent2.data));
+  const agent2 = createdAgent2.data.id;
+  const racing = await Promise.all(
+    [1, 2, 3].map(() =>
+      apiJson(base, "/api/rooms", { method: "POST", token, body: { kind: "dm", agentId: agent2 } }),
+    ),
+  );
+  for (const item of racing) assert.equal(item.status, 200, JSON.stringify(item.data));
+  const racingIds = new Set(racing.map((item) => item.data.room.id));
+  assert.equal(racingIds.size, 1);
+  const dm2Id = [...racingIds][0];
+
+  // Leaving a DM as the master deletes it instead of failing with a service-human error.
+  const leaveDm = await apiJson(base, `/api/rooms/${encodeURIComponent(dm2Id)}/leave`, {
+    method: "POST",
+    token,
+    body: {},
+  });
+  assert.equal(leaveDm.status, 200, JSON.stringify(leaveDm.data));
+  assert.equal(leaveDm.data.deleted, true);
+  const bootAfterDm = await apiJson(base, "/api/bootstrap", { token });
+  assert.equal(bootAfterDm.status, 200);
+  assert.equal(
+    (bootAfterDm.data.rooms ?? []).some((room) => room.id === dm2Id),
+    false,
+  );
+
   const dmMsg = await apiJson(base, `/api/rooms/${encodeURIComponent(dmId)}/messages`, {
     method: "POST",
     token,

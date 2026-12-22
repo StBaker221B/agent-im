@@ -296,6 +296,7 @@ export default function App() {
 
   const markKeyRef = useRef("");
   const roomsRef = useRef([]);
+  const dmOpeningRef = useRef(new Map());
   const toastRef = useRef({ msg: "", at: 0 });
   const notifiedRef = useRef(null);
   const alertSeenRef = useRef(null);
@@ -1536,12 +1537,36 @@ export default function App() {
     }
   }
 
-  const handleCreateDm = (target) =>
-    runModal(async () => {
+  const handleCreateDm = (target) => {
+    const key =
+      typeof target === "string"
+        ? `agent:${target}`
+        : target?.kind === "human"
+          ? `human:${target.id}`
+          : target?.agentId
+            ? `agent:${target.agentId}`
+            : `human:${target?.humanId ?? target?.id ?? ""}`;
+    const pending = dmOpeningRef.current.get(key);
+    if (pending) return pending;
+    const task = runModal(async () => {
       const res = await api.createDm(target);
+      if (res?.room?.id) {
+        roomsRef.current = roomsRef.current.some((room) => room.id === res.room.id)
+          ? roomsRef.current
+          : [res.room, ...roomsRef.current];
+        setData((prev) => {
+          if (!prev || (prev.rooms ?? []).some((room) => room.id === res.room.id)) return prev;
+          return { ...prev, rooms: [res.room, ...(prev.rooms ?? [])] };
+        });
+        openRoom(res.room.id);
+      }
       await loadBootstrap();
-      openRoom(res.room.id);
+    }).finally(() => {
+      dmOpeningRef.current.delete(key);
     });
+    dmOpeningRef.current.set(key, task);
+    return task;
+  };
 
   const handleCreateGroup = (name, agentIds, userIds = []) =>
     runModal(async () => {

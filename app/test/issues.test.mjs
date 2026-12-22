@@ -34,3 +34,25 @@ test("different sources/messages are separate issues; status updates work", (t) 
   assert.throws(() => store.update(a.id, { status: "nope" }), /bad issue status/);
   assert.deepEqual(store.counts(), { open: 1, triaged: 0, fixed: 1, dismissed: 0 });
 });
+
+test("issue messages keep readable numbers while fingerprints normalize dynamic values", (t) => {
+  const { store } = make(t);
+  const first = store.create({
+    source: "audit:turn_error",
+    severity: "high",
+    message: "turn_error: 2 event(s) in the last 24h",
+    details: { count: 2 },
+  });
+  assert.equal(first.issue.message, "turn_error: 2 event(s) in the last 24h");
+  const second = store.create({
+    source: "audit:turn_error",
+    severity: "high",
+    message: "turn_error: 3 event(s) in the last 24h",
+    details: { count: 3 },
+  });
+  assert.equal(second.created, false);
+  assert.equal(second.issue.id, first.issue.id);
+  assert.equal(second.issue.count, 2);
+  assert.equal(second.issue.message, "turn_error: 3 event(s) in the last 24h");
+  assert.equal(second.issue.details.count, 3);
+});

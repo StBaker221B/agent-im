@@ -355,6 +355,8 @@
 - scope/验收/优先级变更在对应章节记录原因、影响与批准人；未完成项不写“已完成”。
 - 当前临时任务板条目若与本表不一致，以需求文档 + issue-log 的验收口径为准，由 lead 核对闭环。
 
+> 2026-12-22 补充修复：日志巡检 `audit:turn_error` 系统问题重复计数虚增与 `N/Nh` 消息占位符已修复（分支 `fix/log-patrol-issue-dedupe`，仅在 24h 计数增加时记录，展示消息保留可读数字）。
+
 **下一批排期与状态（2026-12-22 更新，Claude 核对；以本节为准）**：
 
 1. **已完成/已合入**：`R-UI-ROWMENU-01`（#36）、`R-UI-CMD-01`（#38）、`R-UI-DRAFT-01`（#39）、`R-DECISION-FP-01`（#34）、`R-CONTROL-IDENTITY-01` S1/S2/S2b（#40/#43/#44）、`R-KNOWLEDGE-01` S1/S2（#46 @ `8b23f334`/#48 @ `b9d412c`）、`R-DECISION-INVALIDATE-01`（#60 @ `4b98edc`）、PR #49 mentions 修复（`ed6c5be`）、PR #53 Web Setup（`e151097`）、PR #56 DM 修复（`e87bc99`）、PR #57 资料弹窗（`9d44444`）、PR #59 角色标签（`5b663cc`）、PR #62 搜索设计（`ccb702cd`）、PR #63 worktree 清理规范（`6209d03`）、PR #64 搜索设计状态（`20e7a22`）、PR #65 CI 清理竞态（`205e08a`）、PR #66 并行执行 UI 开关（`e562c2e`）、PR #67 Gitee Go 流水线（`f5daa54`）、PR #68 搜索 S0 实测（`fc55b06`）、PR #69 WSL2 诊断（`92995cb`）、PR #70/#71/#72 R-SEARCH-01 S1/S2/S3（`e10bd46`/`aea8739`/`984f26e`）、PR #51 三栏设计（`0b5e283`）、PR #61 三栏 S1（`e29d7aa`）、PR #73 会话内搜索面板（`37f1bdc`）；`R-AVATAR-01` 后端+前端已完成（IM-105/IM-117/IM-122）。

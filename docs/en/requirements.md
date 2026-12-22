@@ -350,6 +350,8 @@
 - Record reason, impact and approver for scope/acceptance/priority changes in the matching section; never mark unfinished work as done.
 - If the temporary task board differs from this document, the requirements document + issue-log acceptance criteria prevail; lead reconciles and closes the loop.
 
+> 2026-12-22 follow-up fix: log-patrol `audit:turn_error` system issue count inflation and `N/Nh` placeholder message fixed (branch `fix/log-patrol-issue-dedupe`; records only when the 24h count increases and keeps readable digits in the displayed message).
+
 **Next batch schedule and status (updated 2026-12-22, reconciled by Claude; this section prevails)**:
 
 1. **Done/merged**: `R-UI-ROWMENU-01` (#36), `R-UI-CMD-01` (#38), `R-UI-DRAFT-01` (#39), `R-DECISION-FP-01` (#34), `R-CONTROL-IDENTITY-01` S1/S2/S2b (#40/#43/#44), `R-KNOWLEDGE-01` S1/S2 (#46 @ `8b23f334`/#48 @ `b9d412c`), `R-DECISION-INVALIDATE-01` (#60 @ `4b98edc`), PR #49 mentions fix (`ed6c5be`), PR #53 Web Setup (`e151097`), PR #56 DM fixes (`e87bc99`), PR #57 profile modal (`9d44444`), PR #59 role labels (`5b663cc`), PR #62 search design (`ccb702cd`), PR #63 worktree cleanup rule (`6209d03`), PR #64 search design status (`20e7a22`), PR #65 CI cleanup race (`205e08a`), PR #66 parallel UI toggle (`e562c2e`), PR #67 Gitee Go pipelines (`f5daa54`), PR #68 search S0 spike (`fc55b06`), PR #69 WSL2 diagnostics (`92995cb`), PR #70/#71/#72 R-SEARCH-01 S1/S2/S3 (`e10bd46`/`aea8739`/`984f26e`), PR #51 three-pane design (`0b5e283`), PR #61 three-pane S1 (`e29d7aa`), PR #73 in-room search panel (`37f1bdc`); `R-AVATAR-01` backend+frontend complete (IM-105/IM-117/IM-122).

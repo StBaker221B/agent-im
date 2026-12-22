@@ -83,6 +83,7 @@ writeFileSync(
   [
     "@echo off",
     "setlocal",
+    "chcp 65001 >nul",
     'cd /d "%~dp0"',
     '"%~dp0runtime\\node.exe" "%~dp0app\\matrix-launcher.mjs"',
     "echo.",
@@ -96,6 +97,7 @@ writeFileSync(
   [
     "@echo off",
     "setlocal",
+    "chcp 65001 >nul",
     'cd /d "%~dp0"',
     'set "AGENT_IM_OPEN_BROWSER=0"',
     '"%~dp0runtime\\node.exe" "%~dp0app\\matrix-launcher.mjs"',
@@ -141,7 +143,7 @@ writeFileSync(
 );
 writeFileSync(
   join(out, "README.txt"),
-  [
+  `\uFEFF${[
     `Agent IM Matrix (Tuwunel) ${version}`,
     "",
     "这是完整 Matrix 模式包：内含 Node、Agent IM Matrix 服务端、Web UI，以及内置 Tuwunel homeserver 的最小 WSL2 镜像。",
@@ -159,7 +161,7 @@ writeFileSync(
     "  - 虚拟机内安装 WSL 很慢时：可在宿主机下载官方 wsl.<版本>.x64.msi（github.com/microsoft/WSL/releases）拷进虚拟机安装；",
     "    并确认虚拟机已开启嵌套虚拟化/VT-x、内存≥4GB、磁盘≥15GB；也可以直接使用 lite 便携包（不需要 WSL）。",
     "  - 内置 Tuwunel 只监听 WSL 内 127.0.0.1（经 WSL localhost 转发）；Agent IM 默认监听 0.0.0.0:8790，局域网自组网需放行 TCP 8790 与 UDP 47890；",
-    "  - 组织网络：在左侧「组织网络」页面创建/加入联邦组织、发现局域网主机并邀请；本 Windows 安装包定位单机 Matrix（server_name=localhost、federation 关闭），多机 Matrix 联邦需 Linux/WSL 手动配置。",
+    "  - 组织网络：在左侧「组织网络」页面创建/加入联邦组织、发现局域网主机并邀请；本 Windows 安装包定位单机 Matrix（server_name=localhost，不连接外部联邦），多机 Matrix 联邦需 Linux/WSL 手动配置。",
     "",
     "常用环境变量：",
     "  PORT=8790                     Web/API 端口",
@@ -172,7 +174,7 @@ writeFileSync(
     "  AGENT_IM_ORG_NETWORK=1        启用内嵌去中心化组织账本/自组网（包内启动器默认开启）",
     "",
     "说明：",
-    "  - 内置 Tuwunel 使用 server_name=localhost、federation 关闭；这是可试用的单机 Matrix 模式。",
+    "  - 内置 Tuwunel 使用 server_name=localhost，不连接外部联邦；这是可试用的单机 Matrix 模式。",
     "    多机 Matrix 联邦需要 DNS/证书/overlay 方案（见 docs/matrix-federation-research.md），本包暂不包含。",
     "  - 数据：app\\data 保存 Agent IM 状态/账号/Agent；WSL 发行版内部 /var/lib/tuwunel 保存 Matrix 数据库。",
     "  - 备份请打包整个安装目录（包括 app\\data 和 wsl）。",
@@ -180,7 +182,7 @@ writeFileSync(
     "  - 内置 Tuwunel 为 Linux x86_64 二进制（v2.0.0），需通过 WSL2 运行；不能直接在原生 Windows 运行。",
     "",
     "不包含：Claude/Codex/Hermes/OpenClaw/DSH CLI、旧 Matrix 数据（迁移需单独导出）。",
-  ].join("\r\n"),
+  ].join("\r\n")}`,
 );
 
 const manifest = {

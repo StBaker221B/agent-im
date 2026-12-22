@@ -60,10 +60,10 @@ Name: "{autoprograms}\Agent IM Matrix"; Filename: "{app}\start.cmd"; WorkingDir:
 Name: "{autodesktop}\Agent IM Matrix"; Filename: "{app}\start.cmd"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Tasks]
-Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式:"
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
 
 [Run]
-Filename: "{app}\start.cmd"; Description: "启动 Agent IM Matrix"; Flags: postinstall nowait skipifsilent shellexec
+Filename: "{app}\start.cmd"; Description: "Launch Agent IM Matrix"; Flags: postinstall nowait skipifsilent shellexec
 
 [UninstallRun]
 Filename: "{sys}\wsl.exe"; Parameters: "--terminate {#TuwunelDistro}"; Flags: runhidden; RunOnceId: "stop-tuwunel"

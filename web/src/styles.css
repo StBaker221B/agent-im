@@ -7983,6 +7983,30 @@ button.reaction-chip {
   color: var(--faint);
 }
 
+.contact-presence {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  color: var(--faint);
+}
+
+.contact-presence.online {
+  color: var(--ok);
+}
+
+.contact-presence.working,
+.contact-presence.away {
+  color: var(--warn);
+}
+
+.contact-presence.offline {
+  color: var(--faint);
+}
+
 .contact-handle-row {
   display: flex;
   align-items: center;

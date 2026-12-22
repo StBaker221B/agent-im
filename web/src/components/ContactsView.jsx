@@ -12,6 +12,89 @@ export default function ContactsView({ data, onDm, onNew, onBack, onNotify }) {
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState("all");
   const selfId = data?.human?.id;
+  const orgHostOnline = useMemo(() => {
+    const map = new Map();
+    for (const host of data?.orgHosts ?? []) {
+      const online = Boolean(host?.online);
+      if (host?.hostId) map.set(`id:${host.hostId}`, online);
+      if (host?.name) map.set(`name:${host.name}`, online);
+    }
+    return map;
+  }, [data?.orgHosts]);
+
+  function hostOnlineFor(hostIds = [], hostNames = []) {
+    const flags = [];
+    for (const rawId of hostIds) {
+      if (!rawId) continue;
+      const id = String(rawId).replace(/^org:/, "");
+      const key = `id:${id}`;
+      if (orgHostOnline.has(key)) flags.push(orgHostOnline.get(key));
+    }
+    for (const name of hostNames) {
+      if (name && orgHostOnline.has(`name:${name}`)) flags.push(orgHostOnline.get(`name:${name}`));
+    }
+    return flags.length ? flags.some(Boolean) : null;
+  }
+
+  function humanPresence(human) {
+    const raw = data?.presence?.humans?.[human.id] ?? data?.presence?.humans?.[human.matrixId];
+    const localState = raw === "online" || raw === "away" || raw === "offline" ? raw : null;
+    const hasOrgHosts = Boolean((human.hosts ?? []).length || (human.hostNames ?? []).length);
+    if (human.remote || (!localState && hasOrgHosts)) {
+      const hostOnline = hostOnlineFor(human.hosts ?? [], human.hostNames ?? []);
+      if (hostOnline === true) return { state: "online", label: "在线", title: "所属 Host 在线" };
+      if (hostOnline === false) return { state: "offline", label: "离线", title: "所属 Host 离线" };
+      if (localState)
+        return {
+          state: localState,
+          label: localState === "online" ? "在线" : localState === "away" ? "离开" : "离线",
+          title: `presence: ${localState}`,
+        };
+      return { state: "offline", label: "离线", title: "所属 Host 状态未知" };
+    }
+    if (localState === "online") return { state: "online", label: "在线", title: "presence: online" };
+    if (localState === "away") return { state: "away", label: "离开", title: "presence: away" };
+    return { state: "offline", label: "离线", title: "presence: offline" };
+  }
+
+  function agentPresence(agent) {
+    if (agent.remote) {
+      const hostIds = [];
+      const hostNames = [];
+      if (agent.remoteHostId) hostIds.push(agent.remoteHostId);
+      if (String(agent.hostId ?? "").startsWith("org:")) hostIds.push(String(agent.hostId).slice(4));
+      if (agent.remoteHostName) hostNames.push(agent.remoteHostName);
+      const hostOnline = hostOnlineFor(hostIds, hostNames);
+      if (hostOnline === true) return { state: "online", label: "在线", title: "远端 Host 在线" };
+      if (hostOnline === false) return { state: "offline", label: "离线", title: "远端 Host 离线" };
+      return { state: "offline", label: "离线", title: "远端 Host 状态未知" };
+    }
+    const raw = data?.presence?.agents?.[agent.id] ?? agent.status ?? "offline";
+    if (raw === "working") return { state: "working", label: "工作中", title: "presence: working" };
+    if (raw === "paused") return { state: "away", label: "已暂停", title: "presence: paused" };
+    if (raw === "idle" || raw === "online")
+      return { state: "online", label: "在线", title: "presence: online" };
+    return { state: "offline", label: "离线", title: "presence: offline" };
+  }
+
+  function renderPresence(info) {
+    const dotClass =
+      info.state === "online"
+        ? "idle"
+        : info.state === "working" || info.state === "away"
+          ? "working"
+          : "offline";
+    return (
+      <span
+        className={`contact-presence ${info.state}`}
+        title={info.title}
+        aria-label={`状态：${info.label}`}
+      >
+        <span className={`status-dot ${dotClass}`} aria-hidden="true" />
+        {info.label}
+      </span>
+    );
+  }
   const hasContacts =
     (data?.humans ?? []).length > 0 ||
     (data?.agents ?? []).some((a) => (a.visibility ?? "public") !== "private");
@@ -211,6 +294,7 @@ export default function ContactsView({ data, onDm, onNew, onBack, onNotify }) {
                                 ) : (
                                   <span className="contact-badge">成员</span>
                                 )}
+                                {renderPresence(humanPresence(human))}
                               </div>
                               <div className="contact-handle-row">
                                 <span className="contact-handle">@{handle}</span>
@@ -332,6 +416,7 @@ export default function ContactsView({ data, onDm, onNew, onBack, onNotify }) {
                                   {visibility}
                                 </span>
                                 {agent.remote ? <span className="contact-badge remote">远端</span> : null}
+                                {renderPresence(agentPresence(agent))}
                               </div>
                               <div className="contact-handle-row">
                                 <span className="contact-handle">@{handle}</span>

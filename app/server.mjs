@@ -7971,12 +7971,30 @@ async function createTeam(teamId, body) {
   return { team: team.id, group, agents, digestTask, workspace };
 }
 
+async function keepOneDmRoom(rooms) {
+  if (!rooms.length) return null;
+  const ordered = [...rooms].sort((a, b) =>
+    String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")),
+  );
+  const keep = ordered[0];
+  for (const extra of ordered.slice(1)) {
+    await deleteRoom(extra.id).catch((err) =>
+      log(`[app] duplicate DM cleanup ${extra.id} failed: ${err.message}`),
+    );
+  }
+  return keep;
+}
+
 async function createHumanDm(target, user) {
   const creatorId = user?.matrixId ?? store.human.id;
   const ownerId = user?.id ?? store.human.id;
-  const existing = store.rooms.find(
-    (room) =>
-      room.kind === "dm" && room.memberIds?.includes(creatorId) && room.memberIds?.includes(target.matrixId),
+  const existing = await keepOneDmRoom(
+    store.rooms.filter(
+      (room) =>
+        room.kind === "dm" &&
+        room.memberIds?.includes(creatorId) &&
+        room.memberIds?.includes(target.matrixId),
+    ),
   );
   if (existing) return { room: await roomSummary(existing, user), existing: true };
   const creatorClient = await clientForUser(user);
@@ -8180,9 +8198,13 @@ async function remoteOrgUsers() {
 async function createRemoteDm({ kind, target, name, peerId = null, peerHumanId = null }, user = null) {
   const creatorId = user?.matrixId ?? store.human.id;
   const ownerId = user?.id ?? store.human.id;
-  const existing = store.rooms.find(
-    (room) =>
-      room.kind === "dm" && room.memberIds?.includes(creatorId) && room.memberIds?.includes(target.matrixId),
+  const existing = await keepOneDmRoom(
+    store.rooms.filter(
+      (room) =>
+        room.kind === "dm" &&
+        room.memberIds?.includes(creatorId) &&
+        room.memberIds?.includes(target.matrixId),
+    ),
   );
   if (existing) return { room: await roomSummary(existing, user), existing: true };
   const creatorClient = await clientForUser(user);
@@ -8213,6 +8235,12 @@ async function createRemoteDm({ kind, target, name, peerId = null, peerHumanId =
 }
 
 async function createDm(body, user = null) {
+  const caller = user?.matrixId ?? user?.id ?? store.human.id;
+  const target = String(body?.agentId ?? body?.humanId ?? "").trim();
+  return dmCreateQueue(`${caller}|${target}`, () => createDmLocked(body, user));
+}
+
+async function createDmLocked(body, user = null) {
   if (isSystemIdentityId(body.humanId) || isSystemIdentityId(body.agentId)) {
     throw Object.assign(new Error("system identity is not a DM target"), { status: 404 });
   }
@@ -8281,7 +8309,14 @@ async function createDm(body, user = null) {
   }
   const creatorId = user?.matrixId ?? store.human.id;
   const ownerId = user?.id ?? store.human.id;
-  const existing = store.dmWith(agent.id, ownerId);
+  const existing = await keepOneDmRoom(
+    store.rooms.filter(
+      (room) =>
+        room.kind === "dm" &&
+        room.peerId === agent.id &&
+        (room.ownerId === ownerId || (!room.ownerId && ownerId === store.human.id)),
+    ),
+  );
   if (existing) return { room: await roomSummary(existing, user), existing: true };
 
   const creatorClient = await clientForUser(user);
@@ -8910,6 +8945,7 @@ async function adminAddMembers({ room, body, adminUser, actorUser }) {
 }
 
 const roomLeaveQueue = createKeyedSerialQueue();
+const dmCreateQueue = createKeyedSerialQueue();
 
 async function removeHumanMember(roomId, memberId, actor) {
   return roomLeaveQueue(roomId, () => removeHumanMemberLocked(roomId, memberId, actor));
@@ -8919,8 +8955,10 @@ async function removeHumanMemberLocked(roomId, memberId, actor) {
   const room = store.room(roomId);
   if (!room) throw Object.assign(new Error("room not found"), { status: 404 });
   if (memberId === store.human.id) {
+    const selfLeave = Boolean(actor && (actor.matrixId === memberId || actor.id === memberId));
     const allowed =
-      room.kind === "group" && (!authEnabled || actor?.role === "admin" || room.ownerId === actor?.id);
+      selfLeave ||
+      (room.kind === "group" && (!authEnabled || actor?.role === "admin" || room.ownerId === actor?.id));
     if (!allowed) {
       throw Object.assign(new Error("cannot remove the service human from this room"), { status: 403 });
     }
@@ -8981,6 +9019,23 @@ async function removeHumanMemberLocked(roomId, memberId, actor) {
     leavingUserId: target.id,
     leavingMatrixId: memberId,
   });
+  if (room.kind === "dm" && after.lastHuman) {
+    await deleteRoom(roomId).catch((err) =>
+      log(`[app] delete DM after leave ${roomId} failed: ${err.message}`),
+    );
+    if (!store.room(roomId)) {
+      writeAudit({
+        kind: "room_member_remove",
+        roomId,
+        memberId,
+        by: actor?.id ?? "local",
+        lastHuman: true,
+        deleted: true,
+      });
+      log(`[app] room ${roomId} removed human ${memberId} (DM deleted)`);
+      return { room: null, removed: memberId, lastHuman: true, paused: true, deleted: true };
+    }
+  }
   room.memberIds = after.memberIds;
   room.ownerId = after.ownerId;
   const others = !after.lastHuman;

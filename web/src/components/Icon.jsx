@@ -135,6 +135,33 @@ export default function Icon({ name, size = 18 }) {
           <path d="M4 7h16M9 7V5h6v2M6.5 7l.8 12h9.4l.8-12M10 11v5M14 11v5" />
         </svg>
       );
+    case "panel":
+      return (
+        <svg {...common}>
+          <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+          <path d="M14.5 4.5v15" />
+        </svg>
+      );
+    case "file":
+      return (
+        <svg {...common}>
+          <path d="M6 3.5h7l5 5v12H6V3.5Z" />
+          <path d="M13 3.5v5h5" />
+        </svg>
+      );
+    case "info":
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M12 11v5M12 8h.01" />
+        </svg>
+      );
+    case "chevron-right":
+      return (
+        <svg {...common}>
+          <path d="m9 5 7 7-7 7" />
+        </svg>
+      );
     default:
       return null;
   }

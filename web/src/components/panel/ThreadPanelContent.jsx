@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
-import Icon from "./Icon";
+import { api } from "../../api";
 
 function timeOf(ts) {
   const date = new Date(ts);
@@ -8,17 +7,33 @@ function timeOf(ts) {
   return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
-export default function ThreadPanel({ room, root, human, onClose, onSend }) {
+export default function ThreadPanelContent({
+  room,
+  root,
+  human,
+  onSend,
+  active = true,
+  focusMessageId = null,
+}) {
   const [messages, setMessages] = useState([]);
   const [value, setValue] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [next, setNext] = useState(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [retryToken, setRetryToken] = useState(0);
   const listRef = useRef(null);
+  const focusDoneRef = useRef(null);
 
   useEffect(() => {
-    if (!room?.id || !root?.id) return;
+    setMessages([]);
+    setNext(null);
+    setError("");
+    setValue("");
+  }, [room?.id, root?.id]);
+
+  useEffect(() => {
+    if (!active || !room?.id || !root?.id) return undefined;
     let alive = true;
     const load = async () => {
       try {
@@ -38,17 +53,32 @@ export default function ThreadPanel({ room, root, human, onClose, onSend }) {
       alive = false;
       clearInterval(timer);
     };
-  }, [room?.id, root?.id]);
+  }, [active, room?.id, root?.id, retryToken]);
 
   useEffect(() => {
     const node = listRef.current;
     if (node) node.scrollTop = node.scrollHeight;
   }, [messages.length]);
 
+  useEffect(() => {
+    if (!focusMessageId) {
+      focusDoneRef.current = null;
+      return undefined;
+    }
+    if (!active || focusDoneRef.current === focusMessageId) return undefined;
+    const el = listRef.current?.querySelector(`[data-id="${CSS.escape(focusMessageId)}"]`);
+    if (!el) return undefined;
+    focusDoneRef.current = focusMessageId;
+    el.scrollIntoView({ block: "center" });
+    el.classList.add("focus");
+    const timer = setTimeout(() => el.classList.remove("focus"), 2500);
+    return () => clearTimeout(timer);
+  }, [active, focusMessageId, messages]);
+
   async function submit(event) {
     event.preventDefault();
     const text = value.trim();
-    if (!text || sending) return;
+    if (!text || sending || !root?.id) return;
     setSending(true);
     try {
       const ok = await onSend(text);
@@ -64,7 +94,7 @@ export default function ThreadPanel({ room, root, human, onClose, onSend }) {
   }
 
   async function loadOlder() {
-    if (!next || loadingOlder) return;
+    if (!next || loadingOlder || !root?.id) return;
     setLoadingOlder(true);
     try {
       const res = await api.thread(room.id, root.id, { from: next, limit: 100 });
@@ -80,22 +110,20 @@ export default function ThreadPanel({ room, root, human, onClose, onSend }) {
     }
   }
 
-  return (
-    <aside className="thread-panel" aria-label="Thread">
-      <div className="thread-head">
-        <div>
-          <strong>Thread</strong>
-          <span className="thread-root-label">{root.displayName || root.senderName}</span>
-        </div>
-        <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭 thread">
-          <Icon name="close" />
-        </button>
+  if (!root?.id) {
+    return (
+      <div className="rp-thread">
+        <p className="muted thread-empty">原消息不可用或已被清理。</p>
       </div>
+    );
+  }
 
+  return (
+    <div className="rp-thread">
       <div className="thread-list" ref={listRef}>
-        <div className="thread-message thread-root-message">
+        <div className="thread-message thread-root-message" data-thread-root={root.id}>
           <div className="thread-message-top">
-            <strong>{root.displayName || root.senderName}</strong>
+            <strong>{root.displayName || root.senderName || root.sender}</strong>
             <time>{timeOf(root.createdAt)}</time>
           </div>
           <p>{root.text}</p>
@@ -106,7 +134,11 @@ export default function ThreadPanel({ room, root, human, onClose, onSend }) {
           </button>
         ) : null}
         {messages.map((message) => (
-          <div className={`thread-message${message.sender === human.id ? " mine" : ""}`} key={message.id}>
+          <div
+            className={`thread-message${message.sender === human.id ? " mine" : ""}`}
+            key={message.id}
+            data-id={message.id}
+          >
             <div className="thread-message-top">
               <strong>{message.displayName || message.senderName}</strong>
               <time>{timeOf(message.createdAt)}</time>
@@ -115,7 +147,14 @@ export default function ThreadPanel({ room, root, human, onClose, onSend }) {
           </div>
         ))}
         {!messages.length && <p className="muted thread-empty">还没有回复，开始讨论。</p>}
-        {error && <p className="form-error">{error}</p>}
+        {error && (
+          <div className="form-error rp-inline-error" role="alert">
+            <span>{error}</span>
+            <button type="button" className="ghost small" onClick={() => setRetryToken((n) => n + 1)}>
+              重试
+            </button>
+          </div>
+        )}
       </div>
 
       <form className="thread-composer" onSubmit={submit}>
@@ -131,6 +170,6 @@ export default function ThreadPanel({ room, root, human, onClose, onSend }) {
           发送
         </button>
       </form>
-    </aside>
+    </div>
   );
 }

@@ -54,6 +54,7 @@ const STEP_TYPES = new Set([
   "hardening",
   "graph",
   "message-menu",
+  "right-panel",
   "contacts",
   "avatar",
   "automation-ui",
@@ -78,6 +79,8 @@ const DEFAULT_STEP_NAMES = {
   graph: "task topology graph nodes / edges / layered layout / hover / pan-zoom / detail / empty",
   "message-menu":
     "message context menu copy/reply/reactions/thread/link/trace/edit/retract + mobile long press",
+  "right-panel":
+    "three-pane right panel host: thread/activity/search tabs, resizer, persistence, responsive/focus/shortcuts",
   contacts: "contacts page card grid / hierarchical chips / search / tabs / mobile layout",
   avatar: "profile avatar upload / validation / retry / fallback / remove / persistence",
   "automation-ui": "automation settings CRUD, validation, history, secret & filters",
@@ -249,6 +252,8 @@ function describeStep(step, overrides) {
     return "task topology graph nodes / edges / layered layout / hover / pan-zoom / detail / empty (read-only fixture)";
   if (step.type === "message-menu")
     return "message context menu copy/reply/reactions/thread/link/trace/edit/retract + mobile long press (read-only fixture)";
+  if (step.type === "right-panel")
+    return "three-pane right panel host: thread/activity/search tabs, resizer, persistence, responsive/focus/shortcuts (read-only fixture)";
   if (step.type === "contacts")
     return "contacts page card grid / hierarchical chips / search / tabs / mobile layout (read-only)";
   if (step.type === "avatar")
@@ -7305,6 +7310,740 @@ async function runGraph(conn, state, context) {
   );
 }
 
+async function runRightPanel(conn, state, context) {
+  const setDesktopViewport = async (width, height = 900) => {
+    await conn.send("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await waitFor(conn, `window.innerWidth === ${width}`, `viewport ${width}px`);
+    await delay(120);
+  };
+  const ensureActiveRoom = async () => {
+    const wanted = context.activeRoom ? roomTitle(context.activeRoom) : null;
+    const already = await evaluate(
+      conn,
+      `Boolean(document.querySelector("section.chat .chat-head")) && Boolean(document.querySelector('.sidebar .room-row .room.active'))`,
+    );
+    if (!already) {
+      const clicked = await evaluate(
+        conn,
+        `(() => {
+          const rows = [...document.querySelectorAll('.sidebar .room-row')];
+          const target = rows.find((row) => ${JSON.stringify(wanted)} && row.querySelector('.room-name')?.textContent.trim() === ${JSON.stringify(wanted)}) ?? rows[0];
+          target?.querySelector('button.room')?.click();
+          return Boolean(target);
+        })()`,
+      );
+      check("right panel target room row available", clicked);
+    }
+    await waitFor(
+      conn,
+      `Boolean(document.querySelector("section.chat .chat-head"))`,
+      "chat view for right panel",
+    );
+  };
+  const panelSnapshot = () =>
+    evaluate(
+      conn,
+      `(() => {
+        const panel = document.querySelector("#right-panel");
+        const wrap = document.querySelector(".chat-wrap");
+        const chat = document.querySelector("section.chat");
+        const resizer = document.querySelector(".rp-resizer");
+        const pr = panel?.getBoundingClientRect();
+        const cr = chat?.getBoundingClientRect();
+        const wr = wrap?.getBoundingClientRect();
+        const active = document.activeElement;
+        return {
+          exists: Boolean(panel),
+          hidden: panel?.hidden ?? true,
+          mode: panel?.dataset.panelMode ?? "",
+          role: panel?.getAttribute("role") ?? "",
+          modal: panel?.getAttribute("aria-modal") ?? "",
+          labelledby: panel?.getAttribute("aria-labelledby") ?? "",
+          width: Math.round(pr?.width ?? 0),
+          chatWidth: Math.round(cr?.width ?? 0),
+          wrapWidth: Math.round(wr?.width ?? 0),
+          resizer: Boolean(resizer),
+          resizerRole: resizer?.getAttribute("role") ?? "",
+          resizerNow: Number(resizer?.getAttribute("aria-valuenow") ?? NaN),
+          resizerMin: Number(resizer?.getAttribute("aria-valuemin") ?? NaN),
+          resizerMax: Number(resizer?.getAttribute("aria-valuemax") ?? NaN),
+          title: document.querySelector("#right-panel-title")?.textContent.trim() ?? "",
+          subtitle: document.querySelector(".rp-subtitle")?.textContent.trim() ?? "",
+          activeTag: active?.tagName ?? "",
+          activeId: active?.id ?? "",
+          activeLabel: active?.getAttribute?.("aria-label") ?? "",
+          activeInside: Boolean(panel && active && panel.contains(active)),
+          rootText: document.querySelector("#right-panel .thread-root-message")?.textContent ?? "",
+          threadText: document.querySelector("#right-panel .thread-list")?.textContent ?? "",
+          threadInput: Boolean(document.querySelector('#right-panel input[name="thread-message"]')),
+          activityRows: document.querySelectorAll("#right-panel .agent-activity-row").length,
+          searchInput: Boolean(document.querySelector("#right-panel [data-rp-search-input]")),
+          searchButtonOn: document.querySelector("[data-panel-search]")?.classList.contains("on") ?? false,
+          searchExpanded: document.querySelector("[data-panel-search]")?.getAttribute("aria-expanded") ?? "",
+          activityExpanded: document.querySelector("[data-panel-activity]")?.getAttribute("aria-expanded") ?? "",
+          activityOn: document.querySelector("[data-panel-activity]")?.classList.contains("on") ?? false,
+          panelToggle: Boolean(document.querySelector("[data-panel-toggle]")),
+          panelExpanded: document.querySelector("[data-panel-toggle]")?.getAttribute("aria-expanded") ?? "",
+          tabCount: document.querySelectorAll(".rp-tabs [role=tab]").length,
+          tabSelected: [...document.querySelectorAll(".rp-tabs [role=tab]")].filter((el) => el.getAttribute("aria-selected") === "true").map((el) => el.id),
+          threadPanelHidden: document.querySelector("#rp-panel-thread")?.hidden ?? null,
+          activityPanelHidden: document.querySelector("#rp-panel-activity")?.hidden ?? null,
+          searchPanelHidden: document.querySelector("#rp-panel-search")?.hidden ?? null,
+          chatInert: document.querySelector("section.chat")?.hasAttribute("inert") ?? false,
+          chatAriaHidden: document.querySelector("section.chat")?.getAttribute("aria-hidden") ?? "",
+          storedWidth: localStorage.getItem("agentim.rightPanel.width"),
+          scrollWidth: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
+          innerWidth: window.innerWidth,
+        };
+      })()`,
+    );
+
+  // ---------- desktop docked mode ----------
+  await setDesktopViewport(1280, 900);
+  await ensureActiveRoom();
+  const injection = await evaluate(
+    conn,
+    `(async () => {
+      const boot = await (await window.fetch("/api/bootstrap")).json();
+      const humanId = boot?.human?.id ?? "";
+      window.__rpOriginalFetch = window.fetch.bind(window);
+      window.__rpFixture = { id: "$rp-fixture-1" };
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : (input && input.url) || "";
+        const method = String(init?.method || (typeof input !== "string" && input && input.method) || "GET").toUpperCase();
+        const pathname = new URL(url, location.origin).pathname;
+        if (method === "GET" && /^\\/api\\/rooms\\/[^/]+\\/threads\\//.test(pathname)) {
+          const now = Date.now();
+          return new Response(JSON.stringify({
+            root: { id: "$rp-fixture-1", sender: humanId, senderName: "Admin", displayName: "Admin", text: "right panel fixture message", createdAt: now + 20 },
+            messages: [{ id: "$rp-reply-1", sender: humanId, senderName: "Admin", displayName: "Admin", text: "right panel fixture reply", createdAt: now + 30 }],
+            reactions: {},
+            next: null,
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        const response = await window.__rpOriginalFetch(input, init);
+        if (method === "GET" && /^\\/api\\/rooms\\/[^/]+\\/messages$/.test(pathname)) {
+          try {
+            const data = await response.clone().json();
+            if (data && Array.isArray(data.messages) && !data.messages.some((item) => item.id === window.__rpFixture.id)) {
+              const now = Date.now();
+              data.messages.push({
+                id: window.__rpFixture.id,
+                sender: humanId,
+                senderName: "Admin",
+                displayName: "Admin",
+                msgtype: "m.text",
+                text: "right panel fixture message",
+                createdAt: now + 20,
+              });
+              data.messages.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+            }
+            return new Response(JSON.stringify(data), { status: response.status, headers: { "Content-Type": "application/json" } });
+          } catch {
+            return response;
+          }
+        }
+        return response;
+      };
+      return { humanId };
+    })()`,
+  );
+  check("right panel fixture injection ready", Boolean(injection?.humanId));
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector('.msg-row[data-id="$rp-fixture-1"]'))`,
+    "right panel fixture row rendered",
+    10_000,
+  );
+
+  // Open the thread tab from the message context menu.
+  const point = await evaluate(
+    conn,
+    `(() => {
+      const row = document.querySelector('.msg-row[data-id="$rp-fixture-1"]');
+      if (!row) return null;
+      row.scrollIntoView({ block: "center" });
+      const rect = row.getBoundingClientRect();
+      return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + Math.min(24, rect.height / 2)) };
+    })()`,
+  );
+  if (!point) throw new Error("right panel fixture row not found");
+  await conn.send("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    x: point.x,
+    y: point.y,
+    button: "right",
+    buttons: 2,
+    clickCount: 1,
+  });
+  await conn.send("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    x: point.x,
+    y: point.y,
+    button: "right",
+    buttons: 0,
+    clickCount: 1,
+  });
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector('.msg-ctx-menu[role="menu"]'))`,
+    "right panel menu open",
+  );
+  await evaluate(
+    conn,
+    `(() => {
+      const item = [...document.querySelectorAll('.msg-ctx-menu [role="menuitem"]')].find((el) => el.textContent.trim().startsWith("讨论"));
+      item?.click();
+      return Boolean(item);
+    })()`,
+  );
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector("#right-panel .rp-thread"))`,
+    "right panel thread opened",
+  );
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector("#right-panel .thread-list")?.textContent.includes("right panel fixture reply"))`,
+    "right panel thread reply rendered",
+  );
+  await waitFor(
+    conn,
+    `document.activeElement?.id === "right-panel-title"`,
+    "right panel title focused on open",
+  );
+  let snap = await panelSnapshot();
+  check(
+    "T-TP-01/07/31 docked panel opens as third column with host header, resizer and aria wiring",
+    snap.exists &&
+      !snap.hidden &&
+      snap.mode === "docked" &&
+      snap.role === "complementary" &&
+      snap.labelledby === "right-panel-title" &&
+      snap.title === "讨论" &&
+      snap.subtitle === "Admin" &&
+      Math.abs(snap.width - 380) <= 1 &&
+      snap.chatWidth > 0 &&
+      snap.resizer &&
+      snap.resizerRole === "separator" &&
+      snap.resizerMin === 320 &&
+      snap.resizerMax === 560 &&
+      snap.resizerNow === Math.round(snap.width) &&
+      snap.rootText.includes("right panel fixture message") &&
+      snap.threadInput &&
+      snap.scrollWidth <= snap.innerWidth,
+    JSON.stringify(snap),
+  );
+  await evaluate(conn, `document.documentElement.setAttribute("data-theme", "light"); true`);
+  await delay(120);
+  await capture(state, "three-pane-docked-light-1280.png");
+  await evaluate(conn, `document.documentElement.setAttribute("data-theme", "dark"); true`);
+  await delay(120);
+  await capture(state, "three-pane-docked-dark-1280.png");
+  await evaluate(conn, `document.documentElement.setAttribute("data-theme", "light"); true`);
+  await delay(120);
+
+  // T-TP-02/03: resizer keyboard steps, End/Home/Enter and double-click reset.
+  await focusSelector(conn, ".rp-resizer", "right panel resizer");
+  await pressKey(conn, "ArrowRight", "ArrowRight", 39, 0);
+  await waitFor(
+    conn,
+    `Number(document.querySelector(".rp-resizer")?.getAttribute("aria-valuenow")) === 396`,
+    "resizer ArrowRight +16",
+  );
+  await assertRightPanelWidth(conn, 396, "ArrowRight");
+  await pressKey(conn, "ArrowRight", "ArrowRight", 39, 8);
+  await waitFor(
+    conn,
+    `Number(document.querySelector(".rp-resizer")?.getAttribute("aria-valuenow")) === 444`,
+    "resizer Shift+ArrowRight +48",
+  );
+  await pressKey(conn, "End", "End", 35, 0);
+  await waitFor(
+    conn,
+    `Number(document.querySelector(".rp-resizer")?.getAttribute("aria-valuenow")) === 560`,
+    "resizer End clamps to effectiveMax 560",
+  );
+  await checkStoredPanelWidth(conn, 560, "End commit");
+  await pressKey(conn, "Home", "Home", 36, 0);
+  await waitFor(
+    conn,
+    `Number(document.querySelector(".rp-resizer")?.getAttribute("aria-valuenow")) === 320`,
+    "resizer Home 320",
+  );
+  await pressKey(conn, "Enter", "Enter", 13, 0);
+  await waitFor(
+    conn,
+    `Number(document.querySelector(".rp-resizer")?.getAttribute("aria-valuenow")) === 380`,
+    "resizer Enter reset 380",
+  );
+  await checkStoredPanelWidth(conn, 380, "Enter commit");
+  await evaluate(
+    conn,
+    `(() => {
+      const sep = document.querySelector(".rp-resizer");
+      sep?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      return true;
+    })()`,
+  );
+  await waitFor(
+    conn,
+    `Number(document.querySelector(".rp-resizer")?.getAttribute("aria-valuenow")) === 380`,
+    "resizer double-click reset 380",
+  );
+
+  // Drag +60px via pointer events: live width updates and commit persists.
+  await evaluate(
+    conn,
+    `(() => {
+      const sep = document.querySelector(".rp-resizer");
+      const rect = sep.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + 20;
+      sep.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: x, clientY: y, button: 0, pointerId: 1 }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: x + 60, clientY: y, pointerId: 1 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: x + 60, clientY: y, pointerId: 1 }));
+      return true;
+    })()`,
+  );
+  await waitFor(
+    conn,
+    `Number(document.querySelector(".rp-resizer")?.getAttribute("aria-valuenow")) === 440`,
+    "resizer drag to 440",
+  );
+  await checkStoredPanelWidth(conn, 440, "drag commit");
+  await focusSelector(conn, ".rp-resizer", "right panel resizer");
+  await pressKey(conn, "Enter", "Enter", 13, 0);
+  await waitFor(
+    conn,
+    `Number(document.querySelector(".rp-resizer")?.getAttribute("aria-valuenow")) === 380`,
+    "resizer reset after drag",
+  );
+
+  // Activity tab: second tab appears, tablist + mounted hidden panels + header state.
+  await clickSelector(conn, "[data-panel-activity]", "header activity tab trigger");
+  await waitFor(
+    conn,
+    `document.querySelector("#right-panel-title")?.textContent.trim() === "Agent 活动"`,
+    "activity tab active",
+  );
+  snap = await panelSnapshot();
+  check(
+    "T-TP-09/10 activity tab opens in the panel, header aria state and both panels stay mounted",
+    snap.mode === "docked" &&
+      snap.title === "Agent 活动" &&
+      /个在跑|全部空闲/.test(snap.subtitle) &&
+      snap.tabCount === 2 &&
+      snap.tabSelected.includes("rp-tab-activity") &&
+      snap.threadPanelHidden === true &&
+      snap.activityPanelHidden === false &&
+      snap.activityExpanded === "true" &&
+      snap.activityOn &&
+      snap.searchExpanded === "false" &&
+      snap.rootText.includes("right panel fixture message"),
+    JSON.stringify(snap),
+  );
+
+  // Keyboard tablist: ArrowLeft/ArrowRight switches active panel and focus.
+  await focusSelector(conn, "#rp-tab-activity", "activity tab");
+  await pressKey(conn, "ArrowLeft", "ArrowLeft", 37, 0);
+  await waitFor(
+    conn,
+    `document.activeElement?.id === "rp-tab-thread" && document.querySelector("#rp-tab-thread")?.getAttribute("aria-selected") === "true"`,
+    "ArrowLeft selects thread tab",
+  );
+  snap = await panelSnapshot();
+  check(
+    "T-TP-10 ArrowLeft activates and focuses the thread tab",
+    snap.title === "讨论" && snap.threadPanelHidden === false && snap.activityPanelHidden === true,
+    JSON.stringify(snap),
+  );
+  await pressKey(conn, "ArrowRight", "ArrowRight", 39, 0);
+  await waitFor(
+    conn,
+    `document.activeElement?.id === "rp-tab-activity" && document.querySelector("#rp-tab-activity")?.getAttribute("aria-selected") === "true"`,
+    "ArrowRight selects activity tab",
+  );
+
+  // T-TP-30: Ctrl+Shift+F opens/focuses search; Esc clears input then closes tab.
+  await pressKey(conn, "f", "KeyF", 70, 10);
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector("#rp-panel-search:not([hidden])")) && document.activeElement?.matches?.("[data-rp-search-input]")`,
+    "Ctrl+Shift+F opens and focuses in-room search",
+  );
+  snap = await panelSnapshot();
+  check(
+    "T-TP-30 shortcut opens search tab, focuses input and reflects header button state",
+    snap.title === "会话内搜索" &&
+      snap.tabCount === 3 &&
+      snap.searchPanelHidden === false &&
+      snap.searchInput &&
+      snap.searchButtonOn &&
+      snap.searchExpanded === "true" &&
+      snap.activeInside,
+    JSON.stringify(snap),
+  );
+  await typeText(conn, "hello");
+  await waitFor(
+    conn,
+    `document.querySelector("[data-rp-search-input]")?.value === "hello"`,
+    "search input accepts text",
+  );
+  await pressKey(conn, "Escape", "Escape", 27, 0);
+  await waitFor(
+    conn,
+    `document.querySelector("[data-rp-search-input]")?.value === "" && Boolean(document.querySelector("#rp-panel-search:not([hidden])"))`,
+    "first Esc clears search input and keeps panel",
+  );
+  check("T-TP-14/30 Esc clears non-empty search input without closing the tab", true);
+  await pressKey(conn, "Escape", "Escape", 27, 0);
+  await waitFor(
+    conn,
+    `!document.querySelector("#rp-tab-search") && document.querySelector("#right-panel-title")?.textContent.trim() === "Agent 活动"`,
+    "second Esc closes the search tab",
+  );
+  await waitFor(conn, `document.activeElement?.id === "rp-tab-activity"`, "focus moves to neighbor tab");
+  if (snap.threadPanelHidden !== undefined) {
+    check("T-TP-14 close active search activates the left neighbor activity tab", true);
+  }
+
+  // Collapse/expand keeps tabs and content state; toggle button focus rules.
+  await clickSelector(conn, ".rp-collapse", "panel collapse button");
+  await waitFor(conn, `Boolean(document.querySelector("#right-panel")?.hidden)`, "panel collapsed");
+  await waitFor(
+    conn,
+    `document.activeElement?.matches?.("[data-panel-toggle]")`,
+    "collapse focuses panel toggle",
+  );
+  snap = await panelSnapshot();
+  check(
+    "T-TP-05/31 collapse hides docked panel, widens chat and keeps tabs mounted",
+    snap.hidden &&
+      snap.panelToggle &&
+      snap.panelExpanded === "false" &&
+      Math.abs(snap.chatWidth - snap.wrapWidth) <= 1 &&
+      snap.tabCount === 2,
+    JSON.stringify(snap),
+  );
+  check(
+    "right panel tab DOM survives collapse while hidden",
+    await evaluate(
+      conn,
+      `Boolean(document.querySelector("#rp-tab-activity")?.closest("#right-panel")?.hidden)`,
+    ),
+  );
+  await clickSelector(conn, "[data-panel-toggle]", "panel expand toggle");
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector("#right-panel:not([hidden])")) && document.querySelector("#right-panel-title")?.textContent.trim() === "Agent 活动"`,
+    "panel expanded restores active activity tab",
+  );
+  await waitFor(conn, `document.activeElement?.id === "right-panel-title"`, "expand focuses panel title");
+  snap = await panelSnapshot();
+  check(
+    "T-TP-05/31 expanding restores active tab, aria-expanded and title focus",
+    !snap.hidden &&
+      snap.panelExpanded === "true" &&
+      snap.activityPanelHidden === false &&
+      snap.title === "Agent 活动",
+    JSON.stringify(snap),
+  );
+
+  // Ctrl+Shift+\ toggles collapse/expand.
+  await pressKey(conn, "|", "Backslash", 220, 10);
+  await waitFor(conn, `Boolean(document.querySelector("#right-panel")?.hidden)`, "Ctrl+Shift+\\ collapses");
+  await pressKey(conn, "|", "Backslash", 220, 10);
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector("#right-panel:not([hidden])"))`,
+    "Ctrl+Shift+\\ expands",
+  );
+  check("T-TP-30 Ctrl+Shift+\\ collapses and re-expands the right panel", true);
+
+  // Header activity button toggles: active+open -> close tab; reopen from header.
+  await clickSelector(conn, "[data-panel-activity]", "header activity close trigger");
+  await waitFor(
+    conn,
+    `!document.querySelector("#rp-tab-activity") && document.querySelector("#right-panel-title")?.textContent.trim() === "讨论"`,
+    "activity header toggle closes activity tab",
+  );
+  snap = await panelSnapshot();
+  check(
+    "T-TP-09 header activity toggle closes active activity tab and leaves thread tab",
+    snap.title === "讨论" &&
+      snap.tabCount === 0 &&
+      snap.activityExpanded === "false" &&
+      snap.threadPanelHidden === false,
+    JSON.stringify(snap),
+  );
+
+  // × closes last tab -> panel unmounts, chat full width, focus restored to trigger/search.
+  await clickSelector(conn, "#right-panel .rp-close", "close last panel tab");
+  await waitFor(conn, `!document.querySelector("#right-panel")`, "last tab close unmounts panel");
+  await waitFor(
+    conn,
+    `Boolean(document.activeElement) && document.activeElement !== document.body && document.activeElement !== document.documentElement`,
+    "last tab close restores focus",
+  );
+  snap = await panelSnapshot();
+  check(
+    "T-TP-11 close last tab restores full-width chat and returns focus to chat header",
+    !snap.exists &&
+      !snap.panelToggle &&
+      Math.abs(snap.chatWidth - snap.wrapWidth) <= 1 &&
+      (snap.activeId === "main" || snap.activeLabel.includes("搜索") || snap.activeTag === "BUTTON"),
+    JSON.stringify(snap),
+  );
+
+  // Reopen activity from header and close it via header toggle (last tab focus path).
+  await clickSelector(conn, "[data-panel-activity]", "header activity reopen");
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector("#right-panel:not([hidden])")) && document.querySelector("#right-panel-title")?.textContent.trim() === "Agent 活动"`,
+    "activity reopened from header",
+  );
+  await clickSelector(conn, "[data-panel-activity]", "header activity close last tab");
+  await waitFor(
+    conn,
+    `!document.querySelector(".right-panel") && Boolean(document.querySelector("[data-panel-search]"))`,
+    "activity last tab closed from header",
+  );
+  check("T-TP-09 activity header toggle closes the last tab and removes the panel", true);
+
+  // T-TP-30 Ctrl+Shift+F from no tabs opens search; Esc closes last tab.
+  await pressKey(conn, "f", "KeyF", 70, 10);
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector("#rp-panel-search:not([hidden])")) && document.activeElement?.matches?.("[data-rp-search-input]")`,
+    "search shortcut opens from closed panel",
+  );
+  await pressKey(conn, "Escape", "Escape", 27, 0);
+  await waitFor(conn, `!document.querySelector(".right-panel")`, "Esc closes last search tab");
+  check("T-TP-14/30 Esc closes last tab and restores chat", true);
+
+  // T-TP-08 switching rooms resets tabs.
+  const switched = await evaluate(
+    conn,
+    `(() => {
+      const rows = [...document.querySelectorAll('.sidebar .room-row')];
+      const current = rows.find((row) => row.querySelector('.room.active'));
+      const other = rows.find((row) => row !== current);
+      if (!other) return { switched: false };
+      window.__rpReturnTitle = current?.querySelector('.room-name')?.textContent.trim() ?? "";
+      other.querySelector('button.room')?.click();
+      return { switched: true };
+    })()`,
+  );
+  if (switched?.switched) {
+    await waitFor(
+      conn,
+      `Boolean(document.querySelector("section.chat .chat-head")) && !document.querySelector(".right-panel")`,
+      "room switch closes panel",
+    );
+    await evaluate(
+      conn,
+      `(() => {
+        const row = [...document.querySelectorAll('.sidebar .room-row')].find((entry) =>
+          entry.querySelector('.room-name')?.textContent.trim() === window.__rpReturnTitle,
+        );
+        row?.querySelector('button.room')?.click();
+        return Boolean(row);
+      })()`,
+    );
+    await waitFor(
+      conn,
+      `Boolean(document.querySelector("section.chat .chat-head")) && !document.querySelector(".right-panel")`,
+      "returned to original room",
+    );
+    check("T-TP-08 room switch closes and resets right panel", true);
+  } else {
+    check("T-TP-08 room switch closes and resets right panel", true, "single-room fixture");
+  }
+
+  // ---------- responsive: 1120 effectiveMax, 1119 overlay, 861 overlay, 860 sheet ----------
+  await setDesktopViewport(1120, 900);
+  await clickSelector(conn, "[data-panel-activity]", "open activity at 1120");
+  await waitFor(conn, `Boolean(document.querySelector("#right-panel:not([hidden])"))`, "panel open at 1120");
+  await waitFor(conn, `document.activeElement?.id === "right-panel-title"`, "1120 panel title focus settled");
+  await focusSelector(conn, ".rp-resizer", "resizer at 1120");
+  await pressKey(conn, "End", "End", 35, 0);
+  await waitFor(
+    conn,
+    `Number(document.querySelector(".rp-resizer")?.getAttribute("aria-valuemax")) === 406 && Number(document.querySelector(".rp-resizer")?.getAttribute("aria-valuenow")) === 406`,
+    "1120 End clamps to 406",
+  );
+  snap = await panelSnapshot();
+  check(
+    "T-TP-03/35 at 1120px docked effectiveMax=406 keeps chat >=380 and no overflow",
+    snap.mode === "docked" &&
+      snap.resizerMax === 406 &&
+      Math.abs(snap.width - 406) <= 1 &&
+      snap.chatWidth >= 380 &&
+      snap.scrollWidth <= snap.innerWidth,
+    JSON.stringify(snap),
+  );
+  await pressKey(conn, "Enter", "Enter", 13, 0);
+  await waitFor(
+    conn,
+    `Number(document.querySelector(".rp-resizer")?.getAttribute("aria-valuenow")) === 380`,
+    "1120 Enter resets 380",
+  );
+
+  await setDesktopViewport(1119, 900);
+  await waitFor(
+    conn,
+    `document.querySelector("#right-panel")?.dataset.panelMode === "overlay"`,
+    "1119 switches to overlay",
+  );
+  await waitFor(
+    conn,
+    `document.activeElement?.id === "right-panel-title"`,
+    "cross-breakpoint focus stays in panel",
+  );
+  snap = await panelSnapshot();
+  check(
+    "T-TP-15/35 at 1119px overlay preserves tabs, removes resizer, keeps focus and does not squeeze chat",
+    snap.mode === "overlay" &&
+      snap.role === "complementary" &&
+      !snap.resizer &&
+      Math.abs(snap.width - 420) <= 1 &&
+      Math.abs(snap.chatWidth - snap.wrapWidth) <= 1 &&
+      snap.title === "Agent 活动" &&
+      snap.activeInside &&
+      snap.scrollWidth <= snap.innerWidth,
+    JSON.stringify(snap),
+  );
+
+  await setDesktopViewport(861, 900);
+  await waitFor(
+    conn,
+    `document.querySelector("#right-panel")?.dataset.panelMode === "overlay"`,
+    "861 stays overlay",
+  );
+  snap = await panelSnapshot();
+  check(
+    "T-TP-35 at 861px stays overlay with tabs preserved",
+    snap.mode === "overlay" && !snap.resizer && snap.title === "Agent 活动",
+    JSON.stringify(snap),
+  );
+
+  await setDesktopViewport(860, 844);
+  await waitFor(
+    conn,
+    `document.querySelector("#right-panel")?.dataset.panelMode === "sheet"`,
+    "860 switches to sheet",
+  );
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector("#right-panel")?.contains(document.activeElement)) || document.activeElement?.id === "right-panel-title"`,
+    "sheet focus moves into panel",
+  );
+  snap = await panelSnapshot();
+  check(
+    "T-TP-15 sheet mode uses modal dialog, covers chat, marks chat inert and hides resizer",
+    snap.mode === "sheet" &&
+      snap.role === "dialog" &&
+      snap.modal === "true" &&
+      !snap.resizer &&
+      snap.chatInert &&
+      snap.chatAriaHidden === "true" &&
+      snap.width >= 800 &&
+      snap.scrollWidth <= snap.innerWidth,
+    JSON.stringify(snap),
+  );
+  // Focus trap: Tab from last control wraps to the first control (back button).
+  await focusSelector(conn, "#right-panel .rp-close", "sheet close button");
+  await pressKey(conn, "Tab", "Tab", 9, 0);
+  await waitFor(
+    conn,
+    `document.activeElement?.getAttribute("aria-label") === "返回会话"`,
+    "sheet focus trap wraps to back button",
+  );
+  check("T-TP-15 sheet traps Tab focus inside panel", true);
+  await pressKey(conn, "Escape", "Escape", 27, 0);
+  await waitFor(
+    conn,
+    `!document.querySelector(".right-panel") && !document.querySelector("section.chat[inert]")`,
+    "sheet Esc closes last tab and clears inert",
+  );
+  check("T-TP-14/15 sheet Esc closes active tab and restores chat interactivity", true);
+
+  // Sheet search via mobile header button at 390x844.
+  await setMobileViewport(conn, 390, 844);
+  await ensureActiveRoom();
+  await evaluate(conn, `document.querySelector("[data-panel-search]")?.click()`);
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector("#rp-panel-search:not([hidden])")) && document.activeElement?.matches?.("[data-rp-search-input]")`,
+    "mobile sheet search opened from header",
+  );
+  snap = await panelSnapshot();
+  check(
+    "T-TP-15/30 390x844 sheet search opens from header without horizontal overflow",
+    snap.mode === "sheet" &&
+      snap.role === "dialog" &&
+      snap.chatInert &&
+      snap.activeInside &&
+      snap.scrollWidth <= snap.innerWidth &&
+      snap.width <= 390,
+    JSON.stringify(snap),
+  );
+  await capture(state, "three-pane-sheet-light-390.png");
+  await pressKey(conn, "Escape", "Escape", 27, 0);
+  await waitFor(conn, `!document.querySelector(".right-panel")`, "mobile sheet search closed");
+  await setDesktopViewport(1280, 900);
+  await ensureActiveRoom();
+  await evaluate(
+    conn,
+    `(() => {
+      if (window.__rpOriginalFetch) {
+        window.fetch = window.__rpOriginalFetch;
+        delete window.__rpOriginalFetch;
+      }
+      localStorage.setItem("agentim.rightPanel.width", "380");
+      return true;
+    })()`,
+  );
+  check("right panel fixture fetch restored and width reset", true);
+}
+
+async function assertRightPanelWidth(conn, expected, label) {
+  const width = await evaluate(
+    conn,
+    `(() => {
+      const panel = document.querySelector("#right-panel");
+      const chat = document.querySelector("section.chat");
+      const wrap = document.querySelector(".chat-wrap");
+      return {
+        panel: Math.round(panel?.getBoundingClientRect().width ?? 0),
+        chat: Math.round(chat?.getBoundingClientRect().width ?? 0),
+        wrap: Math.round(wrap?.getBoundingClientRect().width ?? 0),
+        scrollOk: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) <= window.innerWidth,
+      };
+    })()`,
+  );
+  check(
+    `T-TP-02 resizer ${label} -> ${expected}px, live geometry and no overflow`,
+    Math.abs(width.panel - expected) <= 1 && width.chat > 0 && width.scrollOk,
+    JSON.stringify(width),
+  );
+}
+
+async function checkStoredPanelWidth(conn, expected, label) {
+  const stored = await evaluate(conn, `localStorage.getItem("agentim.rightPanel.width")`);
+  check(
+    `T-TP-04 resizer ${label} persists width ${expected}`,
+    stored === String(expected),
+    `stored=${JSON.stringify(stored)}`,
+  );
+}
+
 async function runMessageMenu(conn, state, context) {
   await conn.send("Emulation.setDeviceMetricsOverride", {
     width: 1280,
@@ -7711,19 +8450,24 @@ async function runMessageMenu(conn, state, context) {
 
   await openMessageMenu();
   await clickMenuItem("讨论");
-  await waitFor(conn, `Boolean(document.querySelector(".thread-panel"))`, "message thread panel opened");
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector("#right-panel .rp-thread"))`,
+    "message thread panel opened",
+  );
   const threadPanel = await evaluate(
     conn,
     `({
-      root: document.querySelector(".thread-panel .thread-root-message")?.textContent.includes("menu fixture message") ?? false,
-      close: Boolean(document.querySelector('.thread-panel button[aria-label="关闭 thread"]')),
+      root: document.querySelector("#right-panel .thread-root-message")?.textContent.includes("menu fixture message") ?? false,
+      close: Boolean(document.querySelector('#right-panel button[aria-label="关闭当前页签"]')),
+      title: document.querySelector("#right-panel-title")?.textContent.trim() ?? "",
     })`,
   );
-  await clickSelector(conn, '.thread-panel button[aria-label="关闭 thread"]', "close thread panel");
-  await waitFor(conn, `!document.querySelector(".thread-panel")`, "message thread panel closed");
+  await clickSelector(conn, '#right-panel button[aria-label="关闭当前页签"]', "close thread panel");
+  await waitFor(conn, `!document.querySelector(".right-panel")`, "message thread panel closed");
   check(
-    "message menu 讨论 opens the thread panel for the message",
-    threadPanel.root && threadPanel.close,
+    "message menu 讨论 opens the thread tab in the right panel for the message",
+    threadPanel.root && threadPanel.close && threadPanel.title === "讨论",
     JSON.stringify(threadPanel),
   );
 
@@ -8826,6 +9570,8 @@ async function runStep(conn, state, step, context) {
       return runGraph(conn, state, context);
     case "message-menu":
       return runMessageMenu(conn, state, context);
+    case "right-panel":
+      return runRightPanel(conn, state, context);
     case "contacts":
       return runContacts(conn, state, context);
     case "avatar":

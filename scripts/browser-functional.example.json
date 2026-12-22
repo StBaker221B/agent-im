@@ -61,6 +61,10 @@
     "name": "message context menu copy/reply/reactions/thread/link/trace/edit/retract + mobile long press"
   },
   {
+    "type": "right-panel",
+    "name": "three-pane right panel host: thread/activity/search tabs, resizer, persistence, responsive/focus/shortcuts"
+  },
+  {
     "type": "contacts",
     "name": "contacts page card grid / hierarchical chips / search / tabs / mobile layout"
   },

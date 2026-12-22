@@ -17,6 +17,21 @@ function normalize(value) {
     .toLowerCase();
 }
 
+function triggersBroadcastAll(value) {
+  // Mirror engine/src/mentions.mjs includeAll check on the emitted token.
+  return /@all\b/i.test(`@${String(value ?? "").trim()}`);
+}
+
+function isPartialExplicitShape(value) {
+  // `@local:server` tokens are parsed as explicit MXIDs first. Only accept a
+  // colon display name when the whole token has that exact shape (the engine
+  // falls back to alias lookup for an exact token); otherwise fall back to the
+  // member's real MXID.
+  const name = String(value ?? "").trim();
+  if (!name.includes(":")) return false;
+  return !/^[\p{L}\p{N}._=-]+:[A-Za-z0-9.-]+$/u.test(name);
+}
+
 function claimKeys(member) {
   const keys = new Set();
   const add = (value) => {
@@ -68,12 +83,21 @@ export function mentionTokenFor(member, members = []) {
   }
   // `@all` is reserved for the broadcast candidate; never emit it for a
   // real member whose localpart happens to be `all`.
-  if (memberLocalpart && memberLocalpart !== "all" && localpartCounts.get(memberLocalpart) === 1) {
+  if (
+    memberLocalpart &&
+    !triggersBroadcastAll(memberLocalpart) &&
+    localpartCounts.get(memberLocalpart) === 1
+  ) {
     return `@${mentionLocalpart(memberId)}`;
   }
   const displayName = String(member.displayName ?? "").trim();
   const nameKey = normalize(displayName);
-  if (nameKey && nameKey !== "all" && !localparts.has(nameKey)) {
+  if (
+    nameKey &&
+    !triggersBroadcastAll(displayName) &&
+    !isPartialExplicitShape(displayName) &&
+    !localparts.has(nameKey)
+  ) {
     const targetId = String(member.id ?? member.matrixId ?? "");
     const otherClaims = list.some((item) => {
       const id = String(item?.id ?? item?.matrixId ?? "");

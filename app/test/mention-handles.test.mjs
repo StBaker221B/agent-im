@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mentionHighlightNames, mentionTokenFor } from "../../web/src/lib/mention-handles.js";
+import { parseMentionIds } from "../../engine/src/mentions.mjs";
 
 const winAdmin = {
   id: "@admin:wdpc00066.agentim.lan",
@@ -47,12 +48,49 @@ test("@all candidate keeps the @all token", () => {
   assert.equal(mentionTokenFor(all, [winAdmin, ubuntuAdmin]), "@all");
 });
 
-test("a real member whose localpart or display name is all never emits the reserved @all", () => {
+test("a real member whose localpart or display name triggers @all never emits the reserved @all", () => {
   const other = { id: "@bob:a.test", name: "bob", displayName: "Bob" };
   const localAll = { id: "@all:a.test", name: "all", displayName: "All Person" };
-  assert.equal(mentionTokenFor(localAll, [localAll, other]), "@All Person");
+  assert.equal(mentionTokenFor(localAll, [localAll, other]), "@all:a.test");
   const displayAll = { id: "@all:a.test", name: "all", displayName: "all" };
   assert.equal(mentionTokenFor(displayAll, [displayAll, other]), "@all:a.test");
+  const allHands = { id: "@admin:a.test", name: "admin", displayName: "all-hands" };
+  const otherAdmin = { id: "@admin:b.test", name: "admin", displayName: "Other" };
+  const bob = { id: "@bob:a.test", name: "bob", displayName: "Bob" };
+  assert.equal(mentionTokenFor(allHands, [allHands, otherAdmin, bob]), "@admin:a.test");
+});
+
+test("partial MXID-shaped display names fall back to the real MXID; exact ones still work", () => {
+  const other = { id: "@admin:b.test", name: "admin", displayName: "Other" };
+  const spaced = { id: "@admin:a.test", name: "admin", displayName: "foo:bar baz" };
+  const bang = { id: "@admin:a.test", name: "admin", displayName: "foo:bar!" };
+  const exact = { id: "@admin:a.test", name: "admin", displayName: "foo:bar" };
+  assert.equal(mentionTokenFor(spaced, [spaced, other]), "@admin:a.test");
+  assert.equal(mentionTokenFor(bang, [bang, other]), "@admin:a.test");
+  assert.equal(mentionTokenFor(exact, [exact, other]), "@foo:bar");
+});
+
+test("generated tokens resolve through the engine with includeAll semantics", () => {
+  const localpartOf = (id) => String(id).replace(/^@/, "").split(":")[0];
+  const allMember = { id: "@all:a.test", name: "all", displayName: "All Person" };
+  const bob = { id: "@bob:a.test", name: "bob", displayName: "Bob" };
+  const members = [allMember, bob];
+  const names = new Map(members.map((item) => [item.id, item.displayName]));
+  const opts = {
+    localpartOf,
+    displayNameOf: (id) => names.get(id) ?? localpartOf(id),
+    agentOf: () => null,
+    includeAll: true,
+  };
+  const allToken = mentionTokenFor(allMember, members);
+  assert.deepEqual(parseMentionIds(allToken, [allMember.id, bob.id], opts), [allMember.id]);
+
+  const spaced = { id: "@admin:a.test", name: "admin", displayName: "foo:bar baz" };
+  const otherAdmin = { id: "@admin:b.test", name: "admin", displayName: "other" };
+  const spacedToken = mentionTokenFor(spaced, [spaced, otherAdmin]);
+  assert.deepEqual(parseMentionIds(spacedToken, [spaced.id, otherAdmin.id], { ...opts, includeAll: false }), [
+    spaced.id,
+  ]);
 });
 
 test("display name colliding with another member's role alias falls back to the Matrix ID", () => {

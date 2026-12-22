@@ -1,10 +1,13 @@
 // Mention alias resolution shared by the control plane and gateway.
 //
-// `@username` (the Matrix localpart) is the unique handle for a member and
-// always wins. Display names and agent role aliases are accepted only when
-// exactly one room/engine member claims them (case-insensitive); duplicate
-// display names are dropped rather than silently pinging whichever member
-// happened to be listed first. Explicit `@localpart:server` IDs always work.
+// `@username` (the Matrix localpart) is the handle for a member and wins when
+// exactly one member claims it. Duplicate localparts (for example, two humans
+// from different homeservers both named `admin`) are ambiguous and are dropped
+// instead of resolving by member order. Display names and agent role aliases
+// are accepted only when exactly one room/engine member claims them
+// (case-insensitive) and the alias does not collide with any member's
+// localpart. Explicit `@localpart:server` IDs always work and are matched
+// separately from bare `@alias` tokens.
 
 export function escapeRegex(text) {
   return String(text ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -19,19 +22,29 @@ export function escapeRegex(text) {
  */
 export function resolveMentionAliases(members, { localpartOf, displayNameOf, agentOf = () => null } = {}) {
   const list = [...new Set(members ?? [])];
-  const localparts = new Map();
+  const localpartOwners = new Map();
   for (const id of list) {
     const lp = String(localpartOf?.(id) ?? "")
       .trim()
       .toLowerCase();
-    if (lp && !localparts.has(lp)) localparts.set(lp, id);
+    if (!lp) continue;
+    let owners = localpartOwners.get(lp);
+    if (!owners) {
+      owners = new Set();
+      localpartOwners.set(lp, owners);
+    }
+    owners.add(id);
+  }
+  const localparts = new Map();
+  for (const [lp, owners] of localpartOwners) {
+    if (owners.size === 1) localparts.set(lp, [...owners][0]);
   }
   const claims = new Map();
   const addClaim = (alias, id) => {
     const key = String(alias ?? "")
       .trim()
       .toLowerCase();
-    if (!key || localparts.has(key)) return;
+    if (!key || localpartOwners.has(key)) return;
     let set = claims.get(key);
     if (!set) {
       set = new Set();
@@ -70,7 +83,14 @@ export function parseMentionIds(
     out.push(id);
   };
   const raw = String(text ?? "");
-  if (includeAll && /@all\b/i.test(raw)) {
+  const explicitIds = [];
+  // Mask explicit Matrix IDs before alias matching so `@admin` inside
+  // `@admin:other.host` cannot also resolve to some bare `admin` alias.
+  const withoutExplicitIds = raw.replace(/@([\p{L}\p{N}._=-]+):([A-Za-z0-9.-]+)/gu, (match) => {
+    explicitIds.push(match);
+    return " ".repeat(match.length);
+  });
+  if (includeAll && /@all\b/i.test(withoutExplicitIds)) {
     const agent = agentOf;
     for (const id of list) {
       const info = agent?.(id);
@@ -84,11 +104,9 @@ export function parseMentionIds(
     .map(escapeRegex);
   if (aliases.length) {
     const re = new RegExp(`@(${aliases.join("|")})(?![\\p{L}\\p{N}._=-])`, "giu");
-    for (const m of raw.matchAll(re)) add(byAlias.get(m[1].toLowerCase()));
+    for (const m of withoutExplicitIds.matchAll(re)) add(byAlias.get(m[1].toLowerCase()));
   }
   // Explicit Matrix IDs remain accepted even if no alias was indexed.
-  for (const m of raw.matchAll(/@([\p{L}\p{N}._=-]+):([A-Za-z0-9.-]+)/gu)) {
-    add(`@${m[1]}:${m[2]}`);
-  }
+  for (const id of explicitIds) add(id);
   return out;
 }

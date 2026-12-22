@@ -210,16 +210,34 @@ export class MatrixClient {
   }
 
   /** Matrix full-text search. Returns normalized messages + next_batch cursor. */
-  async search({ term, limit = 50, nextBatch = null } = {}) {
+  async search({
+    term,
+    limit = 50,
+    nextBatch = null,
+    rooms = null,
+    senders = null,
+    orderBy = null,
+    eventTypes = null,
+  } = {}) {
+    const limitValue = Math.min(100, Math.max(1, Number(limit) || 50));
+    const types =
+      Array.isArray(eventTypes) && eventTypes.length ? eventTypes.map(String) : ["m.room.message"];
+    const filter = { limit: limitValue };
+    if (Array.isArray(rooms) && rooms.length) filter.rooms = rooms.map(String);
+    if (Array.isArray(senders) && senders.length) filter.senders = senders.map(String);
+    const roomEvents = {
+      search_term: String(term ?? ""),
+      event_types: types,
+      filter,
+    };
+    if (orderBy) roomEvents.order_by = String(orderBy);
     const body = {
       search_categories: {
-        room_events: {
-          search_term: String(term ?? ""),
-          event_types: ["m.room.message"],
-        },
+        room_events: roomEvents,
       },
     };
-    const query = { limit: Math.min(100, Math.max(1, Number(limit) || 50)) };
+    // Tuwunel ignores query ?limit=; the page size must be in filter.limit.
+    const query = {};
     if (nextBatch) query.next_batch = nextBatch;
     const res = await this.#request("POST", "/search", { query, body });
     const category = res.search_categories?.room_events ?? {};

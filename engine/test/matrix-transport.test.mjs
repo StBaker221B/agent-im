@@ -6,7 +6,7 @@ import { MatrixClient } from "../src/matrix-transport.mjs";
 const API = "/_matrix/client/v3";
 
 function startMock({ redaction = false } = {}) {
-  const state = { sends: [], byTxn: new Map(), requests: [], presence: null };
+  const state = { sends: [], byTxn: new Map(), requests: [], searchRequests: [], presence: null };
   const msg = (id, body, ts, extra = {}) => ({
     type: "m.room.message",
     event_id: id,
@@ -89,6 +89,7 @@ function startMock({ redaction = false } = {}) {
         return json(200, { joined: { "@admin:test": {}, "@claude-dev:test": {} } });
       }
       if (req.method === "POST" && p === `${API}/search`) {
+        state.searchRequests.push({ query: Object.fromEntries(url.searchParams), body });
         return json(200, {
           search_categories: {
             room_events: {
@@ -244,6 +245,33 @@ test("search returns normalized messages and a next_batch cursor", async () => {
     assert.equal(result.events.length, 2);
     assert.equal(result.events[0].text, "agent result");
     assert.equal(result.events[0].roomId, "!r:test");
+  } finally {
+    server.close();
+  }
+});
+
+test("search sends filter.limit/rooms/senders and order_by with next_batch in query", async () => {
+  const { server, state, port } = await startMock();
+  const client = clientFor(port);
+  try {
+    await client.search({
+      term: "agent",
+      limit: 3,
+      nextBatch: "cursor-1",
+      rooms: ["!r:test"],
+      senders: ["@alice:test"],
+      orderBy: "recent",
+    });
+    assert.equal(state.searchRequests.length, 1);
+    const sent = state.searchRequests[0];
+    assert.equal(sent.query.next_batch, "cursor-1");
+    assert.equal(sent.query.limit, undefined, "limit must not be sent in query");
+    const roomEvents = sent.body.search_categories.room_events;
+    assert.deepEqual(roomEvents.event_types, ["m.room.message"]);
+    assert.equal(roomEvents.order_by, "recent");
+    assert.equal(roomEvents.filter.limit, 3);
+    assert.deepEqual(roomEvents.filter.rooms, ["!r:test"]);
+    assert.deepEqual(roomEvents.filter.senders, ["@alice:test"]);
   } finally {
     server.close();
   }

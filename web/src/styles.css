@@ -5240,6 +5240,32 @@ button.reaction-chip {
     min-height: 44px;
   }
 
+  /* three-pane mobile touch targets: sheet controls must all reach 44px */
+  .right-panel button,
+  .right-panel input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
+  .right-panel select,
+  .right-panel textarea {
+    min-height: 44px;
+  }
+
+  .right-panel .rp-search-bar button,
+  .right-panel .thread-composer button,
+  .right-panel .agent-activity-stop,
+  .right-panel .thread-more,
+  .right-panel .rp-inline-error button {
+    min-width: 44px;
+  }
+
+  .right-panel .rp-search-bar input,
+  .right-panel .thread-composer input {
+    min-height: 44px;
+  }
+
+  .right-panel .agent-activity-stop {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
   .composer {
     padding: 8px 14px 12px;
   }

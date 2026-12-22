@@ -7548,6 +7548,51 @@ async function runRightPanel(conn, state, context) {
   await evaluate(conn, `document.documentElement.setAttribute("data-theme", "light"); true`);
   await delay(120);
 
+  // T-TP-36: collapsing aborts in-flight thread polling requests.
+  await evaluate(
+    conn,
+    `(() => {
+      window.__rpAbortProbe = { entries: [] };
+      const prev = window.fetch;
+      window.__rpAbortChain = prev;
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : (input && input.url) || "";
+        const pathname = new URL(url, location.origin).pathname;
+        if (/^\\/api\\/rooms\\/[^/]+\\/threads\\//.test(pathname) && init && init.signal) {
+          const entry = { aborted: init.signal.aborted };
+          window.__rpAbortProbe.entries.push(entry);
+          init.signal.addEventListener("abort", () => { entry.aborted = true; }, { once: true });
+        }
+        return prev(input, init);
+      };
+      return true;
+    })()`,
+  );
+  await waitFor(conn, `window.__rpAbortProbe?.entries.length >= 1`, "thread poll fetch observed", 6000);
+  await clickSelector(conn, ".rp-collapse", "collapse while thread poll in flight");
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector("#right-panel")?.hidden)`,
+    "panel collapsed for abort probe",
+  );
+  await waitFor(
+    conn,
+    `window.__rpAbortProbe.entries.every((entry) => entry.aborted)`,
+    "collapse aborts in-flight thread requests",
+  );
+  check("T-TP-36 collapse aborts in-flight thread requests", true);
+  await clickSelector(conn, "[data-panel-toggle]", "expand after abort probe");
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector("#right-panel:not([hidden])")) && document.querySelector("#right-panel-title")?.textContent.trim() === "讨论"`,
+    "expanded after abort probe",
+  );
+  await waitFor(
+    conn,
+    `document.activeElement?.id === "right-panel-title"`,
+    "expand focuses title after probe",
+  );
+
   // T-TP-02/03: resizer keyboard steps, End/Home/Enter and double-click reset.
   await focusSelector(conn, ".rp-resizer", "right panel resizer");
   await pressKey(conn, "ArrowRight", "ArrowRight", 39, 0);
@@ -7623,6 +7668,63 @@ async function runRightPanel(conn, state, context) {
     conn,
     `Number(document.querySelector(".rp-resizer")?.getAttribute("aria-valuenow")) === 380`,
     "resizer reset after drag",
+  );
+
+  // T-TP-36: multiple pointermoves in one frame coalesce to a single DOM update
+  // (no per-move setState/React re-render path).
+  await evaluate(
+    conn,
+    `(() => {
+      const wrap = document.querySelector(".chat-wrap");
+      const sep = document.querySelector(".rp-resizer");
+      window.__rpDragMutations = { style: 0, aria: 0 };
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          if (record.type !== "attributes") continue;
+          if (record.target === wrap && record.attributeName === "style") window.__rpDragMutations.style += 1;
+          if (record.target === sep && record.attributeName === "aria-valuenow") window.__rpDragMutations.aria += 1;
+        }
+      });
+      window.__rpDragObserver = observer;
+      observer.observe(wrap, { attributes: true, attributeFilter: ["style"] });
+      observer.observe(sep, { attributes: true, attributeFilter: ["aria-valuenow"] });
+      const rect = sep.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + 20;
+      sep.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: x, clientY: y, button: 0, pointerId: 3 }));
+      for (let i = 1; i <= 5; i += 1) {
+        window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: x + i * 10, clientY: y, pointerId: 3 }));
+      }
+      return true;
+    })()`,
+  );
+  await waitFor(
+    conn,
+    `Number(document.querySelector(".rp-resizer")?.getAttribute("aria-valuenow")) === 430`,
+    "coalesced drag applies once in rAF",
+  );
+  await delay(80);
+  const dragMutations = await evaluate(
+    conn,
+    `(() => {
+      window.__rpDragObserver?.disconnect();
+      const result = window.__rpDragMutations;
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: 0, clientY: 0, pointerId: 3 }));
+      return result;
+    })()`,
+  );
+  check(
+    "T-TP-36 five pointermoves in one frame coalesce to one width/aria update",
+    dragMutations.style === 1 && dragMutations.aria === 1,
+    JSON.stringify(dragMutations),
+  );
+  await waitFor(conn, `localStorage.getItem("agentim.rightPanel.width") === "430"`, "coalesced drag commit");
+  await focusSelector(conn, ".rp-resizer", "right panel resizer");
+  await pressKey(conn, "Enter", "Enter", 13, 0);
+  await waitFor(
+    conn,
+    `Number(document.querySelector(".rp-resizer")?.getAttribute("aria-valuenow")) === 380`,
+    "resizer reset after coalesced drag",
   );
 
   // Activity tab: second tab appears, tablist + mounted hidden panels + header state.
@@ -7895,16 +7997,47 @@ async function runRightPanel(conn, state, context) {
     "1120 Enter resets 380",
   );
 
+  // T-TP-15: crossing 1120 -> 1119 must not steal focus from the chat composer.
+  await focusSelector(conn, 'section.chat textarea[name="message"]', "chat composer at 1120");
   await setDesktopViewport(1119, 900);
   await waitFor(
     conn,
     `document.querySelector("#right-panel")?.dataset.panelMode === "overlay"`,
-    "1119 switches to overlay",
+    "1119 switches to overlay with chat focus",
+  );
+  await delay(100);
+  const chatFocus = await evaluate(
+    conn,
+    `({
+      tag: document.activeElement?.tagName ?? "",
+      name: document.activeElement?.getAttribute?.("name") ?? "",
+      insidePanel: Boolean(document.querySelector("#right-panel")?.contains(document.activeElement)),
+    })`,
+  );
+  check(
+    "T-TP-15 1120→1119 overlay switch keeps chat composer focus (no title steal)",
+    chatFocus.tag === "TEXTAREA" && chatFocus.name === "message" && !chatFocus.insidePanel,
+    JSON.stringify(chatFocus),
+  );
+
+  // Crossing while the resizer itself is focused still rescues focus into the panel.
+  await setDesktopViewport(1120, 900);
+  await waitFor(
+    conn,
+    `document.querySelector("#right-panel")?.dataset.panelMode === "docked"`,
+    "1120 returns to docked",
+  );
+  await focusSelector(conn, ".rp-resizer", "resizer at 1120");
+  await setDesktopViewport(1119, 900);
+  await waitFor(
+    conn,
+    `document.querySelector("#right-panel")?.dataset.panelMode === "overlay"`,
+    "1119 switches to overlay from resizer",
   );
   await waitFor(
     conn,
     `document.activeElement?.id === "right-panel-title"`,
-    "cross-breakpoint focus stays in panel",
+    "cross-breakpoint resizer focus rescued in panel",
   );
   snap = await panelSnapshot();
   check(
@@ -7919,7 +8052,6 @@ async function runRightPanel(conn, state, context) {
       snap.scrollWidth <= snap.innerWidth,
     JSON.stringify(snap),
   );
-
   await setDesktopViewport(861, 900);
   await waitFor(
     conn,
@@ -7994,9 +8126,134 @@ async function runRightPanel(conn, state, context) {
       snap.width <= 390,
     JSON.stringify(snap),
   );
+  const searchTouch = await evaluate(
+    conn,
+    `(() => {
+      const panel = document.querySelector("#right-panel");
+      const input = panel?.querySelector(".rp-search-bar input");
+      const clear = panel?.querySelector(".rp-search-bar button");
+      const small = [...(panel?.querySelectorAll("button, input") ?? [])]
+        .filter((el) => {
+          const rect = el.getBoundingClientRect();
+          return el.getClientRects().length > 0 && (rect.width < 43.5 || rect.height < 43.5);
+        })
+        .map((el) => ({
+          tag: el.tagName,
+          label: el.getAttribute("aria-label") || el.textContent.trim(),
+          width: Math.round(el.getBoundingClientRect().width),
+          height: Math.round(el.getBoundingClientRect().height),
+        }));
+      return {
+        input: {
+          width: Math.round(input?.getBoundingClientRect().width ?? 0),
+          height: Math.round(input?.getBoundingClientRect().height ?? 0),
+        },
+        clear: {
+          width: Math.round(clear?.getBoundingClientRect().width ?? 0),
+          height: Math.round(clear?.getBoundingClientRect().height ?? 0),
+        },
+        small,
+      };
+    })()`,
+  );
+  check(
+    "T-TP-33 390x844 sheet search input/clear and all controls reach 44px",
+    searchTouch.input.height >= 44 &&
+      searchTouch.clear.width >= 44 &&
+      searchTouch.clear.height >= 44 &&
+      searchTouch.small.length === 0,
+    JSON.stringify(searchTouch),
+  );
   await capture(state, "three-pane-sheet-light-390.png");
   await pressKey(conn, "Escape", "Escape", 27, 0);
   await waitFor(conn, `!document.querySelector(".right-panel")`, "mobile sheet search closed");
+
+  // 390x844 sheet thread controls: input + send button must also reach 44px.
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector('.msg-row[data-id="$rp-fixture-1"]'))`,
+    "fixture row available at 390",
+    10_000,
+  );
+  await evaluate(
+    conn,
+    `(() => {
+      const row = document.querySelector('.msg-row[data-id="$rp-fixture-1"]');
+      if (!row) return false;
+      row.scrollIntoView({ block: "center" });
+      const rect = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: Math.round(rect.left + rect.width / 2),
+        clientY: Math.round(rect.top + Math.min(24, rect.height / 2)),
+      }));
+      return true;
+    })()`,
+  );
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector('.msg-ctx-menu[role="menu"]'))`,
+    "mobile thread menu open",
+  );
+  await evaluate(
+    conn,
+    `(() => {
+      const item = [...document.querySelectorAll('.msg-ctx-menu [role="menuitem"]')].find((el) => el.textContent.trim().startsWith("讨论"));
+      item?.click();
+      return Boolean(item);
+    })()`,
+  );
+  await waitFor(
+    conn,
+    `Boolean(document.querySelector("#right-panel .rp-thread"))`,
+    "mobile thread sheet open",
+  );
+  await waitFor(
+    conn,
+    `document.querySelector("#right-panel")?.dataset.panelMode === "sheet"`,
+    "mobile thread sheet mode",
+  );
+  const threadTouch = await evaluate(
+    conn,
+    `(() => {
+      const panel = document.querySelector("#right-panel");
+      const input = panel?.querySelector(".thread-composer input");
+      const send = panel?.querySelector(".thread-composer button");
+      const small = [...(panel?.querySelectorAll("button, input") ?? [])]
+        .filter((el) => {
+          const rect = el.getBoundingClientRect();
+          return el.getClientRects().length > 0 && (rect.width < 43.5 || rect.height < 43.5);
+        })
+        .map((el) => ({
+          tag: el.tagName,
+          label: el.getAttribute("aria-label") || el.textContent.trim(),
+          width: Math.round(el.getBoundingClientRect().width),
+          height: Math.round(el.getBoundingClientRect().height),
+        }));
+      return {
+        input: {
+          width: Math.round(input?.getBoundingClientRect().width ?? 0),
+          height: Math.round(input?.getBoundingClientRect().height ?? 0),
+        },
+        send: {
+          width: Math.round(send?.getBoundingClientRect().width ?? 0),
+          height: Math.round(send?.getBoundingClientRect().height ?? 0),
+        },
+        small,
+      };
+    })()`,
+  );
+  check(
+    "T-TP-33 390x844 sheet thread input/send and all controls reach 44px",
+    threadTouch.input.height >= 44 &&
+      threadTouch.send.width >= 44 &&
+      threadTouch.send.height >= 44 &&
+      threadTouch.small.length === 0,
+    JSON.stringify(threadTouch),
+  );
+  await pressKey(conn, "Escape", "Escape", 27, 0);
+  await waitFor(conn, `!document.querySelector(".right-panel")`, "mobile thread sheet closed");
   await setDesktopViewport(1280, 900);
   await ensureActiveRoom();
   await evaluate(

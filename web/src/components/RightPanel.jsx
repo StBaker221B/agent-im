@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import Icon from "./Icon";
-import { PANEL_DEFAULTS, effectiveMaxWidth, stepPanelWidth } from "../lib/right-panel.mjs";
+import {
+  PANEL_DEFAULTS,
+  createDragWidthScheduler,
+  effectiveMaxWidth,
+  stepPanelWidth,
+} from "../lib/right-panel.mjs";
 
 const TAB_META = {
   thread: { label: "讨论", icon: "at", title: "讨论" },
@@ -71,12 +76,15 @@ export default function RightPanel({
   const localRef = useRef(null);
   const rootRef = panelRef ?? localRef;
   const titleRef = useRef(null);
+  const resizerRef = useRef(null);
+  const resizerFocusedRef = useRef(false);
   const wasOpenRef = useRef(false);
   const lastModeRef = useRef(mode);
   const lastSearchNonceRef = useRef(searchFocusNonce);
   const [liveWidth, setLiveWidth] = useState(width);
   const liveWidthRef = useRef(width);
   const dragCleanupRef = useRef(null);
+  const dragSchedulerRef = useRef(null);
 
   const activeTab = tabs.find((tab) => tab.type === activeTabId) ?? tabs[0] ?? null;
   const activeType = activeTab?.type ?? null;
@@ -95,19 +103,50 @@ export default function RightPanel({
     () => () => {
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
+      dragSchedulerRef.current?.dispose?.();
+      dragSchedulerRef.current = null;
     },
     [],
   );
+
+  useEffect(() => {
+    if (open && mode === "docked") return;
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = null;
+    dragSchedulerRef.current?.cancel?.();
+  }, [open, mode]);
+
+  useEffect(() => {
+    const onFocusIn = (event) => {
+      resizerFocusedRef.current = Boolean(event.target?.closest?.(".rp-resizer"));
+    };
+    document.addEventListener("focusin", onFocusIn, true);
+    return () => document.removeEventListener("focusin", onFocusIn, true);
+  }, []);
 
   const setCssWidth = (next) => {
     const wrap = rootRef.current?.closest?.(".chat-wrap");
     if (wrap) wrap.style.setProperty("--rp-width", `${Math.round(next)}px`);
   };
 
+  const getDragScheduler = () => {
+    if (!dragSchedulerRef.current) {
+      dragSchedulerRef.current = createDragWidthScheduler({
+        apply: (next) => {
+          liveWidthRef.current = next;
+          setCssWidth(next);
+          resizerRef.current?.setAttribute("aria-valuenow", String(Math.round(next)));
+        },
+      });
+    }
+    return dragSchedulerRef.current;
+  };
+
   const applyLiveWidth = (next) => {
     liveWidthRef.current = next;
     setLiveWidth(next);
     setCssWidth(next);
+    resizerRef.current?.setAttribute("aria-valuenow", String(Math.round(next)));
   };
 
   const focusSearchInput = () => {
@@ -133,15 +172,17 @@ export default function RightPanel({
     const containsFocus = Boolean(rootRef.current?.contains(document.activeElement));
     const modeChanged = lastModeRef.current !== mode;
     const needsOpenFocus = open && !wasOpenRef.current;
-    // Crossing docked -> overlay unmounts the focused resizer; keep focus on
-    // the panel title (or search input) instead of dropping it to <body>.
-    const needsModeFocus = open && modeChanged && !containsFocus;
+    // Crossing docked -> overlay unmounts the resizer if it was focused; rescue
+    // only that focus (or focus entering a sheet), never steal chat input focus.
+    const needsResizerRescue =
+      open && modeChanged && resizerFocusedRef.current && !containsFocus && mode !== "sheet";
     const needsSheetFocus =
       open && mode === "sheet" && !containsFocus && document.activeElement !== titleRef.current;
-    if (needsOpenFocus || needsModeFocus || needsSheetFocus) {
+    if (needsOpenFocus || needsResizerRescue || needsSheetFocus) {
       if (activeType === "search") focusSearchInput();
       else focusTitle();
     }
+    if (modeChanged || !open) resizerFocusedRef.current = false;
     wasOpenRef.current = open;
     lastModeRef.current = mode;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -239,10 +280,12 @@ export default function RightPanel({
   const startDrag = (event) => {
     if (event.button !== undefined && event.button !== 0) return;
     event.preventDefault();
+    resizerFocusedRef.current = true;
     const startX = event.clientX;
     const startWidth = liveWidthRef.current;
     const pointerId = event.pointerId;
     const separator = event.currentTarget;
+    const scheduler = getDragScheduler();
     try {
       separator.setPointerCapture?.(pointerId);
     } catch {
@@ -250,9 +293,11 @@ export default function RightPanel({
     }
     const onMove = (moveEvent) => {
       const next = stepPanelWidth(startWidth, moveEvent.clientX - startX, window.innerWidth, dragOptions);
-      applyLiveWidth(next);
+      // rAF-coalesced DOM-only update; no React state/host render per move.
+      scheduler.schedule(next);
     };
     const onUp = () => {
+      scheduler.flush();
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
       try {
@@ -307,6 +352,7 @@ export default function RightPanel({
   const resizer =
     mode === "docked" && open ? (
       <div
+        ref={resizerRef}
         className="rp-resizer"
         role="separator"
         aria-orientation="vertical"

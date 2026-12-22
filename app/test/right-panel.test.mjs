@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   PANEL_BREAKPOINTS,
   PANEL_DEFAULTS,
@@ -8,6 +9,7 @@ import {
   clampPanelWidth,
   closePanelTab,
   collapsePanel,
+  createDragWidthScheduler,
   effectiveMaxWidth,
   effectivePanelWidth,
   emptyPanelState,
@@ -284,6 +286,86 @@ test("resolvePreviewKind covers html/svg/pdf/size/text/download-only table", () 
   assert.equal(isPreviewableKind("pdf"), true);
   assert.equal(isPreviewableKind("blocked"), false);
   assert.equal(isPreviewableKind("download-only"), false);
+});
+
+test("T-TP-36 drag width scheduler coalesces pointer moves to one apply per animation frame", () => {
+  const frames = new Map();
+  let nextFrame = 1;
+  const applied = [];
+  const scheduler = createDragWidthScheduler({
+    apply: (width) => applied.push(width),
+    scheduleFrame: (callback) => {
+      const id = nextFrame;
+      nextFrame += 1;
+      frames.set(id, callback);
+      return id;
+    },
+    cancelFrame: (id) => frames.delete(id),
+  });
+
+  scheduler.schedule(390);
+  scheduler.schedule(400);
+  scheduler.schedule(410);
+  assert.equal(frames.size, 1, "multiple pointermoves share one frame callback");
+  assert.deepEqual(applied, [], "no DOM/render work before the frame runs");
+  assert.equal(scheduler.pending(), 410);
+  const [[frameId, frameCallback]] = [...frames.entries()];
+  frames.delete(frameId);
+  frameCallback();
+  assert.deepEqual(applied, [410]);
+
+  scheduler.schedule(420);
+  scheduler.schedule(430);
+  scheduler.flush();
+  assert.deepEqual(applied, [410, 430], "flush applies only the latest pending width");
+  assert.equal(frames.size, 0);
+  assert.equal(scheduler.pending(), null);
+  scheduler.flush();
+  assert.deepEqual(applied, [410, 430], "repeat flush is a no-op");
+
+  scheduler.schedule(440);
+  scheduler.cancel();
+  assert.equal(frames.size, 0);
+  assert.equal(scheduler.pending(), null);
+  scheduler.flush();
+  assert.deepEqual(applied, [410, 430]);
+
+  scheduler.schedule(450);
+  scheduler.dispose();
+  scheduler.schedule(460);
+  assert.equal(frames.size, 0);
+  assert.deepEqual(applied, [410, 430], "disposed scheduler drops pending and later schedules");
+
+  const immediate = [];
+  const fallback = createDragWidthScheduler({
+    apply: (width) => immediate.push(width),
+    scheduleFrame: () => null,
+    cancelFrame: () => {},
+  });
+  fallback.schedule(470);
+  assert.deepEqual(immediate, [470], "environment without rAF still applies synchronously");
+});
+
+test("T-TP-33 mobile sheet controls have a 44px touch-target fallback", () => {
+  const css = readFileSync(new URL("../../web/src/styles.css", import.meta.url), "utf8");
+  const marker = css.indexOf("three-pane mobile touch targets");
+  assert.ok(marker >= 0, "mobile touch-target block marker present");
+  const block = css.slice(marker, marker + 1600);
+  assert.match(block, /\.right-panel button,[\s\S]*?min-height:\s*44px;/);
+  assert.match(block, /\.right-panel \.rp-search-bar button,/);
+  assert.match(block, /\.right-panel \.thread-composer button,/);
+  assert.match(block, /\.right-panel \.agent-activity-stop,/);
+  assert.match(
+    block,
+    /\.right-panel \.rp-search-bar input,[\s\S]*?\.right-panel \.thread-composer input\s*\{\s*min-height:\s*44px;/,
+  );
+  const threadSource = readFileSync(
+    new URL("../../web/src/components/panel/ThreadPanelContent.jsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(threadSource, /new AbortController\(\)/);
+  assert.match(threadSource, /signal:\s*controller\.signal/);
+  assert.match(threadSource, /controller\.abort\(\)/);
 });
 
 test("T-TP-35 deriveAgentOverview matches the legacy ChatView logic", () => {

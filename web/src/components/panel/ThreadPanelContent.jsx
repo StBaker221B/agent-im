@@ -24,33 +24,62 @@ export default function ThreadPanelContent({
   const [retryToken, setRetryToken] = useState(0);
   const listRef = useRef(null);
   const focusDoneRef = useRef(null);
+  const auxControllersRef = useRef(new Set());
+
+  const beginRequest = () => {
+    const controller = new AbortController();
+    auxControllersRef.current.add(controller);
+    return controller;
+  };
+  const endRequest = (controller) => {
+    auxControllersRef.current.delete(controller);
+  };
 
   useEffect(() => {
     setMessages([]);
     setNext(null);
     setError("");
     setValue("");
+    setSending(false);
+    setLoadingOlder(false);
+  }, [room?.id, root?.id]);
+
+  // Collapsing, closing, switching tabs/rooms or unmounting aborts every
+  // in-flight thread request instead of only ignoring its late result.
+  useEffect(() => {
+    const controllers = auxControllersRef.current;
+    return () => {
+      for (const controller of controllers) controller.abort();
+      controllers.clear();
+    };
   }, [room?.id, root?.id]);
 
   useEffect(() => {
+    if (active) return;
+    for (const controller of auxControllersRef.current) controller.abort();
+    auxControllersRef.current.clear();
+  }, [active, room?.id, root?.id]);
+
+  useEffect(() => {
     if (!active || !room?.id || !root?.id) return undefined;
-    let alive = true;
+    const controller = new AbortController();
     const load = async () => {
       try {
-        const res = await api.thread(room.id, root.id, { limit: 100 });
-        if (alive) {
+        const res = await api.thread(room.id, root.id, { limit: 100, signal: controller.signal });
+        if (!controller.signal.aborted) {
           setMessages(res.messages ?? []);
           setNext(res.next ?? null);
           setError("");
         }
       } catch (err) {
-        if (alive) setError(err.message);
+        if (controller.signal.aborted || err?.name === "AbortError") return;
+        setError(err.message);
       }
     };
     load();
     const timer = setInterval(load, 2000);
     return () => {
-      alive = false;
+      controller.abort();
       clearInterval(timer);
     };
   }, [active, room?.id, root?.id, retryToken]);
@@ -79,33 +108,45 @@ export default function ThreadPanelContent({
     event.preventDefault();
     const text = value.trim();
     if (!text || sending || !root?.id) return;
+    const controller = beginRequest();
     setSending(true);
     try {
       const ok = await onSend(text);
-      if (ok) {
+      if (ok && !controller.signal.aborted) {
         setValue("");
-        const res = await api.thread(room.id, root.id, { limit: 100 });
-        setMessages(res.messages ?? []);
-        setNext(res.next ?? null);
+        const res = await api.thread(room.id, root.id, { limit: 100, signal: controller.signal });
+        if (!controller.signal.aborted) {
+          setMessages(res.messages ?? []);
+          setNext(res.next ?? null);
+        }
+      }
+    } catch (err) {
+      if (!controller.signal.aborted && err?.name !== "AbortError") {
+        setError(err.message ?? String(err));
       }
     } finally {
+      endRequest(controller);
       setSending(false);
     }
   }
 
   async function loadOlder() {
     if (!next || loadingOlder || !root?.id) return;
+    const controller = beginRequest();
     setLoadingOlder(true);
     try {
-      const res = await api.thread(room.id, root.id, { from: next, limit: 100 });
+      const res = await api.thread(room.id, root.id, { from: next, limit: 100, signal: controller.signal });
+      if (controller.signal.aborted) return;
       setMessages((prev) => {
         const ids = new Set((res.messages ?? []).map((message) => message.id));
         return [...(res.messages ?? []), ...prev.filter((message) => !ids.has(message.id))];
       });
       setNext(res.next ?? null);
     } catch (err) {
+      if (controller.signal.aborted || err?.name === "AbortError") return;
       setError(err.message);
     } finally {
+      endRequest(controller);
       setLoadingOlder(false);
     }
   }

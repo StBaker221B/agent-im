@@ -180,6 +180,71 @@ export function stepPanelWidth(currentWidth, delta, viewportWidth, opts = {}) {
   return Math.min(max, Math.max(minWidth, next));
 }
 
+/**
+ * Coalesce pointermove width updates to at most one DOM apply per animation
+ * frame. The drag path uses this so host/content components never re-render
+ * while the pointer moves; flush() applies the latest pending width
+ * synchronously on pointerup before the committed React update.
+ */
+export function createDragWidthScheduler({ apply, scheduleFrame, cancelFrame } = {}) {
+  if (typeof apply !== "function") throw new TypeError("createDragWidthScheduler requires apply");
+  const schedule =
+    scheduleFrame ??
+    ((callback) => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(callback) : null));
+  const cancel =
+    cancelFrame ??
+    ((handle) => {
+      if (handle != null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(handle);
+    });
+  let frame = null;
+  let pending = null;
+  let disposed = false;
+
+  const run = () => {
+    frame = null;
+    if (disposed) return;
+    const next = pending;
+    pending = null;
+    if (next != null) apply(next);
+  };
+
+  return {
+    schedule(width) {
+      if (disposed) return;
+      pending = width;
+      if (frame != null) return;
+      const handle = schedule(run);
+      frame = handle == null ? null : handle;
+      // Fallback environments without rAF apply immediately instead of dropping.
+      if (frame == null) run();
+    },
+    flush() {
+      if (disposed) return;
+      if (frame != null) {
+        cancel(frame);
+        frame = null;
+      }
+      const next = pending;
+      pending = null;
+      if (next != null) apply(next);
+    },
+    cancel() {
+      if (frame != null) {
+        cancel(frame);
+        frame = null;
+      }
+      pending = null;
+    },
+    dispose() {
+      this.cancel();
+      disposed = true;
+    },
+    pending() {
+      return pending;
+    },
+  };
+}
+
 export function panelLayoutMode(viewportWidth) {
   const width = Number(viewportWidth);
   if (!Number.isFinite(width)) return "docked";

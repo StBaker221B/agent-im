@@ -82,6 +82,13 @@ import { parseAgentImRole } from "./hub-role.mjs";
 import { runHubServer } from "./hub-server.mjs";
 import { HubClient, hubClientConfigFromEnv } from "./hub-client.mjs";
 import {
+  hubSettingsLinkChanged,
+  loadHubSettings,
+  mergeHubSettings,
+  saveHubSettings,
+  validateHubConnectInput,
+} from "./hub-settings.mjs";
+import {
   AgentLeaseStore,
   DEFAULT_LEASE_TTL_MS,
   MIN_LEASE_TTL_MS,
@@ -1307,6 +1314,7 @@ function withActorLine(text, actor, label = "发起人") {
 
 let orgHost = null;
 let hubClient = null;
+let hubClientSettings = null;
 let hubClientError = null;
 let lastRemoteSystemIds = new Set();
 function refreshRemoteSystemIds() {
@@ -12455,6 +12463,7 @@ async function handleApi(req, res, url) {
     const hubPath = url.pathname.replace(/^\/api\/hub\/?/, "");
     const hubAdminOnly =
       hubPath === "attach" ||
+      hubPath === "connect" ||
       hubPath === "reconcile" ||
       hubPath === "cutover" ||
       hubPath === "rollback" ||
@@ -12469,16 +12478,89 @@ async function handleApi(req, res, url) {
       }
     }
     if (req.method === "GET" && hubPath === "status") {
-      return json(res, 200, {
-        enabled: Boolean(hubClient),
-        error: hubClientError,
-        role: agentImRole,
-        ...(hubClient ? hubClient.status() : {}),
-      });
+      return json(res, 200, hubClientStatusPayload());
     }
     if (req.method === "GET" && hubPath === "anchor") {
       if (!hubClient) return json(res, 503, { error: hubClientError || "hub client not initialized" });
       return json(res, 200, hubClient.localAnchorObservation());
+    }
+    if (req.method === "POST" && hubPath === "connect") {
+      try {
+        if (!orgHost)
+          return json(res, 503, { error: "org network is not initialized", code: "hub_org_missing" });
+        const body = await readBody(req);
+        const validation = validateHubConnectInput(body);
+        if (!validation.ok) {
+          return json(res, 400, {
+            error: validation.errors.join("; "),
+            code: "invalid_hub_settings",
+          });
+        }
+        const envCfg = hubClientConfigFromEnv(process.env);
+        const previous = hubClientSettings ?? loadHubSettings(dataDir);
+        const patch = {};
+        for (const key of [
+          "hubId",
+          "publicKey",
+          "tlsCertFingerprint",
+          "certFingerprint",
+          "serverName",
+          "anchorMode",
+        ]) {
+          if (Object.prototype.hasOwnProperty.call(body ?? {}, key)) patch[key] = body[key];
+        }
+        patch.endpoint = validation.endpoint;
+        patch.attachMode = validation.attachMode;
+        patch.inviteId = validation.inviteId || "";
+        patch.orgId = hubOrgIdForClient(body?.orgId ?? previous?.orgId);
+        const next = mergeHubSettings(previous, patch);
+        if (hubSettingsLinkChanged(previous, next)) clearHubClientLinkFiles();
+        const client = createHubClient(next, validation.code || null);
+        hubClient?.stop?.();
+        hubClient = client;
+        hubClientSettings = saveHubSettings(dataDir, next);
+        hubClientError = null;
+        let attachResult = null;
+        if (client.endpoint && !client.link && hubClientSettings.inviteId && validation.code) {
+          try {
+            attachResult = await client.attach({ orgState: orgHost.orgState(client.orgId) });
+          } catch (err) {
+            hubClientError = err.code || String(err.message ?? "hub_attach_failed");
+            writeAudit({
+              kind: "hub_settings_connect_failed",
+              code: hubClientError,
+              hubId: hubClientSettings.hubId ?? null,
+              endpoint: hubClientSettings.endpoint,
+            });
+            return json(res, Number(err.status) || 409, {
+              error: err.message,
+              code: hubClientError,
+              ...(err.blockers ? { blockers: err.blockers } : {}),
+              ...(err.report ? { report: err.report } : {}),
+              ...hubClientStatusPayload(),
+            });
+          }
+        }
+        if (client.endpoint && client.link) client.start(envCfg.pollMs);
+        writeAudit({
+          kind: "hub_settings_saved",
+          hubId: hubClientSettings.hubId ?? null,
+          endpoint: hubClientSettings.endpoint,
+          attachMode: hubClientSettings.attachMode ?? "F",
+          attached: Boolean(client.link),
+        });
+        return json(res, 200, {
+          ok: true,
+          attached: Boolean(client.link),
+          ...(attachResult ? { attach: attachResult } : {}),
+          ...hubClientStatusPayload(),
+        });
+      } catch (err) {
+        return json(res, Number(err.status) || 400, {
+          error: err.message,
+          code: err.code || "hub_settings_error",
+        });
+      }
     }
     if (!hubClient) return json(res, 503, { error: hubClientError || "hub client not initialized" });
     try {
@@ -17705,10 +17787,128 @@ async function startFederation(prep, endpoints) {
   }
 }
 
+function hubOrgIdForClient(preferred = null) {
+  return (
+    String(preferred ?? "").trim() ||
+    String(process.env.AGENT_IM_ORG_ID ?? "").trim() ||
+    orgHost?.listOrgs?.()[0]?.orgId ||
+    null
+  );
+}
+
+function hubSettingsForClient(orgId) {
+  const envCfg = hubClientConfigFromEnv(process.env);
+  const envSettings = mergeHubSettings(
+    {},
+    {
+      orgId: String(process.env.AGENT_IM_ORG_ID ?? "").trim() || orgId || undefined,
+      endpoint: envCfg.endpoint ?? undefined,
+      hubId: envCfg.hubId ?? undefined,
+      publicKey: envCfg.publicKey ?? undefined,
+      tlsCertFingerprint: envCfg.tlsCertFingerprint ?? undefined,
+      certFingerprint: envCfg.certFingerprint ?? undefined,
+      serverName: envCfg.serverName ?? undefined,
+      attachMode:
+        String(process.env.AGENT_IM_HUB_ATTACH_MODE ?? "F")
+          .trim()
+          .toUpperCase() === "S"
+          ? "S"
+          : "F",
+      inviteId: envCfg.inviteId ?? undefined,
+      anchorMode: envCfg.anchorMode ?? undefined,
+    },
+  );
+  const fileSettings = loadHubSettings(dataDir);
+  return mergeHubSettings(envSettings, fileSettings);
+}
+
+function createHubClient(settings, inviteCode = null) {
+  if (!orgHost) throw Object.assign(new Error("org network is not initialized"), { code: "hub_org_missing" });
+  const cfg = hubClientConfigFromEnv(process.env);
+  const orgId = hubOrgIdForClient(settings.orgId);
+  if (!orgId) throw Object.assign(new Error("no organization to bind"), { code: "hub_org_missing" });
+  const serverName =
+    settings.serverName ||
+    orgHost.matrix?.serverName ||
+    String(process.env.AGENT_IM_EDGE_SERVER_NAME ?? "").trim() ||
+    `edge-${orgHost.host.id.replace(/^host_/, "").slice(0, 12)}.local`;
+  const certFingerprint =
+    settings.certFingerprint ||
+    String(process.env.AGENT_IM_HOST_CERT_FINGERPRINT ?? "").trim() ||
+    `edge-${createHash("sha256").update(orgHost.host.publicKey).digest("hex").slice(0, 24)}`;
+  const edgeIdentity = {
+    ...orgHost.host,
+    masterPublicKey: orgHost.master?.publicKey ?? null,
+    hostCert: orgHost.hostCert ?? null,
+    hubMode: settings.attachMode === "S" ? "S" : "F",
+  };
+  return new HubClient({
+    ...cfg,
+    orgId,
+    endpoint: settings.endpoint || null,
+    hubId: settings.hubId || null,
+    publicKey: settings.publicKey || null,
+    tlsCertFingerprint: settings.tlsCertFingerprint || null,
+    certFingerprint,
+    serverName,
+    attachMode: settings.attachMode || "F",
+    inviteId: settings.inviteId || null,
+    code: inviteCode ?? cfg.code ?? null,
+    anchorMode: settings.anchorMode || cfg.anchorMode,
+    identity: edgeIdentity,
+    host: orgHost,
+    audit: (entry) => {
+      try {
+        writeAudit(entry);
+      } catch {
+        // best effort
+      }
+    },
+  });
+}
+
+function hubClientStatusPayload() {
+  const settings = hubClientSettings ?? hubSettingsForClient(null);
+  return {
+    enabled: Boolean(hubClient),
+    error: hubClientError,
+    role: agentImRole,
+    settings: {
+      orgId: settings.orgId ?? null,
+      endpoint: settings.endpoint ?? null,
+      hubId: settings.hubId ?? null,
+      publicKey: settings.publicKey ?? null,
+      tlsCertFingerprint: settings.tlsCertFingerprint ?? null,
+      serverName: settings.serverName ?? null,
+      attachMode: settings.attachMode ?? "F",
+      inviteId: settings.inviteId ?? null,
+      anchorMode: settings.anchorMode ?? null,
+    },
+    ...(hubClient ? hubClient.status() : {}),
+  };
+}
+
+function clearHubClientLinkFiles() {
+  for (const name of [
+    "hub-link.json",
+    "hub-cursors.json",
+    "hub-known-head.json",
+    "hub-shadow-state.json",
+    "hub-shadow-report.json",
+  ]) {
+    try {
+      unlinkSync(join(dataDir, name));
+    } catch {
+      // missing file is fine
+    }
+  }
+}
+
 async function initHubClient() {
+  const envCfg = hubClientConfigFromEnv(process.env);
+  const fileSettings = loadHubSettings(dataDir);
   const hasHubConfig = Boolean(
-    String(process.env.AGENT_IM_HUB_URL ?? "").trim() ||
-    String(process.env.AGENT_IM_HUB_ENDPOINT ?? "").trim(),
+    envCfg.endpoint || fileSettings.endpoint || fileSettings.inviteId || fileSettings.hubId,
   );
   if (agentImRole === "mesh" && !hasHubConfig) return;
   if (!orgHost) {
@@ -17717,60 +17917,26 @@ async function initHubClient() {
     return;
   }
   try {
-    const cfg = hubClientConfigFromEnv(process.env);
-    const orgId = String(process.env.AGENT_IM_ORG_ID ?? "").trim() || orgHost.listOrgs()[0]?.orgId;
-    if (!orgId) throw Object.assign(new Error("no organization to bind"), { code: "hub_org_missing" });
-    cfg.orgId = orgId;
-    if (!cfg.serverName) {
-      cfg.serverName =
-        orgHost.matrix?.serverName ||
-        String(process.env.AGENT_IM_EDGE_SERVER_NAME ?? "").trim() ||
-        `edge-${orgHost.host.id.replace(/^host_/, "").slice(0, 12)}.local`;
-    }
-    if (!cfg.certFingerprint) {
-      cfg.certFingerprint =
-        String(process.env.AGENT_IM_HOST_CERT_FINGERPRINT ?? "").trim() ||
-        `edge-${createHash("sha256").update(orgHost.host.publicKey).digest("hex").slice(0, 24)}`;
-    }
-    const edgeIdentity = {
-      ...orgHost.host,
-      masterPublicKey: orgHost.master?.publicKey ?? null,
-      hostCert: orgHost.hostCert ?? null,
-      hubMode:
-        String(process.env.AGENT_IM_HUB_ATTACH_MODE ?? "F")
-          .trim()
-          .toUpperCase() === "S"
-          ? "S"
-          : "F",
-    };
-    hubClient = new HubClient({
-      ...cfg,
-      identity: edgeIdentity,
-      host: orgHost,
-      audit: (entry) => {
-        try {
-          writeAudit(entry);
-        } catch {
-          // best effort
-        }
-      },
-    });
-    if (hubClient.endpoint && !hubClient.link && cfg.inviteId && cfg.code) {
+    const settings = hubSettingsForClient(hubOrgIdForClient(fileSettings.orgId));
+    hubClientSettings = settings;
+    hubClient = createHubClient(settings);
+    hubClientError = null;
+    if (hubClient.endpoint && !hubClient.link && settings.inviteId && envCfg.code) {
       try {
-        await hubClient.attach({ orgState: orgHost.orgState(orgId) });
+        await hubClient.attach({ orgState: orgHost.orgState(hubClient.orgId) });
       } catch (err) {
         hubClientError = err.code || String(err.message ?? "hub_attach_failed");
         log(`[hub-client] attach failed: ${hubClientError}`);
       }
     }
     if (hubClient.endpoint && hubClient.link) {
-      hubClient.start(cfg.pollMs);
+      hubClient.start(envCfg.pollMs);
       log(
-        `[hub-client] hub=${hubClient.hubId} mode=${hubClient.mode} org=${orgId} pinning=${
+        `[hub-client] hub=${hubClient.hubId} mode=${hubClient.mode} attachMode=${hubClientSettings.attachMode ?? "F"} org=${hubClient.orgId} pinning=${
           hubClient.pinned ? "pinned" : "not-pinned"
         }`,
       );
-    } else if (!cfg.endpoint) {
+    } else if (!hubClient.endpoint) {
       log(`[hub-client] role=${agentImRole} no hub endpoint configured (mesh fallback stays active)`);
     }
   } catch (err) {

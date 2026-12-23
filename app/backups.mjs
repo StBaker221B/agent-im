@@ -45,6 +45,7 @@ const DEFAULT_FILES = [
   "hub-known-head.json",
   "hub-shadow-report.json",
   "hub-shadow-state.json",
+  "hub-settings.json",
 ];
 
 function stamp(date) {

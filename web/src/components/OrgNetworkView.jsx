@@ -1,5 +1,6 @@
 import Icon from "./Icon";
 import OrgNetworkSection from "./OrgNetworkSection";
+import HubSettingsSection from "./HubSettingsSection";
 
 export default function OrgNetworkView({ canAdmin = true, onBack, onOpenSettings }) {
   return (
@@ -27,6 +28,7 @@ export default function OrgNetworkView({ canAdmin = true, onBack, onOpenSettings
       </header>
       <div className="org-network-content">
         <OrgNetworkSection canAdmin={canAdmin} />
+        <HubSettingsSection canAdmin={canAdmin} />
       </div>
     </section>
   );

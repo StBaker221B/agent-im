@@ -14,8 +14,9 @@ export default function NewAgentModal({
 }) {
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
-  const [templateId, setTemplateId] = useState("generic");
-  const [extraTemplateIds, setExtraTemplateIds] = useState([]);
+  const [templateIds, setTemplateIds] = useState(["generic"]);
+  const templateId = templateIds[0] || "generic";
+  const extraTemplateIds = templateIds.slice(1);
   const [roles, setRoles] = useState("");
   const [runtime, setRuntime] = useState("claude");
   const [driver, setDriver] = useState("gateway");
@@ -28,12 +29,22 @@ export default function NewAgentModal({
   const dialogRef = useDialogFocus(onClose);
 
   useEffect(() => {
-    if (templates.length && !templates.some((t) => t.id === templateId)) {
-      setTemplateId(templates[0].id);
-    }
-  }, [templates, templateId]);
+    if (!templates.length) return;
+    setTemplateIds((prev) => {
+      const valid = prev.filter((id) => templates.some((t) => t.id === id));
+      if (valid.length) return valid;
+      return [templates.some((t) => t.id === "generic") ? "generic" : templates[0].id];
+    });
+  }, [templates]);
 
-  const template = templates.find((t) => t.id === templateId) ?? null;
+  const template = templates.find((t) => t.id === templateId) ?? templates[0] ?? null;
+  const toggleTemplate = (id, checked) =>
+    setTemplateIds((prev) => {
+      const next = checked ? [...prev, id] : prev.filter((item) => item !== id);
+      const unique = [...new Set(next)];
+      return unique.length ? unique : ["generic"];
+    });
+  const promoteTemplate = (id) => setTemplateIds((prev) => [id, ...prev.filter((item) => item !== id)]);
   const canSubmit = username.trim() && !busy;
 
   return (
@@ -64,7 +75,7 @@ export default function NewAgentModal({
                   username: username.trim().toLowerCase(),
                   displayName: displayName.trim(),
                   templateId,
-                  templateIds: [templateId, ...extraTemplateIds.filter((id) => id !== templateId)],
+                  templateIds,
                   roles,
                   runtime,
                   driver,
@@ -105,44 +116,40 @@ export default function NewAgentModal({
                 />
               </label>
             </div>
-            <label className="field">
-              <span>主角色模板（决定工具/只读优先级）</span>
-              <select name="templateId" value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
-                {templates.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}（{t.category}）
-                  </option>
-                ))}
-              </select>
-            </label>
-            ;
             <div className="field">
-              <span>附加角色模板（可多选；合并职责/边界/知识包，冲突以主角色为准）</span>
+              <span>角色模板（多选；第一个勾选的为主角色，决定工具/只读优先级）</span>
               <div className="role-template-picker">
-                {templates
-                  .filter((t) => t.id !== templateId)
-                  .map((t) => (
-                    <label key={t.id} className="check-inline" title={t.mission}>
-                      <input
-                        type="checkbox"
-                        name="templateIds"
-                        value={t.id}
-                        checked={extraTemplateIds.includes(t.id)}
-                        onChange={(e) =>
-                          setExtraTemplateIds((prev) =>
-                            e.target.checked
-                              ? [...new Set([...prev, t.id])]
-                              : prev.filter((id) => id !== t.id),
-                          )
-                        }
-                      />
-                      <span>
-                        {t.name}（{t.category}）
-                      </span>
-                    </label>
-                  ))}
+                {templates.map((t) => {
+                  const selected = templateIds.includes(t.id);
+                  const primary = templateId === t.id;
+                  return (
+                    <span key={t.id} className="role-template-item" title={t.mission}>
+                      <label className="check-inline">
+                        <input
+                          type="checkbox"
+                          name="templateIds"
+                          value={t.id}
+                          checked={selected}
+                          onChange={(e) => toggleTemplate(t.id, e.target.checked)}
+                        />
+                        <span>
+                          {t.name}（{t.category}）{primary ? " · 主角色" : ""}
+                        </span>
+                      </label>
+                      {selected && !primary ? (
+                        <button type="button" className="ghost small" onClick={() => promoteTemplate(t.id)}>
+                          设为主角色
+                        </button>
+                      ) : null}
+                    </span>
+                  );
+                })}
               </div>
+              <small className="field-hint">
+                可多选附加角色，合并职责/边界/知识包；冲突时主角色优先，额外角色与主角色可随时取消或切换。
+              </small>
             </div>
+
             {template && (
               <div className="template-preview">
                 <div className="template-preview-head">
@@ -159,11 +166,11 @@ export default function NewAgentModal({
                   工具：{(template.tools?.allow ?? []).join(" / ") || "无"} · 知识包：
                   {(template.knowledgePacks ?? []).join("、") || "无"}
                 </p>
-                {extraTemplateIds.length ? (
+                {templateIds.length > 1 ? (
                   <p className="template-meta">
-                    角色组合：{template.name} +{" "}
+                    角色组合：
                     {templates
-                      .filter((t) => extraTemplateIds.includes(t.id))
+                      .filter((t) => templateIds.includes(t.id))
                       .map((t) => t.name)
                       .join(" + ")}
                     （主角色工具/只读优先）

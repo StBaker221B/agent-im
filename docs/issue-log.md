@@ -679,3 +679,5 @@
 - **R-HUB-MODE-01 S/F 迁移状态机与 API（2026-12-24，分支 `feat/hub-migration`）**：新增 `app/hub-migration.mjs`（`HubMigrationCoordinator`）：F→S/S→F 受控阶段 `prepared→frozen→exported→imported→verified→switched`，单写者锁、迁移中拒绝并发、可 fail/rollback（失败/回滚恢复原权威、释放写冻结，switched 后仅允许反向迁移），状态持久化 `hub-migration.json`，审计 `hub_migration_*`；`app/server.mjs` 新增 admin 路由 `GET/POST /api/hub/migration`（begin/advance/fail/rollback）；单测 3/3 通过。实际 Matrix/Tuwunel 数据导出导入仍待接入该状态机。
 
 - **系统通知结构化字段与内部账号隐藏（2026-12-24，分支 `fix/system-notice-fields`）**：`messageView` 为带 `systemEvent` 的消息附加 `notice:{type,actor?,taskId?,correlationId?}` 结构化字段；`roomSummary.members` 过滤内部系统身份 ID（`isSystemIdentityId`），不再出现在房间成员/计数/前端成员列表；横幅 UI 继续按 `notice/systemEvent` 渲染。
+
+- **Hub org bootstrap 接口（2026-12-24，分支 `feat/hub-bootstrap`）**：`app/hub-server.mjs` 新增 hub admin 鉴权 `POST /api/hub/v1/org/bootstrap`：接收组织账本事件，`reduceOrg` 校验且要求 active `org.hub.set` 指向当前 hubId/identity publicKey，写入 hub ledger 缓存并审计 `hub_org_bootstrap`（仅计数/结果）。

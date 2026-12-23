@@ -1745,6 +1745,72 @@ export async function runHubServer({
         await handleInvite(req, res);
         return;
       }
+      if (path === "/api/hub/v1/org/bootstrap" && method === "POST") {
+        if (!adminAllowed(req)) {
+          deny(res, 401, "hub admin authorization required", "hub_admin_required", "hub_invite_denied");
+          return;
+        }
+        const parsed = await readJsonBody(req, res);
+        if (!parsed) return;
+        const { body } = parsed;
+        const orgId = String(body?.orgId ?? state.orgId).trim();
+        const events = Array.isArray(body?.events) ? body.events : [];
+        if (orgId !== state.orgId || !events.length || events.length > config.maxQueueEvents) {
+          deny(res, 400, "invalid org bootstrap payload", "invalid_org_bootstrap", "hub_invite_denied", {
+            orgId,
+          });
+          return;
+        }
+        let reduced;
+        try {
+          reduced = reduceOrg(events);
+        } catch {
+          deny(res, 400, "invalid organization ledger events", "invalid_org_event", "hub_invite_denied", {
+            orgId,
+          });
+          return;
+        }
+        const hubRecord = reduced?.hubs?.[state.hubId] ?? null;
+        if (
+          !reduced ||
+          reduced.orgId !== state.orgId ||
+          !hubRecord ||
+          hubRecord.status !== "active" ||
+          String(hubRecord.publicKey ?? "").trim() !== String(identity.publicKey ?? "").trim()
+        ) {
+          deny(
+            res,
+            403,
+            "organization ledger does not authorize this hub",
+            "hub_not_registered",
+            "hub_invite_denied",
+            {
+              orgId,
+            },
+          );
+          return;
+        }
+        const pushed = state.pushEvents({ hostId: "org-bootstrap", stream: "ledger", events });
+        writeAudit({
+          kind: "hub_org_bootstrap",
+          orgId,
+          hubRegistryEpoch: Number(reduced.hubRegistryEpoch ?? 0),
+          accepted: pushed.accepted.length,
+          duplicates: pushed.duplicates.length,
+          rejected: pushed.rejected.length,
+          result: "ok",
+        });
+        sendJson(res, 200, {
+          ok: true,
+          orgId,
+          hubId: state.hubId,
+          hubRegistryEpoch: Number(reduced.hubRegistryEpoch ?? 0),
+          accepted: pushed.accepted,
+          duplicates: pushed.duplicates,
+          rejected: pushed.rejected,
+        });
+        return;
+      }
       if (path === "/api/hub/v1/attach" && method === "POST") {
         await handleAttach(req, res, path + url.search);
         return;

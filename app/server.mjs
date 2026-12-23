@@ -1597,13 +1597,26 @@ function observeAgentEvent(event) {
 
 const liveEventBuffer = new LiveEventBuffer({ limit: 200 });
 
+function liveRoomMemberIds(roomId) {
+  const stored = store.room(roomId);
+  if (Array.isArray(stored?.memberIds) && stored.memberIds.length) return stored.memberIds;
+  const engineMembers = host?.engine?.rooms?.get?.(roomId)?.members;
+  return Array.isArray(engineMembers) ? engineMembers : [];
+}
+
 function canSendLive(client, event) {
   if (!authEnabled) return true;
   if (client.token && !auth.verify(client.token)) return false;
   if (client.user) {
     if (event.roomId) {
       const room = store.room(event.roomId);
-      if (!room || !canAccessRoom(client.user, room)) return false;
+      if (room) {
+        if (!canAccessRoom(client.user, room)) return false;
+      } else {
+        const members = liveRoomMemberIds(event.roomId);
+        const userIds = [client.user.matrixId, client.user.id].filter(Boolean);
+        if (!members.length || !userIds.some((id) => members.includes(id))) return false;
+      }
     }
     if (event.agentId && !event.remote) {
       const agent = store.agent(event.agentId);
@@ -1643,10 +1656,10 @@ function relayLiveEvent(event) {
   if (!orgHost) return;
   const compact = compactLiveEvent(event);
   if (!compact || !liveRelayThrottle.shouldSend(compact)) return;
-  const room = store.room(compact.roomId);
-  if (!room) return;
+  const memberIds = liveRoomMemberIds(compact.roomId);
+  if (!memberIds.length) return;
   const domains = new Set(
-    (room.memberIds ?? [])
+    memberIds
       .filter((id) => String(id).startsWith("@") && String(id).includes(":"))
       .map((id) =>
         String(id)
@@ -1686,8 +1699,8 @@ async function handleOrgLiveRequest({ rawBody, senderHostId }) {
     matrixServerName: sender.matrixServerName,
   });
   if (!event) return;
-  const room = store.room(event.roomId);
-  if (!room || !(room.memberIds ?? []).includes(event.agentId)) return;
+  const members = liveRoomMemberIds(event.roomId);
+  if (!members.includes(event.agentId)) return;
   broadcastLive(event);
 }
 

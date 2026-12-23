@@ -1734,12 +1734,38 @@ export async function runHubServer({
 <div>角色: <code>hub</code> · 红线守卫: <code>${esc(redline)}</code> · hubHead: <code>${esc(info.hubHead ?? "—")}</code></div>
 <div>S 共享 homeserver 能力: <code>${capabilities.modeS ? "enabled" : "disabled"}</code> (${esc(config.homeserver ?? "not configured")}) · F 联邦能力: <code>${capabilities.modeF ? "enabled" : "disabled"}</code></div></div>
 <h2>已附着 Host (${hosts.length})</h2>
-<table><thead><tr><th>hostId</th><th>kind</th><th>mode</th><th>status</th><th>serverName</th><th>queue</th><th>lastSeen</th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="muted">暂无</td></tr>'}</tbody></table>
+<table><thead><tr><th>hostId</th><th>kind</th><th>mode</th><th>status</th><th>serverName</th><th>queue</th><th>lastSeen</th><th>操作</th></tr></thead><tbody>${hosts.map((h) => `<tr><td>${esc(h.hostId)}</td><td>${esc(h.kind)}</td><td>${esc(h.mode)}</td><td>${esc(h.status)}</td><td>${esc(h.serverName)}</td><td>${esc(h.queue?.pending ?? 0)}</td><td>${h.lastSeenAt ? new Date(h.lastSeenAt).toISOString() : "—"}</td><td>${h.status === "active" ? `<button type="button" onclick="removeHost('${esc(h.hostId)}')">移除</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="8" class="muted">暂无</td></tr>'}</tbody></table>
+<h2>运维操作</h2>
+<div class="card"><input id="admin-token" placeholder="hub admin token" type="password" size="36"> <button type="button" id="btn-backup">下载备份</button> <button type="button" id="btn-audit">导出审计</button> <span id="ops-result" class="muted"></span><pre id="ops-output" class="muted" style="max-height:220px;overflow:auto"></pre></div>
 <h2>同意加入组织</h2>
 <div class="card"><p class="muted">粘贴邀请方 edge 地址、一次性 inviteId 与 code（不落盘、不写入 localStorage）。</p>
 <form id="join-form"><input id="join-edge" placeholder="edge endpoint 例如 http://host:8790" size="38"> <input id="join-id" placeholder="inviteId"> <input id="join-code" placeholder="code" type="password"> <input id="join-token" placeholder="hub admin token" type="password"> <button type="submit">同意加入</button></form><pre id="join-result" class="muted"></pre></div>
 <p class="muted">数据源: /api/hub/v1/info、hub-state；刷新页面更新。备份请使用 /api/hub/v1/backup（需 hub admin token）。</p>
 <script>
+async function hubAdminFetch(path, init = {}) {
+  const token = document.getElementById("admin-token").value || document.getElementById("join-token").value;
+  return fetch(path, { ...init, headers: { ...(init.headers || {}), Authorization: "Bearer " + token } });
+}
+async function removeHost(hostId) {
+  if (!confirm("移除 host " + hostId + "？")) return;
+  const res = await hubAdminFetch("/api/hub/v1/hosts/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hostId }) });
+  document.getElementById("ops-result").textContent = res.ok ? "已移除 " + hostId : "移除失败 " + res.status;
+}
+document.getElementById("btn-backup").addEventListener("click", async () => {
+  const res = await hubAdminFetch("/api/hub/v1/backup");
+  document.getElementById("ops-result").textContent = res.ok ? "备份已下载" : "备份失败 " + res.status;
+  if (res.ok) {
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = "hub-backup.json"; a.click();
+  }
+});
+document.getElementById("btn-audit").addEventListener("click", async () => {
+  const res = await hubAdminFetch("/api/hub/v1/audit/export?limit=200");
+  const text = await res.text();
+  document.getElementById("ops-result").textContent = res.ok ? "审计已导出" : "审计失败 " + res.status;
+  document.getElementById("ops-output").textContent = text.slice(0, 20000);
+});
 document.getElementById("join-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const out = document.getElementById("join-result");

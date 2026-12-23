@@ -11,7 +11,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSy
 import { writeFileAtomic } from "../engine/src/atomic-write.mjs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FULL_TOOL_LIST, readRoleKnowledge } from "./role-templates.mjs";
+import { FULL_TOOL_LIST, getTemplate, readRoleKnowledge } from "./role-templates.mjs";
 import {
   mergeRoleTemplates,
   renderCompositeRoleCard,

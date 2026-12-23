@@ -1735,7 +1735,32 @@ export async function runHubServer({
 <div>S 共享 homeserver 能力: <code>${capabilities.modeS ? "enabled" : "disabled"}</code> (${esc(config.homeserver ?? "not configured")}) · F 联邦能力: <code>${capabilities.modeF ? "enabled" : "disabled"}</code></div></div>
 <h2>已附着 Host (${hosts.length})</h2>
 <table><thead><tr><th>hostId</th><th>kind</th><th>mode</th><th>status</th><th>serverName</th><th>queue</th><th>lastSeen</th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="muted">暂无</td></tr>'}</tbody></table>
+<h2>同意加入组织</h2>
+<div class="card"><p class="muted">粘贴邀请方 edge 地址、一次性 inviteId 与 code（不落盘、不写入 localStorage）。</p>
+<form id="join-form"><input id="join-edge" placeholder="edge endpoint 例如 http://host:8790" size="38"> <input id="join-id" placeholder="inviteId"> <input id="join-code" placeholder="code" type="password"> <input id="join-token" placeholder="hub admin token" type="password"> <button type="submit">同意加入</button></form><pre id="join-result" class="muted"></pre></div>
 <p class="muted">数据源: /api/hub/v1/info、hub-state；刷新页面更新。备份请使用 /api/hub/v1/backup（需 hub admin token）。</p>
+<script>
+document.getElementById("join-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const out = document.getElementById("join-result");
+  out.textContent = "提交中…";
+  try {
+    const res = await fetch("/api/hub/v1/join", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + document.getElementById("join-token").value },
+      body: JSON.stringify({
+        edgeEndpoint: document.getElementById("join-edge").value.trim(),
+        inviteId: document.getElementById("join-id").value.trim(),
+        code: document.getElementById("join-code").value,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    out.textContent = res.ok ? "已加入: " + (data.orgName || data.orgId || "") + " (accepted=" + data.accepted + ")" : "失败: " + (data.code || res.status);
+  } catch (err) {
+    out.textContent = "失败: " + err.message;
+  }
+});
+</script>
 </body></html>`;
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
         res.end(html);

@@ -1456,6 +1456,31 @@ button.member-count:hover {
   transition: background 0.25s ease;
 }
 
+.msg-row.mention-me {
+  margin-left: -8px;
+  padding: 7px 10px 7px 7px;
+  border: 1px solid color-mix(in srgb, var(--accent-text) 38%, var(--line));
+  border-left: 3px solid var(--accent-text);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent-text) 8%, var(--panel));
+}
+
+.msg-row.mention-me .bubble {
+  border-color: color-mix(in srgb, var(--accent-text) 45%, var(--line));
+}
+
+.mention-me-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--mention-bg);
+  color: var(--mention-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
 .avatar-btn {
   display: inline-flex;
   padding: 0;

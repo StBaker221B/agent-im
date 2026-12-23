@@ -162,7 +162,6 @@ import {
   planAncestorRollup,
   planChildOwner,
   planManualDone,
-  planParentAuthorization,
   planParentLink,
   planRoomArchiveSafety,
   planClaimSubmit,

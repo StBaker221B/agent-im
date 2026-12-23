@@ -81,6 +81,7 @@ import { AgentTokenStore } from "./agent-tokens.mjs";
 import { parseAgentImRole } from "./hub-role.mjs";
 import { runHubServer } from "./hub-server.mjs";
 import { HubClient, hubClientConfigFromEnv } from "./hub-client.mjs";
+import { HubMigrationCoordinator } from "./hub-migration.mjs";
 import {
   hubSettingsLinkChanged,
   loadHubSettings,
@@ -1315,6 +1316,7 @@ function withActorLine(text, actor, label = "发起人") {
 
 let orgHost = null;
 let hubClient = null;
+let hubMigration = null;
 let hubClientSettings = null;
 let hubClientError = null;
 let lastRemoteSystemIds = new Set();
@@ -12626,6 +12628,7 @@ async function handleApi(req, res, url) {
       hubPath === "rollback" ||
       hubPath === "mode" ||
       hubPath === "sync" ||
+      hubPath === "migration" ||
       hubPath === "anchor";
     if (hubAdminOnly) {
       try {
@@ -12760,6 +12763,39 @@ async function handleApi(req, res, url) {
         else return json(res, 400, { error: "invalid hub mode", code: "invalid_hub_mode" });
         syncMeshPauseForHub();
         return json(res, 200, result);
+      }
+      if (hubPath === "migration") {
+        if (!hubMigration) {
+          hubMigration = new HubMigrationCoordinator({
+            dataDir,
+            audit: (entry) => {
+              try {
+                writeAudit(entry);
+              } catch {
+                // best effort
+              }
+            },
+          });
+        }
+        if (req.method === "GET") return json(res, 200, hubMigration.status());
+        if (req.method === "POST") {
+          const body = await readBody(req);
+          const action = String(body?.action ?? "begin");
+          if (action === "begin") {
+            return json(res, 200, { ok: true, migration: hubMigration.begin(body ?? {}) });
+          }
+          if (action === "advance") {
+            return json(res, 200, { ok: true, migration: hubMigration.advance(body?.id, body?.phase, body) });
+          }
+          if (action === "fail") {
+            return json(res, 200, { ok: true, migration: hubMigration.fail(body?.id, body ?? {}) });
+          }
+          if (action === "rollback") {
+            return json(res, 200, { ok: true, migration: hubMigration.rollback(body?.id, body ?? {}) });
+          }
+          return json(res, 400, { error: "invalid migration action", code: "invalid_migration_action" });
+        }
+        return json(res, 405, { error: "method not allowed" });
       }
       if (req.method === "POST" && hubPath === "anchor") {
         const body = await readBody(req);

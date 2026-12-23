@@ -591,6 +591,28 @@ export default function SettingsView({
                 </dd>
               </div>
             </dl>
+            <div className="settings-actions">
+              <button
+                type="button"
+                className="ghost"
+                onClick={async () => {
+                  if (
+                    !window.confirm(
+                      "退出 Agent IM Matrix？将停止本机服务与内置 Tuwunel，已保存数据不会丢失。",
+                    )
+                  ) {
+                    return;
+                  }
+                  try {
+                    await api.exitApp();
+                  } catch {
+                    // Local service may close the connection while exiting.
+                  }
+                }}
+              >
+                退出 Agent IM Matrix
+              </button>
+            </div>
           </div>
 
           <div className="settings-section" id="settings-tenant" data-settings-section="settings-tenant">

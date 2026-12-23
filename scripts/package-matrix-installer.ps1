@@ -17,7 +17,7 @@ try {
 } catch {
   throw "matrix package not found: $ServerDir; run: node scripts/package-matrix.mjs --out $ServerDir"
 }
-foreach ($required in @("app\server.mjs", "app\matrix-launcher.mjs", "app\init-instance.mjs", "runtime\node.exe", "runtime\tuwunel-rootfs.tar.gz", "start.cmd", "web\dist\index.html")) {
+foreach ($required in @("app\server.mjs", "app\matrix-launcher.mjs", "app\init-instance.mjs", "runtime\node.exe", "runtime\tuwunel-rootfs.tar.gz", "start.cmd", "start-hidden.vbs", "stop.cmd", "web\dist\index.html")) {
   if (-not (Test-Path -LiteralPath (Join-Path $server $required))) {
     throw "matrix package is incomplete: missing $(Join-Path $server $required)"
   }

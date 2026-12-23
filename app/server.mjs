@@ -14321,6 +14321,27 @@ async function handleApi(req, res, url) {
     });
   }
 
+  if (req.method === "POST" && url.pathname === "/api/system/exit") {
+    if (authEnabled) {
+      if (!authUser) return json(res, 401, { error: "unauthorized" });
+      try {
+        requireHostTenantAdmin(authUser);
+      } catch (err) {
+        return json(res, err.status ?? 403, { error: err.message });
+      }
+    }
+    writeAudit({ kind: "system_exit", by: authUser?.id ?? "local" });
+    json(res, 200, { ok: true, exiting: true });
+    setTimeout(() => {
+      try {
+        process.kill(process.pid, "SIGTERM");
+      } catch {
+        process.exit(0);
+      }
+    }, 150).unref?.();
+    return;
+  }
+
   if (req.method === "POST" && url.pathname === "/api/admin/parallelism/rollback") {
     requireHostTenantAdmin(authUser);
     const gate = (await host.gateway.parallelismGateState?.()) ?? parallelismGateSnapshot;

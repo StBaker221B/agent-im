@@ -652,3 +652,5 @@
 - **R-LAUNCHER-01 打包启动修复与隔离实测（2026-12-23）**：最小 WSL rootfs 无 `nohup`，改为 `trap "" HUP; ... &` 后台启动（实测跨 wsl 会话存活）；修复 `launcher-runtime.json` 写入位置（duplicate-running 分支误引用 child/runtime）；重建包在隔离数据目录/端口 18990/私有测试发行版实测：health ok、runtime 文件生成、`matrix-launcher.mjs stop` 停止 server+WSL 并释放端口；清理测试发行版与 wsl 目录。
 
 - **R-EXT-02 运行时无关化补充（2026-12-23，admin 指出 WorkBuddy 也要接入）**：外部 Agent 接入协议基于 HTTP Agent API + MCP/CLI/桥接，不绑定特定 runtime；已有 `codex/hermes/dsh` 内置适配，另提供通用 `--runtime command --command "..."`（任意 CLI/脚本，含 WorkBuddy）；UI/文档/README 更新为运行时无关表述，移除“仅 Codex/Hermes/DSH”暗示。
+
+- **R-CONTROL-IDENTITY-01 S3 前端/UI 补齐（2026-12-23，分支 `feat/control-identity-s3`）**：新增只读 `GET /api/admin/system-identity`（admin/local，返回 configured/enabled/matrixId/displayName/mode/fallbackReason/lastJoinError，不含 token）；设置›系统增加「控制消息身份」状态行（system 显示身份，legacy 显示 fallbackReason）；ChatView 对 kind=system 消息显示「系统」徽标（按服务端 senderKind，不按显示名）。web build 通过。

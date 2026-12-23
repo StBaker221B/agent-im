@@ -82,6 +82,7 @@ export const api = {
     request(`/api/users/${encodeURIComponent(userId)}`, { method: "PATCH", body: payload }),
   deleteUser: (userId) => request(`/api/users/${encodeURIComponent(userId)}`, { method: "DELETE" }),
   bootstrap: () => request("/api/bootstrap"),
+  systemIdentity: () => request("/api/admin/system-identity"),
   exitApp: () => request("/api/system/exit", { method: "POST", body: {} }),
   presence: (status = "online") => request("/api/presence", { method: "POST", body: { status } }),
   inboxReplay: (agentId, eventId = null) =>

@@ -1522,6 +1522,7 @@ export default function ChatView({
                           </button>
                         ) : null}
                         {mentionsMe ? <span className="mention-me-badge">提到了你</span> : null}
+                        {message.kind === "system" ? <span className="msg-edited">系统</span> : null}
                         {message.edited && <span className="msg-edited">已编辑</span>}
                         {message.delivery?.total > 0 && (
                           <span

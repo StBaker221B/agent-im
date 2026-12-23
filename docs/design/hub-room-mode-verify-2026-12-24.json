@@ -1,0 +1,227 @@
+{
+  "generatedAt": "2026-12-23T14:28:47.123Z",
+  "realMax": 500,
+  "measurements": [
+    {
+      "edges": 10,
+      "kind": "real",
+      "S": {
+        "mode": "S",
+        "edges": 10,
+        "sendMs": 33.75,
+        "readMs": 6.11,
+        "totalMs": 39.85,
+        "storageCopies": 10,
+        "hubStorageBytes": 1171,
+        "edgeStorageCopies": 0,
+        "networkRequests": 20,
+        "perEdgeOutboundRequests": 2,
+        "offlineSendFailed": true,
+        "code": "hub_offline"
+      },
+      "F": {
+        "mode": "F",
+        "edges": 10,
+        "totalMs": 61.59,
+        "sendReadMs": 61.59,
+        "storageCopies": 100,
+        "hubStorageBytes": 0,
+        "edgeStorageBytes": 13381,
+        "networkRequests": 100,
+        "perEdgeOutboundRequests": 9,
+        "localReadWorksWithoutHub": true,
+        "concurrency": 16
+      }
+    },
+    {
+      "edges": 50,
+      "kind": "real",
+      "S": {
+        "mode": "S",
+        "edges": 50,
+        "sendMs": 36.89,
+        "readMs": 21.67,
+        "totalMs": 58.56,
+        "storageCopies": 50,
+        "hubStorageBytes": 5931,
+        "edgeStorageCopies": 0,
+        "networkRequests": 100,
+        "perEdgeOutboundRequests": 2,
+        "offlineSendFailed": true,
+        "code": "hub_offline"
+      },
+      "F": {
+        "mode": "F",
+        "edges": 50,
+        "totalMs": 772.35,
+        "sendReadMs": 772.35,
+        "storageCopies": 2500,
+        "hubStorageBytes": 0,
+        "edgeStorageBytes": 336309,
+        "networkRequests": 2500,
+        "perEdgeOutboundRequests": 49,
+        "localReadWorksWithoutHub": true,
+        "concurrency": 16
+      }
+    },
+    {
+      "edges": 100,
+      "kind": "real",
+      "S": {
+        "mode": "S",
+        "edges": 100,
+        "sendMs": 44.69,
+        "readMs": 37.82,
+        "totalMs": 82.51,
+        "storageCopies": 100,
+        "hubStorageBytes": 11882,
+        "edgeStorageCopies": 0,
+        "networkRequests": 200,
+        "perEdgeOutboundRequests": 2,
+        "offlineSendFailed": true,
+        "code": "hub_offline"
+      },
+      "F": {
+        "mode": "F",
+        "edges": 100,
+        "totalMs": 2520.53,
+        "sendReadMs": 2520.53,
+        "storageCopies": 10000,
+        "hubStorageBytes": 0,
+        "edgeStorageBytes": 1346209,
+        "networkRequests": 10000,
+        "perEdgeOutboundRequests": 99,
+        "localReadWorksWithoutHub": true,
+        "concurrency": 16
+      }
+    },
+    {
+      "edges": 200,
+      "kind": "real",
+      "S": {
+        "mode": "S",
+        "edges": 200,
+        "sendMs": 66.62,
+        "readMs": 90.67,
+        "totalMs": 157.29,
+        "storageCopies": 200,
+        "hubStorageBytes": 23982,
+        "edgeStorageCopies": 0,
+        "networkRequests": 400,
+        "perEdgeOutboundRequests": 2,
+        "offlineSendFailed": true,
+        "code": "hub_offline"
+      },
+      "F": {
+        "mode": "F",
+        "edges": 200,
+        "totalMs": 9263.94,
+        "sendReadMs": 9263.94,
+        "storageCopies": 40000,
+        "hubStorageBytes": 0,
+        "edgeStorageBytes": 5407122,
+        "networkRequests": 40000,
+        "perEdgeOutboundRequests": 199,
+        "localReadWorksWithoutHub": true,
+        "concurrency": 16
+      }
+    },
+    {
+      "edges": 500,
+      "kind": "real",
+      "S": {
+        "mode": "S",
+        "edges": 500,
+        "sendMs": 161.59,
+        "readMs": 370.24,
+        "totalMs": 531.83,
+        "storageCopies": 500,
+        "hubStorageBytes": 60282,
+        "edgeStorageCopies": 0,
+        "networkRequests": 1000,
+        "perEdgeOutboundRequests": 2,
+        "offlineSendFailed": true,
+        "code": "hub_offline"
+      },
+      "F": {
+        "mode": "F",
+        "edges": 500,
+        "totalMs": 56767.33,
+        "sendReadMs": 56767.33,
+        "storageCopies": 250000,
+        "hubStorageBytes": 0,
+        "edgeStorageBytes": 33876971,
+        "networkRequests": 250000,
+        "perEdgeOutboundRequests": 499,
+        "localReadWorksWithoutHub": true,
+        "concurrency": 16
+      }
+    },
+    {
+      "edges": 1000,
+      "kind": "modeled",
+      "S": {
+        "mode": "S",
+        "edges": 1000,
+        "modeled": true,
+        "sendMs": 323.18,
+        "readMs": 740.48,
+        "totalMs": 1063.66,
+        "storageCopies": 1000,
+        "hubStorageBytes": 120564,
+        "edgeStorageCopies": 0,
+        "networkRequests": 2000,
+        "perEdgeOutboundRequests": 2
+      },
+      "F": {
+        "mode": "F",
+        "edges": 1000,
+        "modeled": true,
+        "totalMs": 227296.84,
+        "sendReadMs": 227296.84,
+        "storageCopies": 1000000,
+        "hubStorageBytes": 0,
+        "edgeStorageBytes": 67753942,
+        "networkRequests": 1000000,
+        "perEdgeOutboundRequests": 999,
+        "localReadWorksWithoutHub": true
+      }
+    },
+    {
+      "edges": 5000,
+      "kind": "modeled",
+      "S": {
+        "mode": "S",
+        "edges": 5000,
+        "modeled": true,
+        "sendMs": 1615.9,
+        "readMs": 3702.4,
+        "totalMs": 5318.3,
+        "storageCopies": 5000,
+        "hubStorageBytes": 602820,
+        "edgeStorageCopies": 0,
+        "networkRequests": 10000,
+        "perEdgeOutboundRequests": 2
+      },
+      "F": {
+        "mode": "F",
+        "edges": 5000,
+        "modeled": true,
+        "totalMs": 5686971.6,
+        "sendReadMs": 5686971.6,
+        "storageCopies": 25000000,
+        "hubStorageBytes": 0,
+        "edgeStorageBytes": 338769710,
+        "networkRequests": 25000000,
+        "perEdgeOutboundRequests": 4999,
+        "localReadWorksWithoutHub": true
+      }
+    }
+  ],
+  "conclusion": {
+    "S": "S stores one authoritative copy per message on the hub shared homeserver and serves all clients from the hub (2 HTTP ops/message per sender/receiver pair in this minimal model); latency grows linearly with hub request count and hub is a single point (offline send fails).",
+    "F": "F stores N copies per message (one per participant homeserver) and performs N(N-1) federated fanout HTTP requests for N senders; local writes keep working when the hub is offline, but edge storage/network/fanout grow as O(N²).",
+    "tradeoff": "For large low-sensitivity orgs S reduces storage by N× and avoids per-edge fanout/Tuwunel processes, but centralizes CPU/disk/plaintext and depends on hub availability; F preserves edge autonomy/offline local writes but has N× storage and O(N²) federation fanout at full-room scale. Mixed S/F per group is the likely practical middle ground.",
+    "caveat": "Minimal in-process HTTP room store model (not full Tuwunel/Matrix federation); scales above realMax are topology-extrapolated and labeled modeled. Use as directional evidence before building full S/F prototypes."
+  }
+}

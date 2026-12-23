@@ -389,7 +389,7 @@ function tuwunelLog() {
 }
 
 function startTuwunelInWsl(command) {
-  const script = `mkdir -p /var/log /var/lib/tuwunel /run; nohup ${command} >/var/log/tuwunel.log 2>&1 </dev/null &`;
+  const script = `mkdir -p /var/log /var/lib/tuwunel /run; trap "" HUP; ${command} >/var/log/tuwunel.log 2>&1 </dev/null &`;
   const result = runWsl(["-d", distro, "-u", "root", "--", "/usr/bin/sh", "-c", script], {
     timeout: 20_000,
   });

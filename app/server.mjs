@@ -18180,6 +18180,94 @@ async function initHubClient() {
   }
 }
 
+let hubAutoAdoptBusy = false;
+let hubAutoAdoptTimer = null;
+async function autoAdoptHubTick() {
+  if (hubAutoAdoptBusy || !orgHost) return;
+  if (/^(1|true|on|yes)$/i.test(String(process.env.AGENT_IM_HUB_MESH_ONLY ?? "").trim())) return;
+  hubAutoAdoptBusy = true;
+  try {
+    const orgId = hubOrgIdForClient(hubClientSettings?.orgId ?? null);
+    if (!orgId) return;
+    const state = orgHost.orgState(orgId);
+    const policy = state?.hubPolicy ?? null;
+    if (!policy?.autoAdopt || policy.adoptionPolicy !== "safe-auto") return;
+    const hubs = Object.values(state.hubs ?? {}).filter((hub) => hub && hub.status === "active");
+    if (!hubs.length) return;
+    const hub =
+      hubs.find((item) => item.hubId === hubClient?.hubId) ?? hubs.find((item) => !item.parent) ?? hubs[0];
+    if (!hub?.endpoint || !hub?.hubId) return;
+    if (!hubClient || hubClient.hubId !== hub.hubId || hubClient.endpoint !== hub.endpoint) {
+      const settings = mergeHubSettings(hubClientSettings ?? loadHubSettings(dataDir), {
+        orgId,
+        endpoint: hub.endpoint,
+        hubId: hub.hubId,
+        publicKey: hub.publicKey ?? undefined,
+        tlsCertFingerprint: hub.tlsCertFingerprint ?? undefined,
+        attachMode: policy.allowModeS === false ? "F" : policy.newHostDefaultMode === "F" ? "F" : "S",
+        inviteId: undefined,
+      });
+      const client = createHubClient(settings);
+      hubClient?.stop?.();
+      hubClient = client;
+      hubClientSettings = saveHubSettings(dataDir, settings);
+      hubClientError = null;
+      const info = await client.attach({ orgState: orgHost.orgState(orgId) });
+      writeAudit({
+        kind: "hub_auto_attach",
+        hubId: hub.hubId,
+        endpoint: hub.endpoint,
+        mode: info?.link?.mode ?? client.mode,
+        result: "ok",
+      });
+      client.start(hubClientConfigFromEnv(process.env).pollMs);
+    }
+    if (hubClient?.link && hubClient.mode === "shadow") {
+      const report = hubClient.reconcile();
+      if (report.canCutover) {
+        await hubClient.syncOnce();
+        const latest = hubClient.reconcile();
+        if (latest.canCutover) {
+          const result = await hubClient.cutover({ confirm: true, force: false });
+          writeAudit({
+            kind: "hub_auto_cutover",
+            hubId: hubClient.hubId,
+            mode: result.mode,
+            result: "ok",
+          });
+        }
+      }
+    }
+  } catch (err) {
+    const code = err?.code || String(err?.message ?? "hub_auto_adopt_failed").slice(0, 120);
+    if (hubClientError !== code) {
+      hubClientError = code;
+      log(`[hub-auto] adopt/cutover skipped: ${code}`);
+      try {
+        writeAudit({ kind: "hub_auto_adopt_failed", code, result: "failed" });
+      } catch {
+        // best effort
+      }
+    }
+  } finally {
+    hubAutoAdoptBusy = false;
+  }
+}
+
+function startHubAutoAdoptWatcher() {
+  if (hubAutoAdoptTimer) return;
+  hubAutoAdoptTimer = setInterval(
+    () => {
+      void autoAdoptHubTick();
+    },
+    Math.max(2000, Number(process.env.AGENT_IM_HUB_AUTO_POLL_MS) || 5000),
+  );
+  hubAutoAdoptTimer.unref?.();
+  setTimeout(() => {
+    void autoAdoptHubTick();
+  }, 1500).unref?.();
+}
+
 async function initOrgNetwork() {
   if (!orgNetworkEnabled) return;
   try {
@@ -18250,6 +18338,7 @@ async function initOrgNetwork() {
 
 await initOrgNetwork();
 await initHubClient();
+startHubAutoAdoptWatcher();
 {
   setInterval(() => {
     acceptHumanInvites();

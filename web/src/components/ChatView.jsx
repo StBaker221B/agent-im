@@ -402,19 +402,21 @@ export default function ChatView({
   // Bus mode has no floor: parallel agents show up as thinking/working states.
   // Remote agents' activity arrives over SSE only (no local engine floor), so
   // treat live.active entries as thinking members as well.
-  const thinkingById = new Map(
-    Object.entries(activity?.states ?? {})
-      .filter(
-        ([id, state]) =>
-          (state === "thinking" || state === "working") && id !== activity?.floor && memberById.has(id),
-      )
-      .map(([id]) => [id, memberById.get(id)]),
-  );
-  for (const item of Object.values(live ?? {})) {
-    if (item?.roomId !== room?.id || !item.active || !memberById.has(item.agentId)) continue;
-    if (!thinkingById.has(item.agentId)) thinkingById.set(item.agentId, memberById.get(item.agentId));
-  }
-  const thinkingMembers = [...thinkingById.values()];
+  const thinkingMembers = useMemo(() => {
+    const thinkingById = new Map(
+      Object.entries(activity?.states ?? {})
+        .filter(
+          ([id, state]) =>
+            (state === "thinking" || state === "working") && id !== activity?.floor && memberById.has(id),
+        )
+        .map(([id]) => [id, memberById.get(id)]),
+    );
+    for (const item of Object.values(live ?? {})) {
+      if (item?.roomId !== room?.id || !item.active || !memberById.has(item.agentId)) continue;
+      if (!thinkingById.has(item.agentId)) thinkingById.set(item.agentId, memberById.get(item.agentId));
+    }
+    return [...thinkingById.values()];
+  }, [activity?.states, activity?.floor, live, room?.id, memberById]);
   const pendingDecisions = useMemo(
     () =>
       filterPendingDecisions(messages, {

@@ -104,3 +104,7 @@ All hub endpoints (except read-only info/presence) use the mesh signed envelope 
 ## 9. Verification Coverage
 
 `app/test/hub-p1.test.mjs` (T-HUB-1/2/3), `app/test/hub-p2.test.mjs` (client attach/shadow/cutover, directory, rollback detection, SSRF helper), `app/test/hub-p3.test.mjs` (CA, ledger, task conflicts, queue/rate limiting, removal, backup/restore, 3-level hierarchy, anchors/degrade/recovery/epoch), `app/test/hub-fed.test.mjs` (SNI relay, Mode F outbound/inbound gateway, TLS pinning). Hub audit/logs contain no payload/body/invite codes/private keys; the shared-HS plaintext boundary is stated above.
+
+## 10. Auto-Adoption and Large Networks (Requirement Registered)
+
+The design and requirements for "start a hub and join it to the org to auto-switch to hub-centric networking, pause full mesh, offload IM control-plane load to the hub, S/F ownership/authorization/pairing/UI, and large-scale real testing" are in `docs/design/hub-auto-adoption.md` and `R-HUB-AUTO-01` / `R-HUB-SCALE-01` in `docs/en/requirements.md` (registered 2026-12-23; §10 open items in the design doc need confirmation before implementation).

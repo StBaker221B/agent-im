@@ -104,3 +104,7 @@ Hub 数据目录必须与 edge 数据目录分离；持久化 `hub-identity.json
 ## 9. 验证覆盖
 
 `app/test/hub-p1.test.mjs`（T-HUB-1/2/3）、`app/test/hub-p2.test.mjs`（客户端 attach/shadow/cutover、目录、回滚检测、SSRF helper）、`app/test/hub-p3.test.mjs`（CA、账本、任务冲突、队列/限流、移除、备份恢复、三级多级、锚点/降级/恢复/epoch）、`app/test/hub-fed.test.mjs`（SNI relay、模式 F 出/入站网关、TLS pinning）。hub 审计/日志不包含 payload/正文/邀请码/私钥，共享 HS 明文边界已在本文声明。
+
+## 10. 自动接管与大型网络（需求登记）
+
+“启动 hub 并加入组织后自动切换中枢组网、暂停全量 mesh、hub 承担 IM 控制面负担、S/F 归属/权限/配对/界面与大规模实测”的设计与需求见 `docs/design/hub-auto-adoption.md`、`docs/requirements.md` 的 `R-HUB-AUTO-01` 与 `R-HUB-SCALE-01`（2026-12-23 登记；实现前需确认设计文档 §10 开放项）。

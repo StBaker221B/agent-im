@@ -15,6 +15,7 @@ export default function NewAgentModal({
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [templateId, setTemplateId] = useState("generic");
+  const [extraTemplateIds, setExtraTemplateIds] = useState([]);
   const [roles, setRoles] = useState("");
   const [runtime, setRuntime] = useState("claude");
   const [driver, setDriver] = useState("gateway");
@@ -63,6 +64,7 @@ export default function NewAgentModal({
                   username: username.trim().toLowerCase(),
                   displayName: displayName.trim(),
                   templateId,
+                  templateIds: [templateId, ...extraTemplateIds.filter((id) => id !== templateId)],
                   roles,
                   runtime,
                   driver,
@@ -103,9 +105,8 @@ export default function NewAgentModal({
                 />
               </label>
             </div>
-
             <label className="field">
-              <span>角色模板</span>
+              <span>主角色模板（决定工具/只读优先级）</span>
               <select name="templateId" value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
                 {templates.map((t) => (
                   <option key={t.id} value={t.id}>
@@ -114,7 +115,34 @@ export default function NewAgentModal({
                 ))}
               </select>
             </label>
-
+            ;
+            <div className="field">
+              <span>附加角色模板（可多选；合并职责/边界/知识包，冲突以主角色为准）</span>
+              <div className="role-template-picker">
+                {templates
+                  .filter((t) => t.id !== templateId)
+                  .map((t) => (
+                    <label key={t.id} className="check-inline" title={t.mission}>
+                      <input
+                        type="checkbox"
+                        name="templateIds"
+                        value={t.id}
+                        checked={extraTemplateIds.includes(t.id)}
+                        onChange={(e) =>
+                          setExtraTemplateIds((prev) =>
+                            e.target.checked
+                              ? [...new Set([...prev, t.id])]
+                              : prev.filter((id) => id !== t.id),
+                          )
+                        }
+                      />
+                      <span>
+                        {t.name}（{t.category}）
+                      </span>
+                    </label>
+                  ))}
+              </div>
+            </div>
             {template && (
               <div className="template-preview">
                 <div className="template-preview-head">
@@ -131,9 +159,33 @@ export default function NewAgentModal({
                   工具：{(template.tools?.allow ?? []).join(" / ") || "无"} · 知识包：
                   {(template.knowledgePacks ?? []).join("、") || "无"}
                 </p>
+                {extraTemplateIds.length ? (
+                  <p className="template-meta">
+                    角色组合：{template.name} +{" "}
+                    {templates
+                      .filter((t) => extraTemplateIds.includes(t.id))
+                      .map((t) => t.name)
+                      .join(" + ")}
+                    （主角色工具/只读优先）
+                  </p>
+                ) : null}
               </div>
             )}
-
+            {templates
+              .filter((t) => extraTemplateIds.includes(t.id) && t.id !== templateId)
+              .map((t) => (
+                <div className="template-preview compact" key={t.id}>
+                  <div className="template-preview-head">
+                    <strong>附加角色：{t.name}</strong>
+                    <span>{t.mission}</span>
+                  </div>
+                  <p className="template-boundary">
+                    职责：{(t.responsibilities ?? []).slice(0, 3).join("；")}
+                  </p>
+                  <p className="template-boundary">边界：{(t.boundaries ?? []).slice(0, 2).join("；")}</p>
+                  <p className="template-meta">知识包：{(t.knowledgePacks ?? []).join("、") || "无"}</p>
+                </div>
+              ))}
             <div className="field-row">
               <label className="field">
                 <span>驱动方式</span>
@@ -170,7 +222,6 @@ export default function NewAgentModal({
                 </select>
               </label>
             </div>
-
             <label className="field">
               <span>模型（可选，留空用默认）</span>
               <input
@@ -182,7 +233,6 @@ export default function NewAgentModal({
                 placeholder="例如 deepseek-flash / gpt-5 / claude-sonnet-5-5"
               />
             </label>
-
             {runtime === "hermes" ? (
               <label className="field">
                 <span>Hermes profile（可选）</span>
@@ -196,7 +246,6 @@ export default function NewAgentModal({
                 />
               </label>
             ) : null}
-
             <label className="field">
               <span>可见性</span>
               <select name="visibility" value={visibility} onChange={(e) => setVisibility(e.target.value)}>
@@ -205,7 +254,6 @@ export default function NewAgentModal({
                 <option value="public">公开（本域所有成员可访问）</option>
               </select>
             </label>
-
             {peers.length > 0 || orgHosts.length > 0 ? (
               <label className="field">
                 <span>执行位置（仅执行 runtime/workspace；归属仍是当前创建者）</span>
@@ -238,7 +286,6 @@ export default function NewAgentModal({
                 与相对路径在执行节点本地创建，不共享本机文件；任务与环境应按执行节点准备，引用本机绝对路径会失败。
               </p>
             ) : null}
-
             <label className="field">
               <span>标签（逗号分隔，仅展示）</span>
               <input
@@ -249,7 +296,6 @@ export default function NewAgentModal({
                 placeholder="例如：auth, frontend"
               />
             </label>
-
             <label className="field">
               <span>个人补充（追加到默认提示，可留空）</span>
               <textarea
@@ -261,7 +307,6 @@ export default function NewAgentModal({
                 placeholder="只写这个 agent 的个性化要求；角色卡和知识包会自动追加。"
               />
             </label>
-
             <p className="form-note">
               角色卡、角色知识包和私有 knowledge 会在运行时拼接；创建后自动开私聊。公开 agent
               同租户成员都能看到、私聊并邀请进房间；私有仅创建者可见。Agent

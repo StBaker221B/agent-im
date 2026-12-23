@@ -11,13 +11,12 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSy
 import { writeFileAtomic } from "../engine/src/atomic-write.mjs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { FULL_TOOL_LIST, readRoleKnowledge } from "./role-templates.mjs";
 import {
-  FULL_TOOL_LIST,
-  getTemplate,
-  readRoleKnowledge,
-  renderRoleCard,
-  templateKnowledgePacks,
-} from "./role-templates.mjs";
+  mergeRoleTemplates,
+  renderCompositeRoleCard,
+  roleKnowledgePacksForAgent,
+} from "./composite-roles.mjs";
 import { onboardingPrompt, onboardingView } from "./agent-onboarding.mjs";
 import { hydrateState, stripSecrets } from "./secrets.mjs";
 import { ensureTenants } from "./tenants.mjs";
@@ -134,11 +133,11 @@ export function buildUntrustedContentPolicy() {
 
 /** Base prompt + injection policy + role card + built-in role pack + identity + private knowledge. */
 export function composeSystemPrompt(agent) {
-  const template = getTemplate(agent.templateId) ?? getTemplate(agent.role) ?? getTemplate("generic");
-  const roleCard = renderRoleCard(template);
+  const template = mergeRoleTemplates(agent);
+  const roleCard = renderCompositeRoleCard(agent);
   // Core collaboration/privacy/quality packs are loaded for every role; role
   // templates only add role-specific packs (no team/deployment policies).
-  const packs = templateKnowledgePacks(template);
+  const packs = roleKnowledgePacksForAgent(agent);
   // Role routing is shared by every agent so peers know who to ask for what.
   const roleKnowledge = readRoleKnowledge(["role-routing", ...packs]);
   const identity = readIdentityFiles(agent.agentHome);
@@ -165,7 +164,7 @@ export function composeSystemPrompt(agent) {
     agent.systemPrompt,
     buildUntrustedContentPolicy(),
     roleCard,
-    roleKnowledge ? `# 角色知识包（${template.name}）\n${roleKnowledge}` : "",
+    roleKnowledge ? `# 角色知识包（${template.compositeName || template.name}）\n${roleKnowledge}` : "",
     onboardingPrompt(agent),
     toolLine,
     identity ? `# 身份/规则文件\n${identity}` : "",

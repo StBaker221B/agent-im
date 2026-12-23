@@ -13,6 +13,7 @@ import {
   templateKnowledgePacks,
   templateSkills,
 } from "./role-templates.mjs";
+import { mergeRoleTemplates, roleKnowledgePacksForAgent, roleSkillsForAgent } from "./composite-roles.mjs";
 
 export const ONBOARDING_VERSION = 1;
 const ONBOARDING_FILE = "onboarding.json";
@@ -23,12 +24,13 @@ function templateFor(agent) {
 }
 
 export function templateOnboardingManifest(agent, template = templateFor(agent)) {
+  const composite = agent ? mergeRoleTemplates(agent) : null;
   return {
     version: ONBOARDING_VERSION,
     templateId: template.id,
     templateVersion: ROLE_TEMPLATE_VERSION,
-    knowledgePacks: templateKnowledgePacks(template),
-    skills: templateSkills(template),
+    knowledgePacks: composite ? roleKnowledgePacksForAgent(agent) : templateKnowledgePacks(template),
+    skills: composite ? roleSkillsForAgent(agent) : templateSkills(template),
   };
 }
 

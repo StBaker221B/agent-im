@@ -22,7 +22,8 @@ const WAKE_OPTIONS = [
 const HELP = {
   displayName: "房间列表、消息和 Agent 目录里显示的名字。",
   tags: "自由文本标签。会作为 @ 别名、Agent Card 的技能/搜索关键词；不是权限。可手输，也可从建议里选。",
-  template: "决定这个 agent 的角色卡、默认工具和知识包。一个 agent 只有一个主模板，额外角色用标签补充。",
+  template:
+    "主模板决定角色卡、默认工具/只读优先级；可多选附加角色模板合并职责/边界/知识包（冲突以主模板为准）。",
   wake: "单选：决定哪些消息会唤醒它。human_all 最主动；mention_only / ambient 最安静。",
   status: "暂停后仍能收到消息，但不会启动新的 turn。",
   cooldown: "ambient 自动唤醒的冷却时间；直接 @ 和回复不受影响。",
@@ -62,7 +63,14 @@ function Hint({ children }) {
 export default function AgentSettings({ agent, templates, peers = [], orgHosts = [], onSave }) {
   const [displayName, setDisplayName] = useState(agent.displayName ?? "");
   const [templateId, setTemplateId] = useState(agent.templateId ?? "generic");
-  const [roles, setRoles] = useState((agent.roles ?? []).filter((r) => r !== agent.templateId).join(", "));
+  const [extraTemplateIds, setExtraTemplateIds] = useState(
+    (agent.templateIds ?? []).filter((id) => id !== (agent.templateId ?? "generic")),
+  );
+  const [roles, setRoles] = useState(
+    (agent.roles ?? [])
+      .filter((r) => r !== agent.templateId && !(agent.templateIds ?? []).includes(r))
+      .join(", "),
+  );
   const [wakePolicy, setWakePolicy] = useState(agent.wakePolicy ?? "human_all");
   const [toolsMode, setToolsMode] = useState(() => initialToolsMode(agent));
   const [toolGate, setToolGate] = useState(Boolean(agent.toolGate));
@@ -187,7 +195,12 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
   useEffect(() => {
     setDisplayName(agent.displayName ?? "");
     setTemplateId(agent.templateId ?? "generic");
-    setRoles((agent.roles ?? []).filter((r) => r !== agent.templateId).join(", "));
+    setExtraTemplateIds((agent.templateIds ?? []).filter((id) => id !== (agent.templateId ?? "generic")));
+    setRoles(
+      (agent.roles ?? [])
+        .filter((r) => r !== agent.templateId && !(agent.templateIds ?? []).includes(r))
+        .join(", "),
+    );
     setWakePolicy(agent.wakePolicy ?? "human_all");
     setToolsMode(initialToolsMode(agent));
     setToolGate(Boolean(agent.toolGate));
@@ -235,6 +248,7 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
       const ok = await onSave(agent.id, {
         displayName,
         templateId,
+        templateIds: [templateId, ...extraTemplateIds.filter((id) => id !== templateId)],
         roles,
         wakePolicy,
         toolsMode,
@@ -346,7 +360,7 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
               </option>
             ))}
           </select>
-          <Hint>一个 agent 只有一个主模板；额外角色用标签补充。</Hint>
+          <Hint>主模板决定工具/只读优先级；可在下方多选附加角色模板合并职责与知识包。</Hint>
         </label>
         <label className="field">
           <span title={HELP.wake}>唤醒策略</span>
@@ -359,6 +373,42 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
           </select>
           <Hint>单选；决定哪些消息会唤醒它。human_all 最主动，mention_only / ambient 最安静。</Hint>
         </label>
+      </div>
+
+      <div className="field">
+        <span>附加角色模板（可多选；合并职责/边界/知识包，冲突以主角色为准）</span>
+        <div className="role-template-picker">
+          {templates
+            .filter((t) => t.id !== templateId)
+            .map((t) => (
+              <label key={t.id} className="check-inline" title={t.mission}>
+                <input
+                  type="checkbox"
+                  name="templateIds"
+                  value={t.id}
+                  checked={extraTemplateIds.includes(t.id)}
+                  onChange={(e) =>
+                    setExtraTemplateIds((prev) =>
+                      e.target.checked ? [...new Set([...prev, t.id])] : prev.filter((id) => id !== t.id),
+                    )
+                  }
+                />
+                <span>
+                  {t.name}（{t.category}）
+                </span>
+              </label>
+            ))}
+        </div>
+        {extraTemplateIds.length ? (
+          <Hint>
+            角色组合：{template?.name ?? templateId} +{" "}
+            {templates
+              .filter((t) => extraTemplateIds.includes(t.id))
+              .map((t) => t.name)
+              .join(" + ")}
+            （主角色工具/只读优先）
+          </Hint>
+        ) : null}
       </div>
 
       <div className="field-row">
@@ -491,6 +541,14 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
             工具：{(template.tools?.allow ?? []).join(" / ") || "无"} · 知识包：
             {(template.knowledgePacks ?? []).join("、") || "无"}
           </p>
+          {templates
+            .filter((t) => extraTemplateIds.includes(t.id) && t.id !== templateId)
+            .map((t) => (
+              <p className="template-meta" key={t.id}>
+                附加角色：{t.name} · 职责：{(t.responsibilities ?? []).slice(0, 2).join("；")} · 知识包：
+                {(t.knowledgePacks ?? []).join("、") || "无"}
+              </p>
+            ))}
           <p className="template-meta">
             角色卡来自模板，只读；要改这个 agent 的行为，编辑下方系统提示或它的私有知识文件。
           </p>

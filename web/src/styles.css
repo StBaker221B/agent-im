@@ -10273,3 +10273,16 @@ button.reaction-chip {
 .hub-form-actions {
   margin-top: 10px;
 }
+
+.role-template-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  max-height: 180px;
+  overflow: auto;
+  padding: 6px 8px;
+  margin-top: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}

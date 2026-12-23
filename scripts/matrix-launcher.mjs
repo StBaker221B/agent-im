@@ -117,7 +117,32 @@ function checkWsl() {
 }
 
 function ensureDistro(distros) {
-  if (distros.includes(distro)) return;
+  const diskPath = join(wslDir, "ext4.vhdx");
+  const listed = distros.includes(distro);
+  // A previous run/package move can leave the private distro registered while
+  // its ext4.vhdx no longer exists in this install directory. Unregister that
+  // stale registration and re-import so start.cmd recovers automatically.
+  if (listed && !existsSync(diskPath)) {
+    log(`Found stale WSL registration for ${distro} without ${diskPath}; re-importing...`);
+    runWsl(["--terminate", distro], { timeout: 30_000 });
+    const unreg = runWsl(["--unregister", distro], { timeout: 120_000 });
+    if (unreg.status !== 0) {
+      const details = outputOf(unreg);
+      writeFileSync(join(dataDir, "wsl-error.txt"), details);
+      fail(`Failed to remove stale WSL registration for ${distro}`, details);
+    }
+  } else if (listed) {
+    const probe = runWsl(["-d", distro, "-u", "root", "--", "/bin/true"], { timeout: 20_000 });
+    if (probe.status === 0) return;
+    log(`WSL runtime ${distro} is not usable; re-importing bundled Tuwunel runtime...`);
+    runWsl(["--terminate", distro], { timeout: 30_000 });
+    const unreg = runWsl(["--unregister", distro], { timeout: 120_000 });
+    if (unreg.status !== 0) {
+      const details = outputOf(unreg);
+      writeFileSync(join(dataDir, "wsl-error.txt"), details);
+      fail(`Failed to remove broken WSL registration for ${distro}`, details);
+    }
+  }
   if (!existsSync(rootfs)) fail(`Missing bundled Tuwunel image: ${rootfs}`);
   mkdirSync(wslDir, { recursive: true });
   log(`First run: importing bundled Tuwunel runtime (${distro})...`);

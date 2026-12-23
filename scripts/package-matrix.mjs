@@ -187,6 +187,7 @@ writeFileSync(
     "  - 数据：app\\data 保存 Agent IM 状态/账号/Agent；WSL 发行版内部 /var/lib/tuwunel 保存 Matrix 数据库。",
     "  - 备份请打包整个安装目录（包括 app\\data 和 wsl）。",
     "  - 卸载脚本会注销 AgentIM-Tuwunel 并删除 wsl 目录，保留 app\\data；如需彻底清理请手动删除安装目录。",
+    "  - 若之前运行过又把安装目录移动/替换导致 wsl\\ext4.vhdx 丢失，start.cmd 会自动注销失效的 WSL 注册并重新导入。",
     "  - 内置 Tuwunel 为 Linux x86_64 二进制（v2.0.0），需通过 WSL2 运行；不能直接在原生 Windows 运行。",
     "",
     "不包含：Claude/Codex/Hermes/OpenClaw/DSH CLI、旧 Matrix 数据（迁移需单独导出）。",

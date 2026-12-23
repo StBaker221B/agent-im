@@ -159,6 +159,86 @@ function hostNameAllowedByConstraints(serverName, constraints) {
   return false;
 }
 
+export const DEFAULT_HUB_POLICY = Object.freeze({
+  autoAdopt: false,
+  adoptionPolicy: "manual",
+  stableWindowMs: 10000,
+  newHostDefaultMode: "S",
+  allowModeS: true,
+  updatedAt: null,
+  updatedBy: null,
+});
+
+export function normalizeHubPolicy(raw = {}, fallback = DEFAULT_HUB_POLICY) {
+  const input = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const out = { ...fallback };
+  if (typeof input.autoAdopt === "boolean") out.autoAdopt = input.autoAdopt;
+  if (["safe-auto", "manual"].includes(input.adoptionPolicy)) out.adoptionPolicy = input.adoptionPolicy;
+  if (
+    Number.isInteger(input.stableWindowMs) &&
+    input.stableWindowMs >= 0 &&
+    input.stableWindowMs <= 3600000
+  ) {
+    out.stableWindowMs = input.stableWindowMs;
+  }
+  if (["S", "F"].includes(input.newHostDefaultMode)) out.newHostDefaultMode = input.newHostDefaultMode;
+  if (typeof input.allowModeS === "boolean") out.allowModeS = input.allowModeS;
+  if (input.updatedAt !== undefined) out.updatedAt = input.updatedAt;
+  if (input.updatedBy !== undefined) out.updatedBy = input.updatedBy;
+  return out;
+}
+
+export function createHubPolicyEvent(
+  admin,
+  state,
+  { autoAdopt, adoptionPolicy, stableWindowMs, newHostDefaultMode, allowModeS, reason = "", ts } = {},
+) {
+  if (!state?.admins?.[admin?.id]) throw new Error("only an active admin can set hub policy");
+  const current = normalizeHubPolicy(state.hubPolicy);
+  const next = normalizeHubPolicy(
+    {
+      ...(autoAdopt !== undefined ? { autoAdopt } : {}),
+      ...(adoptionPolicy !== undefined ? { adoptionPolicy } : {}),
+      ...(stableWindowMs !== undefined ? { stableWindowMs } : {}),
+      ...(newHostDefaultMode !== undefined ? { newHostDefaultMode } : {}),
+      ...(allowModeS !== undefined ? { allowModeS } : {}),
+    },
+    current,
+  );
+  if (autoAdopt !== undefined && typeof autoAdopt !== "boolean") throw new Error("invalid autoAdopt");
+  if (adoptionPolicy !== undefined && !["safe-auto", "manual"].includes(adoptionPolicy)) {
+    throw new Error("invalid adoptionPolicy");
+  }
+  if (
+    stableWindowMs !== undefined &&
+    (!Number.isInteger(stableWindowMs) || stableWindowMs < 0 || stableWindowMs > 3600000)
+  ) {
+    throw new Error("invalid stableWindowMs");
+  }
+  if (newHostDefaultMode !== undefined && !["S", "F"].includes(newHostDefaultMode)) {
+    throw new Error("invalid newHostDefaultMode");
+  }
+  if (allowModeS !== undefined && typeof allowModeS !== "boolean") throw new Error("invalid allowModeS");
+  if (next.allowModeS === false && next.newHostDefaultMode === "S") {
+    throw new Error("newHostDefaultMode S requires allowModeS");
+  }
+  const time = ts ?? Date.now();
+  return createOrgEvent(
+    admin,
+    state,
+    "org.hub.policy",
+    {
+      autoAdopt: next.autoAdopt,
+      adoptionPolicy: next.adoptionPolicy,
+      stableWindowMs: next.stableWindowMs,
+      newHostDefaultMode: next.newHostDefaultMode,
+      allowModeS: next.allowModeS,
+      reason: String(reason ?? ""),
+    },
+    { ts: time },
+  );
+}
+
 export function createHubSetEvent(
   admin,
   state,
@@ -734,6 +814,7 @@ function initialEmptyState(genesis) {
     invites: {},
     hubs: {},
     hubRegistryEpoch: 0,
+    hubPolicy: normalizeHubPolicy({}, DEFAULT_HUB_POLICY),
     hubCheckpoints: {},
     cas: {},
     caIssuers: {},
@@ -1252,6 +1333,44 @@ function applyEvent(state, event) {
       state.hubRegistryEpoch = registryEpoch;
       break;
     }
+    case "org.hub.policy": {
+      if (!admin) throw new Error("only an admin can set hub policy");
+      const data = event.data ?? {};
+      const before = normalizeHubPolicy(state.hubPolicy);
+      const next = normalizeHubPolicy(
+        {
+          ...(data.autoAdopt !== undefined ? { autoAdopt: data.autoAdopt } : {}),
+          ...(data.adoptionPolicy !== undefined ? { adoptionPolicy: data.adoptionPolicy } : {}),
+          ...(data.stableWindowMs !== undefined ? { stableWindowMs: data.stableWindowMs } : {}),
+          ...(data.newHostDefaultMode !== undefined ? { newHostDefaultMode: data.newHostDefaultMode } : {}),
+          ...(data.allowModeS !== undefined ? { allowModeS: data.allowModeS } : {}),
+        },
+        before,
+      );
+      if (data.autoAdopt !== undefined && typeof data.autoAdopt !== "boolean") {
+        throw new Error("invalid autoAdopt");
+      }
+      if (data.adoptionPolicy !== undefined && !["safe-auto", "manual"].includes(data.adoptionPolicy)) {
+        throw new Error("invalid adoptionPolicy");
+      }
+      if (
+        data.stableWindowMs !== undefined &&
+        (!Number.isInteger(data.stableWindowMs) || data.stableWindowMs < 0 || data.stableWindowMs > 3600000)
+      ) {
+        throw new Error("invalid stableWindowMs");
+      }
+      if (data.newHostDefaultMode !== undefined && !["S", "F"].includes(data.newHostDefaultMode)) {
+        throw new Error("invalid newHostDefaultMode");
+      }
+      if (data.allowModeS !== undefined && typeof data.allowModeS !== "boolean") {
+        throw new Error("invalid allowModeS");
+      }
+      if (next.allowModeS === false && next.newHostDefaultMode === "S") {
+        throw new Error("newHostDefaultMode S requires allowModeS");
+      }
+      state.hubPolicy = { ...next, updatedAt: event.ts ?? 0, updatedBy: event.actor };
+      break;
+    }
     case "hub.checkpoint": {
       if (!admin) throw new Error("only an admin can checkpoint a hub");
       const data = event.data ?? {};
@@ -1553,6 +1672,7 @@ export function publicOrgState(state) {
     teams: Object.values(state.teams).map((team) => ({ ...team, members: [...team.members] })),
     hubs: Object.values(state.hubs ?? {}).map((hub) => ({ ...hub })),
     hubRegistryEpoch: Number(state.hubRegistryEpoch ?? 0),
+    hubPolicy: normalizeHubPolicy(state.hubPolicy),
     hubCheckpoints: Object.values(state.hubCheckpoints ?? {}).map((item) => ({ ...item })),
     cas: Object.values(state.cas ?? {}).map((ca) => ({ ...ca })),
     caIssuers: Object.values(state.caIssuers ?? {}).map((issuer) => ({ ...issuer })),

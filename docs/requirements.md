@@ -349,6 +349,7 @@
 | R-UI-THREEPANE-01 | 会话界面三栏布局与右侧面板（文档/详情/会话内搜索）设计 | P1 | **已完成**：设计（PR #51）、S1 宿主/讨论/活动（PR #61）、S3 会话内搜索（PR #73）、S2 消息详情与文件预览（PR #75）均已合入；补齐会话内搜索结果次级「详情」快照入口与搜索面板内跳转/根消息缺失提示 | 设计 rsi-designer；实现 Claude；复核自动测试/browser-functional | §8；docs/design/three-pane.md |
 | R-UBUNTU-HUMAN-01 | Ubuntu 侧独立人类用户可用化（独立账号、登录、跨主机私聊/建群/邀请/与 Agent 协作）                              | P1（待 admin 确认账号与范围）                               | 待排期；账号名/角色与凭据由 admin 确认/创建；跨主机邀请入群验收被 R-IM-INVITE-01（blocked，P1）阻塞，需先修复                                                                                                  | 待派（ops/admin 建号 + rsi-coder/rsi-reviewer 验证）         | §8、§4.1；与 R-IM-INVITE-01 相关                              |
 | R-MENTION-HIGHLIGHT-01 | 会话内 @ 提及按查看者高亮与快速跳转（仅高亮 @ 当前用户的消息，@ 他人不高亮；Inbox/提及入口点击定位并强调） | P1（2026-12-22 admin 提出，先记需求） | 待排期：当前 `mentions` 数据已按查看者计算，但 ChatView 消息行未对 `@我` 做差异化高亮；Inbox/Mentions 跳转复用 `openSearchResult` 有界回填与 focus，但仍需确保从 @ 消息跳转时定位并持续高亮；验收需覆盖 Windows(@jack) 与 Ubuntu(@ubuntu) 各自视角 | 待拆 | §7、§8；R-SEARCH-01 S3 跳转 helper |
+| R-HUB-UI-01 | 通信中枢界面设置（Web UI 配置/管理 hub 与 edge 接入） | P1（2026-12-23 admin 要求，登记） | 待排期：在 Web 界面新增「通信中枢」设置区/页，展示并支持 host admin 操作节点接入状态（mesh/edge、S 共享 homeserver / F 自有 homeserver、hub endpoint/公钥指纹、邀请码 attach、shadow/primary/degraded/mesh-only、knownHead/outbox/对账报告、切主用/回退 mesh-only）；hub 管理端按权限提供 invite 生成/查看 hosts/移除 host/备份与审计导出/锚点与 relay/CA 状态提示；S/F 选择需说明共享 HS 明文让渡与不可逆边界；不展示/不落盘/不写日志 token、私钥、邀请 code 明文；中英双语。验收：浏览器功能测试覆盖 S/F 提示、attach、对账、切主用、回退、权限与脱敏；复用/补齐 `/api/hub/*` 管理 API | 实现与验收待拆（admin 确认展示范围与权限） | §8、§13；`docs/hub-mode-selection.md`、`web/src/components/panel` 同风格 |
 
 **维护规则**：
 
@@ -366,4 +367,4 @@
 4. **待拍板**：`R-UI-01` 方案 v0；`R-CI-01` Gitee Go 页面关联/启用与 Gitee PR 审查门禁处理。
 5. **阻塞项**：`R-IM-INVITE-01`（需 admin 提供复现环境/日志并授权重启 Tuwunel）；`R-UBUNTU-HUMAN-01` 受其阻塞。
 6. **运维待办**：`R-CONTROL-IDENTITY-01` 系统身份尚未在目标实例初始化（需 admin 运行 `scripts/system-identity.mjs init` 并重启后控制消息改由系统身份发出）。
-7. **新登记/进行中**：`R-MENTION-HIGHLIGHT-01`（@ 提及按查看者高亮与快速跳转，P1 待排期）；`R-I18N-01`（中英文切换 Phase 1 已实现：运行时/设置语言开关/侧栏/导航/外观/搜索/会话内搜索/指挥台，Phase 2 其余页面待补）。
+7. **新登记/进行中**：`R-HUB-UI-01`（通信中枢 Web 界面设置/管理，P1 待排期）；`R-MENTION-HIGHLIGHT-01`（@ 提及按查看者高亮与快速跳转，P1 待排期）；`R-I18N-01`（中英文切换 Phase 1 已实现：运行时/设置语言开关/侧栏/导航/外观/搜索/会话内搜索/指挥台，Phase 2 其余页面待补）。

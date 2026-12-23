@@ -1662,6 +1662,45 @@ export async function runHubServer({
         sendJson(res, 200, infoView());
         return;
       }
+      if ((path === "/" || path === "/ops") && method === "GET") {
+        const info = infoView();
+        const hosts = Object.values(state.state.hosts ?? {}).map((host) => ({
+          hostId: host.hostId,
+          kind: host.kind ?? "edge",
+          mode: host.mode ?? null,
+          status: host.status ?? "unknown",
+          serverName: host.serverName ?? null,
+          endpoint: host.endpoint ?? null,
+          lastSeenAt: host.lastSeenAt ?? null,
+          queue: state.queueDepth(host.hostId),
+        }));
+        const esc = (value) =>
+          String(value ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;");
+        const capabilities = info.capabilities ?? {};
+        const rows = hosts
+          .map(
+            (h) =>
+              `<tr><td>${esc(h.hostId)}</td><td>${esc(h.kind)}</td><td>${esc(h.mode)}</td><td>${esc(h.status)}</td><td>${esc(h.serverName)}</td><td>${esc(h.queue?.pending ?? 0)}</td><td>${h.lastSeenAt ? new Date(h.lastSeenAt).toISOString() : "—"}</td></tr>`,
+          )
+          .join("");
+        const html = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent IM Hub Ops</title><style>body{font-family:system-ui,sans-serif;margin:24px;background:#0f1419;color:#e6edf3}h1{font-size:20px}table{border-collapse:collapse;width:100%;margin-top:12px}td,th{border:1px solid #30363d;padding:6px 8px;text-align:left;font-size:13px}code{color:#9ecbff}.muted{color:#8b949e}.card{border:1px solid #30363d;border-radius:8px;padding:12px 16px;margin:12px 0}</style></head><body>
+<h1>Agent IM Hub 运维控制台</h1>
+<p class="muted">只读最小运维页：不提供 Agent/房间/任务/执行 API。</p>
+<div class="card"><div>hubId: <code>${esc(state.hubId)}</code> · orgId: <code>${esc(state.orgId)}</code> · epoch: <code>${esc(state.epoch)}</code></div>
+<div>角色: <code>hub</code> · 红线守卫: <code>${esc(redline)}</code> · hubHead: <code>${esc(info.hubHead ?? "—")}</code></div>
+<div>S 共享 homeserver 能力: <code>${capabilities.modeS ? "enabled" : "disabled"}</code> (${esc(config.homeserver ?? "not configured")}) · F 联邦能力: <code>${capabilities.modeF ? "enabled" : "disabled"}</code></div></div>
+<h2>已附着 Host (${hosts.length})</h2>
+<table><thead><tr><th>hostId</th><th>kind</th><th>mode</th><th>status</th><th>serverName</th><th>queue</th><th>lastSeen</th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="muted">暂无</td></tr>'}</tbody></table>
+<p class="muted">数据源: /api/hub/v1/info、hub-state；刷新页面更新。备份请使用 /api/hub/v1/backup（需 hub admin token）。</p>
+</body></html>`;
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(html);
+        return;
+      }
       if (path === "/api/hub/v1/invite" && method === "POST") {
         await handleInvite(req, res);
         return;

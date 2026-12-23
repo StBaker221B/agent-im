@@ -669,3 +669,5 @@
 - **系统控制消息横幅化（2026-12-24，分支 `fix/system-banner`）**：ChatView 对 `kind==="system"` 或带 `systemEvent` 元数据的控制消息统一渲染为全宽「系统通知」横幅（不显示头像/用户名/状态点，保留详情按钮与时间），legacy 模式（未初始化系统身份）与 system 模式均可显示；移除普通消息 meta 中的旧「系统」徽标。系统身份后端仍保留用于跨主机来源区分与安全审计，但 UI 上不再以单独用户形式展示。
 
 - **R-HUB-MODE-01/AUTO-01 实现切片：org.hub.policy 账本事件（2026-12-24，分支 `feat/hub-policy`）**：`engine/src/decentralized/org-ledger.mjs` 新增 `org.hub.policy`（DEFAULT_HUB_POLICY/normalizeHubPolicy/createHubPolicyEvent）——管理员签名策略 `{autoAdopt, adoptionPolicy: safe-auto|manual, stableWindowMs, newHostDefaultMode: S|F, allowModeS}`，旧账本默认 `autoAdopt=false/manual`，校验组合（allowModeS=false 时不能默认 S），reducer 存 `state.hubPolicy` 并经 `publicOrgState` 暴露；新增 `app/test/hub-policy.test.mjs` 验证默认/更新/伪造拒绝/非法值拒绝。
+
+- **R-HUB-UI-01 hub 本地最小运维页（2026-12-24，分支 `feat/hub-ops-ui`）**：`app/hub-server.mjs` 新增只读 `GET /`、`GET /ops` 运维控制台页面：展示 hubId/orgId/epoch/红线守卫/hubHead、S 共享 homeserver 与 F 联邦能力状态、已附着 host（kind/mode/status/serverName/queue/lastSeen），按 HTML 转义脱敏，不暴露 Agent/房间/任务/执行 API；不改变现有 API。

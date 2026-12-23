@@ -4517,7 +4517,13 @@ export class Gateway {
 
   /** Persist one ASSIGN marker. Shared by the single- and multi-action paths. */
   async #applyAssignAction(action, { agentId, roomId, threadId, automation = null }) {
-    const targets = this.#resolveMentions(action.body ?? "", agentId).filter((id) => id !== agentId);
+    const mentioned = this.#resolveMentions(action.body ?? "", agentId, roomId).filter(
+      (id) => id !== agentId,
+    );
+    const isAgent = (id) => this.engine.agents.get(id)?.kind === "agent";
+    const targets = mentioned.filter(isAgent);
+    const humanTargets = mentioned.filter((id) => !isAgent(id));
+    const humanNames = humanTargets.map((id) => String(id).replace(/^@/, "").split(":")[0]);
     const clean = String(action.body ?? "")
       .replace(/@[\p{L}\p{N}._=-]+(?::[A-Za-z0-9.-]+)?/gu, "")
       .replace(/\s+/g, " ")
@@ -4533,6 +4539,13 @@ export class Gateway {
           .match(/task-[a-z0-9-]+/gi) ?? [],
       ),
     ];
+    if (humanTargets.length && !targets.length) {
+      return {
+        type: "message",
+        text: `指派失败：ASSIGN 只能派给 agent，@${humanNames.join("、@")} 是人类成员；人类不会作为任务 owner 回复，任务会一直无法完成。请另发普通消息 @ 人类做报告/验收请求（需要结构化确认用 ASK_HUMAN/DECISION）。`,
+        intent: "chat",
+      };
+    }
     if (!targets.length || !title) {
       return {
         type: "message",
@@ -4566,9 +4579,12 @@ export class Gateway {
         title,
         taskIds: assigned.created.map((task) => task.id),
       });
+      const humanNote = humanTargets.length
+        ? `；已忽略人类成员 @${humanNames.join("、@")}（ASSIGN 只能派给 agent，请另发普通消息通知人类验收）`
+        : "";
       return {
         type: "message",
-        text: `已指派 ${assigned.created.length} 个任务：${title}（${names.join("、")}）`,
+        text: `已指派 ${assigned.created.length} 个任务：${title}（${names.join("、")}）${humanNote}`,
         intent: "task",
       };
     }

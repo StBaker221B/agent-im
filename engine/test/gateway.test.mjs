@@ -3774,3 +3774,34 @@ test("agent outbound @human mentions include human room members", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("ASSIGN rejects human targets and does not create tasks for them", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-assign-human-"));
+  let built = null;
+  try {
+    built = await setup(dir, { mockReply: () => "ASSIGN: @admin 请验收结果" });
+    await built.gateway.start();
+    await waitFor(() => built.engine.rooms.has(GROUP), "room ensured");
+    await built.bus.clientFor(HUMAN).send(GROUP, { text: "@claude-dev 请安排验收", mentions: [CLAUDE] });
+    await waitFor(
+      () =>
+        built.bus.events.some(
+          (ev) => ev.sender === CLAUDE && String(ev.text || "").includes("ASSIGN 只能派给 agent"),
+        ),
+      "human-assign rejection message",
+    );
+    const reply = built.bus.events.find(
+      (ev) => ev.sender === CLAUDE && String(ev.text || "").includes("ASSIGN 只能派给 agent"),
+    );
+    assert.match(reply.text, /@admin/);
+    assert.match(reply.text, /人类成员/);
+    await waitFor(
+      () => !built.gateway.turnStore?.list?.({ limit: 20 })?.some((turn) => turn.status === "running"),
+      "turn settled",
+    );
+  } finally {
+    await built?.gateway?.stop?.().catch(() => {});
+    await built?.bus?.close?.().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

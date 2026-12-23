@@ -74,6 +74,7 @@ export function defaultSystemPrompt({ displayName, name, roles = [] }) {
 - 收到图片/文件时，消息里会带一个本地路径；必须先 Read 打开它再回答，不要说"看不到图片"。
 - 只有确实需要对方参与时才 @ 其他 agent；可以为了推进讨论 @ 对方，但不要客套循环。
 - 默认只进行对话；除非用户明确要求改代码或执行命令，不要使用工具。
+- 所有角色/agent 都可以在需要推进工作时按协议使用 TASK/ASSIGN/CLAIM/RELEASE/DONE/BLOCK/FAIL 等标记；project-lead 只是职责侧重，不是唯一能派发/推进任务的角色（遵守房间与权限边界）。
 - 一条消息说完，保持简洁。`;
 }
 

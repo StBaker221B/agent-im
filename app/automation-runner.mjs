@@ -424,6 +424,101 @@ export class AutomationEngine {
     this.idleWaiters = [];
   }
 
+  dryRun(ruleId, { tenantId, triggerData = {} } = {}) {
+    const rule = this.rules.get(ruleId, { tenantId });
+    if (!rule) {
+      throw Object.assign(new Error("automation not found"), {
+        status: 404,
+        code: "automation_not_found",
+      });
+    }
+    const conditions = Array.isArray(rule.conditions) ? rule.conditions : [];
+    const matched = evaluateAutomationConditions(rule.conditions, {
+      trigger: objectValue(triggerData),
+      rule: { name: rule.name },
+    });
+    const actions = (rule.actions ?? []).map((action, index) => {
+      const config = action.config && typeof action.config === "object" ? action.config : {};
+      const summary =
+        action.type === "room.message"
+          ? (config.textTemplate ?? action.text)
+          : action.type === "task.create"
+            ? (config.title ?? action.title)
+            : action.type === "task.dispatch"
+              ? (config.taskId ?? config.title ?? action.taskId ?? "")
+              : action.type === "agent.wake"
+                ? (config.agentId ?? action.agentId)
+                : action.type === "webhook.post"
+                  ? (config.url ?? action.url)
+                  : JSON.stringify(action);
+      return { index, type: action.type, summary: cleanText(summary, 240) };
+    });
+    const warnings = [];
+    if (!rule.enabled) warnings.push("rule_disabled");
+    if (!matched) warnings.push("conditions_not_matched");
+    if (!actions.length) warnings.push("no_actions");
+    return {
+      dryRun: true,
+      ruleId: rule.id,
+      ruleName: rule.name,
+      triggerType: rule.trigger.type,
+      enabled: rule.enabled,
+      conditions: { count: conditions.length, matched },
+      actions,
+      wouldRun: Boolean(rule.enabled && matched && actions.length),
+      warnings,
+    };
+  }
+
+  retryRun(runId, { tenantId, actor = null } = {}) {
+    const original = this.runs.get(runId, { tenantId });
+    if (!original) {
+      throw Object.assign(new Error("automation run not found"), {
+        status: 404,
+        code: "automation_run_not_found",
+      });
+    }
+    const rule = this.rules.get(original.ruleId, { tenantId: original.tenantId });
+    if (!rule) {
+      throw Object.assign(new Error("automation rule no longer exists"), {
+        status: 409,
+        code: "automation_rule_missing",
+      });
+    }
+    if (!rule.enabled) {
+      throw Object.assign(new Error("automation rule is disabled"), {
+        status: 409,
+        code: "automation_rule_disabled",
+      });
+    }
+    const now = this.now();
+    const event = {
+      id: `manual-retry:${runId}:${now}`,
+      occurredAt: nowIso(now),
+      summary: `Manual retry of ${runId}`,
+      data: objectValue(original.trigger?.data),
+      origin: { source: "live", chainDepth: 0 },
+    };
+    const { run, created } = this.#triggerRuleDetailed(
+      rule,
+      event,
+      `manual-retry:${runId}:${now}:${Math.random().toString(36).slice(2, 8)}`,
+      {},
+    );
+    if (!created) {
+      throw Object.assign(new Error("retry was not created"), { status: 409, code: "retry_not_created" });
+    }
+    this.audit({
+      kind: "automation_manual_retry",
+      ruleId: rule.id,
+      runId: run.id,
+      originalRunId: runId,
+      tenantId: rule.tenantId,
+      by: actor ?? "admin",
+    });
+    return run;
+  }
+
   recover() {
     const interrupted = this.runs.markInterrupted(this.now());
     for (const run of interrupted) {

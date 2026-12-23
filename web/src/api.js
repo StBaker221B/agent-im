@@ -136,6 +136,16 @@ export const api = {
     return request(`/api/automations/${encodeURIComponent(ruleId)}/runs?${params}`);
   },
   automationRun: (runId) => request(`/api/automation-runs/${encodeURIComponent(runId)}`),
+  dryRunAutomation: (ruleId, triggerData = {}) =>
+    request(`/api/automations/${encodeURIComponent(ruleId)}/dry-run`, {
+      method: "POST",
+      body: { triggerData },
+    }),
+  retryAutomationRun: (runId) =>
+    request(`/api/automation-runs/${encodeURIComponent(runId)}/retry`, {
+      method: "POST",
+      body: {},
+    }),
   rotateAutomationWebhookSecret: (ruleId) =>
     request(`/api/automations/${encodeURIComponent(ruleId)}/rotate-webhook-secret`, {
       method: "POST",

@@ -640,3 +640,5 @@
 - **落实 R-ROLE-AUTONOMY-01：全角色事件驱动/任务协作提示词补齐（2026-12-23，分支 `feat/autonomy-prompt`）**：确认 gateway 对所有 agent 均按事件驱动、ASSIGN/TASK 协议无角色硬限制（此前“只有 lead 派发”是角色模板/提示词/模型行为）；`app/store.mjs` `defaultSystemPrompt` 显式声明所有角色/agent 可按协议 TASK/ASSIGN/CLAIM/RELEASE/DONE/BLOCK/FAIL，project-lead 只是职责侧重；`composeSystemPrompt` 对所有角色统一注入协议与角色知识；需求/盘点文档见 `docs/design/agent-autonomy.md`。
 
 - **R-EXT-02 本地真实 CLI 桥接实测通过（2026-12-23）**：用 mock Agent API（wait 返回 automation prompt，接收 reply + ack）驱动 `scripts/agent-im-bridge.mjs --runtime <runtime> --max-events 1`，逐一实跑本机 `codex 0.175.0`、`Hermes v0.23.3`、`DSH 0.2.2-rc.5`：三者均 exit 0、回复 `PONG`、ack status=processed，全链路 wait→runtime→send→ack 通过。
+
+- **实现 R-AUTOMATION-01：自动化 dry-run / 手动重试（2026-12-23，分支 `feat/automation-dryrun`）**：`AutomationEngine.dryRun` 返回条件匹配/动作预览/warnings 且不建 run、无副作用；`retryRun` 基于原 run 的规则/trigger data 生成新 run 入队并写 `automation_manual_retry` 审计（rule 不存在/停用返回 409）；server admin 接口 POST `/api/automations/:id/dry-run` 与 `/api/automation-runs/:runId/retry`；AutomationSettings 增加试运行预览面板与失败 run 的手动重试按钮。测试 `automation-runner.test.mjs` 11/11 通过。

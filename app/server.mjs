@@ -15421,6 +15421,43 @@ async function handleApi(req, res, url) {
     }
   }
 
+  const automationDryRunRoute =
+    parts[1] === "automations" && parts.length === 4 && parts[3] === "dry-run" && req.method === "POST"
+      ? decodeURIComponent(parts[2])
+      : null;
+  if (automationDryRunRoute) {
+    try {
+      requireAutomationAdmin(authUser);
+      synchronizeAutomationOwners();
+      const body = await readBody(req, 16 * 1024);
+      const preview = automations.dryRun(automationDryRunRoute, {
+        tenantId: automationTenantId(),
+        triggerData: body?.triggerData && typeof body.triggerData === "object" ? body.triggerData : {},
+      });
+      return json(res, 200, preview);
+    } catch (error) {
+      return automationError(res, error);
+    }
+  }
+
+  const automationRunRetryRoute =
+    parts[1] === "automation-runs" && parts.length === 4 && parts[3] === "retry" && req.method === "POST"
+      ? decodeURIComponent(parts[2])
+      : null;
+  if (automationRunRetryRoute) {
+    try {
+      requireAutomationAdmin(authUser);
+      synchronizeAutomationOwners();
+      const run = automations.retryRun(automationRunRetryRoute, {
+        tenantId: automationTenantId(),
+        actor: authUser?.id ?? "local",
+      });
+      return json(res, 200, { run: automationRunView(run) });
+    } catch (error) {
+      return automationError(res, error);
+    }
+  }
+
   const automationRunsRoute =
     parts[1] === "automations" && parts.length === 4 && parts[3] === "runs" && req.method === "GET"
       ? decodeURIComponent(parts[2])

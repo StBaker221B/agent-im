@@ -3175,7 +3175,7 @@ function mentionIdsIn(text, room) {
     localpartOf: localpart,
     displayNameOf: mentionDisplayName,
     agentOf: (id) => store.agent(id),
-  });
+  }).filter((id) => !isSystemIdentityId(id));
 }
 
 function strictAutomationMentionIds(text, room, explicit = []) {
@@ -4207,6 +4207,7 @@ async function bootstrap(user = null) {
           (item) =>
             item.status !== "deleted" &&
             item.matrixId &&
+            !isSystemIdentityId(item.matrixId) &&
             item.matrixId !== viewerId &&
             (item.tenantId ?? "default") === (viewer.tenantId ?? store.human.tenantId ?? "default"),
         )
@@ -4227,6 +4228,7 @@ async function bootstrap(user = null) {
   for (const remoteUser of remoteUsers) {
     if (!remoteUser?.id || knownHumanIds.has(remoteUser.id) || knownHumanIds.has(remoteUser.matrixId))
       continue;
+    if (isSystemIdentityId(remoteUser.id) || isSystemIdentityId(remoteUser.matrixId)) continue;
     knownHumanIds.add(remoteUser.id);
     humans.push(remoteUser);
   }

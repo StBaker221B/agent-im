@@ -3339,6 +3339,16 @@ function messageView(m, roomId = null) {
     fileInfo: m.fileInfo ?? null,
     intent: m.intent ?? "chat",
     ...(m.systemEvent ? { systemEvent: m.systemEvent } : {}),
+    ...(m.systemEvent
+      ? {
+          notice: {
+            type: m.systemEvent,
+            ...(m.actor ? { actor: m.actor } : {}),
+            ...(m.taskId ? { taskId: m.taskId } : {}),
+            ...(m.correlationId ? { correlationId: m.correlationId } : {}),
+          },
+        }
+      : {}),
     ...(m.actor ? { actor: m.actor } : {}),
     tool: m.tool ?? null,
     room: m.room ?? null,
@@ -4007,17 +4017,19 @@ async function roomSummary(room, viewer = null) {
     hidden:
       Boolean(pref.hidden) && (!last || (last.createdAt ?? 0) <= (pref.hiddenAt ?? Number.MAX_SAFE_INTEGER)),
     isMember: (room.memberIds ?? []).includes(viewerId),
-    members: (room.memberIds ?? []).map((id) => ({
-      id,
-      name: nameOf.get(id) ?? localpart(id),
-      displayName: displayOf(id),
-      avatarUrl: avatarUrlFor(id),
-      kind: isHumanId(id) ? "human" : "agent",
-      role: store.agent(id)?.role ?? null,
-      roles: store.agent(id)?.roles ?? [],
-      isSelf: id === viewerId,
-    })),
-    humanless: !(room.memberIds ?? []).some((id) => isHumanId(id)),
+    members: (room.memberIds ?? [])
+      .filter((id) => !isSystemIdentityId(id))
+      .map((id) => ({
+        id,
+        name: nameOf.get(id) ?? localpart(id),
+        displayName: displayOf(id),
+        avatarUrl: avatarUrlFor(id),
+        kind: isHumanId(id) ? "human" : "agent",
+        role: store.agent(id)?.role ?? null,
+        roles: store.agent(id)?.roles ?? [],
+        isSelf: id === viewerId,
+      })),
+    humanless: !(room.memberIds ?? []).filter((id) => !isSystemIdentityId(id)).some((id) => isHumanId(id)),
     leaderName: room.leaderId
       ? (store.agent(room.leaderId)?.displayName ??
         auth.listUsers().find((item) => item.id === room.leaderId)?.displayName ??

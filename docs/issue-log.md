@@ -677,3 +677,5 @@
 - **R-HUB-AUTO-01 mesh 暂停/恢复联动（2026-12-24，分支 `feat/hub-mesh-pause`）**：`DecentralizedHost` 新增 `meshSyncPaused`/`pauseMeshSync`/`resumeMeshSync`，暂停时后台 `#kickSync` 与 `startSyncLoop` tick 跳过全量 mesh 同步（手动 `syncNow` 保留）；`app/server.mjs` 新增 `syncMeshPauseForHub`：hub primary 且非 degraded/quarantined 时暂停 mesh 并审计 `hub_auto_mesh_paused`，rollback/shadow/mesh-only/降级时恢复并审计 `hub_auto_mesh_resumed`；在自动 watcher 与手动 cutover/rollback/mode 路由后调用。
 
 - **R-HUB-MODE-01 S/F 迁移状态机与 API（2026-12-24，分支 `feat/hub-migration`）**：新增 `app/hub-migration.mjs`（`HubMigrationCoordinator`）：F→S/S→F 受控阶段 `prepared→frozen→exported→imported→verified→switched`，单写者锁、迁移中拒绝并发、可 fail/rollback（失败/回滚恢复原权威、释放写冻结，switched 后仅允许反向迁移），状态持久化 `hub-migration.json`，审计 `hub_migration_*`；`app/server.mjs` 新增 admin 路由 `GET/POST /api/hub/migration`（begin/advance/fail/rollback）；单测 3/3 通过。实际 Matrix/Tuwunel 数据导出导入仍待接入该状态机。
+
+- **系统通知结构化字段与内部账号隐藏（2026-12-24，分支 `fix/system-notice-fields`）**：`messageView` 为带 `systemEvent` 的消息附加 `notice:{type,actor?,taskId?,correlationId?}` 结构化字段；`roomSummary.members` 过滤内部系统身份 ID（`isSystemIdentityId`），不再出现在房间成员/计数/前端成员列表；横幅 UI 继续按 `notice/systemEvent` 渲染。

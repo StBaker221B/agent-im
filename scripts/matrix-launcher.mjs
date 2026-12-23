@@ -470,16 +470,6 @@ async function main() {
   const existing = readLauncherRuntime();
   if (existing && Number(existing.appPort) === appPort && (await appHealthy(appPort))) {
     log(`Agent IM Matrix is already running at http://127.0.0.1:${appPort}`);
-    writeLauncherRuntime({
-      pid: process.pid,
-      serverPid: child.pid,
-      appPort,
-      matrixPort: runtime.matrixPort,
-      distro,
-      root,
-      dataDir,
-      startedAt: new Date().toISOString(),
-    });
     if (process.env.AGENT_IM_OPEN_BROWSER !== "0") {
       spawn("cmd.exe", ["/c", "start", "", `http://127.0.0.1:${appPort}`], {
         detached: true,
@@ -532,6 +522,16 @@ async function main() {
       AGENT_IM_WEB_DIST: join(root, "web", "dist"),
       ...federationEnv,
     },
+  });
+  writeLauncherRuntime({
+    pid: process.pid,
+    serverPid: child.pid,
+    appPort,
+    matrixPort: runtime.matrixPort,
+    distro,
+    root,
+    dataDir,
+    startedAt: new Date().toISOString(),
   });
   if (process.env.AGENT_IM_OPEN_BROWSER !== "0") {
     setTimeout(() => {

@@ -1,0 +1,501 @@
+{
+  "generatedAt": "2026-12-23T11:27:22.287Z",
+  "scales": [
+    10,
+    50,
+    100,
+    200,
+    500,
+    1000,
+    5000
+  ],
+  "eventsPerEdge": 10,
+  "realUpTo": 200,
+  "measurements": [
+    {
+      "edges": 10,
+      "eventsPerEdge": 10,
+      "kind": "real",
+      "hubMetrics": {
+        "mode": "hub-control-plane-real",
+        "edges": 10,
+        "eventsPerEdge": 10,
+        "totalEvents": 100,
+        "pushMs": 231.59,
+        "pullMs": 658.55,
+        "latencyMs": {
+          "p50": 16.64,
+          "p95": 23.96,
+          "p99": 26.48,
+          "max": 26.48,
+          "samples": 50
+        },
+        "memoryRssMb": 101.1,
+        "heapUsedMb": 17.4,
+        "hubStateBytes": 148551,
+        "source": "real"
+      },
+      "model": {
+        "edges": 10,
+        "eventsPerEdge": 10,
+        "requestCostMsAssumption": 16.64,
+        "hub": {
+          "controlPlaneRequestsPerCycle": 20,
+          "payloadCopiesPerCycle": 1000,
+          "storageCopies": 10,
+          "edgeConnections": 1,
+          "edgeOutboundCopies": 10,
+          "estimatedCycleMs": 332.8
+        },
+        "mesh": {
+          "controlPlaneRequestsPerCycle": 90,
+          "payloadCopiesPerCycle": 900,
+          "storageCopies": 1000,
+          "edgeConnections": 9,
+          "edgeOutboundCopies": 90,
+          "estimatedCycleMs": 1497.6
+        },
+        "ratioMeshOverHub": {
+          "requests": 4.5,
+          "edgeOutboundCopies": 9,
+          "edgeStorageCopies": 100,
+          "connections": 9
+        },
+        "room": {
+          "S": {
+            "storageCopies": 100,
+            "networkCopies": 900,
+            "edgeTuwunelProcesses": 0,
+            "hubStorageCopies": 100
+          },
+          "F": {
+            "storageCopies": 1000,
+            "networkCopies": 900,
+            "edgeTuwunelProcesses": 10,
+            "hubStorageCopies": 0
+          },
+          "storageRatioFOverS": 10
+        }
+      }
+    },
+    {
+      "edges": 50,
+      "eventsPerEdge": 10,
+      "kind": "real",
+      "hubMetrics": {
+        "mode": "hub-control-plane-real",
+        "edges": 50,
+        "eventsPerEdge": 10,
+        "totalEvents": 500,
+        "pushMs": 1489.37,
+        "pullMs": 4597.02,
+        "latencyMs": {
+          "p50": 22.55,
+          "p95": 33.88,
+          "p99": 39.93,
+          "max": 47.76,
+          "samples": 250
+        },
+        "memoryRssMb": 185.7,
+        "heapUsedMb": 73.5,
+        "hubStateBytes": 744191,
+        "source": "real"
+      },
+      "model": {
+        "edges": 50,
+        "eventsPerEdge": 10,
+        "requestCostMsAssumption": 22.55,
+        "hub": {
+          "controlPlaneRequestsPerCycle": 100,
+          "payloadCopiesPerCycle": 25000,
+          "storageCopies": 50,
+          "edgeConnections": 1,
+          "edgeOutboundCopies": 10,
+          "estimatedCycleMs": 2255
+        },
+        "mesh": {
+          "controlPlaneRequestsPerCycle": 2450,
+          "payloadCopiesPerCycle": 24500,
+          "storageCopies": 25000,
+          "edgeConnections": 49,
+          "edgeOutboundCopies": 490,
+          "estimatedCycleMs": 55247.5
+        },
+        "ratioMeshOverHub": {
+          "requests": 24.5,
+          "edgeOutboundCopies": 49,
+          "edgeStorageCopies": 500,
+          "connections": 49
+        },
+        "room": {
+          "S": {
+            "storageCopies": 500,
+            "networkCopies": 24500,
+            "edgeTuwunelProcesses": 0,
+            "hubStorageCopies": 500
+          },
+          "F": {
+            "storageCopies": 25000,
+            "networkCopies": 24500,
+            "edgeTuwunelProcesses": 50,
+            "hubStorageCopies": 0
+          },
+          "storageRatioFOverS": 50
+        }
+      }
+    },
+    {
+      "edges": 100,
+      "eventsPerEdge": 10,
+      "kind": "real",
+      "hubMetrics": {
+        "mode": "hub-control-plane-real",
+        "edges": 100,
+        "eventsPerEdge": 10,
+        "totalEvents": 1000,
+        "pushMs": 4727.69,
+        "pullMs": 14746.36,
+        "latencyMs": {
+          "p50": 33.99,
+          "p95": 66.51,
+          "p99": 73.93,
+          "max": 95.66,
+          "samples": 500
+        },
+        "memoryRssMb": 264.8,
+        "heapUsedMb": 91.8,
+        "hubStateBytes": 1496964,
+        "source": "real"
+      },
+      "model": {
+        "edges": 100,
+        "eventsPerEdge": 10,
+        "requestCostMsAssumption": 33.99,
+        "hub": {
+          "controlPlaneRequestsPerCycle": 200,
+          "payloadCopiesPerCycle": 100000,
+          "storageCopies": 100,
+          "edgeConnections": 1,
+          "edgeOutboundCopies": 10,
+          "estimatedCycleMs": 6798
+        },
+        "mesh": {
+          "controlPlaneRequestsPerCycle": 9900,
+          "payloadCopiesPerCycle": 99000,
+          "storageCopies": 100000,
+          "edgeConnections": 99,
+          "edgeOutboundCopies": 990,
+          "estimatedCycleMs": 336501
+        },
+        "ratioMeshOverHub": {
+          "requests": 49.5,
+          "edgeOutboundCopies": 99,
+          "edgeStorageCopies": 1000,
+          "connections": 99
+        },
+        "room": {
+          "S": {
+            "storageCopies": 1000,
+            "networkCopies": 99000,
+            "edgeTuwunelProcesses": 0,
+            "hubStorageCopies": 1000
+          },
+          "F": {
+            "storageCopies": 100000,
+            "networkCopies": 99000,
+            "edgeTuwunelProcesses": 100,
+            "hubStorageCopies": 0
+          },
+          "storageRatioFOverS": 100
+        }
+      }
+    },
+    {
+      "edges": 200,
+      "eventsPerEdge": 10,
+      "kind": "real",
+      "hubMetrics": {
+        "mode": "hub-control-plane-real",
+        "edges": 200,
+        "eventsPerEdge": 10,
+        "totalEvents": 2000,
+        "pushMs": 19646,
+        "pullMs": 56040.22,
+        "latencyMs": {
+          "p50": 57.07,
+          "p95": 173.29,
+          "p99": 189.39,
+          "max": 209.09,
+          "samples": 1000
+        },
+        "memoryRssMb": 516.3,
+        "heapUsedMb": 351.9,
+        "hubStateBytes": 3036600,
+        "source": "real"
+      },
+      "model": {
+        "edges": 200,
+        "eventsPerEdge": 10,
+        "requestCostMsAssumption": 57.07,
+        "hub": {
+          "controlPlaneRequestsPerCycle": 400,
+          "payloadCopiesPerCycle": 400000,
+          "storageCopies": 200,
+          "edgeConnections": 1,
+          "edgeOutboundCopies": 10,
+          "estimatedCycleMs": 22828
+        },
+        "mesh": {
+          "controlPlaneRequestsPerCycle": 39800,
+          "payloadCopiesPerCycle": 398000,
+          "storageCopies": 400000,
+          "edgeConnections": 199,
+          "edgeOutboundCopies": 1990,
+          "estimatedCycleMs": 2271386
+        },
+        "ratioMeshOverHub": {
+          "requests": 99.5,
+          "edgeOutboundCopies": 199,
+          "edgeStorageCopies": 2000,
+          "connections": 199
+        },
+        "room": {
+          "S": {
+            "storageCopies": 2000,
+            "networkCopies": 398000,
+            "edgeTuwunelProcesses": 0,
+            "hubStorageCopies": 2000
+          },
+          "F": {
+            "storageCopies": 400000,
+            "networkCopies": 398000,
+            "edgeTuwunelProcesses": 200,
+            "hubStorageCopies": 0
+          },
+          "storageRatioFOverS": 200
+        }
+      }
+    },
+    {
+      "edges": 500,
+      "eventsPerEdge": 10,
+      "kind": "modeled",
+      "hubMetrics": {
+        "mode": "hub-control-plane-modeled",
+        "edges": 500,
+        "eventsPerEdge": 10,
+        "totalEvents": 5000,
+        "pushMs": 49115,
+        "pullMs": 140100.55,
+        "latencyMs": {
+          "p50": 66.94,
+          "p95": 203.26,
+          "p99": 222.14,
+          "modeled": true
+        },
+        "memoryRssMb": 826.1,
+        "heapUsedMb": 879.8,
+        "hubStateBytes": 7591500,
+        "source": "modeled-from-largest-real"
+      },
+      "model": {
+        "edges": 500,
+        "eventsPerEdge": 10,
+        "requestCostMsAssumption": 57.07,
+        "hub": {
+          "controlPlaneRequestsPerCycle": 1000,
+          "payloadCopiesPerCycle": 2500000,
+          "storageCopies": 500,
+          "edgeConnections": 1,
+          "edgeOutboundCopies": 10,
+          "estimatedCycleMs": 57070
+        },
+        "mesh": {
+          "controlPlaneRequestsPerCycle": 249500,
+          "payloadCopiesPerCycle": 2495000,
+          "storageCopies": 2500000,
+          "edgeConnections": 499,
+          "edgeOutboundCopies": 4990,
+          "estimatedCycleMs": 14238965
+        },
+        "ratioMeshOverHub": {
+          "requests": 249.5,
+          "edgeOutboundCopies": 499,
+          "edgeStorageCopies": 5000,
+          "connections": 499
+        },
+        "room": {
+          "S": {
+            "storageCopies": 5000,
+            "networkCopies": 2495000,
+            "edgeTuwunelProcesses": 0,
+            "hubStorageCopies": 5000
+          },
+          "F": {
+            "storageCopies": 2500000,
+            "networkCopies": 2495000,
+            "edgeTuwunelProcesses": 500,
+            "hubStorageCopies": 0
+          },
+          "storageRatioFOverS": 500
+        }
+      }
+    },
+    {
+      "edges": 1000,
+      "eventsPerEdge": 10,
+      "kind": "modeled",
+      "hubMetrics": {
+        "mode": "hub-control-plane-modeled",
+        "edges": 1000,
+        "eventsPerEdge": 10,
+        "totalEvents": 10000,
+        "pushMs": 98230,
+        "pullMs": 280201.1,
+        "latencyMs": {
+          "p50": 74.41,
+          "p95": 225.93,
+          "p99": 246.92,
+          "modeled": true
+        },
+        "memoryRssMb": 1342.4,
+        "heapUsedMb": 1759.5,
+        "hubStateBytes": 15183000,
+        "source": "modeled-from-largest-real"
+      },
+      "model": {
+        "edges": 1000,
+        "eventsPerEdge": 10,
+        "requestCostMsAssumption": 57.07,
+        "hub": {
+          "controlPlaneRequestsPerCycle": 2000,
+          "payloadCopiesPerCycle": 10000000,
+          "storageCopies": 1000,
+          "edgeConnections": 1,
+          "edgeOutboundCopies": 10,
+          "estimatedCycleMs": 114140
+        },
+        "mesh": {
+          "controlPlaneRequestsPerCycle": 999000,
+          "payloadCopiesPerCycle": 9990000,
+          "storageCopies": 10000000,
+          "edgeConnections": 999,
+          "edgeOutboundCopies": 9990,
+          "estimatedCycleMs": 57012930
+        },
+        "ratioMeshOverHub": {
+          "requests": 499.5,
+          "edgeOutboundCopies": 999,
+          "edgeStorageCopies": 10000,
+          "connections": 999
+        },
+        "room": {
+          "S": {
+            "storageCopies": 10000,
+            "networkCopies": 9990000,
+            "edgeTuwunelProcesses": 0,
+            "hubStorageCopies": 10000
+          },
+          "F": {
+            "storageCopies": 10000000,
+            "networkCopies": 9990000,
+            "edgeTuwunelProcesses": 1000,
+            "hubStorageCopies": 0
+          },
+          "storageRatioFOverS": 1000
+        }
+      }
+    },
+    {
+      "edges": 5000,
+      "eventsPerEdge": 10,
+      "kind": "modeled",
+      "hubMetrics": {
+        "mode": "hub-control-plane-modeled",
+        "edges": 5000,
+        "eventsPerEdge": 10,
+        "totalEvents": 50000,
+        "pushMs": 491150,
+        "pullMs": 1401005.5,
+        "latencyMs": {
+          "p50": 91.74,
+          "p95": 278.57,
+          "p99": 304.45,
+          "modeled": true
+        },
+        "memoryRssMb": 5472.8,
+        "heapUsedMb": 8797.5,
+        "hubStateBytes": 75915000,
+        "source": "modeled-from-largest-real"
+      },
+      "model": {
+        "edges": 5000,
+        "eventsPerEdge": 10,
+        "requestCostMsAssumption": 57.07,
+        "hub": {
+          "controlPlaneRequestsPerCycle": 10000,
+          "payloadCopiesPerCycle": 250000000,
+          "storageCopies": 5000,
+          "edgeConnections": 1,
+          "edgeOutboundCopies": 10,
+          "estimatedCycleMs": 570700
+        },
+        "mesh": {
+          "controlPlaneRequestsPerCycle": 24995000,
+          "payloadCopiesPerCycle": 249950000,
+          "storageCopies": 250000000,
+          "edgeConnections": 4999,
+          "edgeOutboundCopies": 49990,
+          "estimatedCycleMs": 1426464650
+        },
+        "ratioMeshOverHub": {
+          "requests": 2499.5,
+          "edgeOutboundCopies": 4999,
+          "edgeStorageCopies": 50000,
+          "connections": 4999
+        },
+        "room": {
+          "S": {
+            "storageCopies": 50000,
+            "networkCopies": 249950000,
+            "edgeTuwunelProcesses": 0,
+            "hubStorageCopies": 50000
+          },
+          "F": {
+            "storageCopies": 250000000,
+            "networkCopies": 249950000,
+            "edgeTuwunelProcesses": 5000,
+            "hubStorageCopies": 0
+          },
+          "storageRatioFOverS": 5000
+        }
+      }
+    }
+  ],
+  "realLargest": {
+    "mode": "hub-control-plane-real",
+    "edges": 200,
+    "eventsPerEdge": 10,
+    "totalEvents": 2000,
+    "pushMs": 19646,
+    "pullMs": 56040.22,
+    "latencyMs": {
+      "p50": 57.07,
+      "p95": 173.29,
+      "p99": 189.39,
+      "max": 209.09,
+      "samples": 1000
+    },
+    "memoryRssMb": 516.3,
+    "heapUsedMb": 351.9,
+    "hubStateBytes": 3036600,
+    "source": "real"
+  },
+  "conclusion": {
+    "controlPlane": "Hub reduces per-edge sync connections from N-1 to 1, sync requests from N(N-1) to 2N and per-edge ledger storage from N*E to 1 copy; total delivered payload to all nodes stays O(N²) because every node still receives every event, so hub moves bandwidth/CPU to a central server and requires hub capacity/HA at large N.",
+    "smallScale": "At 10–50 nodes mesh is simple and avoids the extra hop; hub overhead is modest and already reduces edge connections/requests/storage.",
+    "largeScale": "At 500–5000 nodes mesh full sync becomes O(N²) requests/connections/storage per node; hub control plane is necessary, but a single hub still serves O(N²) payload/egress and becomes the bottleneck. At thousands of nodes use multi-level hubs/shards or scope-limited rooms.",
+    "modes": "S reduces edge storage/Tuwunel footprint by ~N²/N = N× vs F (one shared HS copy vs every participant homeserver storing a copy) and removes N local Tuwunel processes, at the cost of central hub storage/CPU/plaintext and hub-offline room dependency; F distributes storage/CPU and preserves local autonomy but costs N local Tuwunel instances and N× room storage. For large low-sensitivity orgs S is the lower-edge-cost default candidate; for small/high-sovereignty/offline branches F is preferable.",
+    "caveat": "Real numbers are measured for hub control-plane only on loopback up to realUpTo edges; scales above are modeled topology extrapolation, not full-stack Tuwunel/Matrix room federation tests. Validate final S/F with real homeservers before fixing defaults."
+  }
+}

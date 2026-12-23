@@ -400,12 +400,21 @@ export default function ChatView({
     .map((id) => memberById.get(id))
     .filter((member) => member?.kind === "agent");
   // Bus mode has no floor: parallel agents show up as thinking/working states.
-  const thinkingMembers = Object.entries(activity?.states ?? {})
-    .filter(
-      ([id, state]) =>
-        (state === "thinking" || state === "working") && id !== activity?.floor && memberById.has(id),
-    )
-    .map(([id]) => memberById.get(id));
+  // Remote agents' activity arrives over SSE only (no local engine floor), so
+  // treat live.active entries as thinking members as well.
+  const thinkingById = new Map(
+    Object.entries(activity?.states ?? {})
+      .filter(
+        ([id, state]) =>
+          (state === "thinking" || state === "working") && id !== activity?.floor && memberById.has(id),
+      )
+      .map(([id]) => [id, memberById.get(id)]),
+  );
+  for (const item of Object.values(live ?? {})) {
+    if (item?.roomId !== room?.id || !item.active || !memberById.has(item.agentId)) continue;
+    if (!thinkingById.has(item.agentId)) thinkingById.set(item.agentId, memberById.get(item.agentId));
+  }
+  const thinkingMembers = [...thinkingById.values()];
   const pendingDecisions = useMemo(
     () =>
       filterPendingDecisions(messages, {
@@ -455,7 +464,9 @@ export default function ChatView({
     [members, human.id],
   );
   const liveAgents = Object.values(live ?? {}).filter((item) => {
-    if (item.roomId !== room?.id || (!item.text && !item.tools?.length)) return false;
+    if (item.roomId !== room?.id) return false;
+    // Remote live events may only report active state before any tool/text.
+    if (!item.text && !item.tools?.length && !item.active) return false;
     // The finalized message lands through polling; drop the duplicate stream
     // bubble as soon as a message from this turn is visible.
     if (item.startedAt) {
@@ -1775,12 +1786,14 @@ export default function ChatView({
                       <span className="live-cursor" aria-hidden="true" />
                     </div>
                   ) : null}
-                  {lastTool && (
+                  {lastTool ? (
                     <div className="live-tools">
                       正在使用 {lastTool.name}
                       {detail ? ` · ${String(detail).slice(0, 90)}` : ""}
                     </div>
-                  )}
+                  ) : !item.text ? (
+                    <div className="live-tools">{item.active ? "正在思考…" : "刚输出"}</div>
+                  ) : null}
                   {lastTool?.output ? (
                     <pre className="live-tool-output">{String(lastTool.output).slice(0, 1200)}</pre>
                   ) : null}

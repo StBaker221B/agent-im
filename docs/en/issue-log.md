@@ -677,3 +677,5 @@
 - **Structured system notice fields and internal-account hiding (2026-12-24, branch `fix/system-notice-fields`)**: `messageView` adds structured `notice:{type,actor?,taskId?,correlationId?}` for messages with `systemEvent`; `roomSummary.members` filters internal system identity IDs (`isSystemIdentityId`) from room members/counts/UI member lists; banner UI continues to render from `notice/systemEvent`.
 
 - **Hub org bootstrap endpoint (2026-12-24, branch `feat/hub-bootstrap`)**: `app/hub-server.mjs` adds hub-admin-authenticated `POST /api/hub/v1/org/bootstrap`: accepts organization ledger events, validates with `reduceOrg` and requires active `org.hub.set` pointing to this hubId/identity publicKey, stores into hub ledger cache and audits `hub_org_bootstrap` (counts/result only).
+
+- **One-time hub join invite store (2026-12-24, branch `feat/hub-invites`)**: new `app/hub-invites.mjs` (`HubInviteStore`): org admin creates one-time inviteId+code (plaintext returned once; only hash persisted), TTL capped at 30 days, redacted list, verify checks orgId/revoked/used/expired/constant-time hash, accept marks single-use, revoke; `app/test/hub-invites.test.mjs` passes.

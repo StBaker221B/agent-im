@@ -681,3 +681,5 @@
 - **系统通知结构化字段与内部账号隐藏（2026-12-24，分支 `fix/system-notice-fields`）**：`messageView` 为带 `systemEvent` 的消息附加 `notice:{type,actor?,taskId?,correlationId?}` 结构化字段；`roomSummary.members` 过滤内部系统身份 ID（`isSystemIdentityId`），不再出现在房间成员/计数/前端成员列表；横幅 UI 继续按 `notice/systemEvent` 渲染。
 
 - **Hub org bootstrap 接口（2026-12-24，分支 `feat/hub-bootstrap`）**：`app/hub-server.mjs` 新增 hub admin 鉴权 `POST /api/hub/v1/org/bootstrap`：接收组织账本事件，`reduceOrg` 校验且要求 active `org.hub.set` 指向当前 hubId/identity publicKey，写入 hub ledger 缓存并审计 `hub_org_bootstrap`（仅计数/结果）。
+
+- **Hub 一次性加入邀请存储（2026-12-24，分支 `feat/hub-invites`）**：新增 `app/hub-invites.mjs`（`HubInviteStore`）：组织 admin 创建一次性 inviteId+code（只返回一次明文，落盘仅存 hash）、TTL 上限 30 天、list 脱敏、verify 校验 orgId/撤销/使用/过期/常量时间 hash、accept 单次使用、revoke；新增 `app/test/hub-invites.test.mjs` 测试通过。

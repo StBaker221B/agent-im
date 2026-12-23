@@ -337,6 +337,8 @@ export class DecentralizedHost {
     this.discovery = null;
     this.syncTimer = null;
     this.syncInFlight = false;
+    this.meshSyncPaused = false;
+    this.meshSyncPauseReason = null;
     this.closed = false;
     this.lastSync = null;
     this.discoveredPeers = new Map();
@@ -2700,8 +2702,18 @@ export class DecentralizedHost {
     return [...targets];
   }
 
+  pauseMeshSync(reason = "hub_primary") {
+    this.meshSyncPaused = true;
+    this.meshSyncPauseReason = String(reason ?? "hub_primary").slice(0, 120);
+  }
+
+  resumeMeshSync() {
+    this.meshSyncPaused = false;
+    this.meshSyncPauseReason = null;
+  }
+
   #kickSync() {
-    if (!this.syncTimer) return;
+    if (!this.syncTimer || this.meshSyncPaused) return;
     if (this.syncKickTimer) return;
     this.syncKickTimer = setTimeout(async () => {
       this.syncKickTimer = null;
@@ -2743,7 +2755,7 @@ export class DecentralizedHost {
   startSyncLoop({ intervalMs = 2000 } = {}) {
     if (this.syncTimer) return;
     const tick = async () => {
-      if (this.syncInFlight) return;
+      if (this.syncInFlight || this.meshSyncPaused) return;
       this.syncInFlight = true;
       try {
         await this.syncNow();

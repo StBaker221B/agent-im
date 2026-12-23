@@ -12740,11 +12740,13 @@ async function handleApi(req, res, url) {
           confirm: body?.confirm !== false,
           force: Boolean(body?.force),
         });
+        syncMeshPauseForHub();
         return json(res, 200, result);
       }
       if (req.method === "POST" && hubPath === "rollback") {
         const body = await readBody(req);
         const result = await hubClient.rollback({ reason: body?.reason || "admin" });
+        syncMeshPauseForHub();
         return json(res, 200, result);
       }
       if (req.method === "POST" && hubPath === "mode") {
@@ -12756,6 +12758,7 @@ async function handleApi(req, res, url) {
         else if (mode === "primary")
           result = await hubClient.cutover({ confirm: true, force: Boolean(body?.force) });
         else return json(res, 400, { error: "invalid hub mode", code: "invalid_hub_mode" });
+        syncMeshPauseForHub();
         return json(res, 200, result);
       }
       if (req.method === "POST" && hubPath === "anchor") {
@@ -18180,6 +18183,24 @@ async function initHubClient() {
   }
 }
 
+function syncMeshPauseForHub() {
+  if (!orgHost) return;
+  const hubPrimary = Boolean(
+    hubClient &&
+    hubClient.link &&
+    hubClient.mode === "primary" &&
+    !hubClient.status().degraded &&
+    !hubClient.status().quarantined,
+  );
+  if (hubPrimary && !orgHost.meshSyncPaused) {
+    orgHost.pauseMeshSync?.("hub_primary");
+    writeAudit({ kind: "hub_auto_mesh_paused", hubId: hubClient.hubId, result: "ok" });
+  } else if (!hubPrimary && orgHost.meshSyncPaused) {
+    orgHost.resumeMeshSync?.();
+    writeAudit({ kind: "hub_auto_mesh_resumed", hubId: hubClient?.hubId ?? null, result: "ok" });
+  }
+}
+
 let hubAutoAdoptBusy = false;
 let hubAutoAdoptTimer = null;
 async function autoAdoptHubTick() {
@@ -18238,6 +18259,7 @@ async function autoAdoptHubTick() {
         }
       }
     }
+    syncMeshPauseForHub();
   } catch (err) {
     const code = err?.code || String(err?.message ?? "hub_auto_adopt_failed").slice(0, 120);
     if (hubClientError !== code) {
@@ -18250,6 +18272,7 @@ async function autoAdoptHubTick() {
       }
     }
   } finally {
+    syncMeshPauseForHub();
     hubAutoAdoptBusy = false;
   }
 }

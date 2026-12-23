@@ -1689,10 +1689,12 @@ function relayLiveEvent(event) {
         signal: AbortSignal.timeout(2000),
       })
       .then((res) => {
-        if (compact.type === "turn_start") log(`[live-relay] peer ${peer.hostId.slice(0, 10)} status=${res.status}`);
+        if (compact.type === "turn_start")
+          log(`[live-relay] peer ${peer.hostId.slice(0, 10)} status=${res.status}`);
       })
       .catch((err) => {
-        if (compact.type === "turn_start") log(`[live-relay] peer ${peer.hostId.slice(0, 10)} failed: ${err.message}`);
+        if (compact.type === "turn_start")
+          log(`[live-relay] peer ${peer.hostId.slice(0, 10)} failed: ${err.message}`);
       });
   }
 }
@@ -1715,17 +1717,22 @@ async function handleOrgLiveRequest({ rawBody, senderHostId }) {
     matrixServerName: sender.matrixServerName,
   });
   if (!event) {
-    log(`[live-relay] reject invalid sender=${senderHostId} server=${sender.matrixServerName} bodyType=${body?.type}`);
+    log(
+      `[live-relay] reject invalid sender=${senderHostId} server=${sender.matrixServerName} bodyType=${body?.type}`,
+    );
     return;
   }
   const members = liveRoomMemberIds(event.roomId);
   if (!members.includes(event.agentId)) {
     if (event.type === "turn_start") {
-      log(`[live-relay] skip not-member room=${event.roomId} agent=${event.agentId} members=${members.length}`);
+      log(
+        `[live-relay] skip not-member room=${event.roomId} agent=${event.agentId} members=${members.length}`,
+      );
     }
     return;
   }
-  if (event.type === "turn_start") log(`[live-relay] received type=${event.type} room=${event.roomId} agent=${event.agentId}`);
+  if (event.type === "turn_start")
+    log(`[live-relay] received type=${event.type} room=${event.roomId} agent=${event.agentId}`);
   broadcastLive(event);
 }
 

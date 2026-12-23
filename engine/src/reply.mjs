@@ -266,7 +266,7 @@ export function buildAgentPrompt(envelope) {
   const inviteLine =
     "If an agent you need is not in this room yet, reply with a line: INVITE: @agent <reason>. Any room member may invite a visible agent in the same tenant.";
   const assignLine =
-    "To assign a concrete next step to another agent, reply with a line: ASSIGN: @agent <task title> | <optional due note> | <optional dependsOn=task-a,task-b>. This creates a task and dispatches it immediately; the due is a note only and never delays dispatch. Dependencies must be done first. Do not only list next steps in prose; prose does not wake anyone.";
+    "To assign a next step to another AGENT, reply: ASSIGN: @agent <title> | <optional due> | dependsOn=a,b. Creates an agent-owned task and dispatches now (due is a note only; dependencies first). NEVER ASSIGN a human member: they cannot own tasks or reply, so it stays unfinished; report/ask acceptance from humans via a normal @mention or ASK_HUMAN/DECISION. Prose next steps do not wake agents.";
   const claimLine =
     "To claim a ready task: CLAIM: <taskId>; to release your claim: RELEASE: <taskId>. RELEASE never deletes tasks; an unclaimed/removed task is a no-op. The workbench cancels/deletes mistaken tasks.";
   // Only mention the internal sender when the envelope actually carries one, so

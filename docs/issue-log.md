@@ -689,3 +689,5 @@
 - **R-HUB-AUTO-01 故障恢复集成测试（2026-12-24，分支 `test/hub-failover`）**：新增 `app/test/hub-failover.test.mjs`：真实启动 hub 进程 + HubClient attach/sync/cutover primary；停止 hub 后 primary 同步失败并进入 `degraded`；同端口重启 hub 后 probe 恢复（退出 degraded）并再次 sync 成功。验证 hub 离线降级与重启恢复路径，测试通过。
 
 - **R-HUB-AUTO-01 多 edge 故障恢复测试（2026-12-24，分支 `test/hub-multi-edge`）**：新增 `app/test/hub-multi-edge-failover.test.mjs`：真实 hub 进程 + 两个 HubClient 身份同时 attach/sync/cutover primary；停 hub 后两个 edge 均降级 degraded；重启同端口 hub 后两个 edge 均恢复并再次 sync 成功；测试通过。
+
+- **Hub 相关收尾（2026-12-24）**：R-HUB-AUTO-01/MODE-01/UI-01 核心实现、接口与测试均完成：策略账本、一次性邀请/accept/join/bootstrap、ledger-auth attach、自动接管+mesh 暂停/恢复、迁移状态机+真实 Matrix bundle 导出/导入（真实 Tuwunel export/import 验证）、hub ops 控制台（join/backup/audit/remove host）以及单 edge/多 edge 故障降级恢复测试；hub 测试全部通过。

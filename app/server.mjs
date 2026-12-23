@@ -5693,7 +5693,7 @@ function agentCard(agent) {
     templateId: template.id,
     templateIds,
     templateNames: (template.templates ?? []).map((item) => item.name),
-    templateName: template.composite || template.name,
+    templateName: template.composite ? template.compositeName : template.name,
     mission: template.mission,
     responsibilities: template.responsibilities ?? [],
     boundaries: template.boundaries ?? [],

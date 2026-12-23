@@ -42,9 +42,36 @@ function writeLauncherRuntime(patch) {
   );
 }
 
+function commandLineForPid(pid) {
+  try {
+    if (process.platform === "win32") {
+      const probe = spawnSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}" -ErrorAction SilentlyContinue).CommandLine`,
+        ],
+        { encoding: "utf8", windowsHide: true, timeout: 5000 },
+      );
+      return String(probe.stdout ?? "").trim();
+    }
+    return readFileSync(`/proc/${Number(pid)}/cmdline`, "utf8").replace(/\0/g, " ");
+  } catch {
+    return "";
+  }
+}
+
+function pidLooksLikeAgentIm(pid) {
+  const cmd = commandLineForPid(pid);
+  if (!cmd) return false;
+  return /server\.mjs|matrix-launcher\.mjs|agent-im/i.test(cmd);
+}
+
 function killPid(pid) {
   const value = Number(pid);
   if (!Number.isInteger(value) || value <= 0 || value === process.pid) return false;
+  if (!pidLooksLikeAgentIm(value)) return false;
   try {
     if (process.platform === "win32") {
       spawnSync("taskkill.exe", ["/PID", String(value), "/T", "/F"], {

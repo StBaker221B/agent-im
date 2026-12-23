@@ -3744,3 +3744,33 @@ test("self-check signals use per-room watermarks and skip paused rooms", async (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("agent outbound @human mentions include human room members", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-human-mention-"));
+  let built = null;
+  try {
+    const OTHER_HUMAN = "@other-human:fake";
+    built = await setup(dir, { mockReply: () => "@other-human 请确认第 5/6 项" });
+    built.bus.users.set(OTHER_HUMAN, { id: OTHER_HUMAN, kind: "human" });
+    built.bus.rooms.get(GROUP).members.push(OTHER_HUMAN);
+    await built.gateway.start();
+    await waitFor(() => built.engine.rooms.has(GROUP), "room ensured");
+    await waitFor(() => built.engine.rooms.get(GROUP)?.members.includes(OTHER_HUMAN), "human member synced");
+    await built.bus
+      .clientFor(HUMAN)
+      .send(GROUP, { text: "@claude-dev 请回复并通知其他人类", mentions: [CLAUDE] });
+    await waitFor(
+      () => built.bus.events.some((ev) => ev.sender === CLAUDE && ev.text.includes("@other-human")),
+      "agent reply",
+    );
+    const reply = built.bus.events.find((ev) => ev.sender === CLAUDE && ev.text.includes("@other-human"));
+    assert.ok(
+      reply.mentions.includes(OTHER_HUMAN),
+      `expected outbound m.mentions to include ${OTHER_HUMAN}, got ${JSON.stringify(reply.mentions)}`,
+    );
+  } finally {
+    await built?.gateway?.stop?.().catch(() => {});
+    await built?.bus?.close?.().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -687,3 +687,5 @@
 - **R-HUB-AUTO-01 multi-edge failover test (2026-12-24, branch `test/hub-multi-edge`)**: new `app/test/hub-multi-edge-failover.test.mjs`: real hub process + two HubClient identities both attach/sync/cutover primary; after hub stop both edges degrade; after hub restart on same port both edges recover and sync succeeds; test passes.
 
 - **Hub closure (2026-12-24)**: R-HUB-AUTO-01/MODE-01/UI-01 core implementation, APIs and tests completed: policy ledger, one-time invite/accept/join/bootstrap, ledger-auth attach, auto-adoption + mesh pause/resume, migration state machine + real Matrix bundle export/import (verified on real Tuwunel export/import), hub ops console (join/backup/audit/remove host), and single/multi-edge outage degrade-recovery tests; all hub tests pass.
+
+- **Hub join/bootstrap endpoint integration test (2026-12-24, branch `test/hub-join-api`)**: new `app/test/hub-join-api.test.mjs`: real hub process + real org ledger events; unauthorized `/api/hub/v1/org/bootstrap` rejected 401, hub admin bootstrap succeeds; `/api/hub/v1/join` succeeds via mock edge invite-accept returning ledger events; test passes.

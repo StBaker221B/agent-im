@@ -162,7 +162,6 @@ import {
   planAncestorRollup,
   planChildOwner,
   planManualDone,
-  planParentAuthorization,
   planParentLink,
   planRoomArchiveSafety,
   planClaimSubmit,
@@ -1598,13 +1597,26 @@ function observeAgentEvent(event) {
 
 const liveEventBuffer = new LiveEventBuffer({ limit: 200 });
 
+function liveRoomMemberIds(roomId) {
+  const stored = store.room(roomId);
+  if (Array.isArray(stored?.memberIds) && stored.memberIds.length) return stored.memberIds;
+  const engineMembers = host?.engine?.rooms?.get?.(roomId)?.members;
+  return Array.isArray(engineMembers) ? engineMembers : [];
+}
+
 function canSendLive(client, event) {
   if (!authEnabled) return true;
   if (client.token && !auth.verify(client.token)) return false;
   if (client.user) {
     if (event.roomId) {
       const room = store.room(event.roomId);
-      if (!room || !canAccessRoom(client.user, room)) return false;
+      if (room) {
+        if (!canAccessRoom(client.user, room)) return false;
+      } else {
+        const members = liveRoomMemberIds(event.roomId);
+        const userIds = [client.user.matrixId, client.user.id].filter(Boolean);
+        if (!members.length || !userIds.some((id) => members.includes(id))) return false;
+      }
     }
     if (event.agentId && !event.remote) {
       const agent = store.agent(event.agentId);
@@ -1644,10 +1656,13 @@ function relayLiveEvent(event) {
   if (!orgHost) return;
   const compact = compactLiveEvent(event);
   if (!compact || !liveRelayThrottle.shouldSend(compact)) return;
-  const room = store.room(compact.roomId);
-  if (!room) return;
+  const memberIds = liveRoomMemberIds(compact.roomId);
+  if (!memberIds.length) {
+    if (compact.type === "turn_start") log(`[live-relay] skip no room members room=${compact.roomId}`);
+    return;
+  }
   const domains = new Set(
-    (room.memberIds ?? [])
+    memberIds
       .filter((id) => String(id).startsWith("@") && String(id).includes(":"))
       .map((id) =>
         String(id)
@@ -1656,7 +1671,15 @@ function relayLiveEvent(event) {
       ),
   );
   const selfId = orgHost.hostId;
-  for (const peer of orgHost.sharedHosts()) {
+  const peers = orgHost.sharedHosts();
+  if (compact.type === "turn_start") {
+    log(
+      `[live-relay] send type=${compact.type} room=${compact.roomId} agent=${compact.agentId} members=${memberIds.length} domains=${[...domains].join(",")} peers=${peers
+        .map((peer) => `${peer.hostId.slice(0, 10)}:${peer.matrixServerName}`)
+        .join(",")}`,
+    );
+  }
+  for (const peer of peers) {
     if (!peer?.hostId || peer.hostId === selfId) continue;
     const domain = String(peer.matrixServerName ?? "").toLowerCase();
     if (!domain || !domains.has(domain)) continue;
@@ -1665,7 +1688,14 @@ function relayLiveEvent(event) {
         body: compact,
         signal: AbortSignal.timeout(2000),
       })
-      .catch(() => {});
+      .then((res) => {
+        if (compact.type === "turn_start")
+          log(`[live-relay] peer ${peer.hostId.slice(0, 10)} status=${res.status}`);
+      })
+      .catch((err) => {
+        if (compact.type === "turn_start")
+          log(`[live-relay] peer ${peer.hostId.slice(0, 10)} failed: ${err.message}`);
+      });
   }
 }
 
@@ -1686,9 +1716,23 @@ async function handleOrgLiveRequest({ rawBody, senderHostId }) {
     hostId: senderHostId,
     matrixServerName: sender.matrixServerName,
   });
-  if (!event) return;
-  const room = store.room(event.roomId);
-  if (!room || !(room.memberIds ?? []).includes(event.agentId)) return;
+  if (!event) {
+    log(
+      `[live-relay] reject invalid sender=${senderHostId} server=${sender.matrixServerName} bodyType=${body?.type}`,
+    );
+    return;
+  }
+  const members = liveRoomMemberIds(event.roomId);
+  if (!members.includes(event.agentId)) {
+    if (event.type === "turn_start") {
+      log(
+        `[live-relay] skip not-member room=${event.roomId} agent=${event.agentId} members=${members.length}`,
+      );
+    }
+    return;
+  }
+  if (event.type === "turn_start")
+    log(`[live-relay] received type=${event.type} room=${event.roomId} agent=${event.agentId}`);
   broadcastLive(event);
 }
 
@@ -6632,17 +6676,6 @@ async function taskCreatedByAgent({
     parent = tasks.get(requestedParentId);
     const list = tasks.list();
     const chainDepth = parent ? taskDepth(list, parent.id) : null;
-    const planned = planParentLink({
-      parent,
-      chainDepth,
-      roomId,
-      parentTenant: parent ? taskTenantOf(parent) : null,
-      roomTenant: roomTenantId(room),
-      kind: normalizedKind,
-    });
-    if (planned.error) {
-      throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
-    }
     // A TASK marker may only attach to a parent the acting agent owns, is
     // assigned, created, or whose human manager (admin/creator/agent owner/
     // room owner) can manage. Decompose uses canManageTask on the parent.
@@ -6652,16 +6685,21 @@ async function taskCreatedByAgent({
       ? (auth.listUsers().find((item) => item.id === agent.ownerId || item.matrixId === agent.ownerId) ??
         null)
       : null;
-    const parentAuth = planParentAuthorization({
+    const planned = planParentLink({
       parent,
-      agentId,
+      chainDepth,
+      roomId,
+      parentTenant: parent ? taskTenantOf(parent) : null,
+      roomTenant: roomTenantId(room),
+      kind: normalizedKind,
+      actorAgentId: agentId,
       actorUser,
       parentAgent,
       room: parentRoom,
       authEnabled,
     });
-    if (!parentAuth.allowed) {
-      throw Object.assign(new Error(parentAuth.reason), { status: parentAuth.status ?? 403 });
+    if (planned.error) {
+      throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
     }
     depth = planned.depth;
     normalizedKind = planned.kind;
@@ -7207,6 +7245,10 @@ async function createTask(body, user = null) {
         parentTenant: parent ? taskTenantOf(parent) : null,
         roomTenant: room ? roomTenantId(room) : null,
         kind,
+        actorUser: user,
+        parentAgent: parent?.owner ? store.agent(parent.owner) : null,
+        room: parent?.roomId ? store.room(parent.roomId) : null,
+        authEnabled,
       });
       if (planned.error) {
         throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
@@ -7507,6 +7549,10 @@ async function updateTask(taskId, body, user = null) {
           parentTenant: parent ? taskTenantOf(parent) : null,
           roomTenant: room ? roomTenantId(room) : null,
           kind: current.kind,
+          actorUser: user,
+          parentAgent: parent?.owner ? store.agent(parent.owner) : null,
+          room: parent?.roomId ? store.room(parent.roomId) : null,
+          authEnabled,
         });
         if (planned.error) {
           throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
@@ -7530,6 +7576,10 @@ async function updateTask(taskId, body, user = null) {
         parentTenant: parent ? taskTenantOf(parent) : null,
         roomTenant: room ? roomTenantId(room) : null,
         kind: current.kind,
+        actorUser: user,
+        parentAgent: parent?.owner ? store.agent(parent.owner) : null,
+        room: parent?.roomId ? store.room(parent.roomId) : null,
+        authEnabled,
       });
       if (planned.error) {
         throw Object.assign(new Error(planned.error.message), { status: planned.error.status });

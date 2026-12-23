@@ -445,6 +445,41 @@ test("planParentAuthorization requires direct or human-manager ownership", () =>
     false,
   );
   assert.equal(planParentAuthorization({ parent, agentId: null, authEnabled: false }).allowed, true);
+  assert.equal(
+    planParentAuthorization({ parent, agentId: null, actorUser: { id: "usr_creator", role: "member" } })
+      .allowed,
+    true,
+  );
+  assert.equal(
+    planParentAuthorization({ parent, agentId: null, actorUser: { id: "usr_x", role: "member" } }).allowed,
+    false,
+  );
+});
+
+test("planParentLink allows the owner or a human manager to link under an active parent", () => {
+  const activeParent = task("p", {
+    status: "active",
+    owner: "@owner:hs",
+    createdBy: "usr_creator",
+    roomId: "!room:hs",
+  });
+  const base = {
+    parent: activeParent,
+    chainDepth: 0,
+    roomId: "!room:hs",
+    parentTenant: "default",
+    roomTenant: "default",
+  };
+  assert.equal(
+    planParentLink({ ...base, actorAgentId: "@owner:hs", authEnabled: true }).error?.status,
+    undefined,
+  );
+  assert.equal(
+    planParentLink({ ...base, actorUser: { id: "usr_creator", role: "member" }, authEnabled: true }).error
+      ?.status,
+    undefined,
+  );
+  assert.equal(planParentLink({ ...base, actorAgentId: "@other:hs", authEnabled: true }).error?.status, 403);
 });
 
 test("planChildOwner requires same-tenant room membership", () => {

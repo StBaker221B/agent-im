@@ -155,13 +155,13 @@ export function planParentAuthorization({
   if (!parent) return error(404, "parent task not found");
   if (!authEnabled) return { allowed: true };
   const id = cleanId(agentId);
-  if (!id) return { allowed: false, status: 403, reason: "agent required to link a parent" };
-  if (parent.owner === id || parent.assignee === id || parent.createdBy === id) {
+  if (id && (parent.owner === id || parent.assignee === id || parent.createdBy === id)) {
     return { allowed: true };
   }
   if (canManageTask({ user: actorUser, task: parent, agent: parentAgent, room, authEnabled })) {
     return { allowed: true };
   }
+  if (!id) return { allowed: false, status: 403, reason: "agent required to link a parent" };
   return { allowed: false, status: 403, reason: "parent task is managed by another owner" };
 }
 

@@ -41,3 +41,39 @@ export function buildOriginPolicy({ hostName, port, extraOrigins = [] }) {
   ]);
   return { allowedHosts, allowedOrigins };
 }
+
+function normalizeIpAddress(value) {
+  return String(value ?? "")
+    .trim()
+    .replace(/^\[|\]$/g, "")
+    .replace(/^::ffff:/i, "")
+    .toLowerCase();
+}
+
+/**
+ * Host headers that address the local interface the request arrived on are
+ * legitimate LAN peer/browser requests (e.g. http://172.19.16.172:8790).
+ * Matching the socket localAddress preserves the host-header allowlist while
+ * avoiding DNS-rebinding hostnames (which never equal an IP literal).
+ */
+export function hostMatchesLocalAddress(requestHost, localAddress, port) {
+  if (!requestHost || !localAddress) return false;
+  let parsed;
+  try {
+    parsed = new URL(`http://${String(requestHost).trim()}`);
+  } catch {
+    return false;
+  }
+  const hostname = normalizeIpAddress(parsed.hostname);
+  const local = normalizeIpAddress(localAddress);
+  if (!hostname || hostname !== local) return false;
+  const requestPort = parsed.port || "80";
+  return Number(requestPort) === Number(port);
+}
+
+export function requestOriginMatchesHost(origin, host) {
+  const raw = String(origin ?? "").trim();
+  const expected = String(host ?? "").trim();
+  if (!raw || !expected) return false;
+  return raw === `http://${expected}` || raw === `https://${expected}`;
+}

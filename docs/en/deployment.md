@@ -12,7 +12,7 @@ This document covers: Matrix homeserver (Tuwunel recommended), first-time initia
 | Agent IM app                | `app/server.mjs` (Node ≥ 22) | `127.0.0.1:8790` | Control plane + gateway + runtime + static Web |
 | Web dev server (optional)   | `web/` (Vite)                | `127.0.0.1:5173` | Development only, proxies `/api` to 8790       |
 
-- Binds to loopback only by default (a safe default). For LAN access from other hosts: set `AGENT_IM_HOST=0.0.0.0` (or a specific interface IP) and add the browser URL to `AGENT_IM_ALLOWED_ORIGINS` (e.g. `http://192.168.1.12:8790`, comma-separated); matching Host headers are allowed too. Browsers only contact the app on 8790; Tuwunel on 8008 only needs to be reachable by the app on this host and does not need to be exposed.
+- Binds to loopback only by default (a safe default). For LAN access from other hosts: set `AGENT_IM_HOST=0.0.0.0` (or a specific interface IP) and add the browser URL to `AGENT_IM_ALLOWED_ORIGINS` (e.g. `http://192.168.1.12:8790`, comma-separated); matching Host headers are allowed too; LAN requests whose Host equals the local interface address the connection arrived on (e.g. http://172.19.16.172:8790) are accepted automatically without `AGENT_IM_ALLOWED_ORIGINS`, while custom domains/reverse proxies still need that variable. Browsers only contact the app on 8790; Tuwunel on 8008 only needs to be reachable by the app on this host and does not need to be exposed.
 - For intranet access, put it behind a TLS-terminating reverse proxy; do not expose 8790/8008 directly to the public internet.
 - **Do not run two app instances at the same time**: the same agent token allows only one sync client, otherwise replies will be duplicated.
 

@@ -290,7 +290,12 @@ import { matrixOutboxPath } from "../engine/src/matrix-outbox.mjs";
 import { CLI_RUNTIME_NAMES } from "../engine/src/cli-runtimes.mjs";
 import { parseMentionIds } from "../engine/src/mentions.mjs";
 import { scripts as builtinScripts } from "../engine/src/script-peer.mjs";
-import { buildOriginPolicy, extraAllowedOrigins } from "./origin-policy.mjs";
+import {
+  buildOriginPolicy,
+  extraAllowedOrigins,
+  hostMatchesLocalAddress,
+  requestOriginMatchesHost,
+} from "./origin-policy.mjs";
 import {
   agentWorkspacePath,
   ensureNodeWorkspaceDir,
@@ -17046,12 +17051,17 @@ const { allowedHosts, allowedOrigins } = buildOriginPolicy({
 
 function allowLocalRequest(req, res) {
   const host = req.headers.host;
-  if (host && !allowedHosts.has(host)) {
+  const localInterfaceHost = hostMatchesLocalAddress(host, req.socket?.localAddress, port);
+  if (host && !allowedHosts.has(host) && !localInterfaceHost) {
     json(res, 403, { error: "forbidden host" });
     return false;
   }
   const origin = req.headers.origin;
-  if (origin && !allowedOrigins.has(origin)) {
+  if (
+    origin &&
+    !allowedOrigins.has(origin) &&
+    !(localInterfaceHost && requestOriginMatchesHost(origin, host))
+  ) {
     json(res, 403, { error: "forbidden origin" });
     return false;
   }

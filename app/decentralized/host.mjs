@@ -4114,7 +4114,11 @@ ${task.description}`
     for (const endpoint of candidates) {
       try {
         const res = await fetch(`${endpoint}/api/net/info`, { signal: AbortSignal.timeout(4000) });
-        if (!res.ok) continue;
+        if (!res.ok) {
+          const problem = await res.json().catch(() => null);
+          lastError = new Error(`remote ${res.status}${problem?.error ? `: ${problem.error}` : ""}`);
+          continue;
+        }
         info = await res.json();
         reachableEndpoint = endpoint;
         break;

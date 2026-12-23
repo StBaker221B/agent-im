@@ -17,6 +17,7 @@ export default function NewAgentModal({
   const [templateId, setTemplateId] = useState("generic");
   const [roles, setRoles] = useState("");
   const [runtime, setRuntime] = useState("claude");
+  const [driver, setDriver] = useState("gateway");
   const [model, setModel] = useState("");
   const [hermesProfile, setHermesProfile] = useState("");
   const [visibility, setVisibility] = useState("public");
@@ -64,6 +65,7 @@ export default function NewAgentModal({
                   templateId,
                   roles,
                   runtime,
+                  driver,
                   model,
                   hermesProfile: runtime === "hermes" ? hermesProfile.trim() || null : null,
                   visibility,
@@ -133,6 +135,17 @@ export default function NewAgentModal({
             )}
 
             <div className="field-row">
+              <label className="field">
+                <span>驱动方式</span>
+                <select name="driver" value={driver} onChange={(e) => setDriver(e.target.value)}>
+                  <option value="gateway">gateway（由 Agent IM 自动启动 CLI）</option>
+                  <option value="external">external（外部 Codex/Hermes/DSH 自己连接）</option>
+                </select>
+                <small className="field-hint">
+                  external 时保存后到 Agent 设置里签发 token，用 MCP/CLI/桥接进程接入。
+                </small>
+              </label>
+
               <label className="field">
                 <span>Runtime</span>
                 <select name="runtime" value={runtime} onChange={(e) => setRuntime(e.target.value)}>

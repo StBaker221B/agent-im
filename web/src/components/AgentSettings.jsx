@@ -77,6 +77,12 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
   const [onboarding, setOnboarding] = useState(agent.onboarding ?? null);
   const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [driver, setDriver] = useState(agent.driver === "external" ? "external" : "gateway");
+  const [tokens, setTokens] = useState([]);
+  const [tokenName, setTokenName] = useState("external agent");
+  const [newToken, setNewToken] = useState(null);
+  const [tokenBusy, setTokenBusy] = useState(false);
+  const [tokenError, setTokenError] = useState("");
+  const [tokenCopied, setTokenCopied] = useState(false);
   const [selfCheck, setSelfCheck] = useState(agent.selfCheck !== false);
   const [selfCheckMinutes, setSelfCheckMinutes] = useState(
     agent.selfCheckMs ? String(Math.round((Number(agent.selfCheckMs) / 60000) * 10) / 10) : "",
@@ -107,9 +113,57 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
   const [dirty, setDirty] = useState(false);
   const template = templates.find((t) => t.id === templateId) ?? null;
 
+  const refreshTokens = async () => {
+    try {
+      const res = await api.agentTokens(agent.id);
+      setTokens(res?.tokens ?? []);
+    } catch {
+      setTokens([]);
+    }
+  };
+
   useEffect(() => {
     setOnboarding(agent.onboarding ?? null);
   }, [agent.id, agent.onboarding]);
+
+  useEffect(() => {
+    setNewToken(null);
+    setTokenError("");
+    setTokenCopied(false);
+    refreshTokens();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agent.id]);
+
+  async function issueToken() {
+    if (tokenBusy) return;
+    setTokenBusy(true);
+    setTokenError("");
+    setTokenCopied(false);
+    try {
+      const res = await api.createAgentToken(agent.id, { name: tokenName.trim() || "external agent" });
+      setNewToken(res);
+      await refreshTokens();
+    } catch (err) {
+      setTokenError(err.message || "签发 token 失败");
+    } finally {
+      setTokenBusy(false);
+    }
+  }
+
+  async function revokeToken(tokenId) {
+    if (tokenBusy) return;
+    if (!window.confirm("撤销这个外部 Agent token？撤销后使用它的桥接进程会立即失去权限。")) return;
+    setTokenBusy(true);
+    setTokenError("");
+    try {
+      await api.revokeAgentToken(agent.id, tokenId);
+      await refreshTokens();
+    } catch (err) {
+      setTokenError(err.message || "撤销 token 失败");
+    } finally {
+      setTokenBusy(false);
+    }
+  }
 
   useEffect(() => {
     let alive = true;
@@ -327,6 +381,101 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
           </div>
         </div>
       </div>
+
+      {driver === "external" ? (
+        <div className="settings-subhead" data-external-agent-tokens>
+          <div>
+            <strong>外部 Agent 接入</strong>
+            <Hint>
+              先保存 driver=external；再签发 Agent token（只显示一次，不要发到聊天/日志）。外部宿主可用
+              MCP（scripts/agent-im-mcp.mjs）、CLI（scripts/agent-im-client.mjs）或常驻桥接（node
+              scripts/agent-im-bridge.mjs --runtime codex）接入。
+            </Hint>
+          </div>
+          <div className="settings-actions">
+            <input
+              name="external-token-name"
+              value={tokenName}
+              onChange={(e) => setTokenName(e.target.value)}
+              placeholder="token 备注名"
+              aria-label="token 备注名"
+            />
+            <button type="button" className="primary small" disabled={tokenBusy} onClick={issueToken}>
+              {tokenBusy ? "处理中…" : "签发外部 Agent token"}
+            </button>
+          </div>
+          {tokenError ? <p className="form-error">{tokenError}</p> : null}
+          {newToken ? (
+            <div className="settings-note" role="status">
+              <p>
+                <strong>新 token（仅显示一次）：</strong>{" "}
+                <code className="automation-secret-value">{newToken.token}</code>{" "}
+                <button
+                  type="button"
+                  className="ghost small"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard?.writeText(newToken.token);
+                      setTokenCopied(true);
+                    } catch {
+                      setTokenCopied(false);
+                    }
+                  }}
+                >
+                  {tokenCopied ? "已复制" : "复制"}
+                </button>
+              </p>
+              <p>
+                Agent API：
+                <code>{(typeof window !== "undefined" ? window.location.origin : "") + "/api/agent/v1"}</code>
+              </p>
+              <p>
+                MCP：
+                <code>
+                  {"AGENT_IM_URL=" +
+                    (typeof window !== "undefined" ? window.location.origin : "") +
+                    " AGENT_IM_AGENT_TOKEN=<token> node scripts/agent-im-mcp.mjs"}
+                </code>
+              </p>
+              <p>
+                常驻桥接（Codex/Hermes/DSH）：
+                <code>node scripts/agent-im-bridge.mjs --runtime codex</code>
+              </p>
+            </div>
+          ) : null}
+          {tokens.length ? (
+            <div className="user-list">
+              {tokens.map((token) => (
+                <div className="user-row" key={token.id}>
+                  <div className="user-meta">
+                    <strong>{token.name || token.id}</strong>
+                    <span className="settings-note">
+                      {token.prefix}… · {(token.scopes ?? []).join(", ")} ·{" "}
+                      {token.revokedAt
+                        ? "已撤销"
+                        : token.expiresAt
+                          ? "过期 " + new Date(token.expiresAt).toLocaleString()
+                          : "永不过期"}
+                    </span>
+                  </div>
+                  {!token.revokedAt ? (
+                    <button
+                      type="button"
+                      className="ghost small"
+                      disabled={tokenBusy}
+                      onClick={() => revokeToken(token.id)}
+                    >
+                      撤销
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="settings-note">还没有外部 Agent token。</p>
+          )}
+        </div>
+      ) : null}
 
       {template && (
         <div className="template-preview compact">

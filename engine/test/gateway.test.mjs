@@ -3805,3 +3805,37 @@ test("ASSIGN rejects human targets and does not create tasks for them", async ()
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("wakeExternal records prompt-bearing pending inbox for external agents", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-external-wake-"));
+  let built = null;
+  try {
+    built = await setup(dir);
+    built.engine.agents.get(CLAUDE).driver = "external";
+    await built.gateway.start();
+    await waitFor(() => built.engine.rooms.has(GROUP), "room ensured");
+    const result = await built.gateway.wakeExternal(CLAUDE, {
+      roomId: GROUP,
+      threadId: "main",
+      prompt: "automation check",
+      eventId: "wake-1",
+    });
+    assert.equal(result.woken, true);
+    const list = built.gateway.inboxList({ agentId: CLAUDE, status: "pending" });
+    const record = list.find((item) => item.eventId === "wake-1");
+    assert.ok(record);
+    assert.equal(record.prompt, "automation check");
+    assert.equal(record.reason, "external_driver");
+    const duplicate = await built.gateway.wakeExternal(CLAUDE, {
+      roomId: GROUP,
+      prompt: "automation check",
+      eventId: "wake-1",
+    });
+    assert.equal(duplicate.woken, false);
+    assert.equal(duplicate.reason, "duplicate");
+  } finally {
+    await built?.gateway?.stop?.().catch(() => {});
+    await built?.bus?.close?.().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -4663,6 +4663,7 @@ async function createAgent(body, actor = null) {
   const selfCheckModel =
     body.selfCheckModel !== undefined ? parseSelfCheckModel(body.selfCheckModel) : undefined;
   const hostId = body.hostId !== undefined ? normalizeAgentHostId(body.hostId) : "local";
+  const driver = body.driver === "external" ? "external" : "gateway";
   if (hostId !== "local" && !hostId.startsWith("peer:") && body.toolGate) {
     throw Object.assign(new Error("remote runtime host does not support toolGate yet"), { status: 400 });
   }
@@ -4703,6 +4704,7 @@ async function createAgent(body, actor = null) {
     runtime,
     model,
     hermesProfile,
+    driver,
     tenantId,
     ownerId,
     visibility: ["private", "team", "public"].includes(body.visibility) ? body.visibility : "public",
@@ -4782,6 +4784,7 @@ async function createAgent(body, actor = null) {
     name: agent.name,
     displayName: agent.displayName,
     runtime: agent.runtime,
+    driver: agent.driver === "external" ? "external" : "gateway",
     model: agent.model ?? null,
     hermesProfile: agent.hermesProfile ?? null,
     ownerId: agent.ownerId,
@@ -10841,19 +10844,32 @@ async function automationWakeAgent(rule, run, step, input) {
   if (typeof host.gateway?.selfCheck !== "function") {
     automationActionError("wake_unavailable", "gateway selfCheck unavailable");
   }
-  const result = await host.gateway.selfCheck(agent.id, {
-    roomId: room.id,
-    threadId: String(input.threadId ?? "main"),
-    reason: "automation",
-    prompt: input.prompt,
-    intent: "automation",
-    wakeKey: `${run.id}:${step.index}`,
-    automation: {
-      ...input.automation,
-      runId: run.id,
-      actionIndex: step.index,
-    },
-  });
+  const automationMeta = {
+    ...input.automation,
+    runId: run.id,
+    actionIndex: step.index,
+    ruleId: rule.id,
+  };
+  const wakeKey = `${run.id}:${step.index}`;
+  const result =
+    agentDriver(agent) === "external"
+      ? await host.gateway?.wakeExternal?.(agent.id, {
+          roomId: room.id,
+          threadId: String(input.threadId ?? "main"),
+          prompt: input.prompt ?? rule.name ?? "",
+          eventId: wakeKey,
+          automation: automationMeta,
+          source: "automation",
+        })
+      : await host.gateway.selfCheck(agent.id, {
+          roomId: room.id,
+          threadId: String(input.threadId ?? "main"),
+          reason: "automation",
+          prompt: input.prompt,
+          intent: "automation",
+          wakeKey,
+          automation: automationMeta,
+        });
   if (!result?.woken && result?.reason !== "duplicate") {
     const code =
       result?.reason === "room_paused"
@@ -11553,6 +11569,8 @@ function agentInboxEventView(record) {
     status: record.status,
     statusReason: record.reason ?? null,
     attempts: Number(record.attempts) || 0,
+    ...(record.prompt ? { prompt: record.prompt } : {}),
+    ...(record.source ? { source: record.source } : {}),
   };
 }
 

@@ -74,6 +74,9 @@ cpSync(join(root, "web", "dist"), join(out, "web", "dist"), { recursive: true })
 cpSync(join(root, "scripts", "claude-tool-gate.mjs"), join(out, "scripts", "claude-tool-gate.mjs"));
 cpSync(join(root, "scripts", "matrix-launcher.mjs"), join(out, "app", "matrix-launcher.mjs"));
 cpSync(join(root, "scripts", "federation-wsl.mjs"), join(out, "scripts", "federation-wsl.mjs"));
+cpSync(join(root, "scripts", "agent-im-client.mjs"), join(out, "scripts", "agent-im-client.mjs"));
+cpSync(join(root, "scripts", "agent-im-mcp.mjs"), join(out, "scripts", "agent-im-mcp.mjs"));
+cpSync(join(root, "scripts", "agent-im-bridge.mjs"), join(out, "scripts", "agent-im-bridge.mjs"));
 // Bundle Windows OpenSSL for automatic LAN federation CA/cert generation.
 const whereOpenSsl = spawnSync("where", ["openssl.exe"], { encoding: "utf8", windowsHide: true });
 const whereDirs = String(whereOpenSsl.stdout ?? "")
@@ -301,7 +304,11 @@ writeFileSync(
     "  - 停止/退出：双击 stop.cmd，或在 Web 设置页点击「退出 Agent IM」；会停止 server 与私有 WSL 内的 Tuwunel/dnsmasq。需要查看日志时使用 start-console.cmd。",
     "  - 内置 Tuwunel 为 Linux x86_64 二进制（v2.0.0），需通过 WSL2 运行；不能直接在原生 Windows 运行。",
     "",
-    "不包含：Claude/Codex/Hermes/OpenClaw/DSH CLI、旧 Matrix 数据（迁移需单独导出）。",
+    "外部 Agent（Codex 桌面/CLI、Hermes、DSH）：",
+    "  - 新建/编辑 Agent 时驱动方式选 external，保存后在 Agent 设置里点「签发外部 Agent token」（只显示一次）。",
+    "  - 交互式 MCP：配置本地 stdio MCP 命令 runtime\\node.exe scripts\\agent-im-mcp.mjs，环境变量 AGENT_IM_URL=http://127.0.0.1:8790、AGENT_IM_AGENT_TOKEN=<token>。",
+    "  - 常驻桥接（人类消息/任务/自动化事件自动唤醒 CLI）：runtime\\node.exe scripts\\agent-im-bridge.mjs --runtime codex|hermes|dsh。",
+    "  - 不包含：Claude/Codex/Hermes/OpenClaw/DSH CLI、旧 Matrix 数据（迁移需单独导出）。",
   ].join("\r\n")}`,
 );
 const manifest = {

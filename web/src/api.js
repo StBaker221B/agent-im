@@ -397,6 +397,13 @@ export const api = {
   updateAgent: (agentId, payload) =>
     request(`/api/agents/${encodeURIComponent(agentId)}`, { method: "PATCH", body: payload }),
   deleteAgent: (agentId) => request(`/api/agents/${encodeURIComponent(agentId)}`, { method: "DELETE" }),
+  agentTokens: (agentId) => request(`/api/agents/${encodeURIComponent(agentId)}/tokens`),
+  createAgentToken: (agentId, payload) =>
+    request(`/api/agents/${encodeURIComponent(agentId)}/tokens`, { method: "POST", body: payload }),
+  revokeAgentToken: (agentId, tokenId) =>
+    request(`/api/agents/${encodeURIComponent(agentId)}/tokens/${encodeURIComponent(tokenId)}`, {
+      method: "DELETE",
+    }),
   createWorktree: (agentId, repoPath, base = "HEAD") =>
     request(`/api/agents/${encodeURIComponent(agentId)}/worktree`, {
       method: "POST",

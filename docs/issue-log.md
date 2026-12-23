@@ -650,3 +650,5 @@
 - **R-SUBAGENT-01 Claude 受控 Task 子 Agent 支持（2026-12-23，分支 `feat/subagent-task`）**：调查确认 Claude adapter `--tools` 白名单不含 `Task`；现将 `Task` 纳入 `FULL_TOOL_LIST`，默认模板不授予，非只读角色可通过 `approvedTools:["Task"]` 显式批准或 `fullAccess` 开放；只读模板会过滤 `Task` 防绕过只读；tool-policy/full-access 测试 9/9 通过。文档更新 `docs/design/agent-subagent-investigation.md`；Codex/Hermes/DSH 原生 subagent 与 toolGate/成本/递归治理待后续。
 
 - **R-LAUNCHER-01 打包启动修复与隔离实测（2026-12-23）**：最小 WSL rootfs 无 `nohup`，改为 `trap "" HUP; ... &` 后台启动（实测跨 wsl 会话存活）；修复 `launcher-runtime.json` 写入位置（duplicate-running 分支误引用 child/runtime）；重建包在隔离数据目录/端口 18990/私有测试发行版实测：health ok、runtime 文件生成、`matrix-launcher.mjs stop` 停止 server+WSL 并释放端口；清理测试发行版与 wsl 目录。
+
+- **R-EXT-02 运行时无关化补充（2026-12-23，admin 指出 WorkBuddy 也要接入）**：外部 Agent 接入协议基于 HTTP Agent API + MCP/CLI/桥接，不绑定特定 runtime；已有 `codex/hermes/dsh` 内置适配，另提供通用 `--runtime command --command "..."`（任意 CLI/脚本，含 WorkBuddy）；UI/文档/README 更新为运行时无关表述，移除“仅 Codex/Hermes/DSH”暗示。

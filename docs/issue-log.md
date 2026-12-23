@@ -661,3 +661,5 @@
 - **R-HUB-SCALE-01 下一步结论（2026-12-23）**：合成规模测试冻结，不再继续做 1000/5000 的内存/外推压测；现有结论已足以定架构方向（<=50 mesh；500+ hub 控制面减负；千级需多级/分片；S 默认候选、F 保留自治、混合最实用）。下一项只做真实 2–3 主机 Tuwunel/Matrix 小规模 S/F 联邦 + 故障恢复实验，待多主机环境/排期后执行。
 
 - **R-HUB-SCALE-01 扩展实测与设计结论（2026-12-24）**：S/F 房间原型真实实测扩到 500 edges（S 532ms/1 副本 vs F 56.8s/500 副本/25 万 fanout 请求），控制面真实 500 edges（p50 56.4ms/p99 112.2ms/RSS 693MB）；另做真实 2 主机 Tuwunel/Matrix 联邦实测：20/20 送达，本地发送 p50 16ms，跨主机送达（含 50ms 轮询粒度）p50 74ms/p95 177ms/max 232ms。形成设计结论 `docs/design/hub-validation-2026-12-24.md` 与 ADR-033：≤50 mesh、50–500 hub 控制面、大房间默认 S/F 按房间混用、1000+ 多级/分片、自动接管/迁移在真实故障恢复与迁移验收前保持受控手动。
+
+- **R-HUB-SCALE-01 控制面 1000 edges 真实补测（2026-12-24）**：真实 hub loopback 1000 edges（1 event/edge）：push 110041.74ms、pull 370990.79ms、p50 87.43ms/p95 149.95ms/p99 168.78ms/max 213.4ms、RSS 1218MB、state 3.9MB；报告 docs/design/hub-scale-verify-1000-edges-2026-12-24.md；1000 edges 真实但单 hub 成本已高，5000 仍 modeled，结论仍支持千级需多级/分片。

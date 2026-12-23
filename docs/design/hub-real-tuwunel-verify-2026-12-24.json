@@ -52,5 +52,17 @@
     "Only 2 real homeservers; not 5000-host Tuwunel cluster",
     "S path is local loopback control, not a real hub shared-homeserver cluster",
     "No failure-recovery/auto-adoption test in this run"
-  ]
+  ],
+  "offlineRemoteWrite": {
+    "roomCreated": true,
+    "sampleCount": 5,
+    "sendMs": [
+      17,
+      16,
+      16,
+      16,
+      17
+    ],
+    "result": "local API writes succeed (~16-17ms) even with an offline remote host member (WDPC00061), demonstrating F local autonomy/queueing; remote delivery not tested"
+  }
 }

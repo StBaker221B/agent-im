@@ -1,7 +1,7 @@
 # Agent 子 Agent / CLI 嵌套执行调查（R-SUBAGENT-01，2026-12-23）
 
 ## 实测/代码检查结果
-- **Claude Code CLI（Agent IM claude adapter）**：adapter 通过 `--tools <allowlist>` + `--allowedTools` 显式限制工具集；`app/tool-policy.mjs` 的 `FULL_TOOL_LIST` 只有 Read/Glob/Grep/Bash/PowerShell/Edit/Write，未包含 Claude 的 `Task`（原生子 agent 工具）。因此默认/当前 `fullAccess` 也不会向 Claude 暴露原生 subagent 能力；需要显式把 `Task` 纳入政策并决定子 agent 的工具/权限/审计/成本归属。
+- **Claude Code CLI（Agent IM claude adapter）**：adapter 通过 `--tools <allowlist>` + `--allowedTools` 显式限制工具集；2026-12-23 已将 Claude 原生子 agent 工具 `Task` 纳入 `FULL_TOOL_LIST`：默认模板仍不自动授予，可通过 `approvedTools: ["Task"]` 显式批准给非只读角色，或 `fullAccess` 开放；只读模板会拒绝 `Task`（避免子 agent 绕过只读边界）。子 agent 的 toolGate/审计/递归深度仍需后续治理。
 - **Codex CLI 0.175.0**：`codex --help` 有 `codex agents`（agent command center）但当前 adapter 使用 `codex exec` 单轮进程，未配置/传递子 agent；本轮未验证 `codex agents` 能否非交互嵌套执行。
 - **Hermes v0.23.3**：有 `chat`/`acp`/`moa` 子命令；当前 adapter 走 `hermes chat --oneshot --format stream-json`，未启用子 agent/并行多 agent；是否能在单次 query 内起 subagent 需实测。
 - **DSH 0.2.2-rc.5**：当前 adapter 走 headless JSON 模式，未发现显式 subagent 开关；需后续实测。

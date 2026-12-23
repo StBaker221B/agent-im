@@ -1657,7 +1657,10 @@ function relayLiveEvent(event) {
   const compact = compactLiveEvent(event);
   if (!compact || !liveRelayThrottle.shouldSend(compact)) return;
   const memberIds = liveRoomMemberIds(compact.roomId);
-  if (!memberIds.length) return;
+  if (!memberIds.length) {
+    if (compact.type === "turn_start") log(`[live-relay] skip no room members room=${compact.roomId}`);
+    return;
+  }
   const domains = new Set(
     memberIds
       .filter((id) => String(id).startsWith("@") && String(id).includes(":"))
@@ -1668,7 +1671,15 @@ function relayLiveEvent(event) {
       ),
   );
   const selfId = orgHost.hostId;
-  for (const peer of orgHost.sharedHosts()) {
+  const peers = orgHost.sharedHosts();
+  if (compact.type === "turn_start") {
+    log(
+      `[live-relay] send type=${compact.type} room=${compact.roomId} agent=${compact.agentId} members=${memberIds.length} domains=${[...domains].join(",")} peers=${peers
+        .map((peer) => `${peer.hostId.slice(0, 10)}:${peer.matrixServerName}`)
+        .join(",")}`,
+    );
+  }
+  for (const peer of peers) {
     if (!peer?.hostId || peer.hostId === selfId) continue;
     const domain = String(peer.matrixServerName ?? "").toLowerCase();
     if (!domain || !domains.has(domain)) continue;
@@ -1677,7 +1688,12 @@ function relayLiveEvent(event) {
         body: compact,
         signal: AbortSignal.timeout(2000),
       })
-      .catch(() => {});
+      .then((res) => {
+        if (compact.type === "turn_start") log(`[live-relay] peer ${peer.hostId.slice(0, 10)} status=${res.status}`);
+      })
+      .catch((err) => {
+        if (compact.type === "turn_start") log(`[live-relay] peer ${peer.hostId.slice(0, 10)} failed: ${err.message}`);
+      });
   }
 }
 
@@ -1698,9 +1714,18 @@ async function handleOrgLiveRequest({ rawBody, senderHostId }) {
     hostId: senderHostId,
     matrixServerName: sender.matrixServerName,
   });
-  if (!event) return;
+  if (!event) {
+    log(`[live-relay] reject invalid sender=${senderHostId} server=${sender.matrixServerName} bodyType=${body?.type}`);
+    return;
+  }
   const members = liveRoomMemberIds(event.roomId);
-  if (!members.includes(event.agentId)) return;
+  if (!members.includes(event.agentId)) {
+    if (event.type === "turn_start") {
+      log(`[live-relay] skip not-member room=${event.roomId} agent=${event.agentId} members=${members.length}`);
+    }
+    return;
+  }
+  if (event.type === "turn_start") log(`[live-relay] received type=${event.type} room=${event.roomId} agent=${event.agentId}`);
   broadcastLive(event);
 }
 

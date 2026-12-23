@@ -650,28 +650,63 @@ export async function runHubServer({
       sendJson(res, 200, attachPayload(existingHost, attachId, { reused: true }));
       return;
     }
-    const inviteId = validateInviteId(body.inviteId);
-    const code = validateInviteCode(body.code);
-    if (!inviteId || !code) {
-      failAttach(403, "invalid or missing invite", "invite_invalid", { hostId, orgId });
-      return;
-    }
-    const invite = state.state.invites[inviteId] ?? null;
-    if (
-      !invite ||
-      invite.orgId !== state.orgId ||
-      !inviteCodeMatches(invite.codeHash, { orgId: state.orgId, inviteId, code })
-    ) {
-      failAttach(403, "invalid or missing invite", "invite_invalid", { hostId, orgId, inviteId });
-      return;
-    }
-    if (invite.usedAt) {
-      failAttach(409, "invite already used", "invite_used", { hostId, orgId, inviteId });
-      return;
-    }
-    if (Number(invite.expiresAt) <= Date.now()) {
-      failAttach(403, "invite expired", "invite_expired", { hostId, orgId, inviteId });
-      return;
+    const ledgerAuth = !body.inviteId && !body.code;
+    let inviteId = null;
+    let invite;
+    if (ledgerAuth) {
+      const ledger = deriveOrgState();
+      const hubRecord = ledger?.hubs?.[state.hubId] ?? null;
+      const ledgerHost = ledger?.hosts?.[hostId] ?? null;
+      if (!ledger || !hubRecord || hubRecord.status !== "active") {
+        failAttach(403, "hub is not active in organization ledger", "hub_not_registered", { hostId, orgId });
+        return;
+      }
+      if (String(hubRecord.publicKey ?? "").trim() !== String(identity.publicKey ?? "").trim()) {
+        failAttach(403, "hub public key does not match organization ledger", "hub_identity_mismatch", {
+          hostId,
+          orgId,
+        });
+        return;
+      }
+      if (
+        !ledgerHost ||
+        ledgerHost.status !== "active" ||
+        String(ledgerHost.publicKey ?? "").trim() !== String(publicKey).trim()
+      ) {
+        failAttach(403, "host is not active in organization ledger", "host_not_active", { hostId, orgId });
+        return;
+      }
+      invite = {
+        inviteId: null,
+        orgId: state.orgId,
+        certFingerprint: null,
+        serverName: null,
+        inviteePublicKey: null,
+      };
+    } else {
+      inviteId = validateInviteId(body.inviteId);
+      const code = validateInviteCode(body.code);
+      if (!inviteId || !code) {
+        failAttach(403, "invalid or missing invite", "invite_invalid", { hostId, orgId });
+        return;
+      }
+      invite = state.state.invites[inviteId] ?? null;
+      if (
+        !invite ||
+        invite.orgId !== state.orgId ||
+        !inviteCodeMatches(invite.codeHash, { orgId: state.orgId, inviteId, code })
+      ) {
+        failAttach(403, "invalid or missing invite", "invite_invalid", { hostId, orgId, inviteId });
+        return;
+      }
+      if (invite.usedAt) {
+        failAttach(409, "invite already used", "invite_used", { hostId, orgId, inviteId });
+        return;
+      }
+      if (Number(invite.expiresAt) <= Date.now()) {
+        failAttach(403, "invite expired", "invite_expired", { hostId, orgId, inviteId });
+        return;
+      }
     }
     if (invite.inviteePublicKey) {
       const providedInvitee = body.invitee?.publicKey ?? body.masterPublicKey ?? null;
@@ -777,6 +812,10 @@ export async function runHubServer({
       });
       return;
     }
+    if (ledgerAuth && modeRaw === "S" && deriveOrgState()?.hubPolicy?.allowModeS === false) {
+      failAttach(403, "mode S is disabled by organization policy", "mode_s_forbidden", { hostId, orgId });
+      return;
+    }
     const now = Date.now();
     const host = {
       hostId,
@@ -799,7 +838,7 @@ export async function runHubServer({
       updatedAt: now,
       lastSeenAt: null,
     };
-    const attached = state.attachHost({ invite, host, attachId, paramsDigest });
+    const attached = state.attachHost({ invite: ledgerAuth ? null : invite, host, attachId, paramsDigest });
     if (rejoining) {
       writeAudit({ kind: "host_rejoin", hostId, serverName, inviteId, result: "ok" });
     }
@@ -810,6 +849,7 @@ export async function runHubServer({
       mode: modeRaw,
       hostKind: kind,
       inviteId,
+      auth: ledgerAuth ? "ledger" : "invite",
       result: "ok",
     });
     sendJson(res, 200, attachPayload(attached ?? host, attachId));

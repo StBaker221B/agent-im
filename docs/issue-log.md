@@ -654,3 +654,5 @@
 - **R-EXT-02 运行时无关化补充（2026-12-23，admin 指出 WorkBuddy 也要接入）**：外部 Agent 接入协议基于 HTTP Agent API + MCP/CLI/桥接，不绑定特定 runtime；已有 `codex/hermes/dsh` 内置适配，另提供通用 `--runtime command --command "..."`（任意 CLI/脚本，含 WorkBuddy）；UI/文档/README 更新为运行时无关表述，移除“仅 Codex/Hermes/DSH”暗示。
 
 - **R-CONTROL-IDENTITY-01 S3 前端/UI 补齐（2026-12-23，分支 `feat/control-identity-s3`）**：新增只读 `GET /api/admin/system-identity`（admin/local，返回 configured/enabled/matrixId/displayName/mode/fallbackReason/lastJoinError，不含 token）；设置›系统增加「控制消息身份」状态行（system 显示身份，legacy 显示 fallbackReason）；ChatView 对 kind=system 消息显示「系统」徽标（按服务端 senderKind，不按显示名）。web build 通过。
+
+- **R-HUB-SCALE-01 实测范围扩展（2026-12-23）**：hub 控制面真实实测扩展到 500 edges（2 events/edge，166s）：push 35035ms/pull 122289ms、p50 56.4ms/p95 98.6ms/p99 112.2ms、RSS 693MB、state 2.56MB；S/F 房间原型实测扩展到 200 edges：S 153ms、F 9269ms、F/S 存储 200×；报告已更新，500 以上仍为标注 modeled 的拓扑外推。

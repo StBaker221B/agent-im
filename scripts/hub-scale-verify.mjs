@@ -206,7 +206,8 @@ export async function runHubScaleVerify({
     conclusion: {
       controlPlane:
         "Hub reduces per-edge sync connections from N-1 to 1, sync requests from N(N-1) to 2N and per-edge ledger storage from N*E to 1 copy; total delivered payload to all nodes stays O(N²) because every node still receives every event, so hub moves bandwidth/CPU to a central server and requires hub capacity/HA at large N.",
-      smallScale: "At 10–50 nodes mesh is simple and avoids the extra hop; hub overhead is modest and already reduces edge connections/requests/storage.",
+      smallScale:
+        "At 10–50 nodes mesh is simple and avoids the extra hop; hub overhead is modest and already reduces edge connections/requests/storage.",
       largeScale:
         "At 500–5000 nodes mesh full sync becomes O(N²) requests/connections/storage per node; hub control plane is necessary, but a single hub still serves O(N²) payload/egress and becomes the bottleneck. At thousands of nodes use multi-level hubs/shards or scope-limited rooms.",
       modes:

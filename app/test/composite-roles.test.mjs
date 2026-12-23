@@ -33,7 +33,11 @@ test("mergeRoleTemplates merges responsibilities/boundaries/knowledge and keeps 
   assert.ok(merged.responsibilities.includes(getTemplate("reviewer").responsibilities[0]));
   assert.ok(merged.boundaries.includes(getTemplate("reviewer").boundaries[0]));
   for (const pack of getTemplate("reviewer").knowledgePacks) assert.ok(merged.knowledgePacks.includes(pack));
-  assert.ok(roleKnowledgePacksForAgent({ templateId: "coder", templateIds: ["coder", "reviewer"] }).includes("reviewer"));
+  assert.ok(
+    roleKnowledgePacksForAgent({ templateId: "coder", templateIds: ["coder", "reviewer"] }).includes(
+      "reviewer",
+    ),
+  );
 
   const reverse = mergeRoleTemplates({ templateId: "reviewer", templateIds: ["reviewer", "coder"] });
   assert.equal(reverse.id, "reviewer");

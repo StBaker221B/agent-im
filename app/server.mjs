@@ -4794,7 +4794,6 @@ async function createAgent(body, actor = null) {
     name: agent.name,
     displayName: agent.displayName,
     runtime: agent.runtime,
-    driver: agent.driver === "external" ? "external" : "gateway",
     model: agent.model ?? null,
     hermesProfile: agent.hermesProfile ?? null,
     ownerId: agent.ownerId,

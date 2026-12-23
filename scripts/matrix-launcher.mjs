@@ -8,7 +8,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { hostname } from "node:os";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import http from "node:http";
@@ -24,6 +24,108 @@ const bundledOpenssl = join(root, "runtime", "openssl", "openssl.exe");
 const federationConfig = join(dataDir, "federation", "tuwunel.toml");
 const wslDir = join(root, "wsl");
 const wslExe = join(process.env.SystemRoot || "C:\\Windows", "System32", "wsl.exe");
+const launcherRuntimePath = join(dataDir, "launcher-runtime.json");
+
+function readLauncherRuntime() {
+  try {
+    return JSON.parse(readFileSync(launcherRuntimePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function writeLauncherRuntime(patch) {
+  const previous = readLauncherRuntime() ?? {};
+  writeFileSync(
+    launcherRuntimePath,
+    `${JSON.stringify({ ...previous, ...patch, updatedAt: new Date().toISOString() }, null, 2)}\n`,
+  );
+}
+
+function commandLineForPid(pid) {
+  try {
+    if (process.platform === "win32") {
+      const probe = spawnSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}" -ErrorAction SilentlyContinue).CommandLine`,
+        ],
+        { encoding: "utf8", windowsHide: true, timeout: 5000 },
+      );
+      return String(probe.stdout ?? "").trim();
+    }
+    return readFileSync(`/proc/${Number(pid)}/cmdline`, "utf8").replace(/\0/g, " ");
+  } catch {
+    return "";
+  }
+}
+
+function pidLooksLikeAgentIm(pid) {
+  const cmd = commandLineForPid(pid);
+  if (!cmd) return false;
+  return /server\.mjs|matrix-launcher\.mjs|agent-im/i.test(cmd);
+}
+
+function killPid(pid) {
+  const value = Number(pid);
+  if (!Number.isInteger(value) || value <= 0 || value === process.pid) return false;
+  if (!pidLooksLikeAgentIm(value)) return false;
+  try {
+    if (process.platform === "win32") {
+      spawnSync("taskkill.exe", ["/PID", String(value), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+        timeout: 8000,
+      });
+    } else {
+      process.kill(value, "SIGTERM");
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function appHealthy(port) {
+  return new Promise((resolveHealth) => {
+    const req = http.get({ host: "127.0.0.1", port, path: "/api/health", timeout: 1200 }, (res) => {
+      res.resume();
+      resolveHealth(res.statusCode >= 200 && res.statusCode < 300);
+    });
+    req.on("timeout", () => {
+      req.destroy();
+      resolveHealth(false);
+    });
+    req.on("error", () => resolveHealth(false));
+  });
+}
+
+function stopPrivateWsl() {
+  const info = readLauncherRuntime();
+  const targetDistro = String(info?.distro || distro);
+  if (!targetDistro) return;
+  runWsl(["--terminate", targetDistro], { timeout: 30_000 });
+}
+
+function stopAll() {
+  const info = readLauncherRuntime();
+  if (!info) {
+    console.log("[agent-im matrix] no running instance recorded");
+    return 0;
+  }
+  if (info.serverPid) killPid(info.serverPid);
+  if (info.pid && Number(info.pid) !== process.pid) killPid(info.pid);
+  runWsl(["--terminate", String(info.distro || distro)], { timeout: 30_000 });
+  try {
+    unlinkSync(launcherRuntimePath);
+  } catch {
+    // ignore
+  }
+  console.log("[agent-im matrix] stopped Agent IM Matrix (server, Tuwunel WSL, DNS).");
+  return 0;
+}
 
 function log(message) {
   console.log(`[agent-im matrix] ${message}`);
@@ -286,6 +388,16 @@ function tuwunelLog() {
   return decodeOutput(result.stdout).trim();
 }
 
+function startTuwunelInWsl(command) {
+  const script = `mkdir -p /var/log /var/lib/tuwunel /run; nohup ${command} >/var/log/tuwunel.log 2>&1 </dev/null &`;
+  const result = runWsl(["-d", distro, "-u", "root", "--", "/usr/bin/sh", "-c", script], {
+    timeout: 20_000,
+  });
+  if (result.status !== 0) {
+    fail("Failed to start bundled Tuwunel in WSL", outputOf(result));
+  }
+}
+
 async function ensureTuwunel(runtime) {
   if (await healthCheck(runtime.matrixPort)) {
     log(`Tuwunel is already running (127.0.0.1:${runtime.matrixPort})`);
@@ -334,21 +446,7 @@ async function ensureTuwunel(runtime) {
   ]);
   writeTuwunelConfig(runtime);
   log(`Starting bundled Tuwunel (127.0.0.1:${runtime.matrixPort})...`);
-  const child = spawn(
-    wslExe,
-    [
-      "-d",
-      distro,
-      "-u",
-      "root",
-      "--",
-      "/bin/sh",
-      "-c",
-      "exec /opt/agentim/tuwunel -c /etc/tuwunel/tuwunel.toml >> /var/log/tuwunel.log 2>&1",
-    ],
-    { detached: true, stdio: "ignore", windowsHide: true },
-  );
-  child.unref();
+  startTuwunelInWsl("/opt/agentim/tuwunel -c /etc/tuwunel/tuwunel.toml");
   if (!(await waitForHealth(runtime.matrixPort, 30_000))) {
     fail("Tuwunel did not start within 30 seconds", tuwunelLog());
   }
@@ -365,7 +463,32 @@ function ensureData() {
 }
 
 async function main() {
+  if (process.argv[2] === "stop" || process.argv.includes("--stop")) {
+    process.exit(stopAll());
+  }
   mkdirSync(dataDir, { recursive: true });
+  const existing = readLauncherRuntime();
+  if (existing && Number(existing.appPort) === appPort && (await appHealthy(appPort))) {
+    log(`Agent IM Matrix is already running at http://127.0.0.1:${appPort}`);
+    writeLauncherRuntime({
+      pid: process.pid,
+      serverPid: child.pid,
+      appPort,
+      matrixPort: runtime.matrixPort,
+      distro,
+      root,
+      dataDir,
+      startedAt: new Date().toISOString(),
+    });
+    if (process.env.AGENT_IM_OPEN_BROWSER !== "0") {
+      spawn("cmd.exe", ["/c", "start", "", `http://127.0.0.1:${appPort}`], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      }).unref();
+    }
+    return;
+  }
   const distros = checkWsl();
   ensureDistro(distros);
   const runtime = loadOrCreateRuntime();
@@ -433,6 +556,15 @@ async function main() {
   process.on("SIGINT", () => forward("SIGINT"));
   process.on("SIGTERM", () => forward("SIGTERM"));
   child.on("exit", (code, signal) => {
+    const info = readLauncherRuntime();
+    if (info && Number(info.serverPid) === child.pid) {
+      try {
+        unlinkSync(launcherRuntimePath);
+      } catch {
+        // ignore
+      }
+      if (code === 0) stopPrivateWsl();
+    }
     if (signal) process.kill(process.pid, signal);
     else process.exit(code ?? 0);
   });

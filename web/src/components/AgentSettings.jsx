@@ -22,7 +22,8 @@ const WAKE_OPTIONS = [
 const HELP = {
   displayName: "房间列表、消息和 Agent 目录里显示的名字。",
   tags: "自由文本标签。会作为 @ 别名、Agent Card 的技能/搜索关键词；不是权限。可手输，也可从建议里选。",
-  template: "决定这个 agent 的角色卡、默认工具和知识包。一个 agent 只有一个主模板，额外角色用标签补充。",
+  template:
+    "主模板决定角色卡、默认工具/只读优先级；可多选附加角色模板合并职责/边界/知识包（冲突以主模板为准）。",
   wake: "单选：决定哪些消息会唤醒它。human_all 最主动；mention_only / ambient 最安静。",
   status: "暂停后仍能收到消息，但不会启动新的 turn。",
   cooldown: "ambient 自动唤醒的冷却时间；直接 @ 和回复不受影响。",
@@ -62,7 +63,14 @@ function Hint({ children }) {
 export default function AgentSettings({ agent, templates, peers = [], orgHosts = [], onSave }) {
   const [displayName, setDisplayName] = useState(agent.displayName ?? "");
   const [templateId, setTemplateId] = useState(agent.templateId ?? "generic");
-  const [roles, setRoles] = useState((agent.roles ?? []).filter((r) => r !== agent.templateId).join(", "));
+  const [extraTemplateIds, setExtraTemplateIds] = useState(
+    (agent.templateIds ?? []).filter((id) => id !== (agent.templateId ?? "generic")),
+  );
+  const [roles, setRoles] = useState(
+    (agent.roles ?? [])
+      .filter((r) => r !== agent.templateId && !(agent.templateIds ?? []).includes(r))
+      .join(", "),
+  );
   const [wakePolicy, setWakePolicy] = useState(agent.wakePolicy ?? "human_all");
   const [toolsMode, setToolsMode] = useState(() => initialToolsMode(agent));
   const [toolGate, setToolGate] = useState(Boolean(agent.toolGate));
@@ -77,6 +85,12 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
   const [onboarding, setOnboarding] = useState(agent.onboarding ?? null);
   const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [driver, setDriver] = useState(agent.driver === "external" ? "external" : "gateway");
+  const [tokens, setTokens] = useState([]);
+  const [tokenName, setTokenName] = useState("external agent");
+  const [newToken, setNewToken] = useState(null);
+  const [tokenBusy, setTokenBusy] = useState(false);
+  const [tokenError, setTokenError] = useState("");
+  const [tokenCopied, setTokenCopied] = useState(false);
   const [selfCheck, setSelfCheck] = useState(agent.selfCheck !== false);
   const [selfCheckMinutes, setSelfCheckMinutes] = useState(
     agent.selfCheckMs ? String(Math.round((Number(agent.selfCheckMs) / 60000) * 10) / 10) : "",
@@ -107,9 +121,57 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
   const [dirty, setDirty] = useState(false);
   const template = templates.find((t) => t.id === templateId) ?? null;
 
+  const refreshTokens = async () => {
+    try {
+      const res = await api.agentTokens(agent.id);
+      setTokens(res?.tokens ?? []);
+    } catch {
+      setTokens([]);
+    }
+  };
+
   useEffect(() => {
     setOnboarding(agent.onboarding ?? null);
   }, [agent.id, agent.onboarding]);
+
+  useEffect(() => {
+    setNewToken(null);
+    setTokenError("");
+    setTokenCopied(false);
+    refreshTokens();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agent.id]);
+
+  async function issueToken() {
+    if (tokenBusy) return;
+    setTokenBusy(true);
+    setTokenError("");
+    setTokenCopied(false);
+    try {
+      const res = await api.createAgentToken(agent.id, { name: tokenName.trim() || "external agent" });
+      setNewToken(res);
+      await refreshTokens();
+    } catch (err) {
+      setTokenError(err.message || "签发 token 失败");
+    } finally {
+      setTokenBusy(false);
+    }
+  }
+
+  async function revokeToken(tokenId) {
+    if (tokenBusy) return;
+    if (!window.confirm("撤销这个外部 Agent token？撤销后使用它的桥接进程会立即失去权限。")) return;
+    setTokenBusy(true);
+    setTokenError("");
+    try {
+      await api.revokeAgentToken(agent.id, tokenId);
+      await refreshTokens();
+    } catch (err) {
+      setTokenError(err.message || "撤销 token 失败");
+    } finally {
+      setTokenBusy(false);
+    }
+  }
 
   useEffect(() => {
     let alive = true;
@@ -133,7 +195,12 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
   useEffect(() => {
     setDisplayName(agent.displayName ?? "");
     setTemplateId(agent.templateId ?? "generic");
-    setRoles((agent.roles ?? []).filter((r) => r !== agent.templateId).join(", "));
+    setExtraTemplateIds((agent.templateIds ?? []).filter((id) => id !== (agent.templateId ?? "generic")));
+    setRoles(
+      (agent.roles ?? [])
+        .filter((r) => r !== agent.templateId && !(agent.templateIds ?? []).includes(r))
+        .join(", "),
+    );
     setWakePolicy(agent.wakePolicy ?? "human_all");
     setToolsMode(initialToolsMode(agent));
     setToolGate(Boolean(agent.toolGate));
@@ -181,6 +248,7 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
       const ok = await onSave(agent.id, {
         displayName,
         templateId,
+        templateIds: [templateId, ...extraTemplateIds.filter((id) => id !== templateId)],
         roles,
         wakePolicy,
         toolsMode,
@@ -292,7 +360,7 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
               </option>
             ))}
           </select>
-          <Hint>一个 agent 只有一个主模板；额外角色用标签补充。</Hint>
+          <Hint>主模板决定工具/只读优先级；可在下方多选附加角色模板合并职责与知识包。</Hint>
         </label>
         <label className="field">
           <span title={HELP.wake}>唤醒策略</span>
@@ -305,6 +373,42 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
           </select>
           <Hint>单选；决定哪些消息会唤醒它。human_all 最主动，mention_only / ambient 最安静。</Hint>
         </label>
+      </div>
+
+      <div className="field">
+        <span>附加角色模板（可多选；合并职责/边界/知识包，冲突以主角色为准）</span>
+        <div className="role-template-picker">
+          {templates
+            .filter((t) => t.id !== templateId)
+            .map((t) => (
+              <label key={t.id} className="check-inline" title={t.mission}>
+                <input
+                  type="checkbox"
+                  name="templateIds"
+                  value={t.id}
+                  checked={extraTemplateIds.includes(t.id)}
+                  onChange={(e) =>
+                    setExtraTemplateIds((prev) =>
+                      e.target.checked ? [...new Set([...prev, t.id])] : prev.filter((id) => id !== t.id),
+                    )
+                  }
+                />
+                <span>
+                  {t.name}（{t.category}）
+                </span>
+              </label>
+            ))}
+        </div>
+        {extraTemplateIds.length ? (
+          <Hint>
+            角色组合：{template?.name ?? templateId} +{" "}
+            {templates
+              .filter((t) => extraTemplateIds.includes(t.id))
+              .map((t) => t.name)
+              .join(" + ")}
+            （主角色工具/只读优先）
+          </Hint>
+        ) : null}
       </div>
 
       <div className="field-row">
@@ -328,6 +432,101 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
         </div>
       </div>
 
+      {driver === "external" ? (
+        <div className="settings-subhead" data-external-agent-tokens>
+          <div>
+            <strong>外部 Agent 接入</strong>
+            <Hint>
+              先保存 driver=external；再签发 Agent token（只显示一次，不要发到聊天/日志）。外部宿主可用
+              MCP（scripts/agent-im-mcp.mjs）、CLI（scripts/agent-im-client.mjs）或常驻桥接（node
+              scripts/agent-im-bridge.mjs --runtime codex）接入。
+            </Hint>
+          </div>
+          <div className="settings-actions">
+            <input
+              name="external-token-name"
+              value={tokenName}
+              onChange={(e) => setTokenName(e.target.value)}
+              placeholder="token 备注名"
+              aria-label="token 备注名"
+            />
+            <button type="button" className="primary small" disabled={tokenBusy} onClick={issueToken}>
+              {tokenBusy ? "处理中…" : "签发外部 Agent token"}
+            </button>
+          </div>
+          {tokenError ? <p className="form-error">{tokenError}</p> : null}
+          {newToken ? (
+            <div className="settings-note" role="status">
+              <p>
+                <strong>新 token（仅显示一次）：</strong>{" "}
+                <code className="automation-secret-value">{newToken.token}</code>{" "}
+                <button
+                  type="button"
+                  className="ghost small"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard?.writeText(newToken.token);
+                      setTokenCopied(true);
+                    } catch {
+                      setTokenCopied(false);
+                    }
+                  }}
+                >
+                  {tokenCopied ? "已复制" : "复制"}
+                </button>
+              </p>
+              <p>
+                Agent API：
+                <code>{(typeof window !== "undefined" ? window.location.origin : "") + "/api/agent/v1"}</code>
+              </p>
+              <p>
+                MCP：
+                <code>
+                  {"AGENT_IM_URL=" +
+                    (typeof window !== "undefined" ? window.location.origin : "") +
+                    " AGENT_IM_AGENT_TOKEN=<token> node scripts/agent-im-mcp.mjs"}
+                </code>
+              </p>
+              <p>
+                常驻桥接（Codex/Hermes/DSH）：
+                <code>node scripts/agent-im-bridge.mjs --runtime codex</code>
+              </p>
+            </div>
+          ) : null}
+          {tokens.length ? (
+            <div className="user-list">
+              {tokens.map((token) => (
+                <div className="user-row" key={token.id}>
+                  <div className="user-meta">
+                    <strong>{token.name || token.id}</strong>
+                    <span className="settings-note">
+                      {token.prefix}… · {(token.scopes ?? []).join(", ")} ·{" "}
+                      {token.revokedAt
+                        ? "已撤销"
+                        : token.expiresAt
+                          ? "过期 " + new Date(token.expiresAt).toLocaleString()
+                          : "永不过期"}
+                    </span>
+                  </div>
+                  {!token.revokedAt ? (
+                    <button
+                      type="button"
+                      className="ghost small"
+                      disabled={tokenBusy}
+                      onClick={() => revokeToken(token.id)}
+                    >
+                      撤销
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="settings-note">还没有外部 Agent token。</p>
+          )}
+        </div>
+      ) : null}
+
       {template && (
         <div className="template-preview compact">
           <div className="template-preview-head">
@@ -342,6 +541,14 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
             工具：{(template.tools?.allow ?? []).join(" / ") || "无"} · 知识包：
             {(template.knowledgePacks ?? []).join("、") || "无"}
           </p>
+          {templates
+            .filter((t) => extraTemplateIds.includes(t.id) && t.id !== templateId)
+            .map((t) => (
+              <p className="template-meta" key={t.id}>
+                附加角色：{t.name} · 职责：{(t.responsibilities ?? []).slice(0, 2).join("；")} · 知识包：
+                {(t.knowledgePacks ?? []).join("、") || "无"}
+              </p>
+            ))}
           <p className="template-meta">
             角色卡来自模板，只读；要改这个 agent 的行为，编辑下方系统提示或它的私有知识文件。
           </p>

@@ -303,3 +303,12 @@
 - `docs/design/matrix-hub-refinement.md` §1.7/§1.8/§2.3/§3.2
 - `docs/hub-mode-selection.md`
 - `docs/requirements.md` §13（R-HUB-01、R-HUB-UI-01、R-HUB-AUTO-01、R-HUB-MODE-01、R-HUB-SCALE-01）
+
+## 11. 2026-12-23 先验最小核心方案与规模梯度（admin 要求先摸清收益）
+
+- 原则：先证明收益，再做完整 S/F/自动接管；不把现有合成脚本结果当作 S/F 结论。
+- 最小核心原型：只实现可运行的最小闭环——mesh 全量账本同步 vs hub 控制面中继（push/pull + presence/task 基本事件）；房间路径对比最小 S（hub 共享 homeserver 单点分发）与最小 F（edge 本地 Tuwunel 联邦）；多级 hub 可按需加一层；不先做自动接管/迁移/完整 UI。
+- 规模梯度：10 / 50 / 100 / 500 / 1000 / 5000 nodes（优先用可控合成/进程容器模拟，真实 1000+ 允许按场景缩放，但需明确报告是模拟还是真实网络）；每档固定消息/事件速率与 payload 大小。
+- 指标：控制面与房间消息 p50/p95/p99 延迟、吞吐、每 node 发送/接收字节与连接数、hub/db CPU、RSS、磁盘增长、队列深度/背压、错误/重试、hub 离线/恢复、S/F 最小切换或重建耗时、运维行动数。
+- 判定门槛：若 hub 相对 mesh 在目标规模无显著延迟/带宽/资源收益，或 hub 瓶颈/单点成本超过收益，则记录反作用并停止完整实现；若有明确收益，记录最佳适用规模与默认模式，再启动 R-HUB-MODE-01/AUTO-01 完整实现。
+- 已有初步基线（2026-12-23，`node scripts/hub-loadtest.mjs`，回环、20 events/edge、仅控制面）：10 edges push 270ms/pull 709ms/p50 17.6ms/p95 27.4ms/RSS 102MB；20 edges push 608ms/pull 1833ms/p50 23.3ms/p95 33.5ms/RSS 143MB；50 edges push 2564ms/pull 7758ms/p50 34.9ms/p95 70.6ms/RSS 219MB。注意：不含 Matrix 房间消息/联邦、不是 S vs F 对比、非最终结论。

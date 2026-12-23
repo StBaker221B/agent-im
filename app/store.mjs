@@ -11,13 +11,12 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSy
 import { writeFileAtomic } from "../engine/src/atomic-write.mjs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { FULL_TOOL_LIST, getTemplate, readRoleKnowledge } from "./role-templates.mjs";
 import {
-  FULL_TOOL_LIST,
-  getTemplate,
-  readRoleKnowledge,
-  renderRoleCard,
-  templateKnowledgePacks,
-} from "./role-templates.mjs";
+  mergeRoleTemplates,
+  renderCompositeRoleCard,
+  roleKnowledgePacksForAgent,
+} from "./composite-roles.mjs";
 import { onboardingPrompt, onboardingView } from "./agent-onboarding.mjs";
 import { hydrateState, stripSecrets } from "./secrets.mjs";
 import { ensureTenants } from "./tenants.mjs";
@@ -75,6 +74,7 @@ export function defaultSystemPrompt({ displayName, name, roles = [] }) {
 - 收到图片/文件时，消息里会带一个本地路径；必须先 Read 打开它再回答，不要说"看不到图片"。
 - 只有确实需要对方参与时才 @ 其他 agent；可以为了推进讨论 @ 对方，但不要客套循环。
 - 默认只进行对话；除非用户明确要求改代码或执行命令，不要使用工具。
+- 所有角色/agent 都可以在需要推进工作时按协议使用 TASK/ASSIGN/CLAIM/RELEASE/DONE/BLOCK/FAIL 等标记；project-lead 只是职责侧重，不是唯一能派发/推进任务的角色（遵守房间与权限边界）。
 - 一条消息说完，保持简洁。`;
 }
 
@@ -134,11 +134,11 @@ export function buildUntrustedContentPolicy() {
 
 /** Base prompt + injection policy + role card + built-in role pack + identity + private knowledge. */
 export function composeSystemPrompt(agent) {
-  const template = getTemplate(agent.templateId) ?? getTemplate(agent.role) ?? getTemplate("generic");
-  const roleCard = renderRoleCard(template);
+  const template = mergeRoleTemplates(agent);
+  const roleCard = renderCompositeRoleCard(agent);
   // Core collaboration/privacy/quality packs are loaded for every role; role
   // templates only add role-specific packs (no team/deployment policies).
-  const packs = templateKnowledgePacks(template);
+  const packs = roleKnowledgePacksForAgent(agent);
   // Role routing is shared by every agent so peers know who to ask for what.
   const roleKnowledge = readRoleKnowledge(["role-routing", ...packs]);
   const identity = readIdentityFiles(agent.agentHome);
@@ -165,7 +165,7 @@ export function composeSystemPrompt(agent) {
     agent.systemPrompt,
     buildUntrustedContentPolicy(),
     roleCard,
-    roleKnowledge ? `# 角色知识包（${template.name}）\n${roleKnowledge}` : "",
+    roleKnowledge ? `# 角色知识包（${template.compositeName || template.name}）\n${roleKnowledge}` : "",
     onboardingPrompt(agent),
     toolLine,
     identity ? `# 身份/规则文件\n${identity}` : "",

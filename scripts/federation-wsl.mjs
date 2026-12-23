@@ -9,7 +9,7 @@
 // (127.0.0.1:5353) for LAN federation DNS; `restart` terminates the private
 // WSL distro first (safe for AgentIM-Tuwunel) then starts both.
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join, resolve } from "node:path";
@@ -81,12 +81,16 @@ function startTuwunel({ distro, dataDir, matrixPort }) {
   const ca = toWslPath(caWin);
   const hosts = toWslPath(hostsWin);
   const tuwunelCmd = `export SSL_CERT_FILE=${shQuote(ca)}; exec /opt/agentim/tuwunel -c ${shQuote(config)} >> /var/log/tuwunel.log 2>&1`;
-  const tuwunel = spawn(wslExe, ["-d", distro, "-u", "root", "--", "/usr/bin/sh", "-c", tuwunelCmd], {
-    detached: true,
-    stdio: "ignore",
-    windowsHide: true,
+  const background = `mkdir -p /var/log /var/lib/tuwunel /run; nohup /usr/bin/sh -c ${shQuote(tuwunelCmd)} >/dev/null 2>&1 </dev/null &`;
+  const started = wsl(["-d", distro, "-u", "root", "--", "/usr/bin/sh", "-c", background], {
+    timeout: 20_000,
   });
-  tuwunel.unref();
+  if (started.status !== 0) {
+    console.error(
+      `failed to launch Tuwunel in WSL: ${String(started.stderr || started.stdout || "").trim()}`,
+    );
+    return 1;
+  }
   return { matrixPort: Number(matrixPort) || 18008 };
 }
 

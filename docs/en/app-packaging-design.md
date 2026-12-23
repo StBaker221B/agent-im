@@ -160,3 +160,7 @@ can call `http://127.0.0.1` unchanged.
 - [ ] Can upgrades roll back while preserving data and Matrix/Tuwunel configuration?
 - [ ] Are arbitrary navigation, IPC, and local ports still constrained by origin/permissions?
 - [ ] Are single instance, tray, explicit quit, and uninstall data retention predictable?
+
+## 11. 2026-12-23 Android/mobile and Linux desktop addendum (R-APP-01)
+
+- This stage requires design and app-readiness audit first, no implementation; full design/gap checklist in `docs/design/app-client-readiness.md`. Android: PWA first then Capacitor shell loading the same Web UI against a remote host/hub; phones do not run Tuwunel/agent runtimes. Windows/Linux desktop: Electron/Tauri shell reusing local service and same-origin UI; Windows launcher must first fix extra console/WSL windows and add exit script/button (R-LAUNCHER-01).

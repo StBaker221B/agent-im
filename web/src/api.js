@@ -82,6 +82,7 @@ export const api = {
     request(`/api/users/${encodeURIComponent(userId)}`, { method: "PATCH", body: payload }),
   deleteUser: (userId) => request(`/api/users/${encodeURIComponent(userId)}`, { method: "DELETE" }),
   bootstrap: () => request("/api/bootstrap"),
+  exitApp: () => request("/api/system/exit", { method: "POST", body: {} }),
   presence: (status = "online") => request("/api/presence", { method: "POST", body: { status } }),
   inboxReplay: (agentId, eventId = null) =>
     request(`/api/agents/${encodeURIComponent(agentId)}/inbox/replay`, {
@@ -135,6 +136,16 @@ export const api = {
     return request(`/api/automations/${encodeURIComponent(ruleId)}/runs?${params}`);
   },
   automationRun: (runId) => request(`/api/automation-runs/${encodeURIComponent(runId)}`),
+  dryRunAutomation: (ruleId, triggerData = {}) =>
+    request(`/api/automations/${encodeURIComponent(ruleId)}/dry-run`, {
+      method: "POST",
+      body: { triggerData },
+    }),
+  retryAutomationRun: (runId) =>
+    request(`/api/automation-runs/${encodeURIComponent(runId)}/retry`, {
+      method: "POST",
+      body: {},
+    }),
   rotateAutomationWebhookSecret: (ruleId) =>
     request(`/api/automations/${encodeURIComponent(ruleId)}/rotate-webhook-secret`, {
       method: "POST",
@@ -396,6 +407,13 @@ export const api = {
   updateAgent: (agentId, payload) =>
     request(`/api/agents/${encodeURIComponent(agentId)}`, { method: "PATCH", body: payload }),
   deleteAgent: (agentId) => request(`/api/agents/${encodeURIComponent(agentId)}`, { method: "DELETE" }),
+  agentTokens: (agentId) => request(`/api/agents/${encodeURIComponent(agentId)}/tokens`),
+  createAgentToken: (agentId, payload) =>
+    request(`/api/agents/${encodeURIComponent(agentId)}/tokens`, { method: "POST", body: payload }),
+  revokeAgentToken: (agentId, tokenId) =>
+    request(`/api/agents/${encodeURIComponent(agentId)}/tokens/${encodeURIComponent(tokenId)}`, {
+      method: "DELETE",
+    }),
   createWorktree: (agentId, repoPath, base = "HEAD") =>
     request(`/api/agents/${encodeURIComponent(agentId)}/worktree`, {
       method: "POST",

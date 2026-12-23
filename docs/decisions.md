@@ -188,3 +188,21 @@
 - 决策（2026-12-23 admin 反馈，详见 `docs/design/hub-auto-adoption.md` §4 第三次修订）：① 所有正常运行的 hub 统一内置/支持 S（共享 homeserver）与 F（自有 homeserver 联邦 + CA/relay/fed-gateway），不存在按部署/环境变量缺失 S/F 能力的 hub；部署只配置端口/证书/容量，组织策略只决定是否使用某模式。② 稳态单一权威副本，不做本地+hub 双写/持续镜像：S = 房间数据/账号只在 hub 共享 HS 存一份，S edge 不运行本地 Tuwunel/不存房间库，仅协议缓存与 outbox；F = 房间数据只在 edge 本地 Tuwunel 存一份，hub 只控制面、不存房间明文。③ S/F 双向切换采用受控迁移：停写窗口/outbox、导出/导入/校验、切换客户端、确认后冻结清理旧权威、失败回滚；迁移期间临时传输，稳态仍单副本。默认 M1 共享 HS ↔ 自有 HS 会改变 Matrix ID/房间归属（Agent IM 逻辑 ID 保持，历史归档/迁移）；若必须同 MXID 可选 M2（每 edge 稳定 server_name + 迁移 Tuwunel DB/密钥，非默认，hub 承载每 edge 实例扩容差）。④ S 模式 hub 离线：房间消息暂不可用/outbox 重试，控制面 mesh fallback，本地 Agent 继续；要求 hub 离线房间自治的分支选 F；不以每 edge 本地复制一份解决，因为那会双倍消耗、违背 hub 减负核心。
 - 理由：admin 指出本地+hub 镜像会让每条消息存两次/传两遍，S 成为纯负担，违背 hub 减轻 IM 负担与规模扩张的核心目标；同时 hub 能力不应按部署缺失 S/F。
 - 代价：S 模式 hub 是房间层单点（依赖备份/恢复/HA），S/F 切换非零停机且默认涉及 MXID/房间迁移；需要迁移工具与 UI 提示；旧的 ADR-028 双写镜像设计作废。
+
+## ADR-030 Hub 收益验证先行：最简核心对比后再完整实现 S/F
+
+- 决策（2026-12-23 admin 要求）：在完整实现自动接管/统一 S/F/迁移前，先用最简核心原型做 mesh vs hub 对比验证，规模梯度 10/50/100/500/1000/5000 nodes，覆盖控制面与房间消息最小路径，输出确切结论（收益/无收益/反作用/适用规模/默认模式）；根据结果再决定是否投入完整 R-HUB-MODE-01/AUTO-01 实现。
+- 理由：避免完整实现后才发现中心化组网无收益或反效果；需用实测数据校准新 edge 默认 S/F 与 hub 适用范围。
+- 代价：完整 S/F 实现延后；需先搭建可复现的分级压测环境与报告（已有合成 `hub-loadtest.mjs` 仅控制面基线，不能替代）。
+
+## ADR-031 外部 Agent 作为一等接入对象，覆盖 Codex/Hermes/DSH + 飞书桥接
+
+- 决策（2026-12-23 admin 要求）：外部 Agent 接入从“协议可用”提升为完整产品能力：Codex（桌面/CLI）、Hermes、DSH 通过 external driver + MCP/CLI/Agent API 接入，支持人类消息/任务/自动化事件唤醒、UI token 与状态管理、离线重连与真实 E2E；飞书通过 Hermes 或原生适配器双向桥接，飞书消息触发 Agent IM 群组工作并回写结果。
+- 理由：用户已有桌面 Codex/Hermes/DSH 等外部 agent；保留现有 runtime 的同时让外部 agent 接入 Agent IM 的群组协作与任务体系；飞书作为入口可把企业 IM 触发到 Agent IM。
+- 代价：需要补齐 UI、事件/自动化唤醒、常驻桥接、各 runtime 适配与真实环境测试；飞书桥接需处理身份映射、幂等、附件、权限与脱敏审计。
+
+## ADR-032 所有角色/Agent 统一事件驱动与客户端设计先行
+
+- 决策（2026-12-23 admin 要求）：所有角色/agent 统一支持事件/指令驱动与任务自主协作（TASK/ASSIGN/CLAIM/RELEASE 按房间策略，project-lead 只是职责侧重而非唯一派发者）；客户端方面桌面 Windows/Linux 与 Android 先完成设计及现有实现适配审计（建议 PWA→Capacitor Android、Electron/Tauri 桌面复用同源 Web+本地服务），暂不实现；Windows 启动器需默认无额外控制台/WSL 窗口并提供一键退出脚本/按钮。
+- 理由：消除“只有 lead 派任务”的隐性限制与不可发现行为；提前识别移动/桌面打包对现有接口与架构的要求；修复同事实际使用中的双窗口体验问题。
+- 代价：需统一角色提示词/模板与回归测试；App 设计与打包实现需补服务握手、安全凭据、通知/后台、离线/自签 CA 等配套能力。

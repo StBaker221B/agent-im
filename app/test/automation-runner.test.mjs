@@ -582,3 +582,44 @@ test("inbound webhook events match conditions, dedupe within the configured wind
     runs.list({ tenantId: "default", ruleId: rule.id }).length,
   );
 });
+
+test("dry-run previews without side effects and manual retry re-dispatches", async (t) => {
+  const { clock, rules, runs, engine, sent, audit } = setup(t);
+  const rule = rules.create({
+    tenantId: "default",
+    name: "Dry run rule",
+    ownerId: "@admin:test",
+    trigger: { type: "schedule", config: { intervalMinutes: 1 } },
+    actions: [
+      {
+        type: "room.message",
+        config: { roomId: "!room:test", textTemplate: "Retry {{trigger.schedule.slot}}" },
+      },
+    ],
+  });
+  const preview = engine.dryRun(rule.id, { tenantId: "default" });
+  assert.equal(preview.dryRun, true);
+  assert.equal(preview.wouldRun, true);
+  assert.equal(preview.actions.length, 1);
+  assert.equal(preview.actions[0].type, "room.message");
+  assert.match(preview.actions[0].summary, /Retry/);
+  assert.equal(runs.list({ ruleId: rule.id }).length, 0);
+  assert.equal(sent.length, 0);
+
+  clock.value += 60_000;
+  const created = engine.tickSchedule(clock.value);
+  await engine.waitForIdle();
+  assert.equal(created.length, 1);
+  assert.equal(sent.length, 1);
+  const original = runs.get(created[0].id);
+  assert.equal(original.status, "succeeded");
+
+  const retried = engine.retryRun(original.id, { tenantId: "default" });
+  assert.notEqual(retried.id, original.id);
+  await engine.waitForIdle();
+  assert.equal(sent.length, 2);
+  assert.equal(runs.get(retried.id).status, "succeeded");
+  assert.ok(
+    audit.some((entry) => entry.kind === "automation_manual_retry" && entry.originalRunId === original.id),
+  );
+});

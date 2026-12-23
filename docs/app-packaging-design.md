@@ -142,3 +142,8 @@ API origin allowlist，不能在 P0 直接假设 `fetch("http://127.0.0.1")` 可
 - [ ] 任意网页导航/IPC/本地端口是否仍受 origin、权限和租户校验？
 - [ ] 单实例、托盘、显式退出、卸载数据保留是否可预测且有提示？
 
+
+## 11. 2026-12-23 移动端（Android）与 Linux 桌面补充（R-APP-01）
+
+- 本阶段要求先完成设计与现有实现适配审计，暂不实现；完整设计与差距清单见 `docs/design/app-client-readiness.md`。
+- Android 建议 PWA 先行，再使用 Capacitor 壳加载同一份 Web UI，连远程 host/hub；手机不运行 Tuwunel/agent runtime。桌面 Windows/Linux 使用 Electron/Tauri 壳启动/复用本地服务并加载同源 UI；Windows 启动器需先解决无额外控制台/WSL 窗口及退出脚本/按钮（R-LAUNCHER-01）。

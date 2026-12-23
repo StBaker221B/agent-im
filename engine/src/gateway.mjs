@@ -3757,6 +3757,56 @@ export class Gateway {
     };
   }
 
+  /**
+   * Queue an external wake (automation agent.wake / system triggers) into the
+   * durable inbox for an external-driven agent. External clients read the
+   * prompt from wait/events instead of a Matrix room message.
+   */
+  async wakeExternal(
+    agentId,
+    { roomId, threadId = "main", prompt = "", eventId = null, automation = null, source = "automation" } = {},
+  ) {
+    if (!this.running) return { woken: false, reason: "not_running" };
+    const profile = this.engine.agents.get(agentId);
+    if (!profile || profile.kind !== "agent") return { woken: false, reason: "unknown_agent" };
+    if (profile.driver !== "external") return { woken: false, reason: "not_external" };
+    const rid = String(roomId ?? "");
+    const room = rid ? this.engine.rooms.get(rid) : null;
+    if (!room || !room.members.includes(agentId)) return { woken: false, reason: "not_member" };
+    if (room.paused) return { woken: false, reason: "room_paused" };
+    const tid = String(threadId || "main");
+    const now = this.now();
+    const id = String(eventId || `ext-wake-${fnv1a(`${agentId}:${rid}:${tid}:${prompt}:${now}`)}`).slice(
+      0,
+      200,
+    );
+    const key = this.#inboxKey(agentId, id);
+    if (this.inbox.has(key)) return { woken: false, reason: "duplicate", eventId: id };
+    const record = {
+      agentId,
+      eventId: id,
+      roomId: rid,
+      threadId: tid,
+      createdAt: now,
+      status: "pending",
+      reason: "external_driver",
+      attempts: 0,
+      prompt: String(prompt ?? "").slice(0, 4000),
+      source,
+      ...(automation ? { automation } : {}),
+    };
+    this.inbox.set(key, record);
+    if (this.inbox.size > this.maxInbox) {
+      for (const [itemKey, item] of this.inbox) {
+        if (this.inbox.size <= this.maxInbox) break;
+        if (!["pending", "failed"].includes(item.status)) this.inbox.delete(itemKey);
+      }
+    }
+    this.#scheduleSave();
+    this.audit.write({ kind: "external_wake", agentId, roomId: rid, threadId: tid, eventId: id, source });
+    return { woken: true, eventId: id, record: { ...record } };
+  }
+
   /** External trigger for a volunteer turn (cron/script/demo). */
   async requestFloor(agentId, { roomId, threadId = "main" } = {}) {
     const rid = roomId ?? this.rooms[0] ?? [...this.engine.rooms.keys()][0];

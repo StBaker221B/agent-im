@@ -106,6 +106,7 @@ function RunHistoryModal({ rule, onClose }) {
   const [runs, setRuns] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [retryBusy, setRetryBusy] = useState("");
   const [nextCursor, setNextCursor] = useState(null);
   const [hasMore, setHasMore] = useState(false);
   const dialogRef = useDialogFocus(onClose);
@@ -137,6 +138,20 @@ function RunHistoryModal({ rule, onClose }) {
   useEffect(() => {
     load({ append: false, cursor: null });
   }, [load]);
+
+  async function handleRetry(run) {
+    if (retryBusy) return;
+    setRetryBusy(run.id);
+    setError("");
+    try {
+      await api.retryAutomationRun(run.id);
+      await load({ append: false, cursor: null });
+    } catch (err) {
+      setError(err.message || "重试失败");
+    } finally {
+      setRetryBusy("");
+    }
+  }
 
   return (
     <div className="modal-backdrop automation-history-backdrop">
@@ -214,6 +229,16 @@ function RunHistoryModal({ rule, onClose }) {
                   <span>{formatDate(run.createdAt)}</span>
                   <span>{run.trigger?.type ?? "trigger"}</span>
                   {run.errorCode ? <code>{run.errorCode}</code> : null}
+                  {["failed", "partial", "skipped"].includes(run.status) ? (
+                    <button
+                      type="button"
+                      className="ghost small"
+                      disabled={Boolean(retryBusy)}
+                      onClick={() => handleRetry(run)}
+                    >
+                      {retryBusy === run.id ? "重试中…" : "手动重试"}
+                    </button>
+                  ) : null}
                 </div>
                 {run.steps?.length ? (
                   <ol className="automation-step-list">
@@ -1023,6 +1048,8 @@ export default function AutomationSettings({ data }) {
   const [historyRule, setHistoryRule] = useState(null);
   const [secret, setSecret] = useState(null);
   const [busyId, setBusyId] = useState("");
+  const [dryRun, setDryRun] = useState(null);
+  const [dryRunBusy, setDryRunBusy] = useState("");
 
   const loadRules = useCallback(async () => {
     setLoading(true);
@@ -1078,6 +1105,19 @@ export default function AutomationSettings({ data }) {
     }
     setMessage({ kind: "ok", text: wasEdit ? "规则已更新" : "规则已创建" });
     await loadRules();
+  };
+
+  const handleDryRun = async (rule) => {
+    setDryRunBusy(rule.id);
+    setMessage(null);
+    try {
+      const preview = await api.dryRunAutomation(rule.id);
+      setDryRun({ ...preview, ruleName: preview.ruleName ?? rule.name });
+    } catch (err) {
+      setMessage({ kind: "error", text: err.message || "试运行失败" });
+    } finally {
+      setDryRunBusy("");
+    }
   };
 
   const handleToggle = async (rule) => {
@@ -1262,6 +1302,30 @@ export default function AutomationSettings({ data }) {
         </div>
       ) : null}
 
+      {dryRun ? (
+        <div className="settings-note" role="status">
+          <p>
+            <strong>试运行（不产生副作用）：{dryRun.ruleName}</strong>{" "}
+            <button type="button" className="ghost small" onClick={() => setDryRun(null)}>
+              关闭
+            </button>
+          </p>
+          <p>
+            条件匹配：{dryRun.conditions?.matched ? "是" : "否"} · 可运行：{dryRun.wouldRun ? "是" : "否"}
+            {dryRun.warnings?.length ? ` · 提示：${dryRun.warnings.join(", ")}` : ""}
+          </p>
+          <p>
+            动作预览：
+            {(dryRun.actions ?? [])
+              .map(
+                (action) =>
+                  `${action.index + 1}. ${labelForAction(action.type)}${action.summary ? `（${action.summary}）` : ""}`,
+              )
+              .join("；") || "无"}
+          </p>
+        </div>
+      ) : null}
+
       {visibleRules.length > 0 ? (
         <div className="automation-list">
           {visibleRules.map((rule) => {
@@ -1338,6 +1402,14 @@ export default function AutomationSettings({ data }) {
                     disabled={busy}
                   >
                     编辑
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost small"
+                    onClick={() => handleDryRun(rule)}
+                    disabled={busy || Boolean(dryRunBusy)}
+                  >
+                    {dryRunBusy === rule.id ? "试运行中…" : "试运行"}
                   </button>
                   <button
                     type="button"

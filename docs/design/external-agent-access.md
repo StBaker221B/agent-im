@@ -145,3 +145,9 @@ app/server.mjs  ── /api/agent/v1/*（新薄门面）
 - `docs/api-reference.md` §1/§3/§4/§5（现有鉴权与端点）
 - `app/auth.mjs`（session token）、`app/server.mjs`（`/api/inbox`、消息与任务路由）、`engine/src/gateway.mjs`（inbox/turn）、`engine/src/reply.mjs`（标记解析）
 - `app/role-skills/privacy-redaction.md`、`app/role-skills/evidence-handoff.md`
+## 9. 2026-12-23 完整化范围（R-EXT-02 / R-EXT-FEISHU-01）
+
+- 目标接入对象：本地 Codex 桌面/CLI、Hermes、DSH（现有 S1/S2a-d 协议/CLI/MCP 作为底座）。
+- 必须补齐：UI 创建 external agent、token 签发/撤销/复制指引、driver/lastSeen/stale 状态与接入向导；事件/自动化唤醒落到外部队列并支持常驻桥接（`wait`/SSE/MCP），人类消息、群/DM、任务 ASSIGN/TASK、automation schedule/task/webhook 均可触发；重连/离线 backlog、幂等、权限/租户校验、端到端真实测试（每个 runtime 至少人类消息回复、群/DM、任务/自动化触发、撤销 token）。
+- 桌面 Codex 前提：必须能配置本地 stdio MCP（`scripts/agent-im-mcp.mjs`）或执行 CLI/HTTP 桥；纯 GUI 不满足。
+- 飞书桥接详见 `docs/design/feishu-bridge.md`；Hermes 可作为可选传声筒，Agent IM 原生适配器作为并行评估路线。

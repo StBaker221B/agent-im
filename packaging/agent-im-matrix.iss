@@ -56,14 +56,15 @@ Source: "{#ServerDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdi
 Name: "{app}\app\data"; Flags: uninsneveruninstall
 
 [Icons]
-Name: "{autoprograms}\Agent IM Matrix"; Filename: "{app}\start.cmd"; WorkingDir: "{app}"
-Name: "{autodesktop}\Agent IM Matrix"; Filename: "{app}\start.cmd"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\Agent IM Matrix"; Filename: "{sys}\wscript.exe"; Parameters: "//nologo ""{app}\start-hidden.vbs"""; WorkingDir: "{app}"
+Name: "{autodesktop}\Agent IM Matrix"; Filename: "{sys}\wscript.exe"; Parameters: "//nologo ""{app}\start-hidden.vbs"""; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\Agent IM Matrix (Stop)"; Filename: "{app}\stop.cmd"; WorkingDir: "{app}"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
 
 [Run]
-Filename: "{app}\start.cmd"; Description: "Launch Agent IM Matrix"; Flags: postinstall nowait skipifsilent shellexec
+Filename: "{sys}\wscript.exe"; Parameters: "//nologo ""{app}\start-hidden.vbs"""; Description: "Launch Agent IM Matrix"; Flags: postinstall nowait skipifsilent shellexec
 
 [UninstallRun]
 Filename: "{sys}\wsl.exe"; Parameters: "--terminate {#TuwunelDistro}"; Flags: runhidden; RunOnceId: "stop-tuwunel"

@@ -296,6 +296,7 @@ import { MatrixClient } from "../engine/src/matrix-transport.mjs";
 import { matrixOutboxPath } from "../engine/src/matrix-outbox.mjs";
 import { CLI_RUNTIME_NAMES } from "../engine/src/cli-runtimes.mjs";
 import { parseMentionIds } from "../engine/src/mentions.mjs";
+import { agentTemplateIds, mergeRoleTemplates, normalizeTemplateIds } from "./composite-roles.mjs";
 import { scripts as builtinScripts } from "../engine/src/script-peer.mjs";
 import {
   buildOriginPolicy,
@@ -4643,10 +4644,18 @@ async function createAgent(body, actor = null) {
       status: 400,
     });
   }
-  const templateId = TEMPLATE_IDS.includes(body.templateId) ? body.templateId : "generic";
+  const requestedTemplateIds = Array.isArray(body.templateIds) ? body.templateIds : [];
+  if (requestedTemplateIds.some((id) => !TEMPLATE_IDS.includes(String(id)))) {
+    throw Object.assign(new Error("bad templateIds"), { status: 400 });
+  }
+  const templateIds = normalizeTemplateIds(
+    TEMPLATE_IDS.includes(body.templateId) ? body.templateId : requestedTemplateIds[0] || "generic",
+    requestedTemplateIds,
+  );
+  const templateId = templateIds[0];
   const template = getTemplate(templateId);
   const tags = parseRoles(body);
-  const roles = [...new Set([template.id, ...tags])];
+  const roles = [...new Set([...templateIds, ...tags])];
   // CLI runtimes have native tool controls, but the prompt still needs to
   // know which tools are intended (e.g. a Codex verifier must run tests).
   const toolsRuntime = runtime === "claude" || CLI_RUNTIME_NAMES.includes(runtime);
@@ -4663,6 +4672,7 @@ async function createAgent(body, actor = null) {
   const selfCheckModel =
     body.selfCheckModel !== undefined ? parseSelfCheckModel(body.selfCheckModel) : undefined;
   const hostId = body.hostId !== undefined ? normalizeAgentHostId(body.hostId) : "local";
+  const driver = body.driver === "external" ? "external" : "gateway";
   if (hostId !== "local" && !hostId.startsWith("peer:") && body.toolGate) {
     throw Object.assign(new Error("remote runtime host does not support toolGate yet"), { status: 400 });
   }
@@ -4703,6 +4713,7 @@ async function createAgent(body, actor = null) {
     runtime,
     model,
     hermesProfile,
+    driver,
     tenantId,
     ownerId,
     visibility: ["private", "team", "public"].includes(body.visibility) ? body.visibility : "public",
@@ -4710,6 +4721,7 @@ async function createAgent(body, actor = null) {
     ...(hostId !== "local" ? { hostId } : {}),
     role: template.role,
     templateId,
+    templateIds,
     script:
       runtime === "script"
         ? builtinScripts[String(body.script ?? "")]
@@ -4790,7 +4802,8 @@ async function createAgent(body, actor = null) {
     hostId: agent.hostId ?? "local",
     role: agent.role,
     templateId: agent.templateId,
-    templateName: template.name,
+    templateIds: agentTemplateIds(agent),
+    templateName: mergeRoleTemplates(agent).compositeName || template.name,
     mission: template.mission,
     roles: agent.roles,
     toolsMode: agent.toolsMode,
@@ -4882,22 +4895,40 @@ async function updateAgent(agentId, body, actor = null) {
   if (typeof body.displayName === "string" && body.displayName.trim())
     patch.displayName = body.displayName.trim();
 
-  const oldTemplateId = agent.templateId;
+  const oldTemplateIds = agentTemplateIds(agent);
+  const oldPrimaryTemplateId = agent.templateId;
+  let nextTemplateIds = oldTemplateIds;
   let template = getTemplate(agent.templateId) ?? getTemplate("generic");
   let templateChanged = false;
-  if (body.templateId !== undefined) {
-    if (!TEMPLATE_IDS.includes(body.templateId))
+  if (body.templateIds !== undefined || body.templateId !== undefined) {
+    if (body.templateIds !== undefined) {
+      if (!Array.isArray(body.templateIds))
+        throw Object.assign(new Error("templateIds must be an array"), { status: 400 });
+      if (body.templateIds.some((id) => !TEMPLATE_IDS.includes(String(id)))) {
+        throw Object.assign(new Error("bad templateIds"), { status: 400 });
+      }
+    }
+    if (body.templateId !== undefined && !TEMPLATE_IDS.includes(body.templateId)) {
       throw Object.assign(new Error("bad templateId"), { status: 400 });
-    template = getTemplate(body.templateId);
-    templateChanged = template.id !== oldTemplateId;
-    patch.templateId = template.id;
+    }
+    const primaryCandidate = body.templateId ?? body.templateIds?.[0] ?? agent.templateId ?? "generic";
+    const extras = body.templateIds !== undefined ? body.templateIds : nextTemplateIds;
+    nextTemplateIds = normalizeTemplateIds(primaryCandidate, extras);
+    template = getTemplate(nextTemplateIds[0]) ?? getTemplate("generic");
+    templateChanged =
+      nextTemplateIds[0] !== oldPrimaryTemplateId ||
+      nextTemplateIds.join("\u0000") !== oldTemplateIds.join("\u0000");
+    patch.templateId = nextTemplateIds[0];
+    patch.templateIds = nextTemplateIds;
     patch.role = template.role;
   }
 
   if (body.roles !== undefined) {
-    patch.roles = [...new Set([template.id, ...parseRoles(body)])];
+    patch.roles = [...new Set([...nextTemplateIds, ...parseRoles(body)])];
   } else if (templateChanged) {
-    patch.roles = [...new Set([template.id, ...(agent.roles ?? []).filter((r) => r !== oldTemplateId)])];
+    const oldSet = new Set([...oldTemplateIds, ...(agent.roles ?? [])]);
+    const tags = [...oldSet].filter((r) => !oldTemplateIds.includes(r) && !nextTemplateIds.includes(r));
+    patch.roles = [...new Set([...nextTemplateIds, ...tags])];
   }
 
   if (body.wakePolicy !== undefined) {
@@ -5241,7 +5272,8 @@ async function updateAgent(agentId, body, actor = null) {
     hostId: agent.hostId ?? "local",
     role: agent.role,
     templateId: agent.templateId,
-    templateName: template.name,
+    templateIds: agentTemplateIds(agent),
+    templateName: mergeRoleTemplates(agent).compositeName || template.name,
     mission: template.mission,
     roles: agent.roles,
     toolsMode: agent.toolsMode,
@@ -5641,7 +5673,8 @@ function agentExternalStale(agent, now = Date.now(), pendingCount = null) {
 }
 
 function agentCard(agent) {
-  const template = getTemplate(agent.templateId) ?? getTemplate(agent.role) ?? getTemplate("generic");
+  const template = mergeRoleTemplates(agent);
+  const templateIds = agentTemplateIds(agent);
   return {
     cardVersion: 1,
     id: agent.id,
@@ -5657,7 +5690,9 @@ function agentCard(agent) {
     roles: agent.roles ?? [],
     domains: agent.domains ?? [],
     templateId: template.id,
-    templateName: template.name,
+    templateIds,
+    templateNames: (template.templates ?? []).map((item) => item.name),
+    templateName: template.composite ? template.compositeName : template.name,
     mission: template.mission,
     responsibilities: template.responsibilities ?? [],
     boundaries: template.boundaries ?? [],
@@ -10841,19 +10876,32 @@ async function automationWakeAgent(rule, run, step, input) {
   if (typeof host.gateway?.selfCheck !== "function") {
     automationActionError("wake_unavailable", "gateway selfCheck unavailable");
   }
-  const result = await host.gateway.selfCheck(agent.id, {
-    roomId: room.id,
-    threadId: String(input.threadId ?? "main"),
-    reason: "automation",
-    prompt: input.prompt,
-    intent: "automation",
-    wakeKey: `${run.id}:${step.index}`,
-    automation: {
-      ...input.automation,
-      runId: run.id,
-      actionIndex: step.index,
-    },
-  });
+  const automationMeta = {
+    ...input.automation,
+    runId: run.id,
+    actionIndex: step.index,
+    ruleId: rule.id,
+  };
+  const wakeKey = `${run.id}:${step.index}`;
+  const result =
+    agentDriver(agent) === "external"
+      ? await host.gateway?.wakeExternal?.(agent.id, {
+          roomId: room.id,
+          threadId: String(input.threadId ?? "main"),
+          prompt: input.prompt ?? rule.name ?? "",
+          eventId: wakeKey,
+          automation: automationMeta,
+          source: "automation",
+        })
+      : await host.gateway.selfCheck(agent.id, {
+          roomId: room.id,
+          threadId: String(input.threadId ?? "main"),
+          reason: "automation",
+          prompt: input.prompt,
+          intent: "automation",
+          wakeKey,
+          automation: automationMeta,
+        });
   if (!result?.woken && result?.reason !== "duplicate") {
     const code =
       result?.reason === "room_paused"
@@ -11553,6 +11601,8 @@ function agentInboxEventView(record) {
     status: record.status,
     statusReason: record.reason ?? null,
     attempts: Number(record.attempts) || 0,
+    ...(record.prompt ? { prompt: record.prompt } : {}),
+    ...(record.source ? { source: record.source } : {}),
   };
 }
 
@@ -14321,6 +14371,27 @@ async function handleApi(req, res, url) {
     });
   }
 
+  if (req.method === "POST" && url.pathname === "/api/system/exit") {
+    if (authEnabled) {
+      if (!authUser) return json(res, 401, { error: "unauthorized" });
+      try {
+        requireHostTenantAdmin(authUser);
+      } catch (err) {
+        return json(res, err.status ?? 403, { error: err.message });
+      }
+    }
+    writeAudit({ kind: "system_exit", by: authUser?.id ?? "local" });
+    json(res, 200, { ok: true, exiting: true });
+    setTimeout(() => {
+      try {
+        process.kill(process.pid, "SIGTERM");
+      } catch {
+        process.exit(0);
+      }
+    }, 150).unref?.();
+    return;
+  }
+
   if (req.method === "POST" && url.pathname === "/api/admin/parallelism/rollback") {
     requireHostTenantAdmin(authUser);
     const gate = (await host.gateway.parallelismGateState?.()) ?? parallelismGateSnapshot;
@@ -15344,6 +15415,43 @@ async function handleApi(req, res, url) {
         webhookSecret,
         webhookPublicId: rotated.trigger.config.publicId,
       });
+    } catch (error) {
+      return automationError(res, error);
+    }
+  }
+
+  const automationDryRunRoute =
+    parts[1] === "automations" && parts.length === 4 && parts[3] === "dry-run" && req.method === "POST"
+      ? decodeURIComponent(parts[2])
+      : null;
+  if (automationDryRunRoute) {
+    try {
+      requireAutomationAdmin(authUser);
+      synchronizeAutomationOwners();
+      const body = await readBody(req, 16 * 1024);
+      const preview = automations.dryRun(automationDryRunRoute, {
+        tenantId: automationTenantId(),
+        triggerData: body?.triggerData && typeof body.triggerData === "object" ? body.triggerData : {},
+      });
+      return json(res, 200, preview);
+    } catch (error) {
+      return automationError(res, error);
+    }
+  }
+
+  const automationRunRetryRoute =
+    parts[1] === "automation-runs" && parts.length === 4 && parts[3] === "retry" && req.method === "POST"
+      ? decodeURIComponent(parts[2])
+      : null;
+  if (automationRunRetryRoute) {
+    try {
+      requireAutomationAdmin(authUser);
+      synchronizeAutomationOwners();
+      const run = automations.retryRun(automationRunRetryRoute, {
+        tenantId: automationTenantId(),
+        actor: authUser?.id ?? "local",
+      });
+      return json(res, 200, { run: automationRunView(run) });
     } catch (error) {
       return automationError(res, error);
     }

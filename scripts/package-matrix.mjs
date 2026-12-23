@@ -74,6 +74,9 @@ cpSync(join(root, "web", "dist"), join(out, "web", "dist"), { recursive: true })
 cpSync(join(root, "scripts", "claude-tool-gate.mjs"), join(out, "scripts", "claude-tool-gate.mjs"));
 cpSync(join(root, "scripts", "matrix-launcher.mjs"), join(out, "app", "matrix-launcher.mjs"));
 cpSync(join(root, "scripts", "federation-wsl.mjs"), join(out, "scripts", "federation-wsl.mjs"));
+cpSync(join(root, "scripts", "agent-im-client.mjs"), join(out, "scripts", "agent-im-client.mjs"));
+cpSync(join(root, "scripts", "agent-im-mcp.mjs"), join(out, "scripts", "agent-im-mcp.mjs"));
+cpSync(join(root, "scripts", "agent-im-bridge.mjs"), join(out, "scripts", "agent-im-bridge.mjs"));
 // Bundle Windows OpenSSL for automatic LAN federation CA/cert generation.
 const whereOpenSsl = spawnSync("where", ["openssl.exe"], { encoding: "utf8", windowsHide: true });
 const whereDirs = String(whereOpenSsl.stdout ?? "")
@@ -121,7 +124,35 @@ cpSync(process.execPath, join(out, "runtime", nodeName));
 mkdirSync(join(out, "app", "data"), { recursive: true });
 
 writeFileSync(
+  join(out, "start-hidden.vbs"),
+  [
+    'Set shell = CreateObject("WScript.Shell")',
+    'Set fso = CreateObject("Scripting.FileSystemObject")',
+    "root = fso.GetParentFolderName(WScript.ScriptFullName)",
+    "shell.CurrentDirectory = root",
+    'shell.Run """" & root & "\\runtime\\node.exe"" """ & root & "\\app\\matrix-launcher.mjs""", 0, False',
+    "",
+  ].join("\r\n"),
+);
+writeFileSync(
   join(out, "start.cmd"),
+  [
+    "@echo off",
+    "setlocal",
+    'cd /d "%~dp0"',
+    'if /i "%~1"=="--console" goto console',
+    'start "" /b wscript.exe //nologo "%~dp0start-hidden.vbs"',
+    "exit /b 0",
+    ":console",
+    '"%~dp0runtime\\node.exe" "%~dp0app\\matrix-launcher.mjs"',
+    "echo.",
+    "echo Agent IM Matrix stopped.",
+    "pause",
+    "",
+  ].join("\r\n"),
+);
+writeFileSync(
+  join(out, "start-console.cmd"),
   [
     "@echo off",
     "setlocal",
@@ -143,6 +174,20 @@ writeFileSync(
     'cd /d "%~dp0"',
     'set "AGENT_IM_OPEN_BROWSER=0"',
     '"%~dp0runtime\\node.exe" "%~dp0app\\matrix-launcher.mjs"',
+    "pause",
+    "",
+  ].join("\r\n"),
+);
+writeFileSync(
+  join(out, "stop.cmd"),
+  [
+    "@echo off",
+    "setlocal",
+    "chcp 65001 >nul",
+    'cd /d "%~dp0"',
+    '"%~dp0runtime\\node.exe" "%~dp0app\\matrix-launcher.mjs" stop',
+    "echo.",
+    "echo Agent IM Matrix has been stopped.",
     "pause",
     "",
   ].join("\r\n"),
@@ -224,7 +269,7 @@ writeFileSync(
     "这是完整 Matrix 模式包：内含 Node、Agent IM Matrix 服务端、Web UI，以及内置 Tuwunel homeserver 的最小 WSL2 镜像。",
     "",
     "首次启动：",
-    "  1. 双击 start.cmd（会自动打开 http://127.0.0.1:8790）。",
+    "  1. 双击桌面/开始菜单快捷方式（或 start.cmd）静默启动并自动打开 http://127.0.0.1:8790；不再保留命令行/WSL 窗口。",
     "  2. 首次会导入私有 WSL2 发行版 AgentIM-Tuwunel（数据在安装目录 wsl\\ext4.vhdx）。",
     "  3. 自动启动内置 Tuwunel 并在浏览器打开首次设置页：填写用户名、显示名和密码，",
     "     创建这台主机的 Master 账号（组织 admin 是另一角色，不在此处创建）。",
@@ -256,9 +301,14 @@ writeFileSync(
     "  - 备份请打包整个安装目录（包括 app\\data 和 wsl）。",
     "  - 卸载脚本会注销 AgentIM-Tuwunel 并删除 wsl 目录，保留 app\\data；如需彻底清理请手动删除安装目录。",
     "  - 若之前运行过又把安装目录移动/替换导致 wsl\\ext4.vhdx 丢失，start.cmd 会自动注销失效的 WSL 注册并重新导入。",
+    "  - 停止/退出：双击 stop.cmd，或在 Web 设置页点击「退出 Agent IM」；会停止 server 与私有 WSL 内的 Tuwunel/dnsmasq。需要查看日志时使用 start-console.cmd。",
     "  - 内置 Tuwunel 为 Linux x86_64 二进制（v2.0.0），需通过 WSL2 运行；不能直接在原生 Windows 运行。",
     "",
-    "不包含：Claude/Codex/Hermes/OpenClaw/DSH CLI、旧 Matrix 数据（迁移需单独导出）。",
+    "外部 Agent（Codex 桌面/CLI、Hermes、DSH）：",
+    "  - 新建/编辑 Agent 时驱动方式选 external，保存后在 Agent 设置里点「签发外部 Agent token」（只显示一次）。",
+    "  - 交互式 MCP：配置本地 stdio MCP 命令 runtime\\node.exe scripts\\agent-im-mcp.mjs，环境变量 AGENT_IM_URL=http://127.0.0.1:8790、AGENT_IM_AGENT_TOKEN=<token>。",
+    "  - 常驻桥接（人类消息/任务/自动化事件自动唤醒 CLI）：runtime\\node.exe scripts\\agent-im-bridge.mjs --runtime codex|hermes|dsh。",
+    "  - 不包含：Claude/Codex/Hermes/OpenClaw/DSH CLI、旧 Matrix 数据（迁移需单独导出）。",
   ].join("\r\n")}`,
 );
 const manifest = {

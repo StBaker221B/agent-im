@@ -6632,17 +6632,6 @@ async function taskCreatedByAgent({
     parent = tasks.get(requestedParentId);
     const list = tasks.list();
     const chainDepth = parent ? taskDepth(list, parent.id) : null;
-    const planned = planParentLink({
-      parent,
-      chainDepth,
-      roomId,
-      parentTenant: parent ? taskTenantOf(parent) : null,
-      roomTenant: roomTenantId(room),
-      kind: normalizedKind,
-    });
-    if (planned.error) {
-      throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
-    }
     // A TASK marker may only attach to a parent the acting agent owns, is
     // assigned, created, or whose human manager (admin/creator/agent owner/
     // room owner) can manage. Decompose uses canManageTask on the parent.
@@ -6652,16 +6641,21 @@ async function taskCreatedByAgent({
       ? (auth.listUsers().find((item) => item.id === agent.ownerId || item.matrixId === agent.ownerId) ??
         null)
       : null;
-    const parentAuth = planParentAuthorization({
+    const planned = planParentLink({
       parent,
-      agentId,
+      chainDepth,
+      roomId,
+      parentTenant: parent ? taskTenantOf(parent) : null,
+      roomTenant: roomTenantId(room),
+      kind: normalizedKind,
+      actorAgentId: agentId,
       actorUser,
       parentAgent,
       room: parentRoom,
       authEnabled,
     });
-    if (!parentAuth.allowed) {
-      throw Object.assign(new Error(parentAuth.reason), { status: parentAuth.status ?? 403 });
+    if (planned.error) {
+      throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
     }
     depth = planned.depth;
     normalizedKind = planned.kind;
@@ -7207,6 +7201,10 @@ async function createTask(body, user = null) {
         parentTenant: parent ? taskTenantOf(parent) : null,
         roomTenant: room ? roomTenantId(room) : null,
         kind,
+        actorUser: user,
+        parentAgent: parent?.owner ? store.agent(parent.owner) : null,
+        room: parent?.roomId ? store.room(parent.roomId) : null,
+        authEnabled,
       });
       if (planned.error) {
         throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
@@ -7507,6 +7505,10 @@ async function updateTask(taskId, body, user = null) {
           parentTenant: parent ? taskTenantOf(parent) : null,
           roomTenant: room ? roomTenantId(room) : null,
           kind: current.kind,
+          actorUser: user,
+          parentAgent: parent?.owner ? store.agent(parent.owner) : null,
+          room: parent?.roomId ? store.room(parent.roomId) : null,
+          authEnabled,
         });
         if (planned.error) {
           throw Object.assign(new Error(planned.error.message), { status: planned.error.status });
@@ -7530,6 +7532,10 @@ async function updateTask(taskId, body, user = null) {
         parentTenant: parent ? taskTenantOf(parent) : null,
         roomTenant: room ? roomTenantId(room) : null,
         kind: current.kind,
+        actorUser: user,
+        parentAgent: parent?.owner ? store.agent(parent.owner) : null,
+        room: parent?.roomId ? store.room(parent.roomId) : null,
+        authEnabled,
       });
       if (planned.error) {
         throw Object.assign(new Error(planned.error.message), { status: planned.error.status });

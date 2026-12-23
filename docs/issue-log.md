@@ -656,3 +656,10 @@
 - **R-CONTROL-IDENTITY-01 S3 前端/UI 补齐（2026-12-23，分支 `feat/control-identity-s3`）**：新增只读 `GET /api/admin/system-identity`（admin/local，返回 configured/enabled/matrixId/displayName/mode/fallbackReason/lastJoinError，不含 token）；设置›系统增加「控制消息身份」状态行（system 显示身份，legacy 显示 fallbackReason）；ChatView 对 kind=system 消息显示「系统」徽标（按服务端 senderKind，不按显示名）。web build 通过。
 
 - **R-HUB-SCALE-01 实测范围扩展（2026-12-23）**：hub 控制面真实实测扩展到 500 edges（2 events/edge，166s）：push 35035ms/pull 122289ms、p50 56.4ms/p95 98.6ms/p99 112.2ms、RSS 693MB、state 2.56MB；S/F 房间原型实测扩展到 200 edges：S 153ms、F 9269ms、F/S 存储 200×；报告已更新，500 以上仍为标注 modeled 的拓扑外推。
+
+- **R-EXT-03 后续需求登记（2026-12-23）**：确认 MCP/CLI 协议双向但只有常驻 bridge 能无人值守自动响应；将“桌面/CLI 会话外部事件注入/自动新 turn”“bridge 持久 runtime 会话”“切换处理器时 inbox 清理/接管”登记为 P2 后续需求。Agent IM 侧配置一致（driver=external + token/API），差异仅在宿主侧使用 token 的方式（MCP server / bridge 进程 / CLI 调用）。
+- **R-HUB-SCALE-01 下一步结论（2026-12-23）**：合成规模测试冻结，不再继续做 1000/5000 的内存/外推压测；现有结论已足以定架构方向（<=50 mesh；500+ hub 控制面减负；千级需多级/分片；S 默认候选、F 保留自治、混合最实用）。下一项只做真实 2–3 主机 Tuwunel/Matrix 小规模 S/F 联邦 + 故障恢复实验，待多主机环境/排期后执行。
+
+- **R-HUB-SCALE-01 扩展实测与设计结论（2026-12-24）**：S/F 房间原型真实实测扩到 500 edges（S 532ms/1 副本 vs F 56.8s/500 副本/25 万 fanout 请求），控制面真实 500 edges（p50 56.4ms/p99 112.2ms/RSS 693MB）；另做真实 2 主机 Tuwunel/Matrix 联邦实测：20/20 送达，本地发送 p50 16ms，跨主机送达（含 50ms 轮询粒度）p50 74ms/p95 177ms/max 232ms。形成设计结论 `docs/design/hub-validation-2026-12-24.md` 与 ADR-033：≤50 mesh、50–500 hub 控制面、大房间默认 S/F 按房间混用、1000+ 多级/分片、自动接管/迁移在真实故障恢复与迁移验收前保持受控手动。
+
+- **R-HUB-SCALE-01 控制面 1000 edges 真实补测（2026-12-24）**：真实 hub loopback 1000 edges（1 event/edge）：push 110041.74ms、pull 370990.79ms、p50 87.43ms/p95 149.95ms/p99 168.78ms/max 213.4ms、RSS 1218MB、state 3.9MB；报告 docs/design/hub-scale-verify-1000-edges-2026-12-24.md；1000 edges 真实但单 hub 成本已高，5000 仍 modeled，结论仍支持千级需多级/分片。

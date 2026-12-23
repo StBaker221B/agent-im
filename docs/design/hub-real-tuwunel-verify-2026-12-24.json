@@ -1,0 +1,68 @@
+{
+  "generatedAt": "2026-12-23T14:33:55.676Z",
+  "environment": {
+    "edgeA": {
+      "name": "wdpc00066 (Windows local)",
+      "homeserver": "wdpc00066.agentim.lan",
+      "server": "http://127.0.0.1:8790",
+      "tuwunel": "real WSL Tuwunel 8008/8448"
+    },
+    "edgeB": {
+      "name": "ubuntu-server (SSH 172.19.16.221)",
+      "homeserver": "ubuntu-server.agentim.lan",
+      "server": "http://127.0.0.1:8790 (on host)",
+      "tuwunel": "real Tuwunel 8008/8448"
+    },
+    "protocol": "Matrix room message sent via Agent IM API as jack; remote delivery observed via Ubuntu Agent IM API polling every 50ms; clocks synchronized via SSH stdin PING/PONG offset (~1015ms)"
+  },
+  "samples": {
+    "count": 20,
+    "intervalMs": 300,
+    "remotePollIntervalMs": 50,
+    "delivered": 20
+  },
+  "federatedF": {
+    "localSendMs": {
+      "min": 14,
+      "p50": 16,
+      "p95": 35,
+      "max": 36,
+      "avg": 18
+    },
+    "remoteDeliveryMs": {
+      "min": 25,
+      "p50": 74,
+      "p95": 177,
+      "max": 232,
+      "avg": 90.2
+    },
+    "note": "remote delivery includes up to 50ms poll granularity (~25ms avg) and LAN/org-network federation round trip"
+  },
+  "localSharedSlike": {
+    "localSendMs": {
+      "min": 14,
+      "p50": 16,
+      "p95": 23,
+      "max": 39,
+      "avg": 17.9
+    },
+    "note": "same-homeserver loopback control (approximates hub shared-homeserver client path, not a complete hub S deployment)"
+  },
+  "caveats": [
+    "Only 2 real homeservers; not 5000-host Tuwunel cluster",
+    "S path is local loopback control, not a real hub shared-homeserver cluster",
+    "No failure-recovery/auto-adoption test in this run"
+  ],
+  "offlineRemoteWrite": {
+    "roomCreated": true,
+    "sampleCount": 5,
+    "sendMs": [
+      17,
+      16,
+      16,
+      16,
+      17
+    ],
+    "result": "local API writes succeed (~16-17ms) even with an offline remote host member (WDPC00061), demonstrating F local autonomy/queueing; remote delivery not tested"
+  }
+}

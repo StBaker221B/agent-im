@@ -170,6 +170,33 @@ const SETTINGS_GROUPS = [
   },
 ];
 
+function SystemIdentityStatus() {
+  const [info, setInfo] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    api
+      .systemIdentity()
+      .then((res) => {
+        if (alive) setInfo(res);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+  if (!info) return null;
+  return (
+    <div>
+      <dt>控制消息身份</dt>
+      <dd>
+        {info.mode === "system"
+          ? `system${info.matrixId ? ` · ${info.displayName || ""} (${info.matrixId})` : ""}`
+          : `legacy（未启用系统身份${info.fallbackReason ? `：${info.fallbackReason}` : ""}）`}
+      </dd>
+    </div>
+  );
+}
+
 export default function SettingsView({
   data,
   auth,
@@ -590,6 +617,7 @@ export default function SettingsView({
                   {data?.agents?.length ?? 0} / {data?.rooms?.length ?? 0}
                 </dd>
               </div>
+              <SystemIdentityStatus />
             </dl>
             <div className="settings-actions">
               <button

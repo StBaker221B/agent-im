@@ -14371,6 +14371,26 @@ async function handleApi(req, res, url) {
     });
   }
 
+  if (req.method === "GET" && url.pathname === "/api/admin/system-identity") {
+    if (authEnabled) {
+      if (!authUser) return json(res, 401, { error: "unauthorized" });
+      try {
+        requireHostTenantAdmin(authUser);
+      } catch (err) {
+        return json(res, err.status ?? 403, { error: err.message });
+      }
+    }
+    return json(res, 200, {
+      configured: Boolean(systemIdentity),
+      enabled: controlIdentityMode === "system",
+      matrixId: systemIdentity?.id ?? null,
+      displayName: systemIdentity?.displayName ?? null,
+      mode: controlIdentityMode,
+      fallbackReason: controlIdentityFallbackReason,
+      lastJoinError: null,
+    });
+  }
+
   if (req.method === "POST" && url.pathname === "/api/system/exit") {
     if (authEnabled) {
       if (!authUser) return json(res, 401, { error: "unauthorized" });

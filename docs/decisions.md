@@ -176,3 +176,9 @@
 - 代价：新增配对/引导协议、`org.hub.policy` 账本事件、账本认证 attach、自动接管与 mesh 暂停/恢复联动、hub 最小 ops UI 及 edge 设置页；加入新账本事件前需满足版本升级闸门；大规模真实规模与自动接管尚未实现/实测（见设计文档 §10 开放项）。
 
 - 修订（2026-12-23 admin 反馈）：加入组织改为成员式邀请流程——active org admin 在 edge 界面创建一次性 hub 邀请（创建即授权），hub 运维在 hub UI 核对组织/指纹后一键「同意加入」，取消 edge 端手工输入 endpoint + 配对码与 admin 二次确认；S/F 默认方向调整为：hub 有共享 HS 且策略允许时新 edge 默认 S，现有自有 Tuwunel/server_name 的 edge 仍强制 F，最终默认由 R-HUB-SCALE-01 的 S/F 规模对比实测校准；F 模式仍受益于 hub 的控制面（账本/目录/任务/presence/离线队列/锚点）与 relay/CA 可达性，但房间消息不走 hub 聚合；详见 `docs/design/hub-auto-adoption.md` 修订版。
+
+## ADR-028 S/F 完备双向切换：本地身份/数据永久锚定 + hub 房间镜像（修订旧共享 HS S 默认语义）
+
+- 决策（2026-12-23 admin 要求，详见 `docs/design/hub-auto-adoption.md` §4）：所有 edge（含已有 mesh edge 与 hub 前就存在的首个 admin edge）永久保留本地 Tuwunel、Matrix 签名密钥/数据库、`server_name`/MXID 与完整本地房间数据；S/F 不再是更换 homeserver/Matrix ID，而是房间数据镜像策略：S = 本地仍为权威且完整保留（离线可独立工作）+ 增量同步房间事件/消息索引/媒体元数据到 hub 房间镜像/缓存（hub 可见明文副本，需确认、可逆）；F = 房间数据只在本地/联邦，hub 仅控制面与 CA/relay/fed-gateway。F↔S 任意双向切换：F→S 按每房间游标/事件 id 增量上传历史并校验；S→F 立即停止镜像，本地数据不变；hub 离线期间 S edge 用原 MXID/本地 Tuwunel 继续收发/读取并自动 mesh fallback；hub 恢复后按游标/摘要补传缺失事件后恢复 S，无重复/无丢失。旧“无本地 Tuwunel、账号归 hub 共享 HS、S 不可逆”的语义不再作为默认，仅保留为全新轻节点可选非默认 `S-thin`；改 MXID 格式不能解决 `@localpart:server_name` 与 homeserver 密钥/DB 绑定问题，因此不采用。归属：hub 配置只声明可逆 S 镜像能力与 F 能力；org admin 定 `allowModeS`/默认模式；每台 edge 属主在策略内选择并双向切换；新 edge 在 hub 有 S 镜像能力且允许时默认 S，最终默认由 R-HUB-SCALE-01 的 S/F 实测校准。
+- 理由：管理员指出组织一定先有本地部署的 admin edge 才可能有 hub，且 S edge 在 hub 故障时要有自己的 Matrix ID/数据并能在 hub 恢复后回 S；只有把身份/权威数据锚定在本地，模式切换才真正可逆、无单点。
+- 代价：S 仍保留本地 Tuwunel，放弃旧 S-thin 免本地 Tuwunel 的极致轻量；hub 在 S 下需承担房间镜像同步/存储/索引流量与明文边界（同意/配额/保留期）；需要新增房间镜像同步器、游标/摘要/幂等补传与 S/F 切换 UI；实现与大规模 S/F 对比仍待排期。

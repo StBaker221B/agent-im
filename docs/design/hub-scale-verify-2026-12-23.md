@@ -34,3 +34,7 @@
 - Large scale: At 500–5000 nodes mesh full sync becomes O(N²) requests/connections/storage per node; hub control plane is necessary, but a single hub still serves O(N²) payload/egress and becomes the bottleneck. At thousands of nodes use multi-level hubs/shards or scope-limited rooms.
 - S vs F: S reduces edge storage/Tuwunel footprint by ~N²/N = N× vs F (one shared HS copy vs every participant homeserver storing a copy) and removes N local Tuwunel processes, at the cost of central hub storage/CPU/plaintext and hub-offline room dependency; F distributes storage/CPU and preserves local autonomy but costs N local Tuwunel instances and N× room storage. For large low-sensitivity orgs S is the lower-edge-cost default candidate; for small/high-sovereignty/offline branches F is preferable.
 - Caveat: Real numbers are measured for hub control-plane only on loopback up to realUpTo edges; scales above are modeled topology extrapolation, not full-stack Tuwunel/Matrix room federation tests. Validate final S/F with real homeservers before fixing defaults.
+
+## Supplemental real measurement at 500 edges
+
+- Real hub control-plane (500 edges, 2 events/edge, 166s elapsed): push 35035.39ms, pull 122288.69ms, latency p50 56.37 / p95 98.55 / p99 112.15ms, RSS 693MB, hub state 2,565,364 bytes. Scales above 500 remain topology-extrapolated/modeled.

@@ -83,6 +83,7 @@ import { runHubServer } from "./hub-server.mjs";
 import { HubClient, hubClientConfigFromEnv } from "./hub-client.mjs";
 import { HubMigrationCoordinator } from "./hub-migration.mjs";
 import { HubInviteStore } from "./hub-invites.mjs";
+import { createHubSetEvent } from "../engine/src/decentralized/org-ledger.mjs";
 import {
   hubSettingsLinkChanged,
   loadHubSettings,
@@ -12651,6 +12652,54 @@ async function handleApi(req, res, url) {
       } catch (err) {
         return json(res, err.status ?? 403, { error: err.message });
       }
+    }
+    if (req.method === "POST" && hubPath === "invite-accept") {
+      const body = await readBody(req);
+      if (!orgHost)
+        return json(res, 503, { error: "org network is not initialized", code: "hub_org_missing" });
+      if (!hubInviteStore) hubInviteStore = new HubInviteStore({ dataDir });
+      const inviteId = String(body?.inviteId ?? "").trim();
+      const code = String(body?.code ?? "");
+      const orgId = String(body?.orgId ?? "").trim();
+      const hub = body?.hub && typeof body.hub === "object" ? body.hub : {};
+      const inv = hubInviteStore.data?.invites?.[inviteId];
+      if (inv?.endpoint && hub.endpoint && String(inv.endpoint) !== String(hub.endpoint)) {
+        return json(res, 403, { error: "hub endpoint does not match invite", code: "hub_endpoint_mismatch" });
+      }
+      const state = orgHost.orgState(orgId);
+      if (!state || !state.admins?.[orgHost.master.id]) {
+        return json(res, 403, { error: "organization admin required", code: "hub_invite_forbidden" });
+      }
+      let event;
+      try {
+        event = createHubSetEvent(orgHost.master, state, {
+          hubId: String(hub.hubId ?? "").trim(),
+          publicKey: String(hub.publicKey ?? ""),
+          endpoint: String(hub.endpoint ?? ""),
+          parent: hub.parent ?? null,
+          scope: hub.scope ?? "org",
+          status: "active",
+          tlsCertFingerprint: hub.tlsCertFingerprint ?? null,
+          caFingerprint: hub.caFingerprint ?? null,
+          matrixServerName: hub.matrixServerName ?? null,
+          matrixPort: hub.matrixPort ?? null,
+          reason: "hub_join_invite",
+        });
+      } catch (err) {
+        return json(res, 400, { error: err.message, code: "invalid_hub_registration" });
+      }
+      const accepted = hubInviteStore.accept({ inviteId, code, orgId, hubId: hub.hubId });
+      if (!accepted.ok) return json(res, 403, { error: "invalid hub invite", code: accepted.code });
+      const result = orgHost.receiveOrgEvents([event]);
+      if (result.rejected?.length)
+        return json(res, 400, { error: "hub registration rejected", code: "hub_registration_rejected" });
+      writeAudit({ kind: "hub_registered", orgId, hubId: hub.hubId, result: "ok" });
+      return json(res, 200, {
+        ok: true,
+        orgId,
+        orgName: state.name ?? "",
+        events: orgHost.orgEventsFor(orgId),
+      });
     }
     if (hubPath === "invites" || hubPath.startsWith("invites/")) {
       const inviteAdmin = () => {

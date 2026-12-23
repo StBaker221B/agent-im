@@ -1745,6 +1745,93 @@ export async function runHubServer({
         await handleInvite(req, res);
         return;
       }
+      if (path === "/api/hub/v1/join" && method === "POST") {
+        if (!adminAllowed(req)) {
+          deny(res, 401, "hub admin authorization required", "hub_admin_required", "hub_invite_denied");
+          return;
+        }
+        const parsed = await readJsonBody(req, res);
+        if (!parsed) return;
+        const { body } = parsed;
+        const edgeEndpoint = String(body?.edgeEndpoint ?? "").replace(/\/+$/, "");
+        const inviteId = String(body?.inviteId ?? "").trim();
+        const code = String(body?.code ?? "");
+        if (!/^https?:\/\/[^\s]{1,400}$/i.test(edgeEndpoint) || !inviteId || !code) {
+          deny(res, 400, "invalid hub join request", "invalid_hub_join", "hub_invite_denied");
+          return;
+        }
+        const resJoin = await fetch(`${edgeEndpoint}/api/hub/invite-accept`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            inviteId,
+            code,
+            orgId: state.orgId,
+            hub: {
+              hubId: state.hubId,
+              publicKey: identity.publicKey,
+              endpoint: config.endpoint,
+              tlsCertFingerprint: config.certFingerprint ?? null,
+              matrixServerName: config.serverName ?? null,
+            },
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const joined = await resJoin.json().catch(() => null);
+        if (!resJoin.ok || !joined?.ok || !Array.isArray(joined.events)) {
+          deny(
+            res,
+            403,
+            "hub join was rejected by organization",
+            joined?.code ?? "hub_join_denied",
+            "hub_invite_denied",
+            {
+              orgId: state.orgId,
+              inviteId: safeAuditString(inviteId),
+            },
+          );
+          return;
+        }
+        let reduced;
+        try {
+          reduced = reduceOrg(joined.events);
+        } catch {
+          deny(res, 400, "invalid organization ledger events", "invalid_org_event", "hub_invite_denied");
+          return;
+        }
+        const hubRecord = reduced?.hubs?.[state.hubId] ?? null;
+        if (
+          !hubRecord ||
+          hubRecord.status !== "active" ||
+          String(hubRecord.publicKey ?? "").trim() !== String(identity.publicKey).trim()
+        ) {
+          deny(
+            res,
+            403,
+            "organization ledger does not authorize this hub",
+            "hub_not_registered",
+            "hub_invite_denied",
+          );
+          return;
+        }
+        const pushed = state.pushEvents({ hostId: "org-join", stream: "ledger", events: joined.events });
+        writeAudit({
+          kind: "hub_org_joined",
+          orgId: state.orgId,
+          hubId: state.hubId,
+          accepted: pushed.accepted.length,
+          result: "ok",
+        });
+        sendJson(res, 200, {
+          ok: true,
+          orgId: state.orgId,
+          orgName: joined.orgName ?? reduced.name ?? "",
+          hubRegistryEpoch: Number(reduced.hubRegistryEpoch ?? 0),
+          accepted: pushed.accepted.length,
+          duplicates: pushed.duplicates.length,
+        });
+        return;
+      }
       if (path === "/api/hub/v1/org/bootstrap" && method === "POST") {
         if (!adminAllowed(req)) {
           deny(res, 401, "hub admin authorization required", "hub_admin_required", "hub_invite_denied");

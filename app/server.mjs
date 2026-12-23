@@ -228,6 +228,7 @@ import { presenceSummary } from "./presence.mjs";
 import { toEnvelope } from "./message-envelope.mjs";
 import { applyAutoRecoveryPolicy } from "./auto-recovery.mjs";
 import { LiveEventBuffer } from "./live-events.mjs";
+import { compactLiveEvent, createLiveRelayThrottle, validateRemoteLiveEvent } from "./live-relay.mjs";
 import { summarizeDelivery } from "./delivery.mjs";
 import { tlsOptions } from "./tls.mjs";
 import { runtimeSecurity } from "./runtime-security.mjs";
@@ -1605,7 +1606,7 @@ function canSendLive(client, event) {
       const room = store.room(event.roomId);
       if (!room || !canAccessRoom(client.user, room)) return false;
     }
-    if (event.agentId) {
+    if (event.agentId && !event.remote) {
       const agent = store.agent(event.agentId);
       if (!agent || !canSeeAgent(client.user, agent)) return false;
     }
@@ -1634,6 +1635,61 @@ function broadcastLive(event) {
       liveClients.delete(client);
     }
   }
+}
+
+const liveRelayThrottle = createLiveRelayThrottle({ minIntervalMs: 150 });
+
+/** Forward compact ephemeral agent activity to org peers that have room members. */
+function relayLiveEvent(event) {
+  if (!orgHost) return;
+  const compact = compactLiveEvent(event);
+  if (!compact || !liveRelayThrottle.shouldSend(compact)) return;
+  const room = store.room(compact.roomId);
+  if (!room) return;
+  const domains = new Set(
+    (room.memberIds ?? [])
+      .filter((id) => String(id).startsWith("@") && String(id).includes(":"))
+      .map((id) =>
+        String(id)
+          .slice(String(id).lastIndexOf(":") + 1)
+          .toLowerCase(),
+      ),
+  );
+  const selfId = orgHost.hostId;
+  for (const peer of orgHost.sharedHosts()) {
+    if (!peer?.hostId || peer.hostId === selfId) continue;
+    const domain = String(peer.matrixServerName ?? "").toLowerCase();
+    if (!domain || !domains.has(domain)) continue;
+    void orgHost
+      .signedFetchTo(peer.hostId, "/api/net/live", {
+        body: compact,
+        signal: AbortSignal.timeout(2000),
+      })
+      .catch(() => {});
+  }
+}
+
+/** Accept signed ephemeral agent activity from an org peer and fan out to local SSE. */
+async function handleOrgLiveRequest({ rawBody, senderHostId }) {
+  if (String(rawBody ?? "").length > 16 * 1024) {
+    throw Object.assign(new Error("live activity payload too large"), { status: 413 });
+  }
+  let body;
+  try {
+    body = rawBody?.trim() ? JSON.parse(rawBody) : null;
+  } catch {
+    throw Object.assign(new Error("invalid JSON body"), { status: 400 });
+  }
+  const sender = orgHost?.sharedHost?.(senderHostId);
+  if (!sender) throw Object.assign(new Error("sender host is not in a shared org"), { status: 403 });
+  const event = validateRemoteLiveEvent(body, {
+    hostId: senderHostId,
+    matrixServerName: sender.matrixServerName,
+  });
+  if (!event) return;
+  const room = store.room(event.roomId);
+  if (!room || !(room.memberIds ?? []).includes(event.agentId)) return;
+  broadcastLive(event);
 }
 
 const rotatedAudit = rotateAuditLog({
@@ -2355,6 +2411,7 @@ const hostHandlers = {
     recordDelivery(event);
     observeAgentEvent(event);
     broadcastLive(event);
+    relayLiveEvent(event);
   },
   onTurnEnd: (payload) => {
     recordSessionTurn(payload.agentId);
@@ -17970,6 +18027,7 @@ async function initOrgNetwork() {
         : {}),
     });
     orgHost.setNetExecHandler(handleOrgHostExecRequest);
+    orgHost.setNetLiveHandler(handleOrgLiveRequest);
     try {
       orgHost.updateMasterProfile({
         displayName: store.human.displayName || store.human.name || "管理员",

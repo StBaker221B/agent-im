@@ -582,7 +582,7 @@ export default function App() {
           next.text = event.text || next.text;
           next.active = false;
           next.doneAt = Date.now();
-        } else if (event.type === "skip") {
+        } else if (event.type === "skip" || event.type === "turn_failed") {
           const copy = { ...prev };
           delete copy[key];
           return copy;

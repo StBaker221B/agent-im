@@ -45,6 +45,11 @@ test("fullAccess gives a reviewer every Claude tool", () => {
   const allowed = allowedToolsFor(reviewer, "template", [], true);
   assert.ok(allowed.includes("Edit"));
   assert.ok(allowed.includes("Write"));
+  assert.ok(allowed.includes("Task"));
+  const approved = allowedToolsFor(reviewer, "template", ["Task"], false);
+  assert.ok(!approved.includes("Task"));
+  const coderApproved = allowedToolsFor(getTemplate("coder"), "template", ["Task"], false);
+  assert.ok(coderApproved.includes("Task"));
 });
 
 test("without fullAccess the reviewer remains read-only", () => {

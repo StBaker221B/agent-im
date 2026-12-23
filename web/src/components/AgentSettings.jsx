@@ -437,9 +437,10 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
           <div>
             <strong>外部 Agent 接入</strong>
             <Hint>
-              先保存 driver=external；再签发 Agent token（只显示一次，不要发到聊天/日志）。外部宿主可用
+              先保存 driver=external；再签发 Agent token（只显示一次，不要发到聊天/日志）。任意支持
+              MCP/CLI/自定义命令的外部 Agent（Codex、Hermes、DSH、WorkBuddy 等）都可用
               MCP（scripts/agent-im-mcp.mjs）、CLI（scripts/agent-im-client.mjs）或常驻桥接（node
-              scripts/agent-im-bridge.mjs --runtime codex）接入。
+              scripts/agent-im-bridge.mjs --runtime codex|hermes|dsh|command --command "..."）接入。
             </Hint>
           </div>
           <div className="settings-actions">
@@ -488,7 +489,7 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
                 </code>
               </p>
               <p>
-                常驻桥接（Codex/Hermes/DSH）：
+                常驻桥接（任意支持 CLI/命令的 Agent，含 WorkBuddy）：
                 <code>node scripts/agent-im-bridge.mjs --runtime codex</code>
               </p>
             </div>

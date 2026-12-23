@@ -194,7 +194,8 @@ export default function NewAgentModal({
                   <option value="external">external（外部 Codex/Hermes/DSH 自己连接）</option>
                 </select>
                 <small className="field-hint">
-                  external 时保存后到 Agent 设置里签发 token，用 MCP/CLI/桥接进程接入。
+                  external 时保存后到 Agent 设置里签发 token；任意支持 MCP/CLI/自定义命令的
+                  Agent（Codex、Hermes、DSH、WorkBuddy 等）都可接入。
                 </small>
               </label>
 

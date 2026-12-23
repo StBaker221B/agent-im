@@ -35,7 +35,9 @@ export function allowedToolsFor(template, mode, approvedTools = [], fullAccess =
   if (fullAccess) return [...new Set(FULL_TOOL_LIST.map(platformToolName))];
   const roleTools = (template?.tools?.allow ?? []).map(platformToolName);
   const approved = (
-    template?.readOnly ? approvedTools.filter((tool) => !["Edit", "Write"].includes(tool)) : approvedTools
+    template?.readOnly
+      ? approvedTools.filter((tool) => !["Edit", "Write", "Task"].includes(tool))
+      : approvedTools
   ).map(platformToolName);
   return [...new Set([...roleTools, ...approved])];
 }

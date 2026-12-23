@@ -81,7 +81,7 @@ function startTuwunel({ distro, dataDir, matrixPort }) {
   const ca = toWslPath(caWin);
   const hosts = toWslPath(hostsWin);
   const tuwunelCmd = `export SSL_CERT_FILE=${shQuote(ca)}; exec /opt/agentim/tuwunel -c ${shQuote(config)} >> /var/log/tuwunel.log 2>&1`;
-  const background = `mkdir -p /var/log /var/lib/tuwunel /run; nohup /usr/bin/sh -c ${shQuote(tuwunelCmd)} >/dev/null 2>&1 </dev/null &`;
+  const background = `mkdir -p /var/log /var/lib/tuwunel /run; trap "" HUP; /usr/bin/sh -c ${shQuote(tuwunelCmd)} >/dev/null 2>&1 </dev/null &`;
   const started = wsl(["-d", distro, "-u", "root", "--", "/usr/bin/sh", "-c", background], {
     timeout: 20_000,
   });

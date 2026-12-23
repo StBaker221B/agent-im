@@ -646,3 +646,9 @@
 - **R-HUB-SCALE-01 第二轮：最小真实 S/F 房间路径原型验证（2026-12-23）**：新增 `scripts/hub-room-mode-verify.mjs`（真实 loopback HTTP 房间存储原型：S=hub 单副本 + 中央分发，F=每 edge 本地存储 + 联邦 fanout；200+ 为拓扑外推 modeled），报告 `docs/design/hub-room-mode-verify-2026-12-23.md/.json`。实测 10/50/100 edges：S 38/56/80ms、存储 10/50/100 副本（1/消息）；F 58/805/2752ms、存储 100/2500/10000 副本（N/消息）、fanout 请求 N(N-1)；S 在 hub 离线时发送失败（503），F 本地读写继续。结论：S 对大规模低敏感组织在存储/edge fanout/Tuwunel 进程上优势明显（N× 减负），代价是 hub 集中 CPU/磁盘/明文/可用性；F 保离线自治但 N× 存储与 O(N²) fanout；混合 S/F 是潜在折中；仍需真实 Tuwunel/Matrix 验证后定默认模式。
 
 - **实现 R-EXT-FEISHU-01 最小双向飞书桥接（2026-12-23）**：新增 `scripts/feishu-bridge.mjs`（飞书事件 HTTP webhook：challenge/验证 token/im.message.receive_v1 文本/忽略 bot；chat_id→room 映射后以 external agent token 调 Agent API 发消息，可配 mention 前缀，Idempotency-Key 防重；outbound 轮询映射房间新消息并跳过自身/基线历史，经 Feishu tenant_access_token + im/v1/messages 回写；FEISHU_ROOM_MAP/DEFAULT 配置）；`feishu-bridge.test.mjs` 2/2 通过（mock Agent API + mock Feishu API 入站/去重/坏 token/回写）；脚本随 matrix 包分发。待真实飞书测试租户 E2E 凭据验收。
+
+- **R-SUBAGENT-01 Claude 受控 Task 子 Agent 支持（2026-12-23，分支 `feat/subagent-task`）**：调查确认 Claude adapter `--tools` 白名单不含 `Task`；现将 `Task` 纳入 `FULL_TOOL_LIST`，默认模板不授予，非只读角色可通过 `approvedTools:["Task"]` 显式批准或 `fullAccess` 开放；只读模板会过滤 `Task` 防绕过只读；tool-policy/full-access 测试 9/9 通过。文档更新 `docs/design/agent-subagent-investigation.md`；Codex/Hermes/DSH 原生 subagent 与 toolGate/成本/递归治理待后续。
+
+- **R-LAUNCHER-01 打包启动修复与隔离实测（2026-12-23）**：最小 WSL rootfs 无 `nohup`，改为 `trap "" HUP; ... &` 后台启动（实测跨 wsl 会话存活）；修复 `launcher-runtime.json` 写入位置（duplicate-running 分支误引用 child/runtime）；重建包在隔离数据目录/端口 18990/私有测试发行版实测：health ok、runtime 文件生成、`matrix-launcher.mjs stop` 停止 server+WSL 并释放端口；清理测试发行版与 wsl 目录。
+
+- **R-EXT-02 运行时无关化补充（2026-12-23，admin 指出 WorkBuddy 也要接入）**：外部 Agent 接入协议基于 HTTP Agent API + MCP/CLI/桥接，不绑定特定 runtime；已有 `codex/hermes/dsh` 内置适配，另提供通用 `--runtime command --command "..."`（任意 CLI/脚本，含 WorkBuddy）；UI/文档/README 更新为运行时无关表述，移除“仅 Codex/Hermes/DSH”暗示。

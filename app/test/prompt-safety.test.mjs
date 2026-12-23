@@ -81,7 +81,7 @@ test("fullAccess expands the prompt tool line beyond a read-only role template",
 
   for (const fullAccess of [{ fullAccess: true }, { fullAccess: true, toolsMode: "off" }]) {
     const full = composeSystemPrompt({ ...generic, ...fullAccess });
-    assert.match(full, /当前可用工具：Read, Glob, Grep, Bash, PowerShell, Edit, Write。/);
+    assert.match(full, /当前可用工具：Read, Glob, Grep, Bash, PowerShell, Edit, Write, Task。/);
   }
 
   const script = composeSystemPrompt({ ...generic, runtime: "script", fullAccess: true });

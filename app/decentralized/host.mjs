@@ -4468,9 +4468,8 @@ ${task.description}`
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/net/live") {
-      let raw = "";
       try {
-        raw = await readRawBody(req);
+        const raw = await readRawBody(req);
         const sender = this.#verifySignedRequest(req, url.pathname + url.search, raw);
         if (!this.sharedOrgIds(sender).size) {
           errorResponse(res, 403, "sender has no shared org");

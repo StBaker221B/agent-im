@@ -5075,7 +5075,7 @@ export class Gateway {
     // Multi-action turns must not trip the prose-based auto-close heuristic;
     // their terminal path already owns completion.
     const multiAction = sideResults.length > 0 || dropped > 0 || droppedTerminals.length > 0;
-    const mentions = this.#resolveMentions(outbound.text ?? "", agentId);
+    const mentions = this.#resolveMentions(outbound.text ?? "", agentId, roomId);
     // A task owner may report a strong completion in prose instead of using
     // DONE:. Close the task so it does not stay active forever; keep DONE as
     // the explicit path and skip partial/blocked/next-step reports.
@@ -6238,8 +6238,14 @@ export class Gateway {
     this.turnTimes.set(agentId, times);
   }
 
-  #resolveMentions(text, selfId) {
-    return parseMentionIds(text, [...this.engine.agents.keys()], {
+  #resolveMentions(text, selfId, roomId = null) {
+    // Outbound replies can mention humans as well as agents (for example an
+    // agent asking @yc-test to confirm a decision). Resolve against all room
+    // members so Matrix m.mentions includes those humans and remote clients
+    // get mention highlighting / inbox notifications.
+    const roomMembers = roomId ? (this.engine.rooms.get(roomId)?.members ?? []) : [];
+    const members = [...new Set([...this.engine.agents.keys(), ...roomMembers])];
+    return parseMentionIds(text, members, {
       excludeId: selfId,
       localpartOf: (id) => String(id).replace(/^@/, "").split(":")[0],
       displayNameOf: (id) => this.engine.agents.get(id)?.displayName ?? "",

@@ -317,6 +317,7 @@ export class DecentralizedHost {
     this.tls = tls || null;
     this.httpRateBuckets = new Map();
     this.netExecHandler = typeof netExecHandler === "function" ? netExecHandler : null;
+    this.netLiveHandler = null;
     this.apiToken = String(apiToken ?? "").trim() || null;
     this.now = now;
     this.fetchImpl = fetchImpl;
@@ -528,6 +529,11 @@ export class DecentralizedHost {
   setNetExecHandler(handler) {
     this.netExecHandler = typeof handler === "function" ? handler : null;
     return Boolean(this.netExecHandler);
+  }
+
+  setNetLiveHandler(handler) {
+    this.netLiveHandler = typeof handler === "function" ? handler : null;
+    return Boolean(this.netLiveHandler);
   }
 
   #matrixFields() {
@@ -4459,6 +4465,22 @@ ${task.description}`
     }
     if (url.pathname.startsWith("/api/") && !url.pathname.startsWith("/api/net/")) {
       await handleLegacyApi(this, req, res, url);
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/net/live") {
+      try {
+        const raw = await readRawBody(req);
+        const sender = this.#verifySignedRequest(req, url.pathname + url.search, raw);
+        if (!this.sharedOrgIds(sender).size) {
+          errorResponse(res, 403, "sender has no shared org");
+          return;
+        }
+        if (this.netLiveHandler) await this.netLiveHandler({ rawBody: raw, senderHostId: sender });
+        res.writeHead(200, JSON_HEADERS);
+        res.end(JSON.stringify({ ok: true }));
+      } catch (err) {
+        errorResponse(res, err?.status ?? 400, err?.message ?? "bad live activity request");
+      }
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/net/info") {

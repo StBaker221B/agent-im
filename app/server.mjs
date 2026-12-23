@@ -82,6 +82,7 @@ import { parseAgentImRole } from "./hub-role.mjs";
 import { runHubServer } from "./hub-server.mjs";
 import { HubClient, hubClientConfigFromEnv } from "./hub-client.mjs";
 import { HubMigrationCoordinator } from "./hub-migration.mjs";
+import { HubInviteStore } from "./hub-invites.mjs";
 import {
   hubSettingsLinkChanged,
   loadHubSettings,
@@ -1317,6 +1318,7 @@ function withActorLine(text, actor, label = "发起人") {
 let orgHost = null;
 let hubClient = null;
 let hubMigration = null;
+let hubInviteStore = null;
 let hubClientSettings = null;
 let hubClientError = null;
 let lastRemoteSystemIds = new Set();
@@ -12641,6 +12643,7 @@ async function handleApi(req, res, url) {
       hubPath === "mode" ||
       hubPath === "sync" ||
       hubPath === "migration" ||
+      hubPath === "invites" ||
       hubPath === "anchor";
     if (hubAdminOnly) {
       try {
@@ -12648,6 +12651,70 @@ async function handleApi(req, res, url) {
       } catch (err) {
         return json(res, err.status ?? 403, { error: err.message });
       }
+    }
+    if (hubPath === "invites" || hubPath.startsWith("invites/")) {
+      const inviteAdmin = () => {
+        try {
+          requireHostTenantAdmin(authUser);
+          return null;
+        } catch (err) {
+          return err;
+        }
+      };
+      const forbidden = inviteAdmin();
+      if (forbidden) return json(res, forbidden.status ?? 403, { error: forbidden.message });
+      if (!hubInviteStore) hubInviteStore = new HubInviteStore({ dataDir });
+      const inviteId = hubPath.startsWith("invites/") ? decodeURIComponent(hubPath.slice(8)) : null;
+      if (!inviteId && req.method === "GET") {
+        return json(res, 200, { invites: hubInviteStore.list() });
+      }
+      if (!inviteId && req.method === "POST") {
+        const body = await readBody(req);
+        const orgIdRaw = String(body?.orgId ?? "").trim();
+        const orgId = orgIdRaw || (orgHost ? orgHost.listOrgs?.().find((org) => org.member)?.orgId : null);
+        if (!orgId) return json(res, 400, { error: "orgId is required", code: "invalid_invite" });
+        const orgState = orgHost?.orgState?.(orgId);
+        if (
+          orgHost &&
+          (!orgState || !orgState.admins?.[authUser?.matrixId ?? authUser?.id ?? store.human.id])
+        ) {
+          return json(res, 403, {
+            error: "only an active org admin can invite a hub",
+            code: "hub_invite_forbidden",
+          });
+        }
+        const created = hubInviteStore.create({
+          orgId,
+          orgName: orgState?.name ?? "",
+          endpoint: `http://${req.headers.host ?? `127.0.0.1:${port}`}`,
+          createdBy: authUser?.matrixId ?? authUser?.id ?? store.human.id,
+          ttlMs: body?.ttlMs,
+        });
+        writeAudit({
+          kind: "hub_invite_created",
+          inviteId: created.inviteId,
+          orgId,
+          expiresAt: new Date(created.expiresAt).toISOString(),
+        });
+        return json(res, 200, {
+          ok: true,
+          invite: {
+            inviteId: created.inviteId,
+            code: created.code,
+            orgId: created.orgId,
+            orgName: created.orgName,
+            endpoint: created.endpoint,
+            expiresAt: created.expiresAt,
+          },
+        });
+      }
+      if (inviteId && (req.method === "DELETE" || req.method === "POST")) {
+        const revoked = hubInviteStore.revoke(inviteId);
+        if (!revoked) return json(res, 404, { error: "invite not found", code: "invite_not_found" });
+        writeAudit({ kind: "hub_invite_revoked", inviteId, orgId: revoked.orgId });
+        return json(res, 200, { ok: true, invite: revoked });
+      }
+      return json(res, 405, { error: "method not allowed" });
     }
     if (req.method === "GET" && hubPath === "status") {
       return json(res, 200, hubClientStatusPayload());

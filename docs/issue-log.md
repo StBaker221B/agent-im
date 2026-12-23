@@ -683,3 +683,5 @@
 - **Hub org bootstrap 接口（2026-12-24，分支 `feat/hub-bootstrap`）**：`app/hub-server.mjs` 新增 hub admin 鉴权 `POST /api/hub/v1/org/bootstrap`：接收组织账本事件，`reduceOrg` 校验且要求 active `org.hub.set` 指向当前 hubId/identity publicKey，写入 hub ledger 缓存并审计 `hub_org_bootstrap`（仅计数/结果）。
 
 - **Hub 一次性加入邀请存储（2026-12-24，分支 `feat/hub-invites`）**：新增 `app/hub-invites.mjs`（`HubInviteStore`）：组织 admin 创建一次性 inviteId+code（只返回一次明文，落盘仅存 hash）、TTL 上限 30 天、list 脱敏、verify 校验 orgId/撤销/使用/过期/常量时间 hash、accept 单次使用、revoke；新增 `app/test/hub-invites.test.mjs` 测试通过。
+
+- **R-HUB-MODE-01 Matrix 房间数据导出/导入脚本（2026-12-24，分支 `feat/hub-room-migrate`）**：新增 `scripts/hub-room-migrate.mjs`：`exportRoomBundle` 通过真实 Matrix C-S API（/_matrix/client/v3/rooms/:id/messages 分页+joined_members）导出 room bundle（不含 token/密钥），`importRoomBundle` 创建目标房间按 eventId 派生 txnId 幂等重放消息；支持 `--data-dir/--migration-id` 推进 HubMigrationCoordinator 阶段（export: frozen→exported；import: imported→verified）；token 仅从 `--token-file`/`--secrets --token-ref` 读取不打印；mock Matrix 单测 2/2 通过，并对本地真实 Tuwunel 房间完成一次真实 export。

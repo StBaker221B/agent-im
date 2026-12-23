@@ -1,86 +1,110 @@
-# Matrix 中枢模式选择与 P1 Hub 角色说明（初稿）
+# Matrix 通信中枢模式选择与完整实现说明（R-HUB-01）
 
-本文是 `docs/design/matrix-hub.md`（已评审设计稿）的 P1 配套模式选择文档初稿，说明 `AGENT_IM_ROLE` 角色配置、何时使用 mesh / 模式 S / 模式 F / 多级中枢，以及 P1 已实现的最小链路与边界。P1 只做可行性最小件，不代表 P2/P3 的快照、离线队列、多级、CA 与联邦网关已完成。
+本文是 `docs/design/matrix-hub.md` 与 `docs/design/matrix-hub-refinement.md` 的配套运维/模式选择说明。R-HUB-01（hub 角色、签名中继、准权威快照、锚点、CA/证书、模式 F 中继与联邦网关、多级树形中枢、备份恢复、压测脚本、边缘接入）已完整实现并通过自动化测试；未设置 `AGENT_IM_ROLE` 的自组网节点行为保持不变。
 
 ## 1. 角色与默认兼容
 
-`AGENT_IM_ROLE` 取值为 `mesh | edge | hub`，未设置或为空时默认为 `mesh`，行为与之前完全一致。非法值在启动时 fail-fast（非零退出）。
+`AGENT_IM_ROLE` 取值为 `mesh | edge | hub`，未设置或为空时默认为 `mesh`。非法值在启动时 fail-fast。
 
-| 角色 | 用途 | 启动内容 | 执行能力 |
-| --- | --- | --- | --- |
-| `mesh`（默认） | 现有自组网节点 | 现有控制面 + gateway/runtime/workspace + 本地 Tuwunel | 全部现有能力，无 hub 行为 |
-| `edge` | 分支/员工机边缘；复用本地执行与工作区，按模式 S 或 F 接入 hub | 现有控制面 + gateway/runtime/workspace；模式 S 时把 `state.json.homeserver` 指向 hub 共享 homeserver，不运行本地 Tuwunel | 本机 Agent 执行、本地 mesh；不充当中枢 |
-| `hub` | 通信中枢节点（独立进程/主机/数据目录） | 仅 P1 hub HTTP 服务（配置/info/invite/attach/签名同步骨架）+ 可选共享 Tuwunel homeserver；**不创建 Store、gateway host、runtime、turn、workspace、peer/exec 或 toolGate 路径** | 只做通信中继/骨架；禁止所有 Agent 创建、turn、exec、peer、workspace 等执行路径 |
+| 角色 | 启动内容 | 边界 |
+| --- | --- | --- |
+| `mesh`（默认） | 现有控制面 + gateway/runtime/workspace + 本地 Tuwunel | 行为与既有版本一致，无 hub 行为 |
+| `edge` | 现有控制面 + 本地执行；通过 `HubClient` 接入 hub 控制面（shadow/primary/degraded/mesh-only），保留本地 mesh fallback 与模式 S/F 房间路径 | 本机 Agent 执行，不充当中枢 |
+| `hub` | 独立通信进程：控制面中继/目录缓存/任务事件/presence/审计/可选 SNI L4 中继与 CA 辅助；可选共享 Tuwunel（模式 S） | 不创建 Store、gateway host、runtime、turn、workspace、peer/exec 或 toolGate；所有非 hub API 返回 403 `hub_role_forbidden` + `hub_redline_denied` 审计 |
 
-`edge` 通过 `AGENT_IM_HUB_ENDPOINT` 指向 hub；模式 S 的共享 homeserver 地址由 hub `info/attach` 返回（`AGENT_IM_HUB_HOMESERVER`）。P1 的 edge 角色使用现有 Agent IM 服务与共享 homeserver，不新增本地 Matrix 服务；P1 为 edge 增加持久化房间消息 outbox，自动 attach 消费仍留待 P2/P3。
+**红线**：hub 永不进入 `hosts` 或执行位置候选；执行 RPC（`/api/net/exec/turn`）只由 host 直连，不经 hub。hub 进程不持有 admin/root CA/委托 CA/issuer 私钥，不签发或改写组织账本事件。
 
-## 2. Hub 环境变量（P1）
-
-- `AGENT_IM_ROLE=hub`
-- `AGENT_IM_HUB_ID`：hub 标识（未设置时使用持久化 `hub-<hash>` 密钥身份）
-- `AGENT_IM_ORG_ID`：单组织 id（默认 `default`；P1 hub 只服务单组织）
-- `AGENT_IM_HUB_EPOCH`：正整数（默认 1，用于 fencing/兼容后续切换）
-- `AGENT_IM_HUB_PARENT`：可选上级 hub endpoint
-- `AGENT_IM_HUB_ENDPOINT`：对外公告 endpoint（默认 `http://<host>:<port>`）
-- `AGENT_IM_HUB_SERVER_NAME`：模式 S 的 hub server_name（默认 `hub.local`）
-- `AGENT_IM_HUB_HOMESERVER`：模式 S 共享 homeserver 基础 URL（未配置时 attach 模式 S 返回 `mode_s_unavailable`）
-- `AGENT_IM_HUB_CERT_FINGERPRINT`：可选公告证书指纹（规范化小写去冒号；公网/TLS 钉定在 P2/P3 实现）
-- `AGENT_IM_HUB_ADMIN_TOKEN`：admin invite 的 Bearer token；未设置时仅 `AGENT_IM_AUTH=disabled` 的隔离实例允许 invite
-- 监听仍使用 `AGENT_IM_HOST`/`PORT`（或 `--port`）
-
-Hub 密钥持久化在 `<dataDir>/hub-identity.json`（0600 best effort），状态与邀请/附着主机/同步骨架在 `<dataDir>/hub-state.json`（原子写），审计在 `<dataDir>/audit.jsonl`。Hub 数据目录不创建 `state.json`、`agents/`、`gateway.lock` 等执行态目录/文件。
-
-## 3. 何时选哪种模式
+## 2. 模式选择
 
 | 场景 | 推荐 | 原因 |
 | --- | --- | --- |
-| 现有小团队 / 单主机 / 无跨分支需求 | `mesh`（默认） | 零迁移成本，行为不变 |
-| 普通分支/员工机，接受 hub 可见房间明文，想省去本地 Tuwunel 运维 | 模式 S：`hub` + `edge` 共享 hub homeserver | 边缘最轻；共享 HS 的数据库含房间明文与 Matrix token，须明确让渡给受信中枢 |
-| 高敏感分支、需保留自有 `server_name`、要求 hub 断连仍可本地联邦/执行 | 模式 F：`edge` 自有 homeserver + 中枢联邦/委托 CA/L4 relay | 机密性与主权在边缘；P3 才落 CA/联邦网关/中继，P1 仅保留角色与设计边界 |
-| 总部→分支→小组多级 | 多级 `hub` 链（P3） | P1 仅单 hub 骨架；多级父子转发/防环/锚点在 P2/P3 |
-| 现有部署 | 不设置 `AGENT_IM_ROLE` | 与现状完全一致；不会自动把既有节点变成 hub |
+| 小团队/单主机/无跨分支需求 | `mesh`（默认） | 零迁移，行为不变 |
+| 普通分支/员工机，接受 hub 可见房间明文 | 模式 S：`hub` + `edge` 共享 hub homeserver | 边缘最轻；共享 HS 数据库含房间明文与 Matrix token，需明确让渡给受信中枢 |
+| 高敏感分支、保留自有 `server_name`、hub 断连仍可本地联邦 | 模式 F：`edge` 自有 Tuwunel + 委托 CA/SNI L4 relay/本地分流 TLS 网关 | 机密性与主权在边缘；委托 CA 私钥由独立 issuer 进程/目录持有 |
+| 总部 → 分支 → 小组 | 多级 hub 树（最多 3 级 hub + edge，每 hub 单父） | 父子 hub 自动上行汇聚/下行扇出、防环、按游标补齐 |
+| 现有部署 | 不设 `AGENT_IM_ROLE` | 不自动改变现有节点 |
 
-**机密性提示**：模式 S 把分支房间机密性委托给中枢 homeserver（P1 不做 E2EE）；敏感分支必须选模式 F 或保持 mesh。Hub 是半可信通信组件，不持有 admin/root/委托 CA 私钥，不改写账本事件；P1 尚未实现 P2/P3 的锚点/分叉检测/CA 钉定，仅限受管私网与知情可信中枢。
+**保密边界**：v1 无 E2EE。模式 S 将分支房间机密性委托给 hub homeserver；模式 F 仅委托元数据/控制面，叶子证书 90 天、按账本指纹钉定。未部署 `agentim-fed-gateway` 时模式 F 只具备 CA + `nameConstraints` 信任，不宣称按主机钉定。
 
-## 4. P1 已实现接口与验收点
+## 3. Hub 配置（`AGENT_IM_ROLE=hub`）
 
-- 红线守卫（T-HUB-1）：`role=hub` 启动日志写明 `redline guard active: runtime/gateway/turn/exec/workspace/peer disabled`；不创建 Store/gateway/runtime/turn/workspace/peer 路径；除 `/api/health` 与 `/api/hub/v1/*` 外所有 API 返回 `403 {"code":"hub_role_forbidden"}` 并写 `hub_redline_denied` 审计（只记 method/path/code，不含请求体/凭据）。`info` 中 `executable:false`、`hostId:null`，hub 永不进入执行位置。
-- `GET /api/hub/v1/info`（发现，公开只读）：返回 `hubId/orgId/epoch/parent/serverName/listen/endpoint/homeserver/certFingerprint/publicKey/streams/capabilities/redline/hubHead`；`hubHead` 带 Ed25519 `frontSig`，可用 `publicKey` 验证。
-- `POST /api/hub/v1/invite`（admin）：`AGENT_IM_HUB_ADMIN_TOKEN` Bearer（未配置时仅 auth-disabled 隔离实例放行）；body `{orgId?, inviteId?, code?, expiresAt?|ttlMs?, certFingerprint?, serverName?}`；默认 24h、最长 30 天；仅存 invite code hash，响应一次性返回 code，审计不含 code。错误：`hub_admin_required`(401)、`org_mismatch`(403)、`invalid_invite_id`/`invalid_invite_code`/`invalid_invite_expiry`/`invalid_cert_fingerprint`/`invalid_server_name`(400)、`invite_exists`(409)。
-- `POST /api/hub/v1/attach`（签名）：沿用 `/api/net/*` 签名信封头 `X-AgentIM-Host/Ts/Nonce/Sig`（10 分钟时间窗、nonce 防重放），签名原文绑定 hostId 且强制 `X-AgentIM-Host === body.hostId === hostIdForPublicKey(body.publicKey)`（不匹配返回 `invalid_hub_signature` 401 或 `host_id_mismatch` 403）；body 携带 `publicKey`（Ed25519）与 host 信息；校验邀请码 hash、过期、重复使用、证书指纹 pin/变更（`cert_fingerprint_mismatch`）、`serverName`（DNS 语义 trim、小写、去单个尾点后）唯一性（`server_name_conflict`）与重复 host（`host_already_attached`）；成功后消费邀请并持久化 host，返回 hub 配置、`uplink`、`config`、`modeS:{homeserver,serverName}`。错误码另含 `signed_request_required`/`invalid_hub_signature`/`stale_hub_request`/`replayed_hub_request`(401)、`host_not_attached`(403)、`invite_invalid`/`invite_expired`(403)、`invite_used`(409)、`mode_s_unavailable`(409)。
-- 签名同步骨架：`POST /api/hub/v1/push`（attached host 签名；幂等 accepted/duplicates/rejected、每事件递增 `hubSeq`、`headHash` 链与签名 `hubHead`、审计只记计数/游标）、`POST /api/hub/v1/pull`（`sinceHubSeq`/`knownHead` 校验，head 不延续/回退返回 409 `hub_head_mismatch`）、`POST /api/hub/v1/heartbeat`、`GET /api/hub/v1/presence`。P1 仅保留小容量骨架（默认 1000 事件），完整快照/压缩/离线队列/多 stream/presence TTL 在 P2。
-- 模式 S 最小收发（T-HUB-3）：隔离 hub + edge（`AGENT_IM_ROLE=edge`）+ 真实隔离 Tuwunel（临时数据库/配置、随机 loopback 端口、无本地 Tuwunel 于 edge）；edge 经共享 homeserver 收发房间消息与媒体，`txnId` 幂等去重；hub 控制面重启后身份/状态/已附着 host/head 保留，通信继续；hub 共享 homeserver（Tuwunel）断连时 edge 持久化 outbox（`<dataDir>/hub-outbox/<hash>.json`，仅本地 payload、不存 token）按稳定 `txnId` 重试，恢复后按序投递且不重复；outbox 在 edge 进程重启后仍可恢复排空。P1 outbox 仅覆盖 `m.room.message` 房间消息发送（含已上传媒体的消息发送）；媒体上传本身、reaction/edit/redact 与完整 P2 离线队列/背压/优先级/台账任务事件队列不在 P1 范围，真实 TLS/证书钉定仍为 P2/P3。
-- 审计/日志脱敏：audit 仅含 orgId/hubId/hostId/inviteId/serverName/mode/count/cursor/result/error code 等元数据，不含 invite code、token、请求体、事件 payload、私钥；日志与 `npm run check:redaction` 检查通过。
+- `AGENT_IM_HUB_ID`：hub 逻辑 ID（默认使用持久化 `hub-<hash>` 密钥身份）
+- `AGENT_IM_ORG_ID`：单组织 id（默认 `default`，hub 只服务一个组织）
+- `AGENT_IM_HUB_EPOCH`：正整数（默认 1）；请求 epoch/hubId 不匹配返回 403 `hub_epoch_stale`
+- `AGENT_IM_HUB_ENDPOINT` / `AGENT_IM_HUB_LISTEN`：公告 endpoint 与监听地址
+- `AGENT_IM_HUB_SERVER_NAME`：hub server_name（默认 `hub.local`）
+- `AGENT_IM_HUB_HOMESERVER`：可选共享 homeserver（模式 S）；未配置时 attach 模式 S 返回 `mode_s_unavailable`
+- `AGENT_IM_HUB_CERT_FINGERPRINT`：公告 TLS 证书指纹（SHA-256，小写去冒号）
+- `AGENT_IM_HUB_ADMIN_TOKEN`：管理面 Bearer token（invite/remove/backup/audit）；未设置时仅 `AGENT_IM_AUTH=disabled` 的隔离实例可管理
+- `AGENT_IM_HUB_MAX_EVENTS`：有界日志/队列上限（默认 10000）
+- `AGENT_IM_HUB_RATE_PER_MINUTE`：每 host 每分钟请求配额（默认 600；429 + Retry-After）
+- `AGENT_IM_HUB_PRESENCE_TTL_MS`：presence 在线 TTL（默认 30000）
+- `AGENT_IM_HUB_DIRECTORY_STALE_MS`：目录缓存 stale 阈值（默认 30 分钟）
+- `AGENT_IM_HUB_ANCHOR_MODE`：`checkpoint|mesh|both|none`（默认 `both`）
+- `AGENT_IM_HUB_ANCHOR_STALE_AFTER_MS` / `AGENT_IM_HUB_ANCHOR_DEGRADE_AFTER_MS`：锚点过期告警/自动降级阈值
+- `AGENT_IM_HUB_CHECKPOINT_MAX_AGE_MS` / `AGENT_IM_HUB_HEAD_GOSSIP_MAX_AGE_MS`：checkpoint 与 mesh head 交换周期策略
+- 多级：`AGENT_IM_HUB_PARENT`、`AGENT_IM_HUB_PARENT_ID`、`AGENT_IM_HUB_PARENT_PUBLIC_KEY`、`AGENT_IM_HUB_ATTACH_INVITE_ID`、`AGENT_IM_HUB_ATTACH_INVITE_CODE`、`AGENT_IM_HUB_PARENT_SYNC_MS`
+- 模式 F 中继：`AGENT_IM_HUB_RELAY_PORT`、`AGENT_IM_HUB_RELAY_ROUTES`（JSON `{"sni":{"host","port","scope"}}`）、`AGENT_IM_HUB_RELAY_ENDPOINTS`
+- 代理环境可设 `AGENT_IM_HUB_MAX_BODY_BYTES`（默认 1 MiB）
 
-## 5. 隔离演示步骤（不触碰 8790/8791/18991）
+Hub 数据目录必须与 edge 数据目录分离；持久化 `hub-identity.json`（0600）、`hub-state.json`（原子写）、`audit.jsonl`。不创建 `state.json`、`agents/`、`gateway.lock` 等执行态文件。
 
-自动化演示（临时数据目录 + 随机端口；T-HUB-3 用例使用真实隔离 Tuwunel）：
+## 4. Edge 配置与状态机（`AGENT_IM_ROLE=edge`）
 
-```bash
-node --test app/test/hub-p1.test.mjs
-```
+- `AGENT_IM_HUB_URL`（或 `AGENT_IM_HUB_ENDPOINT`）：hub endpoint
+- `AGENT_IM_HUB_ID` / `AGENT_IM_HUB_PUBLIC_KEY` / `AGENT_IM_HUB_CERT_FINGERPRINT`：hub hint 与 TLS 指纹钉定
+- `AGENT_IM_HUB_INVITE_ID` / `AGENT_IM_HUB_INVITE_CODE`：一次性 attach 邀请
+- `AGENT_IM_EDGE_SERVER_NAME` / `AGENT_IM_HUB_SERVER_NAME`：边缘 serverName（默认取联邦 server_name 或派生唯一值）
+- `AGENT_IM_HUB_MODE`：`mesh-only|shadow|primary|degraded`（默认 `shadow`）
+- `AGENT_IM_HUB_ANCHOR_MODE`、`AGENT_IM_HUB_SHADOW_WINDOW_MS`、`AGENT_IM_HUB_STABLE_WINDOW_MS`、`AGENT_IM_HUB_FAILURE_THRESHOLD`、`AGENT_IM_HUB_FAILURE_WINDOW_MS`、`AGENT_IM_HUB_POLL_MS`
+- `AGENT_IM_HUB_STRICT_SSRF=1`：启用出站 SSRF 校验（拒绝 loopback/link-local/metadata/私有地址，需 `AGENT_IM_HUB_ALLOWED_CIDRS` 放行受管私网）
 
-Tuwunel 隔离用例优先使用 `AGENT_IM_TUWUNEL_BIN` 指定的原生二进制或 PATH 中的 `tuwunel`；Windows 下若 `agentim` WSL 发行版存在默认 `/opt/tuwunel/usr/sbin/tuwunel` 则自动使用（`AGENT_IM_TUWUNEL_WSL_DISTRO` 可覆盖），两者都不存在时该用例显式 skip，不会回退成 mock 冒充真实 Tuwunel。仓库另保留 mock Matrix 的模式 S 快速回归用例用于无 Tuwunel 的 CI。
+状态机：`mesh-only → shadow（push+pull 到只读暂存，摘要/事件集对账）→ primary（本地真相先落盘，outbox 推送并应用 hub 增量，mesh 保留 fallback）→ degraded（自动降级 mesh fallback，保留 outbox/游标/known-head）→ 稳定窗口 + 对账后恢复`。管理 API（host admin）：`GET /api/hub/status`、`POST /api/hub/attach|sync|reconcile|cutover|mode|rollback|anchor`、`GET /api/hub/anchor`。边缘状态文件位于 dataDir：`hub-link.json`、`hub-outbox.json`、`hub-cursors.json`、`hub-known-head.json`、`hub-shadow-report.json`、`hub-shadow-state.json`，纳入控制面备份（`POST /api/admin/backup`），但不进入 `/api/dec/export`。
 
-手工最小验证：
+对账报告分类：`missing_on_hub`、`missing_on_edge`、`divergent_payload`、`unsupported_event`；硬门槛阻止切主用（同 id 不同 payload 立即告警/阻断）。known-head/headHash 链不延续或回退 → `hub_rollback_detected`/`hub_equivocation_detected` → `hub_quarantine` + 降级；锚点缺失/过期 → `hub_anchor_stale`，超过 degrade 阈值自动降级；`hub_epoch_stale` 立即降级。
 
-```bash
-# 1) 启动 hub（独立临时数据目录和端口）
-AGENT_IM_ROLE=hub AGENT_IM_HUB_ID=hub-demo AGENT_IM_ORG_ID=org-demo \
-AGENT_IM_HUB_SERVER_NAME=localhost AGENT_IM_HUB_HOMESERVER=http://127.0.0.1:18008 \
-AGENT_IM_HUB_ENDPOINT=http://127.0.0.1:18000 AGENT_IM_DATA_DIR=/tmp/hub-demo \
-PORT=18000 node app/server.mjs
+## 5. Hub 接口（`/api/hub/v1/*`）
 
-# 2) 另一终端读取 hub info，验证红线与发现
-curl http://127.0.0.1:18000/api/hub/v1/info
-curl -i http://127.0.0.1:18000/api/agents   # 期望 403 hub_role_forbidden
-```
+- `GET /api/hub/v1/info`：hubId/orgId/epoch/parent/serverName/endpoint/homeserver/certFingerprint/publicKey/streams/capabilities/anchorPolicy/attestation/hubHead/redline
+- `POST /api/hub/v1/invite`（admin）：一次性邀请（inviteId/code/expiry/可选 `inviteePublicKey`、pin `certFingerprint`/`serverName`）
+- `POST /api/hub/v1/attach`：签名 attach + 邀请校验 + `hostCert` 链 + `attachId` 幂等/`attach_conflict` + epoch/hubId fencing + serverName 唯一性；返回 hub 配置、共享 HS（模式 S）、锚点策略、bootstrap 事件快照与 hubHead
+- `POST /api/hub/v1/push`：`{orgId, hubId?, epoch?, stream, events[]}` → `{accepted, duplicates, rejected[{id,code}], quotaDropped, cursor, hubHead, queue}`；org 事件按 reducer 顺序校验；task 事件校验 authority 签名与 `(taskId, authority, seq/lamport)` 顺序/冲突（`authority_conflict` 审计）；目录校验签名、`seq` 单调与 `private` 拒绝；环/超跳经 `relayPath` 拒绝并审计 `hub_loop_rejected`；队列满时 ledger/task 返回 507，低优先级（directory/presence）丢弃并审计 `hub_queue_drop`
+- `POST /api/hub/v1/pull`：`{sinceHubSeq, knownHead?, streams?, limit?, limitBytes?, includeSnapshot?, cursors:{directory:{hostId:seq}}}`；返回 `events/directory/presence/checkpoints/cursor/hubSeq/headHash/hubHead/more/queue/anchorPolicy`；支持 gzip（`X-Hub-Compress: gzip` 或 `Accept-Encoding`）；knownHead 不延续返回 409 `hub_head_mismatch`；跨组织返回 403 `hub_cross_org_denied`
+- `POST /api/hub/v1/heartbeat`：更新 presence TTL，返回 hubHead、presence、queue、removed、anchorPolicy
+- `POST /api/hub/v1/ack`：更新 host ack 游标与队列深度
+- `POST /api/hub/v1/anchor` / `GET /api/hub/v1/anchor|checkpoints`：交换/查询 `hub.head.observed` 观测，同 `(hubId,epoch,hubSeq)` 不同 head 记 `hub_equivocation_detected`
+- `GET /api/hub/v1/presence?orgId=`：聚合在线视图（TTL，移除 host 不出现）
+- 管理面：`POST /api/hub/v1/hosts/remove`（立即吊销 host：拒 push/pull/attach、清目录/presence/anchors）、`GET /api/hub/v1/backup`（含 state + hub 身份，不含 CA 私钥）、`GET /api/hub/v1/audit/export|audit`（按 org 过滤）
 
-模式 S 的边缘节点把 `state.json.homeserver` 指向 hub 的 `AGENT_IM_HUB_HOMESERVER`（共享 homeserver），用 `AGENT_IM_ROLE=edge` 启动即可通过同一 homeserver 收发；完整 attach 消费流程在 P2 联调。
+所有 hub 端点（除 info/presence 读取）使用沿用 mesh 的签名信封 `X-AgentIM-Host/Ts/Nonce/Sig`、±10 分钟时间窗、nonce 去重与持久化；跨组织请求 403 `hub_cross_org_denied`；已移除 host 403 `host_not_active`。
 
-## 6. 已知边界 / 未覆盖（P1 时间盒）
+## 6. 账本/CA/锚点/模式 F
 
-- 未实现 P2/P3：账本快照/压缩/批量拉取/完整 relay、P2 离线队列（台账/任务/目录/presence 流、背压/优先级）、真实 presence TTL、anchor/checkpoint、head 分叉/遗漏检测、多级 hub、模式 F 委托 CA/DNS/L4 relay/`agentim-fed-gateway`、hub link TLS 真钉定、SSRF 白名单与备份恢复演练。模式 S 的 P1 outbox 只覆盖房间消息发送重试/去重，媒体上传前失败、reaction/edit/redact 尚未进 outbox。
-- 模式 S 的共享 homeserver 明文边界：hub 数据库/管理员可见房间明文与 token；v1 不做 E2EE。
-- P1 的 hub 状态为单 org、小容量内存/JSON 骨架（事件保留上限 1000，适合可行性验证）；生产容量、持久化格式与压测在 P4。
-- `info`/`presence` 为发现/只读公开接口；`invite` 使用 admin token/local disabled 隔离模式；`attach/push/pull/heartbeat` 强制签名信封。管理员认证与 hub link TLS 钉定的生产化在后续阶段补齐。
+- 新增账本事件：`org.hub.set`（admin 签，注册/切换/退役 hub、单父树、深度 ≤3、scope 包含/不重叠、全局 registryEpoch 单调）、`hub.checkpoint`（admin 签名锚点）、`org.ca.set`、`org.ca.delegate`（`pathLenConstraint=0` + 必填 `nameConstraints`）、`org.host.cert`（admin 或授权 issuer 签；90 天；轮换保留旧指纹双钉 7 天）、`org.ca.revoke`、`org.host.cert.revoke`。未知事件仍被 `reduceOrg` 拒绝（包含新事件的账本不支持降级到旧二进制）。
+- CA 工具：`app/hub-ca.mjs`、`scripts/hub-ca-issuer.mjs`（`root`/`delegate`/`csr`/`issue`/`verify`）。根 CA 离线；委托 CA 私钥留在独立 issuer 目录，不在 hub 进程或备份中；`verifyCertificateChain` 校验链、SAN、有效期、pin、吊销与 OpenSSL `nameConstraints`。
+- 模式 F 中继：`app/hub-relay.mjs`（严格 SNI→target L4 TCP 透传，无默认后端，未知/缺 SNI/跨 scope/环路拒绝，只记连接元数据），可由 hub `AGENT_IM_HUB_RELAY_*` 启动。
+- 联邦网关：`app/fed-gateway.mjs`（出站本地分流 TLS：Tuwunel 只信任本机网关 CA；网关对真实上游按账本 pin 校验，失配断连 + `fed_pin_mismatch`；入站展示真实 leaf + 校验入站 SNI + 校验本机 loopback Tuwunel 本地证书；明文仅在内存、不写日志/磁盘）。CLI：`scripts/fed-gateway.mjs --config <file>`。
+- 锚点：`anchorMode` 支持 `checkpoint`/`mesh`/`both`/`none`；checkpoint 前缀不符 → 等义分叉；checkpoint 超前/head 遗漏 → 遗漏证据；mesh 观测同 seq 不同 head → 分叉、缺失已见事件 → 遗漏；`none` 显式标 `hub_trust_degraded` 且不宣称完备性。
+
+## 7. 备份/恢复与压测
+
+- `scripts/hub-backup.mjs --data-dir <dir> --out <file>` 或 `--endpoint <url> --admin-token <token>`：导出 hub state/identity/audit 尾，拒绝 CA 私钥。
+- `scripts/hub-restore.mjs --backup <file> --data-dir <dir>`：仅接受 `hub-backup` v1，保持同 `hubId`/`epoch`/队列/游标，拒绝写入 edge/standalone 目录（含 `state.json`/`decentralized/`）和含 CA 私钥的备份。
+- `scripts/hub-loadtest.mjs --edges N --events M [--out-json f] [--out-md f]`：临时目录/随机端口启动 hub + N 合成 edge，输出 p50/p95/p99 延迟、内存/磁盘/队列深度，不动 8790/8791/18991。
+
+## 8. 典型部署步骤
+
+1. 离线生成根 CA（`hub-ca-issuer.mjs root`），在独立 issuer 目录生成委托 CA（`delegate`），按需签 leaf（`csr` → `issue`）。
+2. 启动 hub（独立数据目录/主机，`AGENT_IM_ROLE=hub`，配置 endpoint/serverName/admin token/可选 SNI L4 relay）。
+3. 用 admin token 创建邀请；边缘配置 hub endpoint/hint/invite 后启动（或通过 `/api/hub/attach`）。
+4. 组织账本写入 `org.hub.set` 登记 hub，并按需写 `hub.checkpoint`；边缘默认进入 `shadow`，对账通过后 admin 通过 `/api/hub/cutover` 或 `POST /api/hub/mode {mode:"primary"}` 切主用；随时可 `POST /api/hub/rollback` 回退 mesh-only。
+5. 多级 hub 为子 hub 配置 `AGENT_IM_HUB_PARENT*` 与 attach 邀请；子 hub 自动向上推送/向下拉取并保留事件原签名与 relayPath。
+6. 备份：hub 用 `hub-backup.mjs`/恢复用 `hub-restore.mjs`；边缘用现有控制面备份；CA 私钥单独离线备份。
+
+## 9. 验证覆盖
+
+`app/test/hub-p1.test.mjs`（T-HUB-1/2/3）、`app/test/hub-p2.test.mjs`（客户端 attach/shadow/cutover、目录、回滚检测、SSRF helper）、`app/test/hub-p3.test.mjs`（CA、账本、任务冲突、队列/限流、移除、备份恢复、三级多级、锚点/降级/恢复/epoch）、`app/test/hub-fed.test.mjs`（SNI relay、模式 F 出/入站网关、TLS pinning）。hub 审计/日志不包含 payload/正文/邀请码/私钥，共享 HS 明文边界已在本文声明。
+
+## 10. 自动接管与大型网络（需求登记）
+
+“启动 hub 并加入组织后自动切换中枢组网、暂停全量 mesh、hub 承担 IM 控制面负担、S/F 归属/权限/配对/界面与大规模实测”的设计与需求见 `docs/design/hub-auto-adoption.md`、`docs/requirements.md` 的 `R-HUB-AUTO-01` 与 `R-HUB-SCALE-01`（2026-12-23 登记；实现前需确认设计文档 §10 开放项）。

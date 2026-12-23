@@ -104,6 +104,10 @@ export default function OrgNetworkSection({ canAdmin = false } = {}) {
   const discovered = boot.discovered ?? [];
   const invitations = boot.incomingInvitations ?? boot.invitations ?? [];
   const targetOrgId = inviteOrgId || orgs[0]?.orgId || "";
+  const targetOrg = orgs.find((org) => org.orgId === targetOrgId) ?? null;
+  const targetOrgHostIds = new Set((targetOrg?.public?.hosts ?? []).map((host) => host.hostId));
+  const invitableDiscovered = discovered.filter((host) => !targetOrgHostIds.has(host.hostId));
+  const hiddenDiscoveredCount = discovered.length - invitableDiscovered.length;
   const orgMembers = [];
   for (const org of orgs) {
     if (!org.member || org.public?.dissolved) continue;
@@ -232,10 +236,13 @@ export default function OrgNetworkSection({ canAdmin = false } = {}) {
         <p className="settings-note">仅管理员（本机 master）可以创建或管理组织网络。</p>
       )}
 
-      <div className="settings-subhead">局域网发现的主机（{discovered.length}）</div>
+      <div className="settings-subhead">局域网发现的主机（{invitableDiscovered.length}）</div>
       <p className="settings-note">
         自动发现同一局域网运行 Agent IM 的主机（UDP {47890}
         ）。选择组织后点击「邀请加入组织」，对方界面会弹出确认通知。
+        {hiddenDiscoveredCount > 0
+          ? ` 已在当前组织中的 ${hiddenDiscoveredCount} 台主机已从邀请列表隐藏。`
+          : ""}
       </p>
       {orgs.length > 0 ? (
         <label className="field compact">
@@ -252,7 +259,7 @@ export default function OrgNetworkSection({ canAdmin = false } = {}) {
         <p className="settings-note">先创建一个组织，才能邀请发现的主机。</p>
       )}
       <div className="user-list">
-        {discovered.map((host) => (
+        {invitableDiscovered.map((host) => (
           <div className="user-row" key={host.hostId}>
             <div className="user-meta">
               <strong>
@@ -285,15 +292,19 @@ export default function OrgNetworkSection({ canAdmin = false } = {}) {
             </div>
           </div>
         ))}
-        {!discovered.length ? (
-          <EmptyState
-            className="compact"
-            icon="org"
-            title="暂未发现同局域网其他主机"
-            description="确认对方已启动 Agent IM、防火墙允许 UDP 47890，然后刷新重试。"
-            actionLabel="刷新发现列表"
-            onAction={() => refresh()}
-          />
+        {!invitableDiscovered.length ? (
+          discovered.length ? (
+            <p className="settings-note">已发现的局域网主机都已加入当前组织。</p>
+          ) : (
+            <EmptyState
+              className="compact"
+              icon="org"
+              title="暂未发现同局域网其他主机"
+              description="确认对方已启动 Agent IM、防火墙允许 UDP 47890，然后刷新重试。"
+              actionLabel="刷新发现列表"
+              onAction={() => refresh()}
+            />
+          )
         ) : null}
       </div>
 

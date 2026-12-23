@@ -12,7 +12,7 @@
 | Agent IM app                 | `app/server.mjs`（Node ≥ 22） | `127.0.0.1:8790` | 控制面 + gateway + runtime + 静态 Web |
 | Web dev server（可选）       | `web/`（Vite）                | `127.0.0.1:5173` | 仅开发，代理 `/api` 到 8790           |
 
-- 默认只绑定 loopback（安全默认）。局域网其他主机访问：设置 `AGENT_IM_HOST=0.0.0.0`（或指定网卡 IP），并把浏览器访问地址加入 `AGENT_IM_ALLOWED_ORIGINS`（如 `http://192.168.1.12:8790`，逗号分隔）；Host 校验会同步接受这些来源。浏览器只访问 app 的 8790，Tuwunel 8008 仅需 app 本机访问，无需对外暴露。
+- 默认只绑定 loopback（安全默认）。局域网其他主机访问：设置 `AGENT_IM_HOST=0.0.0.0`（或指定网卡 IP），并把浏览器访问地址加入 `AGENT_IM_ALLOWED_ORIGINS`（如 `http://192.168.1.12:8790`，逗号分隔）；Host 校验会同步接受这些来源；局域网主机通过本机网卡 IP 访问（Host 等于请求到达的本地网卡地址:端口，如 http://172.19.16.172:8790）会自动放行，无需配置 `AGENT_IM_ALLOWED_ORIGINS`，自定义域名/反向代理仍需加入该变量。浏览器只访问 app 的 8790，Tuwunel 8008 仅需 app 本机访问，无需对外暴露。
 - 内网访问建议放在带 TLS 的反向代理后面；不要把 8790/8008 直接暴露到公网。
 - **不要同时运行两个 app**：同一 agent token 只允许一个 sync 客户端，否则会重复回复。
 
@@ -387,7 +387,7 @@ node scripts/decentralized-restore.mjs --backup backup.json --data-dir app/data 
 | 命令/脚本                                                                                                                | 产物                                                           | 说明                                                                                                                    |
 | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `node scripts/package-server.mjs --out dist/server-xxx [--no-node]` + `scripts/verify-package.mjs --dir ...`             | `dist/server-xxx`（34+ 文件 checksums）                        | 单 server 包：rolldown 打包 server/gateway/init、web/dist、role-knowledge、tool-gate hook；`verify:package` 校验 sha256 |
-| `npm run package:matrix`（`package-matrix.mjs --out dist/matrix-node --rootfs dist/matrix-build/tuwunel-rootfs.tar.gz`） | `dist/matrix-node`（含 checksums/package-manifest）            | 含 Node runtime、server bundle、web/dist、Tuwunel WSL2 rootfs、start/stop/enable-wsl 脚本                               |
+| `npm run package:matrix`（`package-matrix.mjs --out dist/matrix-node --rootfs dist/matrix-build/tuwunel-rootfs.tar.gz`） | `dist/matrix-node`（含 checksums/package-manifest）            | 含 Node runtime、server bundle、web/dist、Tuwunel WSL2 rootfs（含 dnsmasq/hostname/mount）、Windows OpenSSL/openssl.cnf、自动局域网 Matrix 联邦启动（唯一 server_name、CA/8448/WSL DNS）、start/stop/enable-wsl/enable-lan-firewall 脚本 |
 | `npm run package:matrix-installer`                                                                                       | `dist/agent-im-matrix-setup.exe`（约 80MB）                    | Inno Setup 6 编译；未签名；构建前要求 package 的 `app/data` 为空                                                        |
 | lite 分支 `npm run package:decentralized` / `package:decentralized-installer`                                            | `dist/decentralized-node` / `agent-im-decentralized-setup.exe` | 去中心化便携包（bundle `decentralized-node.mjs` + web + role-knowledge + 可选 Node）                                    |
 
@@ -406,3 +406,18 @@ node scripts/decentralized-restore.mjs --backup backup.json --data-dir app/data 
 
 Gitee Go 流水线定义位于 `.workflow/pr-pipeline.yml`（PR 目标 main 触发）与 `.workflow/main-pipeline.yml`（push main 触发），使用 Node 20.10.0 执行依赖安装、脱敏扫描、lint、app/engine 测试与 web 构建。需在 Gitee「服务 → Gitee Go」关联/启用；PR 触发读取源分支最新提交的 `.workflow`。
 **Matrix Windows 安装包 WSL2 排障**：若 `start.cmd` 报 `HCS_E_SERVICE_NOT_AVAILABLE` 或 `wsl --import` 失败：以管理员运行安装目录下 `enable-wsl.cmd`（启用 WSL 与 Virtual Machine Platform、设置 hypervisorlaunchtype auto、安装 WSL2 内核），重启 Windows；确认 BIOS/UEFI 已开启 Intel VT-x/AMD-V；若当前 Windows 运行在虚拟机内，请在宿主虚拟机设置中开启嵌套虚拟化；重启后用 `wsl --status` 与 `systeminfo` 的 Hyper-V Requirements 复核。原始错误写入 `app/data/wsl-error.txt`。
+
+## 18. Matrix 通信中枢（R-HUB-01 完整实现）
+
+- 角色：`AGENT_IM_ROLE=hub` 独立进程/数据目录/主机；`edge` 保持本地执行并通过 `/api/hub/*` 与本机 `HubClient` 接入；未设置 `AGENT_IM_ROLE` 行为不变。hub 红线：不创建 Store/gateway/runtime/turn/workspace/peer/exec/toolGate，非 hub API 返回 403 `hub_role_forbidden` 并写 `hub_redline_denied` 审计。
+- Hub 关键配置：`AGENT_IM_HUB_ID/ORG_ID/EPOCH/ENDPOINT/SERVER_NAME/HOMESERVER/CERT_FINGERPRINT/ADMIN_TOKEN/MAX_EVENTS/RATE_PER_MINUTE/PRESENCE_TTL_MS/DIRECTORY_STALE_MS/ANCHOR_MODE/ANCHOR_STALE_AFTER_MS/ANCHOR_DEGRADE_AFTER_MS/RELAY_PORT/RELAY_ROUTES`，多级再加 `AGENT_IM_HUB_PARENT/PARENT_ID/PARENT_PUBLIC_KEY/ATTACH_INVITE_ID/ATTACH_INVITE_CODE/PARENT_SYNC_MS`。完整清单与端点契约见 [hub-mode-selection.md](hub-mode-selection.md)。
+- Edge 关键配置：`AGENT_IM_ROLE=edge`，`AGENT_IM_HUB_URL`（或 `ENDPOINT`）、`AGENT_IM_HUB_ID/PUBLIC_KEY/CERT_FINGERPRINT`、`AGENT_IM_HUB_INVITE_ID/INVITE_CODE`、`AGENT_IM_HUB_MODE=shadow|primary|mesh-only`、`AGENT_IM_HUB_ANCHOR_MODE`、`AGENT_IM_HUB_SHADOW_WINDOW_MS`、`AGENT_IM_HUB_STABLE_WINDOW_MS`、`AGENT_IM_HUB_STRICT_SSRF`。边缘会先校验组织账本 `org.hub.set`（hubId/公钥/endpoint/指纹）以拒绝和账本不一致的 hubHint。
+- 管理：`GET /api/hub/status`；`POST /api/hub/attach|sync|reconcile|cutover|mode|rollback|anchor`（host admin）。切换流程：`shadow` 对账通过（无 missing/divergent/unsupported、窗口满足、锚点就绪）后 `cutover`/`mode=primary`；异常自动降级 mesh fallback 并写审计；回滚 `mode=mesh-only`。
+- CA/模式 F：`scripts/hub-ca-issuer.mjs root|delegate|csr|issue|verify`（根离线、issuer 独立目录、leaf 90 天/双钉 7 天/吊销），`scripts/fed-gateway.mjs --config <json>` 启动本地分流 TLS 钉定网关（出/入站），hub 可用 `AGENT_IM_HUB_RELAY_PORT/ROUTES` 启动严格 SNI L4 relay。未部署网关时不宣称模式 F 按主机钉定。
+- 备份恢复：`node scripts/hub-backup.mjs --data-dir <dir> --out <file>` / `--endpoint <url> --admin-token <token>`；`node scripts/hub-restore.mjs --backup <file> --data-dir <dir>`（保持 hubId/epoch/队列，拒绝混写 edge 目录与 CA 私钥）。边缘 hub 状态文件纳入 `POST /api/admin/backup`。
+- 压测：`node scripts/hub-loadtest.mjs --edges 20 --events 500 --out-json report.json --out-md report.md`（临时目录/随机端口，输出延迟 p50/p95/p99、内存/磁盘/队列，脱敏报告）。
+- 验证：`node --test app/test/hub-p1.test.mjs app/test/hub-p2.test.mjs app/test/hub-p3.test.mjs app/test/hub-fed.test.mjs`。
+
+### 三面板（R-UI-THREEPANE-01）补充
+
+右侧面板五类内容（讨论/活动/消息详情/文件预览/会话内搜索）完整；会话内搜索结果行提供次级「详情」打开消息详情快照（未加载消息显示快照提示与「加载并定位」），跳转定位/根消息缺失提示同时显示在搜索面板内。验证：`node --test app/test/right-panel.test.mjs app/test/search-jump.test.mjs app/test/search-ui-helpers.test.mjs app/test/search-route.test.mjs` 与 `npm --prefix web run build`。

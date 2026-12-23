@@ -1456,6 +1456,31 @@ button.member-count:hover {
   transition: background 0.25s ease;
 }
 
+.msg-row.mention-me {
+  margin-left: -8px;
+  padding: 7px 10px 7px 7px;
+  border: 1px solid color-mix(in srgb, var(--accent-text) 38%, var(--line));
+  border-left: 3px solid var(--accent-text);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent-text) 8%, var(--panel));
+}
+
+.msg-row.mention-me .bubble {
+  border-color: color-mix(in srgb, var(--accent-text) 45%, var(--line));
+}
+
+.mention-me-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--mention-bg);
+  color: var(--mention-ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
 .avatar-btn {
   display: inline-flex;
   padding: 0;
@@ -9379,11 +9404,27 @@ button.reaction-chip {
   margin-top: 8px;
 }
 
+.rp-search-result-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+
+.rp-search-result-row:hover,
+.rp-search-result-row.active {
+  border-color: var(--line);
+  background: var(--hover);
+}
+
 .rp-search-result {
   display: flex;
   align-items: flex-start;
+  flex: 1 1 auto;
   gap: 8px;
-  width: 100%;
+  min-width: 0;
+  width: auto;
   padding: 8px;
   border: 1px solid transparent;
   border-radius: 8px;
@@ -9395,8 +9436,51 @@ button.reaction-chip {
 
 .rp-search-result:hover,
 .rp-search-result.active {
-  border-color: var(--line);
+  border-color: transparent;
+  background: transparent;
+}
+
+.rp-search-detail-btn {
+  flex: 0 0 auto;
+  align-self: center;
+  margin-right: 4px;
+  white-space: nowrap;
+}
+
+@media (max-width: 860px) {
+  .rp-search-detail-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+.rp-search-jump-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 6px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.rp-search-jump-notice.warn {
+  background: var(--mention-bg);
+  color: var(--mention-ink);
+}
+
+.rp-search-jump-notice.error {
+  background: var(--danger-bg, var(--hover));
+  color: var(--danger, var(--ink));
+}
+
+.rp-search-jump-notice.info {
   background: var(--hover);
+  color: var(--muted);
 }
 
 .rp-search-result-body {

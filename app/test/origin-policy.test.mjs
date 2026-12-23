@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildOriginPolicy, extraAllowedOrigins } from "../origin-policy.mjs";
+import {
+  buildOriginPolicy,
+  extraAllowedOrigins,
+  hostMatchesLocalAddress,
+  requestOriginMatchesHost,
+} from "../origin-policy.mjs";
 
 test("configured origins also allow their Host headers for LAN access", () => {
   const { allowedHosts, allowedOrigins } = buildOriginPolicy({
@@ -33,4 +38,15 @@ test("extraAllowedOrigins trims entries, drops empty values, and ignores invalid
   assert.equal(allowedHosts.has("a.example:8790"), true);
   assert.equal(allowedHosts.has("not a url"), false);
   assert.equal(allowedOrigins.has("http://a.example:8790"), true);
+});
+
+test("LAN interface IP Host headers match the socket local address without env allowlist", () => {
+  assert.equal(hostMatchesLocalAddress("172.19.16.172:8790", "172.19.16.172", 8790), true);
+  assert.equal(hostMatchesLocalAddress("172.19.16.172:8790", "::ffff:172.19.16.172", 8790), true);
+  assert.equal(hostMatchesLocalAddress("[fe80::1]:8790", "fe80::1", 8790), true);
+  assert.equal(hostMatchesLocalAddress("172.19.16.172:8790", "172.19.16.141", 8790), false);
+  assert.equal(hostMatchesLocalAddress("172.19.16.172:8791", "172.19.16.172", 8790), false);
+  assert.equal(hostMatchesLocalAddress("evil.example:8790", "172.19.16.172", 8790), false);
+  assert.equal(requestOriginMatchesHost("http://172.19.16.172:8790", "172.19.16.172:8790"), true);
+  assert.equal(requestOriginMatchesHost("http://evil.example:8790", "172.19.16.172:8790"), false);
 });

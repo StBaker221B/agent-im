@@ -2175,6 +2175,9 @@ export default function App() {
           active={active}
           focusNonce={searchFocusNonce}
           onJumpResult={jumpFromPanelSearch}
+          onOpenDetail={openMessageDetail}
+          jumpNotice={jumpState && jumpState.roomId === activeRoom.id ? jumpNoticeFor(jumpState) : null}
+          onRetryJump={retryJump}
         />
       );
     }

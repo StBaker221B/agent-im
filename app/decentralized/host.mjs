@@ -4114,7 +4114,11 @@ ${task.description}`
     for (const endpoint of candidates) {
       try {
         const res = await fetch(`${endpoint}/api/net/info`, { signal: AbortSignal.timeout(4000) });
-        if (!res.ok) continue;
+        if (!res.ok) {
+          const problem = await res.json().catch(() => null);
+          lastError = new Error(`remote ${res.status}${problem?.error ? `: ${problem.error}` : ""}`);
+          continue;
+        }
         info = await res.json();
         reachableEndpoint = endpoint;
         break;
@@ -4139,6 +4143,9 @@ ${task.description}`
     };
     if (state.members?.[invitee.id]?.status === "active") {
       throw Object.assign(new Error("该主机机主已经是组织成员"), { status: 409 });
+    }
+    if (state.hosts?.[hostId]?.status === "active") {
+      throw Object.assign(new Error("该主机已经是组织成员"), { status: 409 });
     }
     // Reuse an unused invite for the same invitee when available.
     let inviteId = null;

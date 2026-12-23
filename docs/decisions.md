@@ -162,3 +162,29 @@
 - 代价：自检兜底延迟增大、可能依赖显式投递/重放；实现 handoff 归档/自动记忆/知识 UI 与 shared memory 联动需要额外开发；四个通用测试 Agent 的配置由 admin 后续单独处理。
 
 - 实施进展（2026-12-19）：P0 usage/cache 统计与计价、P1 安静房间一次性自检 + UI 开关/阈值、P2 新 Agent 自动 handoff/模型窗口默认值 + handoff 归档 + 知识 CRUD/重载 API/UI 已完成并通过 app 692/engine 242 测试与 lint/build；P3 暂缓，自检轻量上下文/自动记忆提炼/shared memory 联动等列为后续（详见 requirements §9 与 issue-log）。P1-S1（L0/L1 确定性重放）与 P1-S2（L2 轻量判断：显式 `selfCheckL2` + `selfCheckModel`、`ClaudeAdapter.ephemeralSend` 独立短会话/无 resume/工具关闭、`Gateway.lightSelfCheck` 摘要与严格白名单解析 fail-quiet、tick 仅 ambiguous+显式开启调用 L2/WAKE 仅重放候选、`selfcheck-watermarks.json` 原子落盘并启动加载、usage 按 origin 拆分）均已实现并有 T1–T8 测试覆盖（详见 requirements §9 与 issue-log）。
+
+## ADR-026 Matrix 通信中枢完整实现：单向通信红线、签名中继、强制锚点与离线 CA
+
+- 决策：按 `docs/design/matrix-hub.md` 与 `docs/design/matrix-hub-refinement.md` 完整实现 R-HUB-01：`AGENT_IM_ROLE=mesh|edge|hub`；hub 为独立通信进程并保持红线（无 Store/runtime/exec/workspace/peer/toolGate，非 hub API 一律 403 `hub_role_forbidden`）；控制面事件用 `X-AgentIM-Host/Ts/Nonce/Sig` 签名、`hubSeq/headHash` 链与 `hubHead` 签名，edge 只通过 `HubClient` 的 `shadow→primary→degraded→mesh-only` 状态机接入并保留 mesh fallback；强锚点由 admin 签名 `hub.checkpoint` 与 mesh `hub.head.observed` 交换组成，检测回滚/等义分叉/遗漏并自动降级；组织账本新增 `org.hub.set`、`hub.checkpoint`、`org.ca.*`、`org.host.cert(.revoke)` 等事件（未知事件仍拒绝，因此不支持降级到旧二进制）；根 CA 离线、委托 CA `pathLenConstraint=0` + `nameConstraints` 由独立 issuer 持有，leaf 90 天且轮换双钉 7 天；模式 F 采用严格 SNI L4 中继与本地分流 TLS 钉定网关（出/入站）；多级为同 org 树形（≤3 级 hub、单父、scope 不重叠、防环/hop 限制）；hub 备份/恢复脚本保留 hubId/epoch/队列且不含 CA 私钥；边缘 hub 状态文件纳入控制面备份。
+- 理由：大型组织/多分支需要通信汇聚与离线队列，但执行必须分散在各主机；签名只保证单事件真实性，完备性必须依赖独立锚点，不能把 hub 当作可信真相源；CA 私钥与 hub 隔离才能把 hub 失陷的影响限制在消息可用性/元数据。
+- 代价：需要独立 issuer/离线根 CA 与模式 F 网关运维；开启 hub 事件的账本不可回退旧版本，只支持同版本回退到 mesh-only；v1 无 E2EE，模式 S 将房间明文与 Matrix token 委托给受信 hub；真实规模与 RTO 仍需按 `hub-loadtest.mjs` 在目标环境实测回填。
+
+## ADR-027 Hub 自动接管与模式归属设计方向（R-HUB-AUTO-01；细节待 admin 确认）
+
+- 决策（设计默认，详见 `docs/design/hub-auto-adoption.md`）：已有 mesh 组织启动一个 hub 后，由 **active org admin** 在现有 edge 管理界面输入 hub endpoint + hub 本机一次性配对码，经 TLS/公钥挑战并显式确认后签名 `org.hub.set`（及新增 `org.hub.policy`：`autoAdopt`/`adoptionPolicy`/`newHostDefaultMode`/`allowModeS`），并把组织账本引导快照交给 hub 校验缓存；只有 active org admin 可登记 hub，hub 不能自签，也不存在发现即自动加入。加入后同组织所有 active edge 从账本自动发现 hub，使用账本认证 attach（免一次性邀请码），上传 backlog 到暂存区并在连续对账全清（safe-auto，无需等待 24h）后自动切 primary；primary 健康时暂停全量 mesh 同步，mesh 只保留兜底与锚点；hub 故障/锚点过期/分叉/epoch stale 自动恢复全量 mesh 并降级，恢复稳定后自动回 primary。S/F 归属：hub 部署配置只声明能力（共享 homeserver=模式 S、CA/relay/网关=模式 F），不是 hub 全局模式；已运行自有 Tuwunel/非 localhost `server_name` 的 edge 强制保持 F（不可原地切 S），新 edge 默认 F，仅当 hub 具备 modeS 且组织策略 `allowModeS=true` 时可选 S；控制面自动接管与 S/F 独立。Hub 需要本地最小运维控制台（状态/配对/附着 host/队列/审计/备份/relay/CA 状态，不提供 Agent/房间/任务/执行 UI），组织级配置放现有 edge Web UI（R-HUB-UI-01）。自动接管首次无 checkpoint 时允许在 admin 已签名登记信任下切 primary，但标 `hub_trust_bootstrap`/`hub_trust_degraded` 并提示生成初始 checkpoint。配套登记 `R-HUB-SCALE-01`：节点数大幅增加后按 50/200/500+ edges 真实规模实测，对比 mesh 与 hub-primary 并回填基线。
+- 理由：设计初衷是“启动一个 hub 加入组织，原有卡顿/慢传输直接解决”，因此接管必须自动化且真正停掉全量 mesh 双跑；同时模式 S 不可逆、hub 不能自授权，必须有 admin 显式确认与账本签名；S/F 实际取决于 edge 的 Matrix 身份事实与 hub 能力，不能由 hub 单方决定。
+- 代价：新增配对/引导协议、`org.hub.policy` 账本事件、账本认证 attach、自动接管与 mesh 暂停/恢复联动、hub 最小 ops UI 及 edge 设置页；加入新账本事件前需满足版本升级闸门；大规模真实规模与自动接管尚未实现/实测（见设计文档 §10 开放项）。
+
+- 修订（2026-12-23 admin 反馈）：加入组织改为成员式邀请流程——active org admin 在 edge 界面创建一次性 hub 邀请（创建即授权），hub 运维在 hub UI 核对组织/指纹后一键「同意加入」，取消 edge 端手工输入 endpoint + 配对码与 admin 二次确认；S/F 默认方向调整为：hub 有共享 HS 且策略允许时新 edge 默认 S，现有自有 Tuwunel/server_name 的 edge 仍强制 F，最终默认由 R-HUB-SCALE-01 的 S/F 规模对比实测校准；F 模式仍受益于 hub 的控制面（账本/目录/任务/presence/离线队列/锚点）与 relay/CA 可达性，但房间消息不走 hub 聚合；详见 `docs/design/hub-auto-adoption.md` 修订版。
+
+## ADR-028 S/F 完备双向切换：本地身份/数据永久锚定 + hub 房间镜像（修订旧共享 HS S 默认语义）
+
+- 决策（2026-12-23 admin 要求，详见 `docs/design/hub-auto-adoption.md` §4）：所有 edge（含已有 mesh edge 与 hub 前就存在的首个 admin edge）永久保留本地 Tuwunel、Matrix 签名密钥/数据库、`server_name`/MXID 与完整本地房间数据；S/F 不再是更换 homeserver/Matrix ID，而是房间数据镜像策略：S = 本地仍为权威且完整保留（离线可独立工作）+ 增量同步房间事件/消息索引/媒体元数据到 hub 房间镜像/缓存（hub 可见明文副本，需确认、可逆）；F = 房间数据只在本地/联邦，hub 仅控制面与 CA/relay/fed-gateway。F↔S 任意双向切换：F→S 按每房间游标/事件 id 增量上传历史并校验；S→F 立即停止镜像，本地数据不变；hub 离线期间 S edge 用原 MXID/本地 Tuwunel 继续收发/读取并自动 mesh fallback；hub 恢复后按游标/摘要补传缺失事件后恢复 S，无重复/无丢失。旧“无本地 Tuwunel、账号归 hub 共享 HS、S 不可逆”的语义不再作为默认，仅保留为全新轻节点可选非默认 `S-thin`；改 MXID 格式不能解决 `@localpart:server_name` 与 homeserver 密钥/DB 绑定问题，因此不采用。归属：hub 配置只声明可逆 S 镜像能力与 F 能力；org admin 定 `allowModeS`/默认模式；每台 edge 属主在策略内选择并双向切换；新 edge 在 hub 有 S 镜像能力且允许时默认 S，最终默认由 R-HUB-SCALE-01 的 S/F 实测校准。
+- 理由：管理员指出组织一定先有本地部署的 admin edge 才可能有 hub，且 S edge 在 hub 故障时要有自己的 Matrix ID/数据并能在 hub 恢复后回 S；只有把身份/权威数据锚定在本地，模式切换才真正可逆、无单点。
+- 代价：S 仍保留本地 Tuwunel，放弃旧 S-thin 免本地 Tuwunel 的极致轻量；hub 在 S 下需承担房间镜像同步/存储/索引流量与明文边界（同意/配额/保留期）；需要新增房间镜像同步器、游标/摘要/幂等补传与 S/F 切换 UI；实现与大规模 S/F 对比仍待排期。
+
+## ADR-029 S/F 重新定稿：Hub 能力统一固定、单一权威存储、迁移式双向切换（取代 ADR-028 双写镜像）
+
+- 决策（2026-12-23 admin 反馈，详见 `docs/design/hub-auto-adoption.md` §4 第三次修订）：① 所有正常运行的 hub 统一内置/支持 S（共享 homeserver）与 F（自有 homeserver 联邦 + CA/relay/fed-gateway），不存在按部署/环境变量缺失 S/F 能力的 hub；部署只配置端口/证书/容量，组织策略只决定是否使用某模式。② 稳态单一权威副本，不做本地+hub 双写/持续镜像：S = 房间数据/账号只在 hub 共享 HS 存一份，S edge 不运行本地 Tuwunel/不存房间库，仅协议缓存与 outbox；F = 房间数据只在 edge 本地 Tuwunel 存一份，hub 只控制面、不存房间明文。③ S/F 双向切换采用受控迁移：停写窗口/outbox、导出/导入/校验、切换客户端、确认后冻结清理旧权威、失败回滚；迁移期间临时传输，稳态仍单副本。默认 M1 共享 HS ↔ 自有 HS 会改变 Matrix ID/房间归属（Agent IM 逻辑 ID 保持，历史归档/迁移）；若必须同 MXID 可选 M2（每 edge 稳定 server_name + 迁移 Tuwunel DB/密钥，非默认，hub 承载每 edge 实例扩容差）。④ S 模式 hub 离线：房间消息暂不可用/outbox 重试，控制面 mesh fallback，本地 Agent 继续；要求 hub 离线房间自治的分支选 F；不以每 edge 本地复制一份解决，因为那会双倍消耗、违背 hub 减负核心。
+- 理由：admin 指出本地+hub 镜像会让每条消息存两次/传两遍，S 成为纯负担，违背 hub 减轻 IM 负担与规模扩张的核心目标；同时 hub 能力不应按部署缺失 S/F。
+- 代价：S 模式 hub 是房间层单点（依赖备份/恢复/HA），S/F 切换非零停机且默认涉及 MXID/房间迁移；需要迁移工具与 UI 提示；旧的 ADR-028 双写镜像设计作废。

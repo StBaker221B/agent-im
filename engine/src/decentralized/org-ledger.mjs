@@ -6,6 +6,7 @@
 // certificate, and ordinary organization changes are signed by a current
 // admin at the active epoch.
 
+import { X509Certificate, createHash, createPublicKey } from "node:crypto";
 import { validateLedgerSystemMatrixId } from "../../../app/system-identity.mjs";
 import {
   canonicalJson,
@@ -61,6 +62,281 @@ export function verifyHostCert(cert, masterPublicKey) {
   if (!masterPublicKey || cert.masterId !== idForKey(masterPublicKey, "user")) return false;
   const { sig, ...payload } = cert;
   return verifyText(masterPublicKey, HOST_CERT_PREFIX + canonicalJson(payload), sig);
+}
+
+const HUB_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+const SCOPE_RE = /^(org|(?:branch|subtree):[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*)$/;
+const FINGERPRINT_RE = /^[a-f0-9]{8,128}$/;
+
+export function parseHubScope(scope) {
+  const raw = String(scope ?? "org").trim();
+  if (!SCOPE_RE.test(raw)) throw new Error("invalid hub scope");
+  if (raw === "org") return [];
+  return raw
+    .slice(raw.indexOf(":") + 1)
+    .split("/")
+    .filter(Boolean);
+}
+
+export function hubScopeContains(parentScope, childScope) {
+  let parent;
+  let child;
+  try {
+    parent = parseHubScope(parentScope);
+    child = parseHubScope(childScope);
+  } catch {
+    return false;
+  }
+  if (!parent.length) return true;
+  if (child.length < parent.length) return false;
+  return parent.every((part, index) => part === child[index]);
+}
+
+export function hubScopesOverlap(a, b) {
+  try {
+    return hubScopeContains(a, b) || hubScopeContains(b, a);
+  } catch {
+    return false;
+  }
+}
+
+export function certFingerprintFromPem(pem) {
+  const raw = String(pem ?? "").trim();
+  if (!/-----BEGIN CERTIFICATE-----[\s\S]*-----END CERTIFICATE-----/.test(raw)) {
+    throw new Error("valid PEM certificate required");
+  }
+  try {
+    return createHash("sha256").update(new X509Certificate(raw).raw).digest("hex");
+  } catch {
+    throw new Error("invalid X.509 certificate");
+  }
+}
+
+function normalizeHubFingerprint(value) {
+  const raw = String(value ?? "")
+    .trim()
+    .replace(/:/g, "")
+    .toLowerCase();
+  if (!raw) return null;
+  if (!FINGERPRINT_RE.test(raw)) throw new Error("invalid certificate fingerprint");
+  return raw;
+}
+
+function normalizeNameConstraints(list) {
+  const out = [];
+  for (const item of Array.isArray(list) ? list : []) {
+    const raw = String(item ?? "")
+      .trim()
+      .toLowerCase();
+    if (!raw) continue;
+    const dns = raw.startsWith("dns:") ? raw.slice(4) : raw;
+    if (!/^\.?[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/.test(dns)) {
+      throw new Error("invalid CA name constraint");
+    }
+    if (!out.includes(dns)) out.push(dns);
+  }
+  return out;
+}
+
+function hostNameAllowedByConstraints(serverName, constraints) {
+  const name = String(serverName ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/\.$/, "");
+  if (!name) return false;
+  if (!Array.isArray(constraints) || !constraints.length) return true;
+  for (const raw of constraints) {
+    const suffix = String(raw ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/^\./, "");
+    if (!suffix) continue;
+    const ok = raw.startsWith(".")
+      ? name.endsWith(`.${suffix}`)
+      : name === suffix || name.endsWith(`.${suffix}`);
+    if (ok) return true;
+  }
+  return false;
+}
+
+export function createHubSetEvent(
+  admin,
+  state,
+  {
+    hubId,
+    publicKey,
+    endpoint,
+    parent = null,
+    scope = "org",
+    status = "active",
+    tlsCertFingerprint = null,
+    caFingerprint = null,
+    matrixServerName = null,
+    matrixPort = null,
+    protocolVersion = 1,
+    reason = "",
+    ts,
+  } = {},
+) {
+  if (!state?.admins?.[admin?.id]) throw new Error("only an active admin can set hub registry");
+  const epoch = Number(state.hubRegistryEpoch ?? 0) + 1;
+  return createOrgEvent(
+    admin,
+    state,
+    "org.hub.set",
+    {
+      epoch,
+      hub: {
+        hubId,
+        publicKey,
+        endpoint,
+        parent,
+        scope,
+        status,
+        tlsCertFingerprint,
+        caFingerprint,
+        matrixServerName,
+        matrixPort,
+        protocolVersion,
+      },
+      reason: String(reason ?? ""),
+    },
+    { ts },
+  );
+}
+
+export function createHubCheckpointEvent(
+  admin,
+  state,
+  { hubId, epoch, hubSeq, headHash, note = "", ts } = {},
+) {
+  if (!state?.admins?.[admin?.id]) throw new Error("only an active admin can checkpoint a hub");
+  return createOrgEvent(
+    admin,
+    state,
+    "hub.checkpoint",
+    { hubId, epoch, hubSeq, headHash, note: String(note ?? "").slice(0, 200) },
+    { ts },
+  );
+}
+
+export function createRootCaEvent(
+  admin,
+  state,
+  { caId, certPem, scope = "org", nameConstraints = [], notBefore = null, notAfter = null, ts } = {},
+) {
+  if (!state?.admins?.[admin?.id]) throw new Error("only an active admin can register a root CA");
+  const fingerprint = certFingerprintFromPem(certPem);
+  return createOrgEvent(
+    admin,
+    state,
+    "org.ca.set",
+    {
+      caId,
+      certPem,
+      fingerprint,
+      role: "root",
+      scope,
+      nameConstraints: normalizeNameConstraints(nameConstraints),
+      pathLenConstraint: 2,
+      notBefore,
+      notAfter,
+    },
+    { ts },
+  );
+}
+
+export function createDelegateCaEvent(
+  admin,
+  state,
+  {
+    caId,
+    parentCaId = null,
+    certPem,
+    issuer,
+    scope = "org",
+    nameConstraints = [],
+    notBefore = null,
+    notAfter = null,
+    ts,
+  } = {},
+) {
+  if (!state?.admins?.[admin?.id]) throw new Error("only an active admin can delegate a CA");
+  const fingerprint = certFingerprintFromPem(certPem);
+  return createOrgEvent(
+    admin,
+    state,
+    "org.ca.delegate",
+    {
+      caId,
+      parentCaId,
+      certPem,
+      fingerprint,
+      role: "delegated",
+      issuer: issuer ? { id: issuer.id, publicKey: issuer.publicKey, kind: issuer.kind ?? "user" } : null,
+      scope,
+      nameConstraints: normalizeNameConstraints(nameConstraints),
+      pathLenConstraint: 0,
+      notBefore,
+      notAfter,
+    },
+    { ts },
+  );
+}
+
+export function createHostCertEvent(
+  signer,
+  state,
+  {
+    hostId,
+    serverName,
+    caId,
+    leafCertFingerprint,
+    certPem = null,
+    notBefore = null,
+    notAfter = null,
+    ts,
+  } = {},
+) {
+  return createOrgEvent(
+    signer,
+    state,
+    "org.host.cert",
+    {
+      hostId,
+      serverName,
+      caId,
+      leafCertFingerprint,
+      ...(certPem ? { certPem } : {}),
+      notBefore,
+      notAfter,
+    },
+    { ts },
+  );
+}
+
+export function createCaRevokeEvent(signer, state, { caId, fingerprint = null, reason = "", ts } = {}) {
+  return createOrgEvent(
+    signer,
+    state,
+    "org.ca.revoke",
+    { caId, fingerprint, reason: String(reason ?? "").slice(0, 200) },
+    { ts },
+  );
+}
+
+export function createHostCertRevokeEvent(
+  signer,
+  state,
+  { hostId = null, fingerprint = null, reason = "", ts } = {},
+) {
+  return createOrgEvent(
+    signer,
+    state,
+    "org.host.cert.revoke",
+    { hostId, fingerprint, reason: String(reason ?? "").slice(0, 200) },
+    { ts },
+  );
 }
 
 export function createOrgGenesis(founder, { name = "", admins = [], policy = {}, ts = Date.now() } = {}) {
@@ -456,6 +732,14 @@ function initialEmptyState(genesis) {
     hosts: {},
     teams: {},
     invites: {},
+    hubs: {},
+    hubRegistryEpoch: 0,
+    hubCheckpoints: {},
+    cas: {},
+    caIssuers: {},
+    hostCerts: {},
+    revokedCas: {},
+    revokedHostCerts: {},
     events: [genesis],
     heads: [genesis.id],
     errors: [],
@@ -619,8 +903,12 @@ function applyEvent(state, event) {
     actorKey = member.publicKey;
   } else {
     actorMember = memberLookup(state, event.actor);
-    if (!actorMember) throw new Error("actor is not an active member");
-    actorKey = actorMember.publicKey;
+    const issuer = state.caIssuers?.[event.actor] ?? null;
+    const issuerAllowedTypes = new Set(["org.host.cert", "org.host.cert.revoke", "org.ca.revoke"]);
+    if (!actorMember && !(issuer && issuerAllowedTypes.has(event.type))) {
+      throw new Error("actor is not an active member");
+    }
+    actorKey = actorMember?.publicKey ?? issuer.publicKey;
   }
   if (!verifyEvent(event, actorKey)) throw new Error("invalid event signature");
   const admin = Boolean(state.admins[event.actor]);
@@ -879,6 +1167,306 @@ function applyEvent(state, event) {
       state.dissolveReason = String(event.data?.reason ?? "").slice(0, 500);
       break;
     }
+    case "org.hub.set": {
+      if (!admin) throw new Error("only an admin can set hub registry");
+      const data = event.data ?? {};
+      const hub = data.hub && typeof data.hub === "object" ? data.hub : {};
+      const hubId = String(hub.hubId ?? "").trim();
+      if (!HUB_ID_RE.test(hubId)) throw new Error("invalid hubId");
+      if (!String(hub.publicKey ?? "").includes("BEGIN PUBLIC KEY")) {
+        throw new Error("invalid hub publicKey");
+      }
+      try {
+        createPublicKey(hub.publicKey);
+      } catch {
+        throw new Error("invalid hub publicKey");
+      }
+      const endpoint = String(hub.endpoint ?? "").trim();
+      if (!/^https?:\/\/[^\s]{1,400}$/i.test(endpoint)) throw new Error("invalid hub endpoint");
+      const status = String(hub.status ?? "active")
+        .trim()
+        .toLowerCase();
+      if (!["active", "draining", "retired"].includes(status)) throw new Error("invalid hub status");
+      const scope = String(hub.scope ?? "org").trim();
+      parseHubScope(scope);
+      const registryEpoch = Number(data.epoch);
+      if (!Number.isInteger(registryEpoch) || registryEpoch !== Number(state.hubRegistryEpoch ?? 0) + 1) {
+        throw new Error("hub registry epoch must increase by one");
+      }
+      const parent = hub.parent ? String(hub.parent) : null;
+      if (parent === hubId) throw new Error("hub cannot be its own parent");
+      if (parent) {
+        const parentHub = state.hubs?.[parent];
+        if (!parentHub || parentHub.status !== "active") throw new Error("hub parent not active");
+        if (!hubScopeContains(parentHub.scope, scope)) throw new Error("hub scope exceeds parent scope");
+        let cursor = parent;
+        let levels = 1;
+        const seen = new Set([hubId]);
+        while (cursor) {
+          if (seen.has(cursor)) throw new Error("hub parent cycle");
+          seen.add(cursor);
+          if (levels >= 3) throw new Error("hub depth exceeds 3");
+          levels += 1;
+          const item = state.hubs?.[cursor];
+          if (!item) throw new Error("hub parent not found");
+          cursor = item?.parent ?? null;
+        }
+      } else if (parseHubScope(scope).length > 0) {
+        throw new Error("root hub scope must be org");
+      }
+      for (const other of Object.values(state.hubs ?? {})) {
+        if (!other || other.hubId === hubId || other.status !== "active" || status !== "active") continue;
+        if ((other.parent ?? null) === parent && hubScopesOverlap(other.scope, scope)) {
+          throw new Error("hub scope overlaps sibling hub");
+        }
+      }
+      const tlsCertFingerprint = normalizeHubFingerprint(hub.tlsCertFingerprint);
+      const caFingerprint = normalizeHubFingerprint(hub.caFingerprint);
+      const matrixServerName = hub.matrixServerName
+        ? String(hub.matrixServerName).trim().toLowerCase()
+        : null;
+      if (matrixServerName && !/^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/.test(matrixServerName)) {
+        throw new Error("invalid hub matrixServerName");
+      }
+      const matrixPort =
+        hub.matrixPort === null || hub.matrixPort === undefined ? null : Number(hub.matrixPort);
+      if (matrixPort !== null && (!Number.isInteger(matrixPort) || matrixPort < 1 || matrixPort > 65535)) {
+        throw new Error("invalid hub matrixPort");
+      }
+      state.hubs[hubId] = {
+        hubId,
+        publicKey: hub.publicKey,
+        endpoint,
+        parent,
+        scope,
+        status,
+        tlsCertFingerprint: tlsCertFingerprint ?? null,
+        caFingerprint: caFingerprint ?? null,
+        matrixServerName,
+        matrixPort,
+        protocolVersion: Number(hub.protocolVersion ?? 1) || 1,
+        registryEpoch,
+        updatedAt: event.ts ?? 0,
+        updatedBy: event.actor,
+      };
+      state.hubRegistryEpoch = registryEpoch;
+      break;
+    }
+    case "hub.checkpoint": {
+      if (!admin) throw new Error("only an admin can checkpoint a hub");
+      const data = event.data ?? {};
+      const hubId = String(data.hubId ?? "").trim();
+      if (!hubId || !state.hubs?.[hubId]) throw new Error("hub not found");
+      const hubSeq = Number(data.hubSeq);
+      if (!Number.isInteger(hubSeq) || hubSeq < 0) throw new Error("invalid hubSeq");
+      const headHash = String(data.headHash ?? "")
+        .trim()
+        .toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(headHash)) throw new Error("invalid headHash");
+      const epoch = Number(data.epoch);
+      if (!Number.isInteger(epoch) || epoch < 1) throw new Error("invalid hub epoch");
+      const checkpoint = {
+        hubId,
+        epoch,
+        hubSeq,
+        headHash,
+        note: String(data.note ?? "").slice(0, 200),
+        by: event.actor,
+        at: event.ts ?? 0,
+        eventId: event.id,
+      };
+      state.hubCheckpoints[hubId] = checkpoint;
+      break;
+    }
+    case "org.ca.set": {
+      if (!admin) throw new Error("only an admin can register a CA");
+      const data = event.data ?? {};
+      const caId = String(data.caId ?? "").trim();
+      if (!caId || caId.length > 128) throw new Error("invalid caId");
+      if (state.cas?.[caId]) throw new Error("ca already exists");
+      const fingerprint = certFingerprintFromPem(data.certPem);
+      if (data.fingerprint && String(data.fingerprint).toLowerCase() !== fingerprint) {
+        throw new Error("CA fingerprint mismatch");
+      }
+      const scope = String(data.scope ?? "org").trim();
+      parseHubScope(scope);
+      const nameConstraints = normalizeNameConstraints(data.nameConstraints ?? []);
+      state.cas[caId] = {
+        caId,
+        role: "root",
+        certPem: data.certPem,
+        fingerprint,
+        scope,
+        nameConstraints,
+        pathLenConstraint: 2,
+        notBefore: data.notBefore ?? null,
+        notAfter: data.notAfter ?? null,
+        createdAt: event.ts ?? 0,
+        revokedAt: null,
+      };
+      break;
+    }
+    case "org.ca.delegate": {
+      if (!admin) throw new Error("only an admin can delegate a CA");
+      const data = event.data ?? {};
+      const caId = String(data.caId ?? "").trim();
+      if (!caId || caId.length > 128) throw new Error("invalid caId");
+      if (state.cas?.[caId]) throw new Error("ca already exists");
+      const parentCaId = data.parentCaId ? String(data.parentCaId) : null;
+      if (parentCaId && (!state.cas?.[parentCaId] || state.cas[parentCaId].revokedAt)) {
+        throw new Error("parent CA not active");
+      }
+      const fingerprint = certFingerprintFromPem(data.certPem);
+      if (data.fingerprint && String(data.fingerprint).toLowerCase() !== fingerprint) {
+        throw new Error("CA fingerprint mismatch");
+      }
+      const scope = String(data.scope ?? "org").trim();
+      parseHubScope(scope);
+      const nameConstraints = normalizeNameConstraints(data.nameConstraints ?? []);
+      if (!nameConstraints.length) throw new Error("delegated CA requires nameConstraints");
+      const issuer = data.issuer;
+      if (!issuer || !verifyIdentityKey(issuer) || !String(issuer.id).startsWith("user_")) {
+        throw new Error("delegated CA issuer must be a user identity");
+      }
+      state.cas[caId] = {
+        caId,
+        role: "delegated",
+        parentCaId,
+        certPem: data.certPem,
+        fingerprint,
+        scope,
+        nameConstraints,
+        pathLenConstraint: 0,
+        issuer: { id: issuer.id, publicKey: issuer.publicKey, kind: issuer.kind ?? "user" },
+        notBefore: data.notBefore ?? null,
+        notAfter: data.notAfter ?? null,
+        createdAt: event.ts ?? 0,
+        revokedAt: null,
+      };
+      state.caIssuers[issuer.id] = {
+        id: issuer.id,
+        publicKey: issuer.publicKey,
+        caId,
+        scope,
+        nameConstraints,
+      };
+      break;
+    }
+    case "org.host.cert": {
+      if (!admin && !state.caIssuers?.[event.actor]) {
+        throw new Error("only an admin or authorized issuer can sign host certificates");
+      }
+      const data = event.data ?? {};
+      const hostId = String(data.hostId ?? "").trim();
+      const host = state.hosts?.[hostId];
+      if (!host || host.status !== "active") throw new Error("host not active");
+      const serverName = String(data.serverName ?? "")
+        .trim()
+        .toLowerCase()
+        .replace(/\.$/, "");
+      if (!/^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/.test(serverName)) {
+        throw new Error("invalid serverName");
+      }
+      if (host.matrixServerName && host.matrixServerName !== serverName) {
+        throw new Error("serverName does not match host");
+      }
+      const caId = String(data.caId ?? "").trim();
+      const ca = caId ? state.cas?.[caId] : null;
+      if (caId && (!ca || ca.revokedAt)) throw new Error("CA not active");
+      if (ca) {
+        if (!hostNameAllowedByConstraints(serverName, ca.nameConstraints)) {
+          throw new Error("serverName violates CA name constraints");
+        }
+        if (!admin) {
+          const issuer = state.caIssuers[event.actor];
+          if (!issuer || issuer.caId !== caId) throw new Error("issuer is not authorized for this CA");
+        }
+      } else if (!admin) {
+        throw new Error("issuer must reference an active delegated CA");
+      }
+      const fingerprint = normalizeHubFingerprint(data.leafCertFingerprint);
+      if (!fingerprint || fingerprint.length < 8) throw new Error("invalid leafCertFingerprint");
+      if (state.revokedHostCerts?.[fingerprint]) throw new Error("certificate is revoked");
+      if (data.certPem) {
+        const actual = certFingerprintFromPem(data.certPem);
+        if (actual !== fingerprint) throw new Error("leaf certificate fingerprint mismatch");
+      }
+      const existing = state.hostCerts?.[hostId] ?? null;
+      const previous = [];
+      if (existing) {
+        const now = Number(event.ts ?? 0);
+        for (const item of existing.previous ?? []) {
+          if (Number(item.expiresAt ?? 0) > now) previous.push(item);
+        }
+        if (existing.leafCertFingerprint !== fingerprint) {
+          const expiresAt = now + 7 * 24 * 60 * 60 * 1000;
+          const old = { leafCertFingerprint: existing.leafCertFingerprint, expiresAt };
+          if (!previous.some((item) => item.leafCertFingerprint === old.leafCertFingerprint)) {
+            previous.push(old);
+          }
+        }
+      }
+      state.hostCerts[hostId] = {
+        hostId,
+        serverName,
+        caId: caId || null,
+        caFingerprint: ca?.fingerprint ?? normalizeHubFingerprint(data.caFingerprint),
+        leafCertFingerprint: fingerprint,
+        certPem: data.certPem ?? existing?.certPem ?? null,
+        notBefore: data.notBefore ?? null,
+        notAfter: data.notAfter ?? null,
+        previous,
+        issuedBy: event.actor,
+        issuedAt: event.ts ?? 0,
+        revokedAt: null,
+      };
+      break;
+    }
+    case "org.ca.revoke": {
+      if (!admin && !state.caIssuers?.[event.actor]) {
+        throw new Error("only an admin or authorized issuer can revoke a CA");
+      }
+      const data = event.data ?? {};
+      const caId = String(data.caId ?? "").trim();
+      const ca = caId ? state.cas?.[caId] : null;
+      const fingerprint = normalizeHubFingerprint(data.fingerprint) ?? ca?.fingerprint ?? null;
+      if (!ca && !fingerprint) throw new Error("CA not found");
+      if (ca) ca.revokedAt = event.ts ?? 0;
+      if (fingerprint)
+        state.revokedCas[fingerprint] = {
+          at: event.ts ?? 0,
+          by: event.actor,
+          reason: String(data.reason ?? "").slice(0, 200),
+        };
+      for (const cert of Object.values(state.hostCerts ?? {})) {
+        if ((ca && cert.caId === ca.caId) || (fingerprint && cert.caFingerprint === fingerprint)) {
+          cert.revokedAt = event.ts ?? 0;
+        }
+      }
+      break;
+    }
+    case "org.host.cert.revoke": {
+      if (!admin && !state.caIssuers?.[event.actor]) {
+        throw new Error("only an admin or authorized issuer can revoke host certificates");
+      }
+      const data = event.data ?? {};
+      const hostId = data.hostId ? String(data.hostId) : null;
+      const fingerprint = normalizeHubFingerprint(data.fingerprint);
+      let matched = false;
+      for (const cert of Object.values(state.hostCerts ?? {})) {
+        if ((hostId && cert.hostId === hostId) || (fingerprint && cert.leafCertFingerprint === fingerprint)) {
+          cert.revokedAt = event.ts ?? 0;
+          state.revokedHostCerts[cert.leafCertFingerprint] = {
+            at: event.ts ?? 0,
+            by: event.actor,
+            reason: String(data.reason ?? "").slice(0, 200),
+          };
+          matched = true;
+        }
+      }
+      if (!matched && !fingerprint && !hostId) throw new Error("host certificate not found");
+      break;
+    }
     default:
       throw new Error(`unsupported org event: ${event.type}`);
   }
@@ -963,6 +1551,12 @@ export function publicOrgState(state) {
       .filter((host) => host.status === "active")
       .map((host) => ({ ...host })),
     teams: Object.values(state.teams).map((team) => ({ ...team, members: [...team.members] })),
+    hubs: Object.values(state.hubs ?? {}).map((hub) => ({ ...hub })),
+    hubRegistryEpoch: Number(state.hubRegistryEpoch ?? 0),
+    hubCheckpoints: Object.values(state.hubCheckpoints ?? {}).map((item) => ({ ...item })),
+    cas: Object.values(state.cas ?? {}).map((ca) => ({ ...ca })),
+    caIssuers: Object.values(state.caIssuers ?? {}).map((issuer) => ({ ...issuer })),
+    hostCerts: Object.values(state.hostCerts ?? {}).map((cert) => ({ ...cert })),
     policy: { ...state.policy },
     dissolved: Boolean(state.dissolved),
     dissolvedAt: state.dissolvedAt ?? null,

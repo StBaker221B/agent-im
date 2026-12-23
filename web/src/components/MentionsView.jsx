@@ -96,7 +96,7 @@ export default function MentionsView({ onOpenMessage, onBack }) {
                 <button
                   type="button"
                   className="ghost small"
-                  onClick={() => onOpenMessage(item.room.id, message.id)}
+                  onClick={() => onOpenMessage(item.room.id, message.id, message)}
                 >
                   跳到消息
                 </button>

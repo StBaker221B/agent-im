@@ -38,6 +38,9 @@ export default function RoomSearchPanel({
   active = true,
   focusNonce = 0,
   onJumpResult,
+  onOpenDetail,
+  jumpNotice = null,
+  onRetryJump,
 }) {
   const { t, language } = useI18n();
   const [query, setQuery] = useState("");
@@ -225,6 +228,20 @@ export default function RoomSearchPanel({
         </p>
       ) : null}
 
+      {jumpNotice ? (
+        <div
+          className={`rp-search-jump-notice ${jumpNotice.tone || "info"}`}
+          role={jumpNotice.tone === "error" ? "alert" : "status"}
+        >
+          <span>{jumpNotice.text}</span>
+          {jumpNotice.canRetry && onRetryJump ? (
+            <button type="button" className="ghost small" onClick={onRetryJump}>
+              {t("common.retry")}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       {error ? (
         <div className="inline-error rp-search-error" role="alert">
           <span className="form-error">{error}</span>
@@ -263,38 +280,53 @@ export default function RoomSearchPanel({
               message.threadId && message.threadId !== "main" ? t("search.thread") : "",
             ].filter(Boolean);
             return (
-              <button
-                type="button"
+              <div
                 role="listitem"
                 key={key}
-                className={`rp-search-result${activeId === key ? " active" : ""}`}
-                aria-current={activeId === key ? "true" : undefined}
-                onClick={() => {
-                  setActiveId(key);
-                  onJumpResult?.(result);
-                }}
+                className={`rp-search-result-row${activeId === key ? " active" : ""}`}
               >
-                <Avatar
-                  name={message.senderName}
-                  src={message.avatarUrl ?? null}
-                  alt={message.displayName || message.senderName || t("roomSearch.senderFallback")}
-                  size={28}
-                />
-                <span className="rp-search-result-body">
-                  <span className="rp-search-result-meta">
-                    <strong>{message.displayName || message.senderName || message.sender}</strong>
-                    <span className="rp-search-result-right">
-                      {badges.map((badge) => (
-                        <span key={badge} className="search-badge">
-                          {badge}
-                        </span>
-                      ))}
-                      <span>{timeShort(message.createdAt)}</span>
+                <button
+                  type="button"
+                  className={`rp-search-result${activeId === key ? " active" : ""}`}
+                  aria-current={activeId === key ? "true" : undefined}
+                  onClick={() => {
+                    setActiveId(key);
+                    onJumpResult?.(result);
+                  }}
+                >
+                  <Avatar
+                    name={message.senderName}
+                    src={message.avatarUrl ?? null}
+                    alt={message.displayName || message.senderName || t("roomSearch.senderFallback")}
+                    size={28}
+                  />
+                  <span className="rp-search-result-body">
+                    <span className="rp-search-result-meta">
+                      <strong>{message.displayName || message.senderName || message.sender}</strong>
+                      <span className="rp-search-result-right">
+                        {badges.map((badge) => (
+                          <span key={badge} className="search-badge">
+                            {badge}
+                          </span>
+                        ))}
+                        <span>{timeShort(message.createdAt)}</span>
+                      </span>
                     </span>
+                    <span className="rp-search-result-text">{renderSnippet(snippet, submittedQuery)}</span>
                   </span>
-                  <span className="rp-search-result-text">{renderSnippet(snippet, submittedQuery)}</span>
-                </span>
-              </button>
+                </button>
+                {onOpenDetail ? (
+                  <button
+                    type="button"
+                    className="ghost small rp-search-detail-btn"
+                    aria-label={t("roomSearch.detailAria")}
+                    title={t("roomSearch.detailAria")}
+                    onClick={() => onOpenDetail(message)}
+                  >
+                    {t("roomSearch.detail")}
+                  </button>
+                ) : null}
+              </div>
             );
           })}
         </div>

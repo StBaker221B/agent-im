@@ -1,6 +1,6 @@
 # Matrix 通信中枢 v2 细化：切换、新 host 加入与网络之网络（增补稿）
 
-- 状态：**设计细化草案 v2（增补，待 @rsi-reviewer 复核）**（@rsi-lead / @rsi-reviewer / @admin）；只写设计文档，未改产品代码。
+- 状态：**设计细化草案 v2（增补）；实现状态（2026-12-22）：切换/新 host 加入/多级 T-HUB-14..24 已完整实现并合入 main（HubClient shadow/primary/degraded 状态机与对账、锚点强制、attach 幂等/移除/重入、CA/issuer/relay/fed-gateway 与入站网关、三级树形 hub、备份恢复、边界与跨组织拒绝），测试见 app/test/hub-p2.test.mjs / hub-p3.test.mjs / hub-fed.test.mjs。**
 - 角色与任务：architect（@rsi-designer）；任务 `task-mxvemet9-2270e0`；实现归 @rsi-coder，独立验证归 @rsi-reviewer。
 - 基线与依赖：
   - 原基于 `main` `c0d86b9d4a3df6bde17f6cffdbd5f81df701f952` 新建；已 rebase 到含 #26 的最新 `main` `bc80706d41e9661c6e52adc59e55b516e1cfc381`，**仅新增本文件**，不改动其他文件。

@@ -21,6 +21,7 @@ import { uploadHint } from "../upload-meta.mjs";
 import { emojiOnlyClass } from "../emoji-only.mjs";
 import { readRoomDraft, writeRoomDraft } from "../room-drafts.mjs";
 import { mentionHighlightNames, mentionTokenFor } from "../lib/mention-handles";
+import { messageMentionsViewer } from "../lib/mention-view.mjs";
 import {
   agentToolDetail,
   agentToolLabel,
@@ -434,13 +435,20 @@ export default function ChatView({
       return Boolean(message) && !decisionState(message);
     });
   }, [room, messageById]);
-  const mentionPattern = useMemo(() => {
-    const names = mentionHighlightNames(members)
+  const viewerMentionPattern = useMemo(() => {
+    const self = members.find(
+      (member) =>
+        member.id === human?.id ||
+        member.id === human?.matrixId ||
+        member.matrixId === human?.id ||
+        member.matrixId === human?.matrixId,
+    );
+    const names = mentionHighlightNames([self ?? human].filter(Boolean))
       .map(escapeRegExp)
       .sort((a, b) => b.length - a.length);
     if (room?.kind !== "dm") names.unshift("all");
     return names.length ? new RegExp(`@(?:${names.join("|")})`, "gu") : null;
-  }, [members, room?.kind]);
+  }, [members, human, room?.kind]);
   const agentMembers = useMemo(() => members.filter((m) => m.kind === "agent"), [members]);
   const mentionMembers = useMemo(
     () => members.filter((m) => m.kind === "agent" || (m.kind === "human" && m.id !== human.id)),
@@ -1400,6 +1408,7 @@ export default function ChatView({
             const member = memberById.get(message.sender);
             const name = member?.displayName || message.displayName || message.senderName;
             const mine = message.sender === human.id;
+            const mentionsMe = messageMentionsViewer(message, human);
             const color = mine ? "var(--own)" : colorFor(member?.name ?? message.senderName);
             const parent = message.replyTo ? messageById.get(message.replyTo) : null;
             const reactionList = reactions?.[message.id] ?? [];
@@ -1418,8 +1427,9 @@ export default function ChatView({
               <div key={message.id}>
                 {dayBreak && <div className="day">{dayLabel(message.createdAt)}</div>}
                 <div
-                  className={`msg-row${mine ? " mine" : ""}${cont ? " cont" : ""}`}
+                  className={`msg-row${mine ? " mine" : ""}${cont ? " cont" : ""}${mentionsMe ? " mention-me" : ""}`}
                   data-id={message.id}
+                  data-mentions-me={mentionsMe ? "true" : undefined}
                   tabIndex={0}
                   role="group"
                   aria-label={`${name} 的消息`}
@@ -1498,6 +1508,7 @@ export default function ChatView({
                             详情
                           </button>
                         ) : null}
+                        {mentionsMe ? <span className="mention-me-badge">提到了你</span> : null}
                         {message.edited && <span className="msg-edited">已编辑</span>}
                         {message.delivery?.total > 0 && (
                           <span
@@ -1533,7 +1544,7 @@ export default function ChatView({
                     >
                       {renderContent(
                         message,
-                        mentionPattern,
+                        mentionsMe ? viewerMentionPattern : null,
                         (image) => {
                           setInputEmojiOpen(false);
                           setMessageMenu(null);

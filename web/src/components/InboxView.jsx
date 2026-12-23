@@ -170,7 +170,7 @@ export default function InboxView({
           <button
             type="button"
             className="ghost small"
-            onClick={() => onOpenMessage?.(mention.room?.id, message.id)}
+            onClick={() => onOpenMessage?.(mention.room?.id, message.id, message)}
           >
             跳到消息
           </button>

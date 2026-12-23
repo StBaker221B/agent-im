@@ -73,6 +73,48 @@ cpSync(join(root, "app", "role-knowledge"), join(out, "app", "role-knowledge"), 
 cpSync(join(root, "web", "dist"), join(out, "web", "dist"), { recursive: true });
 cpSync(join(root, "scripts", "claude-tool-gate.mjs"), join(out, "scripts", "claude-tool-gate.mjs"));
 cpSync(join(root, "scripts", "matrix-launcher.mjs"), join(out, "app", "matrix-launcher.mjs"));
+cpSync(join(root, "scripts", "federation-wsl.mjs"), join(out, "scripts", "federation-wsl.mjs"));
+// Bundle Windows OpenSSL for automatic LAN federation CA/cert generation.
+const whereOpenSsl = spawnSync("where", ["openssl.exe"], { encoding: "utf8", windowsHide: true });
+const whereDirs = String(whereOpenSsl.stdout ?? "")
+  .split(/\r?\n/)
+  .map((line) => line.trim())
+  .filter(Boolean)
+  .map((line) => dirname(line));
+const opensslDirs = [
+  process.env.AGENT_IM_PACKAGE_OPENSSL_DIR,
+  process.env.AGENT_IM_OPENSSL_BIN ? dirname(process.env.AGENT_IM_OPENSSL_BIN) : null,
+  ...whereDirs,
+  "C:/Program Files/Git/mingw64/bin",
+  "C:/Program Files/Git/usr/bin",
+  "C:/Install/Git/mingw64/bin",
+].filter(Boolean);
+const opensslDir = opensslDirs.find(
+  (dir) =>
+    existsSync(join(dir, "openssl.exe")) &&
+    existsSync(join(dir, "libssl-3-x64.dll")) &&
+    existsSync(join(dir, "libcrypto-3-x64.dll")),
+);
+if (!opensslDir) {
+  console.error(
+    "Windows OpenSSL binary not found (need openssl.exe + libssl-3-x64.dll + libcrypto-3-x64.dll); set AGENT_IM_PACKAGE_OPENSSL_DIR",
+  );
+  process.exit(1);
+}
+mkdirSync(join(out, "runtime", "openssl"), { recursive: true });
+for (const file of ["openssl.exe", "libssl-3-x64.dll", "libcrypto-3-x64.dll"]) {
+  cpSync(join(opensslDir, file), join(out, "runtime", "openssl", file));
+}
+const opensslConf = [
+  join(opensslDir, "..", "etc", "ssl", "openssl.cnf"),
+  join(opensslDir, "..", "ssl", "openssl.cnf"),
+  join(opensslDir, "openssl.cnf"),
+].find((file) => existsSync(file));
+if (!opensslConf) {
+  console.error("Windows OpenSSL config openssl.cnf not found beside OpenSSL");
+  process.exit(1);
+}
+cpSync(opensslConf, join(out, "runtime", "openssl", "openssl.cnf"));
 cpSync(rootfs, join(out, "runtime", "tuwunel-rootfs.tar.gz"));
 const nodeName = process.platform === "win32" ? "node.exe" : "node";
 cpSync(process.execPath, join(out, "runtime", nodeName));
@@ -140,6 +182,31 @@ writeFileSync(
   ].join("\r\n"),
 );
 writeFileSync(
+  join(out, "enable-lan-firewall.ps1"),
+  [
+    "$ErrorActionPreference = 'Continue'",
+    "$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)",
+    "if (-not $isAdmin) { Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',\"$PSCommandPath\"; exit }",
+    "$exe = Join-Path $PSScriptRoot 'runtime\\node.exe'",
+    "$name = 'Agent IM Matrix'",
+    "Remove-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Out-Null",
+    "New-NetFirewallRule -DisplayName $name -Direction Inbound -Program $exe -Action Allow -Profile Private,Domain -Protocol Any -ErrorAction SilentlyContinue | Out-Null",
+    'netsh advfirewall firewall add rule name="Agent IM Matrix UDP 47890" dir=in action=allow protocol=UDP localport=47890 profile=private,domain | Out-Null',
+    "Write-Host 'Windows Firewall rules added for Agent IM Matrix (node.exe TCP 8790/8448, UDP 47890).'",
+    "Read-Host 'Press Enter to close'",
+    "",
+  ].join("\r\n"),
+);
+writeFileSync(
+  join(out, "enable-lan-firewall.cmd"),
+  [
+    "@echo off",
+    'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0enable-lan-firewall.ps1"',
+    "pause",
+    "",
+  ].join("\r\n"),
+);
+writeFileSync(
   join(out, "stop-tuwunel.cmd"),
   [
     "@echo off",
@@ -168,8 +235,8 @@ writeFileSync(
     "  - 如 start.cmd 提示 WSL 不可用：运行 enable-wsl.cmd（管理员权限启用 WSL + Virtual Machine Platform 并安装 WSL2 内核），重启后重试；若报 HCS_E_SERVICE_NOT_AVAILABLE，请在 BIOS 开启 VT-x/AMD-V，或为虚拟机宿主开启嵌套虚拟化；",
     "  - 虚拟机内安装 WSL 很慢时：可在宿主机下载官方 wsl.<版本>.x64.msi（github.com/microsoft/WSL/releases）拷进虚拟机安装；",
     "    并确认虚拟机已开启嵌套虚拟化/VT-x、内存≥4GB、磁盘≥15GB；也可以直接使用 lite 便携包（不需要 WSL）。",
-    "  - 内置 Tuwunel 只监听 WSL 内 127.0.0.1（经 WSL localhost 转发）；Agent IM 默认监听 0.0.0.0:8790，局域网自组网需放行 TCP 8790 与 UDP 47890；",
-    "  - 组织网络：在左侧「组织网络」页面创建/加入联邦组织、发现局域网主机并邀请；本 Windows 安装包定位单机 Matrix（server_name=localhost，不连接外部联邦），多机 Matrix 联邦需 Linux/WSL 手动配置。",
+    "  - 内置 Tuwunel 运行在 WSL 中；Agent IM 默认监听 0.0.0.0:8790，局域网联邦使用 TCP 8448、自组网发现使用 UDP 47890；请在 Windows 防火墙放行 TCP 8790、TCP 8448、UDP 47890（或允许 node.exe）。",
+    "  - 组织网络：在左侧「组织网络」页面创建/加入联邦组织、发现局域网主机并邀请；安装包默认使用本机主机名生成唯一 server_name（<主机名>.agentim.lan）并自动启用局域网 Matrix 联邦、私有 CA、Tuwunel 8448 联邦转发与 WSL 内 dnsmasq 解析，可直接跨主机私聊/群聊/@ 远端 Agent；若其他主机无法访问，双击 enable-lan-firewall.cmd 添加 Windows 防火墙规则。",
     "",
     "常用环境变量：",
     "  PORT=8790                     Web/API 端口",
@@ -179,11 +246,12 @@ writeFileSync(
     "  （首次初始化通过 Web 设置页完成，无需预置管理员密码）",
     "  AGENT_IM_OPEN_BROWSER=0       不自动打开浏览器",
     "  AGENT_IM_TUWUNEL_DISTRO=...   自定义 WSL 发行版名（默认 AgentIM-Tuwunel）",
+    "  AGENT_IM_SERVER_NAME=...      首次初始化前可指定唯一联邦 server_name（默认 <主机名>.agentim.lan）",
     "  AGENT_IM_ORG_NETWORK=1        启用内嵌去中心化组织账本/自组网（包内启动器默认开启）",
     "",
     "说明：",
-    "  - 内置 Tuwunel 使用 server_name=localhost，不连接外部联邦；这是可试用的单机 Matrix 模式。",
-    "    多机 Matrix 联邦需要 DNS/证书/overlay 方案（见 docs/matrix-federation-research.md），本包暂不包含。",
+    "  - 首次启动自动生成唯一 server_name（默认 <主机名>.agentim.lan）并启用私网 Matrix 联邦；需要放行 TCP 8790、TCP 8448、UDP 47890。",
+    "  - 旧版 server_name=localhost 的已有数据目录不能原地改 server_name；如需跨主机联邦，请备份后清空 app\\data 并在 WSL 中注销 AgentIM-Tuwunel 后重新启动初始化。",
     "  - 数据：app\\data 保存 Agent IM 状态/账号/Agent；WSL 发行版内部 /var/lib/tuwunel 保存 Matrix 数据库。",
     "  - 备份请打包整个安装目录（包括 app\\data 和 wsl）。",
     "  - 卸载脚本会注销 AgentIM-Tuwunel 并删除 wsl 目录，保留 app\\data；如需彻底清理请手动删除安装目录。",
@@ -193,7 +261,6 @@ writeFileSync(
     "不包含：Claude/Codex/Hermes/OpenClaw/DSH CLI、旧 Matrix 数据（迁移需单独导出）。",
   ].join("\r\n")}`,
 );
-
 const manifest = {
   version,
   mode: "matrix",
@@ -201,6 +268,9 @@ const manifest = {
   node: process.version,
   includesTuwunelRootfs: true,
   tuwunel: "2.0.0 (bundled WSL2 rootfs)",
+  includesOpenSsl: true,
+  federation: "auto-lan-federated",
+  defaultServerName: "<hostname>.agentim.lan",
 };
 writeFileSync(join(out, "package-manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
 

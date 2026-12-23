@@ -6,6 +6,7 @@
 // existing WSL distros or default distro selection.
 
 import { spawn, spawnSync } from "node:child_process";
+import { hostname } from "node:os";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -18,6 +19,9 @@ const dataDir = resolve(process.env.AGENT_IM_DATA_DIR || join(root, "app", "data
 const appPort = Number(process.env.PORT || process.env.AGENT_IM_PORT || 8790);
 const distro = process.env.AGENT_IM_TUWUNEL_DISTRO || "AgentIM-Tuwunel";
 const rootfs = join(root, "runtime", "tuwunel-rootfs.tar.gz");
+const federationHelper = join(root, "scripts", "federation-wsl.mjs");
+const bundledOpenssl = join(root, "runtime", "openssl", "openssl.exe");
+const federationConfig = join(dataDir, "federation", "tuwunel.toml");
 const wslDir = join(root, "wsl");
 const wslExe = join(process.env.SystemRoot || "C:\\Windows", "System32", "wsl.exe");
 
@@ -132,7 +136,9 @@ function ensureDistro(distros) {
       fail(`Failed to remove stale WSL registration for ${distro}`, details);
     }
   } else if (listed) {
-    const probe = runWsl(["-d", distro, "-u", "root", "--", "/bin/true"], { timeout: 20_000 });
+    const probe = runWsl(["-d", distro, "-u", "root", "--", "/usr/bin/sh", "-c", "exit 0"], {
+      timeout: 20_000,
+    });
     if (probe.status === 0) return;
     log(`WSL runtime ${distro} is not usable; re-importing bundled Tuwunel runtime...`);
     runWsl(["--terminate", distro], { timeout: 30_000 });
@@ -183,6 +189,23 @@ async function waitForHealth(port, timeoutMs) {
   return false;
 }
 
+function defaultServerName() {
+  const envName = String(process.env.AGENT_IM_SERVER_NAME || "")
+    .trim()
+    .toLowerCase();
+  if (/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/.test(envName) && envName.includes(".")) {
+    return envName;
+  }
+  const label =
+    String(hostname() || "node")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40) || "node";
+  return `${label}.agentim.lan`;
+}
+
 function loadOrCreateRuntime() {
   const path = join(dataDir, "matrix-runtime.json");
   let runtime = {};
@@ -194,10 +217,25 @@ function loadOrCreateRuntime() {
     }
   }
   runtime.matrixPort = Number(runtime.matrixPort || process.env.AGENT_IM_MATRIX_PORT || 18008);
-  runtime.serverName = String(runtime.serverName || "localhost");
+  const existingServerName = String(runtime.serverName || "")
+    .trim()
+    .toLowerCase();
+  runtime.serverName = existingServerName || defaultServerName();
+  if (runtime.serverName === "localhost") {
+    log(
+      "Legacy server_name=localhost instance detected: LAN Matrix federation stays disabled; reinitialize app data to create a federated node.",
+    );
+  }
   runtime.registrationToken = runtime.registrationToken || randomBytes(32).toString("base64");
   writeFileSync(path, `${JSON.stringify(runtime, null, 2)}\n`);
   return runtime;
+}
+
+function federationCapable(runtime) {
+  const name = String(runtime?.serverName || "")
+    .trim()
+    .toLowerCase();
+  return Boolean(name) && name !== "localhost" && !/^\d+(\.\d+){3}$/.test(name);
 }
 
 function writeTuwunelConfig(runtime) {
@@ -251,6 +289,36 @@ function tuwunelLog() {
 async function ensureTuwunel(runtime) {
   if (await healthCheck(runtime.matrixPort)) {
     log(`Tuwunel is already running (127.0.0.1:${runtime.matrixPort})`);
+    return;
+  }
+  if (federationCapable(runtime) && existsSync(federationConfig)) {
+    log("Starting bundled Tuwunel with LAN federation configuration...");
+    const started = spawnSync(
+      process.execPath,
+      [
+        federationHelper,
+        "start",
+        "--distro",
+        distro,
+        "--data-dir",
+        dataDir,
+        "--matrix-port",
+        String(runtime.matrixPort),
+        "--dns-port",
+        String(process.env.AGENT_IM_FEDERATION_DNS_PORT || 5353),
+      ],
+      { encoding: "utf8", timeout: 60_000, windowsHide: true },
+    );
+    if (started.status !== 0) {
+      fail(
+        "Failed to start federated Tuwunel runtime",
+        `${started.stdout || ""}\n${started.stderr || ""}`.trim(),
+      );
+    }
+    if (!(await waitForHealth(runtime.matrixPort, 30_000))) {
+      fail("Tuwunel did not start within 30 seconds", tuwunelLog());
+    }
+    log("Tuwunel federation runtime is ready");
     return;
   }
   // Reset any stale log so startup failures are visible.
@@ -309,6 +377,23 @@ async function main() {
   const url = `http://127.0.0.1:${appPort}`;
   log(`Agent IM Matrix mode: ${url}`);
   log(`Bundled Tuwunel: http://127.0.0.1:${runtime.matrixPort}`);
+  const federationEnv = federationCapable(runtime)
+    ? {
+        AGENT_IM_FEDERATION: process.env.AGENT_IM_FEDERATION || "1",
+        AGENT_IM_FEDERATION_WSL: "1",
+        AGENT_IM_FEDERATION_WSL_DISTRO: distro,
+        AGENT_IM_FEDERATION_DNS_BIND: process.env.AGENT_IM_FEDERATION_DNS_BIND || "off",
+        AGENT_IM_FEDERATION_DNS_PORT: process.env.AGENT_IM_FEDERATION_DNS_PORT || "5353",
+        AGENT_IM_FEDERATION_PORT: process.env.AGENT_IM_FEDERATION_PORT || "8448",
+        AGENT_IM_OPENSSL_BIN:
+          process.env.AGENT_IM_OPENSSL_BIN || (existsSync(bundledOpenssl) ? bundledOpenssl : "openssl"),
+        ...(existsSync(join(root, "runtime", "openssl", "openssl.cnf"))
+          ? { OPENSSL_CONF: join(root, "runtime", "openssl", "openssl.cnf") }
+          : {}),
+        AGENT_IM_TUWUNEL_RESTART_CMD: `"${process.execPath}" "${federationHelper}" restart --distro "${distro}" --data-dir "${dataDir}" --matrix-port ${runtime.matrixPort} --dns-port ${process.env.AGENT_IM_FEDERATION_DNS_PORT || 5353}`,
+        AGENT_IM_FEDERATION_DNS_RELOAD_CMD: `"${process.execPath}" "${federationHelper}" dns-reload --distro "${distro}" --dns-port ${process.env.AGENT_IM_FEDERATION_DNS_PORT || 5353}`,
+      }
+    : {};
   const child = spawn(process.execPath, [serverBundle], {
     cwd: root,
     stdio: "inherit",
@@ -322,6 +407,7 @@ async function main() {
       AGENT_IM_BUS: process.env.AGENT_IM_BUS || "1",
       AGENT_IM_ORG_NETWORK: process.env.AGENT_IM_ORG_NETWORK || "1",
       AGENT_IM_WEB_DIST: join(root, "web", "dist"),
+      ...federationEnv,
     },
   });
   if (process.env.AGENT_IM_OPEN_BROWSER !== "0") {

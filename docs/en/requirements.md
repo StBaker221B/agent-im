@@ -117,7 +117,7 @@
 
 - Node.js ≥22; Windows primary dev platform; Ubuntu/Linux service deployment support.
 - Scripts: init-instance, federation setup, migrate, clone master identity, install Linux service, guest-sign, decentralized node/restore, runtime-host.
-- Packaging: `package-server` (bundled/minified + checksum verify); `package-matrix` + `package-matrix-installer` (Node + Tuwunel WSL rootfs + Inno Setup EXE); lite branch has `package-decentralized` + installer.
+- Packaging: `package-server` (bundled/minified + checksum verify); `package-matrix` + `package-matrix-installer` (Node + Tuwunel WSL rootfs with dnsmasq/hostname/mount + bundled Windows OpenSSL/openssl.cnf, automatic unique `server_name=<hostname>.agentim.lan`, LAN Matrix federation/private CA/8448 forwarding/WSL DNS, firewall helper script + Inno Setup EXE); lite branch has `package-decentralized` + installer.
 - JSON config + `AGENT_IM_*` env overrides; all paths/ports configurable.
 
 ## 5. Non-Functional Requirements

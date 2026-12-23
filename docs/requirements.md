@@ -122,7 +122,7 @@
 
 - Node.js ≥22；Windows 10/11 主开发平台；Ubuntu/Linux 服务部署支持（开发脚本/服务渲染工具）。
 - 部署脚本/工具：`init-instance`、`federation-setup`（`setup-node-federation`）、`migrate-to-federation`、`clone-master-identity`、`install-linux-service`、`guest-sign`、`decentralized-node`、`decentralized-restore`、`runtime-host`。
-- 打包：`package-server`（单包、bundled+minified、checksums 验证）；`package-matrix` + `package-matrix-installer`（含 Node/Tuwunel WSL rootfs + Inno Setup EXE）；Lite 分支含 `package-decentralized` + installer。
+- 打包：`package-server`（单包、bundled+minified、checksums 验证）；`package-matrix` + `package-matrix-installer`（含 Node/Tuwunel WSL rootfs、内置 dnsmasq/hostname/mount 与 Windows OpenSSL/openssl.cnf、自动生成唯一 `server_name=<主机名>.agentim.lan` 并启用局域网 Matrix 联邦/私有 CA/8448 转发/WSL DNS、防火墙辅助脚本 + Inno Setup EXE）；Lite 分支含 `package-decentralized` + installer。
 - 环境变量与配置：`agent-im.config.json` 配置映射；`AGENT_IM_*` 环境变量覆盖；所有路径/端口可配置。
 
 ## 5. 非功能需求

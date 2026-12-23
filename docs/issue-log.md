@@ -665,3 +665,5 @@
 - **R-HUB-SCALE-01 控制面 1000 edges 真实补测（2026-12-24）**：真实 hub loopback 1000 edges（1 event/edge）：push 110041.74ms、pull 370990.79ms、p50 87.43ms/p95 149.95ms/p99 168.78ms/max 213.4ms、RSS 1218MB、state 3.9MB；报告 docs/design/hub-scale-verify-1000-edges-2026-12-24.md；1000 edges 真实但单 hub 成本已高，5000 仍 modeled，结论仍支持千级需多级/分片。
 
 - **全量需求与问题复核（2026-12-24）**：逐条核对 `docs/requirements.md` 全部 37 项与 issue-log 顶部 FED/IM/RT/WB/OPS 表，并更新 stale 状态：关闭 R-IM-INVITE-01/R-UBUNTU-HUMAN-01（2026-12-24 跨主机邀请/送达复核通过）；更新 R-HUB-SCALE-01 多轮实测结论；确认 R-CONTROL-IDENTITY-01 S3、R-EXT-02、R-COMPOSITE-01、R-ROLE-AUTONOMY-01、R-AUTOMATION-01、R-LAUNCHER-01、R-SUBAGENT-01、R-LIVE-ACTIVITY-01、R-MENTION-HIGHLIGHT-01 已完成；明确剩余项为 R-HUB-AUTO-01/MODE-01 实现与真实故障恢复验收、R-APP-01 原生实现、R-I18N-01 Phase2、R-EXT-03、R-EXT-FEISHU-01 真实租户凭据、R-KNOWLEDGE-01 S3、R-CI-01 Gitee Go 启用验证；重写 requirements 末尾“全量需求复核与状态”摘要，无新增未登记 P0/P1 问题。
+
+- **系统控制消息横幅化（2026-12-24，分支 `fix/system-banner`）**：ChatView 对 `kind==="system"` 或带 `systemEvent` 元数据的控制消息统一渲染为全宽「系统通知」横幅（不显示头像/用户名/状态点，保留详情按钮与时间），legacy 模式（未初始化系统身份）与 system 模式均可显示；移除普通消息 meta 中的旧「系统」徽标。系统身份后端仍保留用于跨主机来源区分与安全审计，但 UI 上不再以单独用户形式展示。

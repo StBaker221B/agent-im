@@ -1435,6 +1435,31 @@ export default function ChatView({
             const decisionByName = decision
               ? memberById.get(decision.by)?.displayName || decision.by || ""
               : "";
+            const systemNotice = message.kind === "system" || Boolean(message.systemEvent);
+
+            if (systemNotice) {
+              return (
+                <div key={message.id} data-id={message.id}>
+                  {dayBreak && <div className="day">{dayLabel(message.createdAt)}</div>}
+                  <div className="system-notice" role="status" aria-label="系统通知">
+                    <span className="system-notice-badge">系统通知</span>
+                    <span className="system-notice-text">
+                      {message.redacted ? "该通知已撤回" : message.text}
+                    </span>
+                    <span className="system-notice-time">{timeShort(message.createdAt)}</span>
+                    {onOpenMessageDetail ? (
+                      <button
+                        type="button"
+                        className="ghost small"
+                        onClick={() => onOpenMessageDetail(message)}
+                      >
+                        详情
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            }
 
             return (
               <div key={message.id}>
@@ -1522,7 +1547,6 @@ export default function ChatView({
                           </button>
                         ) : null}
                         {mentionsMe ? <span className="mention-me-badge">提到了你</span> : null}
-                        {message.kind === "system" ? <span className="msg-edited">系统</span> : null}
                         {message.edited && <span className="msg-edited">已编辑</span>}
                         {message.delivery?.total > 0 && (
                           <span

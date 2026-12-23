@@ -10286,3 +10286,9 @@ button.reaction-chip {
   border-radius: 8px;
   background: var(--panel);
 }
+
+.role-template-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}

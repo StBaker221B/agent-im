@@ -6248,6 +6248,18 @@ function completeGoalFromAgentText(agentId, text) {
   if (!active) return null;
   const run = goalLoopRunner.complete(active.id, text, {});
   recordGoalRun(active.id, run);
+  const updated = goals.get(active.id);
+  if (updated) {
+    const eventName =
+      updated.state === "done" || updated.status === "done"
+        ? "completed"
+        : ["waiting_human", "blocked", "failed"].includes(updated.state)
+          ? "stalled"
+          : "progress";
+    void automationEngine
+      ?.triggerGoalEvent?.(updated, eventName, { run })
+      .catch((err) => log(`[automation] goal trigger failed: ${err.message}`));
+  }
   return run;
 }
 

@@ -8,7 +8,7 @@ import { writeFileAtomic } from "../engine/src/atomic-write.mjs";
 import { normalizeTimezone, nextCronAfter } from "./tasks.mjs";
 import { validateOutboundWebhookUrl } from "./outbound-url.mjs";
 
-export const AUTOMATION_TRIGGER_TYPES = ["schedule", "task", "message", "attachment", "webhook"];
+export const AUTOMATION_TRIGGER_TYPES = ["schedule", "task", "message", "attachment", "webhook", "goal"];
 export const AUTOMATION_ACTION_TYPES = [
   "room.message",
   "task.create",
@@ -29,6 +29,7 @@ const TASK_STATUSES = new Set(["pending", "active", "awaiting", "done", "failed"
 const TASK_KINDS = new Set(["work", "verify", "group"]);
 const SENDER_KINDS = new Set(["human", "agent", "system"]);
 const MESSAGE_TYPES = new Set(["m.text", "m.notice", "m.image", "m.file", "m.audio", "m.video"]);
+const GOAL_EVENTS = new Set(["stalled", "progress", "completed"]);
 const FORBIDDEN_PATH_SEGMENTS = new Set(["__proto__", "prototype", "constructor"]);
 const CONDITION_PATHS = {
   schedule: new Set(["rule.name", "trigger.schedule.slot", "trigger.schedule.firedAt"]),
@@ -70,6 +71,18 @@ const CONDITION_PATHS = {
     "trigger.attachment.bytes",
   ]),
   webhook: new Set(["rule.name"]),
+  goal: new Set([
+    "rule.name",
+    "trigger.goal.id",
+    "trigger.goal.title",
+    "trigger.goal.event",
+    "trigger.goal.state",
+    "trigger.goal.status",
+    "trigger.goal.roomId",
+    "trigger.goal.agentId",
+    "trigger.goal.iteration",
+    "trigger.goal.noProgressRounds",
+  ]),
 };
 const RULE_FIELDS = new Set([
   "name",
@@ -293,6 +306,20 @@ function normalizeWebhookConfig(config, stored) {
   };
 }
 
+function normalizeGoalConfig(config) {
+  onlyKeys(config, new Set(["events", "goalIds", "agentIds", "roomIds"]), "goal trigger");
+  const events = stringList(config.events, "goal events", { maxItems: 10, maxLength: 30 });
+  if (!events.length || events.some((event) => !GOAL_EVENTS.has(event))) {
+    fail("goal trigger events must be stalled/progress/completed");
+  }
+  return {
+    events: [...new Set(events)],
+    goalIds: stringList(config.goalIds, "goal ids"),
+    agentIds: stringList(config.agentIds, "goal agents"),
+    roomIds: stringList(config.roomIds, "goal rooms"),
+  };
+}
+
 function normalizeTrigger(trigger, { stored = false, now = Date.now() } = {}) {
   const input = objectValue(trigger, "trigger");
   onlyKeys(input, new Set(["type", "config"]), "trigger");
@@ -310,6 +337,8 @@ function normalizeTrigger(trigger, { stored = false, now = Date.now() } = {}) {
       return { type, config: normalizeAttachmentConfig(config) };
     case "webhook":
       return { type, config: normalizeWebhookConfig(config, stored) };
+    case "goal":
+      return { type, config: normalizeGoalConfig(config) };
     default:
       fail("bad trigger type");
   }

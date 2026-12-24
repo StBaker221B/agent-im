@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Apply Feishu platform settings to a Hermes Agent .env without printing secrets.
-// Usage: node scripts/setup-hermes-feishu.mjs --app-id cli_xxx --app-secret-stdin [--hermes-home C:/Install/hermes] [--domain feishu] [--connection-mode websocket] [--encrypt-key-stdin] [--verification-token-stdin] [--identity bot-only|user-default]
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+// Usage: node setup-hermes-feishu.mjs --app-id cli_xxx --app-secret-file <private-file> [--hermes-home C:/Install/hermes] [--domain feishu] [--connection-mode websocket] [--enable-full-features] [--bind --identity bot-only|user-default]
+// Secrets can also be piped with --app-secret-stdin; secrets are never printed.
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 
 function parseArgs(argv) {
@@ -11,7 +12,16 @@ function parseArgs(argv) {
     const a = argv[i];
     if (!a.startsWith("--")) continue;
     const k = a.slice(2);
-    if (["app-secret-stdin", "encrypt-key-stdin", "verification-token-stdin", "dry-run"].includes(k))
+    if (
+      [
+        "app-secret-stdin",
+        "encrypt-key-stdin",
+        "verification-token-stdin",
+        "dry-run",
+        "enable-full-features",
+        "bind",
+      ].includes(k)
+    )
       out[k] = true;
     else {
       out[k] = argv[i + 1];
@@ -21,15 +31,23 @@ function parseArgs(argv) {
   return out;
 }
 function readStdin() {
-  const r = spawnSync(
-    process.execPath,
-    [
-      "-e",
-      "let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>process.stdout.write(s.trim()));",
-    ],
-    { input: "", stdio: ["inherit", "pipe", "inherit"] },
-  );
-  return String(r.stdout || "").trim();
+  try {
+    return readFileSync(0, "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+function readSecret(args, stdinFlag, fileFlag) {
+  if (args[stdinFlag]) return readStdin();
+  if (args[fileFlag]) {
+    try {
+      return readFileSync(String(args[fileFlag]), "utf8").trim();
+    } catch (err) {
+      process.stderr.write(`cannot read ${fileFlag}: ${err.message}\n`);
+      process.exit(2);
+    }
+  }
+  return "";
 }
 const args = parseArgs(process.argv.slice(2));
 const home = String(args["hermes-home"] || process.env.HERMES_HOME || "C:/Install/hermes");
@@ -37,12 +55,14 @@ const envPath = join(home, ".env");
 let envText = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
 const updates = {};
 if (args["app-id"]) updates.FEISHU_APP_ID = String(args["app-id"]);
-if (args["app-secret-stdin"]) updates.FEISHU_APP_SECRET = readStdin();
-else if (args["app-secret"]) updates.FEISHU_APP_SECRET = String(args["app-secret"]);
+const appSecret = readSecret(args, "app-secret-stdin", "app-secret-file");
+if (appSecret) updates.FEISHU_APP_SECRET = appSecret;
 if (args.domain) updates.FEISHU_DOMAIN = String(args.domain);
 if (args["connection-mode"]) updates.FEISHU_CONNECTION_MODE = String(args["connection-mode"]);
-if (args["encrypt-key-stdin"]) updates.FEISHU_ENCRYPT_KEY = readStdin();
-if (args["verification-token-stdin"]) updates.FEISHU_VERIFICATION_TOKEN = readStdin();
+const encryptKey = readSecret(args, "encrypt-key-stdin", "encrypt-key-file");
+if (encryptKey) updates.FEISHU_ENCRYPT_KEY = encryptKey;
+const verificationToken = readSecret(args, "verification-token-stdin", "verification-token-file");
+if (verificationToken) updates.FEISHU_VERIFICATION_TOKEN = verificationToken;
 if (args["enable-full-features"]) {
   updates.FEISHU_ALLOW_BOTS = "all";
   updates.FEISHU_REACTIONS = "true";
@@ -64,6 +84,7 @@ if (args["dry-run"]) {
   process.stdout.write(JSON.stringify({ ok: true, envPath, keys: Object.keys(updates) }) + "\n");
   process.exit(0);
 }
+mkdirSync(dirname(envPath), { recursive: true });
 writeFileSync(envPath, envText);
 try {
   chmodSync(envPath, 0o600);

@@ -36,6 +36,7 @@ export default function GoalsPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [checkpoint, setCheckpoint] = useState("");
+  const [runs, setRuns] = useState([]);
   const [form, setForm] = useState({
     title: "",
     description: "",
@@ -44,6 +45,11 @@ export default function GoalsPanel({
     roomId: "",
     priority: 0,
     dueAt: "",
+    scope: "agent",
+    agentId: agents[0]?.id ?? "",
+    loopEnabled: false,
+    maxIterations: 6,
+    verifier: "self",
   });
 
   useEffect(() => {
@@ -64,6 +70,7 @@ export default function GoalsPanel({
       .then((res) => {
         if (alive) {
           setDetail(res.goal ?? null);
+          setRuns(Array.isArray(res.goal?.runs) ? res.goal.runs : []);
           setError("");
         }
       })
@@ -113,6 +120,17 @@ export default function GoalsPanel({
         acceptance: form.acceptance.trim(),
         ...(form.ownerId ? { ownerId: form.ownerId } : {}),
         roomId: form.roomId || null,
+        scope: form.scope,
+        ...(form.scope === "agent" && form.agentId ? { agentId: form.agentId } : {}),
+        ...(form.scope === "agent"
+          ? {
+              loop: {
+                enabled: Boolean(form.loopEnabled),
+                maxIterations: Number(form.maxIterations) || 6,
+                verifier: form.verifier,
+              },
+            }
+          : {}),
         priority: Number(form.priority) || 0,
         dueAt: form.dueAt ? new Date(form.dueAt).toISOString() : null,
       });
@@ -126,6 +144,11 @@ export default function GoalsPanel({
         roomId: "",
         priority: 0,
         dueAt: "",
+        scope: "agent",
+        agentId: agents[0]?.id ?? "",
+        loopEnabled: false,
+        maxIterations: 6,
+        verifier: "self",
       });
     });
   }
@@ -196,6 +219,69 @@ export default function GoalsPanel({
                 </select>
               </label>
             </div>
+            <div className="field-row">
+              <label className="field">
+                <span>目标类型</span>
+                <select
+                  name="goalScope"
+                  value={form.scope}
+                  onChange={(event) => setForm({ ...form, scope: event.target.value })}
+                >
+                  <option value="agent">单 Agent 目标</option>
+                  <option value="room">群聊目标</option>
+                </select>
+              </label>
+              {form.scope === "agent" ? (
+                <label className="field">
+                  <span>驱动 Agent</span>
+                  <select
+                    name="goalAgent"
+                    value={form.agentId}
+                    onChange={(event) => setForm({ ...form, agentId: event.target.value })}
+                  >
+                    {agents.map((agent) => (
+                      <option key={agent.id} value={agent.id}>
+                        {agent.displayName ?? agent.name ?? agent.id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+            </div>
+            {form.scope === "agent" ? (
+              <div className="field-row">
+                <label className="field">
+                  <span>
+                    <input
+                      type="checkbox"
+                      checked={form.loopEnabled}
+                      onChange={(event) => setForm({ ...form, loopEnabled: event.target.checked })}
+                    />{" "}
+                    创建后开启自主推进（仅该 Agent 本地循环）
+                  </span>
+                </label>
+                <label className="field">
+                  <span>最大轮数</span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={form.maxIterations}
+                    onChange={(event) => setForm({ ...form, maxIterations: event.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  <span>验收方式</span>
+                  <select
+                    value={form.verifier}
+                    onChange={(event) => setForm({ ...form, verifier: event.target.value })}
+                  >
+                    <option value="self">Agent 自复核</option>
+                    <option value="owner">负责人/人类确认</option>
+                  </select>
+                </label>
+              </div>
+            ) : null}
             <label className="field">
               <span>描述</span>
               <textarea
@@ -392,6 +478,71 @@ export default function GoalsPanel({
 
             <section className="goal-section">
               <h4>验收标准</h4>
+              {selected.scope !== "room" && selected.agentId ? (
+                <div className="goal-loop-panel card" style={{ margin: "10px 0", padding: "10px" }}>
+                  <div>
+                    <strong>自主推进</strong> · {selected.state ?? "idle"} · 第 {selected.iteration ?? 0} 轮
+                    {selected.nextWakeAt ? ` · 下次唤醒 ${timeOf(selected.nextWakeAt)}` : ""}
+                  </div>
+                  {selected.lastCheckpoint ? (
+                    <p className="muted">Checkpoint: {selected.lastCheckpoint}</p>
+                  ) : null}
+                  {selected.stallReason || selected.stopReason ? (
+                    <p className="muted">原因: {selected.stallReason ?? selected.stopReason}</p>
+                  ) : null}
+                  {selected.canManage ? (
+                    <div className="goal-actions">
+                      {selected.loop?.enabled ? (
+                        <button
+                          type="button"
+                          className="ghost small"
+                          disabled={busy}
+                          onClick={() => run(() => api.goalAction(selected.id, "pause"))}
+                        >
+                          暂停推进
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="primary small"
+                          disabled={busy}
+                          onClick={() => run(() => api.goalAction(selected.id, "start"))}
+                        >
+                          开启自主推进
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="ghost small"
+                        disabled={busy}
+                        onClick={() => run(() => api.goalAction(selected.id, "tick"))}
+                      >
+                        立即执行一轮
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost small"
+                        disabled={busy}
+                        onClick={() => run(() => api.goalAction(selected.id, "cancel"))}
+                      >
+                        取消循环
+                      </button>
+                    </div>
+                  ) : null}
+                  {runs.length ? (
+                    <ul className="goal-runs">
+                      {runs
+                        .slice(-5)
+                        .reverse()
+                        .map((run, index) => (
+                          <li key={`${run.finishedAt}-${index}`} className="muted">
+                            #{run.iteration} · {run.status} · {String(run.checkpoint ?? "").slice(0, 120)}
+                          </li>
+                        ))}
+                    </ul>
+                  ) : null}
+                </div>
+              ) : null}
               <p className="goal-copy">{selected.acceptance || "未填写验收标准。"}</p>
               {selected.description ? (
                 <>

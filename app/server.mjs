@@ -109,6 +109,7 @@ import {
 } from "./agent-parallelism.mjs";
 import { TASK_STATUSES, TaskStore, roomStateForTask } from "./tasks.mjs";
 import { GOAL_STATUSES, GoalStore, goalAttentionReason, goalProgress, goalTasksFor } from "./goals.mjs";
+import { GoalLoopRunner, goalLoopPrompt } from "./goal-loop.mjs";
 import {
   AUTOMATION_TRIGGER_TYPES,
   AUTOMATION_WEBHOOK_MAX_BYTES,
@@ -1103,6 +1104,8 @@ if (authEnabled) {
 }
 
 const goals = new GoalStore(join(dataDir, "goals.json"));
+const goalLoopRuns = new Map();
+let goalLoopRunner = null;
 const automationRuns = new AutomationRunStore(join(dataDir, "automation-runs.json"), {
   maxRuns: Number(process.env.AGENT_IM_AUTOMATION_MAX_RUNS) || 5000,
   retentionMs: Number(process.env.AGENT_IM_AUTOMATION_RUN_RETENTION_MS) || 30 * 24 * 60 * 60_000,
@@ -2453,6 +2456,9 @@ const hostHandlers = {
   decisionProvider: decisionAwarenessFor,
   onDecisionInvalidate: decisionInvalidatedByAgent,
   onEvent: (event) => {
+    if (event?.type === "turn_end" && event.agentId && event.text) {
+      completeGoalFromAgentText(event.agentId, event.text);
+    }
     if (event?.type === "progress") {
       observeAgentEvent(event);
       return;
@@ -6144,6 +6150,107 @@ function goalOwnerMentionId(goal) {
   return goal?.ownerId ?? null;
 }
 
+function recordGoalRun(goalId, run) {
+  if (!run) return;
+  const list = goalLoopRuns.get(goalId) ?? [];
+  list.push({ ...run, createdAt: new Date().toISOString() });
+  goalLoopRuns.set(goalId, list.slice(-100));
+}
+
+function goalRunsFor(goalId) {
+  return [...(goalLoopRuns.get(goalId) ?? [])];
+}
+
+function goalWakeRoom(goal, agent) {
+  if (goal.roomId) {
+    const room = store.room(goal.roomId);
+    if (room && room.memberIds?.includes(agent.id) && !room.paused) return room;
+  }
+  const candidates = store.rooms.filter((room) => room.memberIds?.includes(agent.id) && !room.paused);
+  return (
+    candidates.find((room) => room.kind === "dm" && room.memberIds.some((id) => id !== agent.id)) ??
+    candidates.find((room) => room.kind === "dm") ??
+    candidates[0] ??
+    null
+  );
+}
+
+async function wakeGoalIteration(goal, prompt, { verification = false } = {}) {
+  const agent = store.agent(goal.agentId);
+  if (!agent || agent.status !== "active") {
+    throw Object.assign(new Error("goal agent unavailable"), { code: "goal_agent_unavailable" });
+  }
+  const room = goalWakeRoom(goal, agent);
+  if (!room) throw Object.assign(new Error("no room available to wake goal agent"), { code: "goal_no_room" });
+  const wakeKey = `goal:${goal.id}:${Number(goal.iteration) || 0}:${verification ? "verify" : "iter"}`;
+  const meta = { kind: "goal", goalId: goal.id, verification: Boolean(verification) };
+  const result =
+    agentDriver(agent) === "external"
+      ? await host.gateway?.wakeExternal?.(agent.id, {
+          roomId: room.id,
+          threadId: "main",
+          prompt,
+          eventId: wakeKey,
+          source: "goal",
+          automation: meta,
+        })
+      : await host.gateway?.selfCheck?.(agent.id, {
+          roomId: room.id,
+          threadId: "main",
+          reason: "goal_iteration",
+          prompt,
+          intent: "automation",
+          wakeKey,
+          automation: meta,
+        });
+  if (!result?.woken && result?.reason !== "duplicate") {
+    throw Object.assign(new Error(`goal wake failed: ${result?.reason ?? "unknown"}`), {
+      code: result?.reason || "goal_wake_failed",
+    });
+  }
+  writeAudit({
+    kind: "goal_iteration_wake",
+    goalId: goal.id,
+    agentId: agent.id,
+    roomId: room.id,
+    verification: Boolean(verification),
+    result: "ok",
+  });
+  return result;
+}
+
+function startGoalLoopRunner() {
+  if (goalLoopRunner) return;
+  goalLoopRunner = new GoalLoopRunner({
+    store: {
+      list: (opts) => goals.list(opts),
+      get: (id) => goals.get(id),
+      update: (id, patch) => goals.update(id, patch),
+    },
+    wake: wakeGoalIteration,
+    audit: writeAudit,
+    intervalMs: 2000,
+  });
+  goalLoopRunner.start();
+}
+
+function completeGoalFromAgentText(agentId, text) {
+  if (!goalLoopRunner || !agentId || !text) return null;
+  const active = goals
+    .list({ status: "active" })
+    .find(
+      (goal) =>
+        goal.scope !== "room" &&
+        goal.agentId === agentId &&
+        goalLoopRunner.isRunning(goal.id) &&
+        /(?:GOAL_CHECKPOINT|GOAL_DONE|GOAL_BLOCKED|ASK_HUMAN)\s*:/i.test(String(text)),
+    );
+  if (!active) return null;
+  const run = goalLoopRunner.complete(active.id, text, {});
+  recordGoalRun(active.id, run);
+  return run;
+}
+
 function goalView(goal, user = null) {
   const progress = goalProgress(goal, tasks.list());
   return {
@@ -6158,6 +6265,7 @@ function goalView(goal, user = null) {
 function goalDetail(goal, user = null) {
   return {
     ...goalView(goal, user),
+    runs: goalRunsFor(goal.id),
     tasks: goalTasksFor(goal, tasks.list())
       .filter((task) => !authEnabled || !user || taskVisible(user, task))
       .map(taskView),
@@ -12467,6 +12575,7 @@ async function handleAgentApi(req, res, url, parts) {
         correlationId: randomUUID(),
         authorize: agentWriteAuthorizer(agent, req),
       });
+      if (sent.sent) completeGoalFromAgentText(agent.id, text);
       const status = sent.sent ? 201 : 200;
       const result = {
         action: sent.action,
@@ -15990,6 +16099,22 @@ async function handleApi(req, res, url) {
       const ownerId = validateGoalOwner(body.ownerId ?? authUser?.id ?? store.human.id, tenantId, authUser);
       const roomId = validateGoalRoom(body.roomId ?? null, tenantId, authUser);
       const taskIds = validateGoalTaskIds(body.taskIds ?? [], tenantId, authUser);
+      const scope = body.scope === "room" ? "room" : "agent";
+      let agentId = null;
+      if (scope === "agent") {
+        const rawAgentId = String(body.agentId ?? (store.agent(ownerId) ? ownerId : "")).trim();
+        const agent = rawAgentId ? store.agent(rawAgentId) : null;
+        if (!agent || agent.status === "deleted" || agentTenantId(agent) !== tenantId) {
+          throw Object.assign(new Error("agentId agent not found for agent goal"), { status: 404 });
+        }
+        if (authEnabled && authUser && authUser.role !== "admin" && !canSeeAgent(authUser, agent)) {
+          throw Object.assign(new Error("agentId agent not found for agent goal"), { status: 404 });
+        }
+        agentId = agent.id;
+      } else if (!roomId) {
+        throw Object.assign(new Error("roomId is required for room goal"), { status: 400 });
+      }
+      const loopInput = scope === "agent" && body.loop && typeof body.loop === "object" ? body.loop : {};
       const goal = goals.create({
         tenantId,
         title: body.title,
@@ -15998,6 +16123,10 @@ async function handleApi(req, res, url) {
         ownerId,
         status: body.status ?? "active",
         roomId,
+        scope,
+        agentId,
+        loop: { ...loopInput, enabled: scope === "agent" && loopInput.enabled === true },
+        state: scope === "agent" && loopInput.enabled === true ? "idle" : undefined,
         priority: body.priority ?? 0,
         dueAt: body.dueAt ?? null,
         taskIds,
@@ -16044,6 +16173,9 @@ async function handleApi(req, res, url) {
       "dueAt",
       "taskIds",
       "needsAttention",
+      "scope",
+      "agentId",
+      "loop",
     ]);
     const unknown = Object.keys(body ?? {}).filter((key) => !allowed.has(key));
     if (unknown.length) {
@@ -16060,6 +16192,22 @@ async function handleApi(req, res, url) {
       }
       if (patch.taskIds !== undefined) {
         patch.taskIds = validateGoalTaskIds(patch.taskIds, tenantId, authUser);
+      }
+      if (patch.scope !== undefined) patch.scope = patch.scope === "room" ? "room" : "agent";
+      if (patch.agentId !== undefined) {
+        const agent = store.agent(String(patch.agentId ?? ""));
+        if (!agent || agent.status === "deleted" || agentTenantId(agent) !== tenantId) {
+          throw Object.assign(new Error("agentId agent not found"), { status: 404 });
+        }
+        patch.agentId = agent.id;
+      }
+      if (patch.loop !== undefined) {
+        const scope = patch.scope ?? goal.scope ?? "agent";
+        patch.loop = {
+          ...(goal.loop ?? {}),
+          ...(patch.loop ?? {}),
+          enabled: scope === "agent" && (patch.loop?.enabled ?? goal.loop?.enabled) === true,
+        };
       }
       const updated = goals.update(goal.id, patch);
       writeAudit({
@@ -16100,6 +16248,131 @@ async function handleApi(req, res, url) {
       by: authUser?.id ?? "local",
     });
     return json(res, 200, { deleted: true });
+  }
+
+  if (goalRoute && goalRoute.length === 2 && goalRoute[1] === "runs" && req.method === "GET") {
+    const goal = goals.get(decodeURIComponent(goalRoute[0]));
+    if (!goalVisible(goal, authUser)) return json(res, 404, { error: "goal not found" });
+    return json(res, 200, { runs: goalRunsFor(goal.id) });
+  }
+
+  if (
+    goalRoute &&
+    goalRoute.length === 2 &&
+    ["start", "pause", "resume", "cancel", "tick"].includes(goalRoute[1]) &&
+    req.method === "POST"
+  ) {
+    const goal = goals.get(decodeURIComponent(goalRoute[0]));
+    if (!goalVisible(goal, authUser)) return json(res, 404, { error: "goal not found" });
+    if (!goalCanManage(goal, authUser)) {
+      return json(res, 403, { error: "only the goal owner, creator or host admin can control this goal" });
+    }
+    const action = goalRoute[1];
+    if (action === "tick" && goal.scope === "room") {
+      return json(res, 400, {
+        error: "room goals do not support autonomous loop tick",
+        code: "room_goal_no_loop",
+      });
+    }
+    try {
+      if (action === "start") {
+        if (goal.scope === "room") {
+          return json(res, 400, {
+            error: "room goals do not support autonomous loop",
+            code: "room_goal_no_loop",
+          });
+        }
+        const agent = store.agent(goal.agentId);
+        if (!agent || agent.status === "deleted") return json(res, 404, { error: "goal agent not found" });
+        const updated = goals.update(goal.id, {
+          status: "active",
+          loop: { ...(goal.loop ?? {}), enabled: true },
+          state: "idle",
+          nextWakeAt: new Date().toISOString(),
+          stopReason: null,
+          stallReason: null,
+        });
+        writeAudit({
+          kind: "goal_loop_started",
+          goalId: goal.id,
+          tenantId: goalTenantId(goal),
+          by: authUser?.id ?? "local",
+        });
+        return json(res, 200, { goal: goalView(updated, authUser) });
+      }
+      if (action === "pause") {
+        const updated = goals.update(goal.id, { state: "paused", nextWakeAt: null, stallReason: "paused" });
+        writeAudit({
+          kind: "goal_loop_paused",
+          goalId: goal.id,
+          tenantId: goalTenantId(goal),
+          by: authUser?.id ?? "local",
+        });
+        return json(res, 200, { goal: goalView(updated, authUser) });
+      }
+      if (action === "resume") {
+        if (goal.scope === "room") {
+          return json(res, 400, {
+            error: "room goals do not support autonomous loop",
+            code: "room_goal_no_loop",
+          });
+        }
+        const updated = goals.update(goal.id, {
+          status: "active",
+          state: "idle",
+          nextWakeAt: new Date().toISOString(),
+          stopReason: null,
+          stallReason: null,
+        });
+        writeAudit({
+          kind: "goal_loop_resumed",
+          goalId: goal.id,
+          tenantId: goalTenantId(goal),
+          by: authUser?.id ?? "local",
+        });
+        return json(res, 200, { goal: goalView(updated, authUser) });
+      }
+      if (action === "cancel") {
+        const updated = goals.update(goal.id, {
+          status: "abandoned",
+          state: "failed",
+          stopReason: "cancelled",
+          nextWakeAt: null,
+        });
+        writeAudit({
+          kind: "goal_loop_cancelled",
+          goalId: goal.id,
+          tenantId: goalTenantId(goal),
+          by: authUser?.id ?? "local",
+        });
+        return json(res, 200, { goal: goalView(updated, authUser) });
+      }
+      if (action === "tick") {
+        if (!goal.agentId)
+          return json(res, 400, { error: "agentId is required", code: "goal_agent_missing" });
+        if (goalLoopRunner?.isRunning(goal.id))
+          return json(res, 409, { error: "goal iteration already running", code: "goal_running" });
+        const verification = goal.state === "verifying";
+        const prompt = goalLoopPrompt(
+          { ...goal, state: verification ? "verifying" : "executing" },
+          { verification },
+        );
+        const next = goals.update(goal.id, {
+          status: "active",
+          loop: { ...(goal.loop ?? {}), enabled: true },
+          state: verification ? "verifying" : "executing",
+          nextWakeAt: null,
+        });
+        try {
+          await wakeGoalIteration(next, prompt, { verification });
+        } catch (err) {
+          return json(res, 409, { error: err.message, code: err.code || "goal_wake_failed" });
+        }
+        return json(res, 200, { ok: true, goal: goalView(goals.get(goal.id), authUser) });
+      }
+    } catch (err) {
+      return json(res, err.status ?? 400, { error: err.message });
+    }
   }
 
   if (goalRoute && goalRoute[1] === "checkpoint" && goalRoute.length === 2 && req.method === "POST") {
@@ -18643,6 +18916,7 @@ async function initOrgNetwork() {
 await initOrgNetwork();
 await initHubClient();
 startHubAutoAdoptWatcher();
+startGoalLoopRunner();
 {
   setInterval(() => {
     acceptHumanInvites();

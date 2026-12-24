@@ -4,6 +4,7 @@
 import { normalizeGoalLoop } from "./goals.mjs";
 
 const MAX_MARKER_TEXT = 4000;
+const DEFAULT_ITERATION_TIMEOUT_MS = 5 * 60_000;
 
 export function parseGoalControl(text) {
   const raw = String(text ?? "");
@@ -187,7 +188,8 @@ export function applyGoalTurn(goal, text, { now = Date.now(), tokens = 0, durati
 }
 
 export class GoalLoopRunner {
-  constructor({ store, wake, audit = null, now = Date.now, intervalMs = 1000 } = {}) {
+  constructor({ store, wake, audit = null, now = Date.now, intervalMs = 1000, iterationTimeoutMs = DEFAULT_ITERATION_TIMEOUT_MS } = {}) {
+    this.iterationTimeoutMs = Math.max(10_000, Number(iterationTimeoutMs) || DEFAULT_ITERATION_TIMEOUT_MS);
     if (!store || typeof store.list !== "function") throw new Error("GoalLoopRunner requires a goal store");
     if (typeof wake !== "function") throw new Error("GoalLoopRunner requires wake(goal, prompt)");
     this.store = store;
@@ -196,11 +198,38 @@ export class GoalLoopRunner {
     this.now = now;
     this.intervalMs = Math.max(200, Number(intervalMs) || 1000);
     this.running = new Set();
+    this.pending = new Map();
     this.timer = null;
   }
 
+  isRunning(goalId) {
+    return this.running.has(goalId);
+  }
+
+  #expirePending(now) {
+    for (const [goalId, info] of this.pending.entries()) {
+      const goal = this.store.get(goalId);
+      if (!goal || goal.status !== "active") {
+        this.pending.delete(goalId);
+        this.running.delete(goalId);
+        continue;
+      }
+      const timeout = Math.min(
+        Number(info.loop?.maxDurationMs) || 30 * 60_000,
+        Math.max(30_000, Number(this.iterationTimeoutMs) || DEFAULT_ITERATION_TIMEOUT_MS),
+      );
+      if (now - info.startedAt < timeout) continue;
+      this.pending.delete(goalId);
+      this.running.delete(goalId);
+      this.store.update(goalId, { state: "waiting_human", stallReason: "iteration_timeout", nextWakeAt: null });
+      this.audit?.({ kind: "goal_iteration_timeout", goalId, agentId: goal.agentId, result: "timeout" });
+    }
+  }
+
   async tick() {
-    const due = selectDueGoalLoops(this.store.list({ status: "active" }), this.now());
+    const now = this.now();
+    this.#expirePending(now);
+    const due = selectDueGoalLoops(this.store.list({ status: "active" }), now);
     const started = [];
     for (const goal of due) {
       if (this.running.has(goal.id)) continue;
@@ -208,6 +237,7 @@ export class GoalLoopRunner {
       const verification = goal.state === "verifying";
       const prompt = goalLoopPrompt(goal, { verification });
       this.running.add(goal.id);
+      this.pending.set(goal.id, { startedAt: now, loop: goal.loop ?? {} });
       const nextState = verification ? "verifying" : "executing";
       this.store.update(goal.id, { state: nextState });
       this.audit?.({
@@ -223,6 +253,7 @@ export class GoalLoopRunner {
         await this.wake({ ...goal, state: nextState }, prompt, { verification });
       } catch (err) {
         this.running.delete(goal.id);
+        this.pending.delete(goal.id);
         this.audit?.({
           kind: "goal_iteration_wake_failed",
           goalId: goal.id,
@@ -238,6 +269,7 @@ export class GoalLoopRunner {
   complete(goalId, text, { tokens = 0, durationMs = 0 } = {}) {
     const goal = this.store.get(goalId);
     this.running.delete(goalId);
+    this.pending.delete(goalId);
     if (!goal || goal.status !== "active") return null;
     const { goal: next, run } = applyGoalTurn(goal, text, { now: this.now(), tokens, durationMs });
     this.store.update(goalId, next);

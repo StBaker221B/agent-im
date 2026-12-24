@@ -697,3 +697,5 @@
 - **R-AGENT-DM-01 Agent 直接私聊/建群/邀请（2026-12-24，分支 `feat/agent-dm`）**：检查确认内部 Agent 已有 `REQUEST_ROOM: dm @peer <reason>` / `INVITE:` 动作且默认 `agentRooms=open`、`allowPeerDm=true`；外部 Agent 仅因 MCP 缺房间工具且外部发起时 requester 为空无法自动建房。本次新增 Agent API `GET /agents`、`POST /rooms`（dm/group，自动复用已有 DM，创建后发送 seed）、`POST /rooms/:roomId/invite`，MCP 增加 `agentim_agents`/`agentim_create_room`/`agentim_invite` 工具，外部 Agent 以 agentId 作为 requester 解析 owner；测试 external-bridge 通过。
 
 - **R-GOAL-LOOP-01 自主目标循环与 Agent/群组自动化设计（2026-12-24）**：梳理现有 Goal（静态结果账本+Task 派生进度）与 AutomationRule（schedule/task/webhook/room.message）缺口，新增设计 `docs/design/autonomous-goal-loop.md`：Goal 扩展 scope/loop/state/nextWakeAt/GoalRun；GoalLoopRunner 自动多轮唤醒（内部 wakeAgent / 外部 wakeExternal+bridge）、结构化控制标记、验收复核、预算/迭代/无进展/退避/防递归护栏；群组目标由 leader 驱动；自动化扩展 agent/room 作用域、goal.*/agent.idle 触发与 goal.tick/replan/agent.wake 等动作，分 S1–S5 实施。
+
+- **R-GOAL-LOOP-01 作用域与必要性复核（2026-12-24，admin 反馈）**：撤销“组织/edge 全局扫描”表述；明确 goal/自动化仅本地 host 拥有与调度、不写 org ledger；单 Agent 自主目标值得先做最小版（默认关闭+预算/轮数/停滞/验收护栏，复用 wakeAgent/wakeExternal），群聊仅做共享目标+验收进度+房间自动化唤醒单个驱动者（不做群成员自动循环），复用 AutomationRule 扩 agent/room 作用域。设计已更新 docs/design/autonomous-goal-loop.md。

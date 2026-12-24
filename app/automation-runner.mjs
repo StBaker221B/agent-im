@@ -628,6 +628,50 @@ export class AutomationEngine {
     return created;
   }
 
+  async triggerGoalEvent(goal, eventName, { run = null } = {}) {
+    if (!goal?.id || !["stalled", "progress", "completed"].includes(eventName)) return [];
+    const tenantId = String(goal.tenantId ?? "default");
+    const event = {
+      id: `goal:${goal.id}:${run?.iteration ?? goal.iteration ?? 0}:${eventName}`,
+      type: `goal.${eventName}`,
+      tenantId,
+      occurredAt: new Date(this.now()).toISOString(),
+      data: {
+        goal: {
+          id: goal.id,
+          title: goal.title ?? "",
+          event: eventName,
+          state: goal.state ?? "",
+          status: goal.status ?? "",
+          roomId: goal.roomId ?? null,
+          agentId: goal.agentId ?? null,
+          iteration: Number(run?.iteration ?? goal.iteration ?? 0),
+          noProgressRounds: Number(goal.noProgressRounds ?? 0),
+        },
+      },
+      origin: { source: "live", chainDepth: 0 },
+    };
+    const rows = [];
+    for (const rule of this.rules.list({ tenantId, enabled: true, triggerType: "goal" })) {
+      if (!this.#ruleCanRun(rule)) continue;
+      const config = rule.trigger.config ?? {};
+      if (!config.events?.includes(eventName)) continue;
+      if (config.goalIds?.length && !config.goalIds.includes(goal.id)) continue;
+      if (config.agentIds?.length && !config.agentIds.includes(goal.agentId)) continue;
+      if (config.roomIds?.length && !config.roomIds.includes(goal.roomId)) continue;
+      if (
+        !evaluateAutomationConditions(rule.conditions, {
+          trigger: event.data,
+          rule: { name: rule.name },
+        })
+      ) {
+        continue;
+      }
+      rows.push(await this.#triggerRule(rule, event, `${rule.id}:${event.id}`));
+    }
+    return rows.filter(Boolean);
+  }
+
   #ruleCanRun(rule) {
     if (this.canRunRule(rule)) return true;
     try {

@@ -55,6 +55,53 @@ function normalizeCheckpoints(value) {
     .slice(-500);
 }
 
+const LOOP_VERIFIERS = new Set(["self", "owner"]);
+const GOAL_LOOP_STATES = new Set([
+  "idle",
+  "planning",
+  "executing",
+  "verifying",
+  "waiting_human",
+  "paused",
+  "blocked",
+  "done",
+  "failed",
+]);
+
+export function normalizeGoalLoop(raw = {}) {
+  const input = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const int = (value, fallback, min, max) => {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.trunc(n)));
+  };
+  return {
+    enabled: input.enabled === true,
+    maxIterations: int(input.maxIterations, 6, 1, 100),
+    maxDurationMs: int(input.maxDurationMs, 30 * 60_000, 10_000, 24 * 60 * 60_000),
+    maxTokens: int(input.maxTokens, 100_000, 1000, 10_000_000),
+    minIntervalMs: int(input.minIntervalMs, 2000, 500, 60 * 60_000),
+    maxIntervalMs: int(input.maxIntervalMs, 120_000, 500, 24 * 60 * 60_000),
+    maxNoProgressRounds: int(input.maxNoProgressRounds, 2, 1, 20),
+    requireVerification: input.requireVerification !== false,
+    verifier: LOOP_VERIFIERS.has(input.verifier) ? input.verifier : "self",
+  };
+}
+
+function normalizeGoalState(value, status) {
+  if (GOAL_LOOP_STATES.has(value)) return value;
+  if (status === "done") return "done";
+  if (status === "paused") return "paused";
+  if (status === "abandoned") return "failed";
+  return "idle";
+}
+
+function normalizeTimeOrNull(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const t = typeof value === "number" ? value : Date.parse(String(value));
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
 function normalizeGoal(goal) {
   return {
     id: cleanText(goal.id, 200),
@@ -72,6 +119,19 @@ function normalizeGoal(goal) {
     checkpoints: normalizeCheckpoints(goal.checkpoints),
     needsAttention: goal.needsAttention === true,
     lastActivityAt: normalizeDueAt(goal.lastActivityAt) ?? nowIso(),
+    scope: goal.scope === "room" ? "room" : "agent",
+    agentId: normalizeOptionalId(goal.agentId),
+    loop: normalizeGoalLoop(goal.loop),
+    state: normalizeGoalState(goal.state, STATUS_SET.has(goal.status) ? goal.status : "active"),
+    iteration: Math.max(0, Math.trunc(Number(goal.iteration) || 0)),
+    nextWakeAt: normalizeTimeOrNull(goal.nextWakeAt),
+    lastIterationAt: normalizeTimeOrNull(goal.lastIterationAt),
+    lastProgressAt: normalizeTimeOrNull(goal.lastProgressAt),
+    noProgressRounds: Math.max(0, Math.trunc(Number(goal.noProgressRounds) || 0)),
+    stallReason: cleanText(goal.stallReason, 500) || null,
+    stopReason: cleanText(goal.stopReason, 200) || null,
+    lastCheckpoint: cleanText(goal.lastCheckpoint, 4000) || null,
+    lastEvidence: normalizeTaskIds(goal.lastEvidence).slice(0, 50),
     createdAt: normalizeDueAt(goal.createdAt) ?? nowIso(),
     updatedAt: normalizeDueAt(goal.updatedAt) ?? nowIso(),
   };
@@ -231,6 +291,23 @@ export class GoalStore {
       goal.needsAttention = patch.needsAttention === true;
       if (!goal.needsAttention) goal.lastActivityAt = nowIso(this.now());
     }
+    if (patch.scope !== undefined) goal.scope = patch.scope === "room" ? "room" : "agent";
+    if (patch.agentId !== undefined) goal.agentId = normalizeOptionalId(patch.agentId);
+    if (patch.loop !== undefined) goal.loop = normalizeGoalLoop({ ...goal.loop, ...(patch.loop ?? {}) });
+    if (patch.state !== undefined) goal.state = normalizeGoalState(patch.state, goal.status);
+    if (patch.iteration !== undefined) goal.iteration = Math.max(0, Math.trunc(Number(patch.iteration) || 0));
+    if (patch.nextWakeAt !== undefined) goal.nextWakeAt = normalizeTimeOrNull(patch.nextWakeAt);
+    if (patch.lastIterationAt !== undefined)
+      goal.lastIterationAt = normalizeTimeOrNull(patch.lastIterationAt);
+    if (patch.lastProgressAt !== undefined) goal.lastProgressAt = normalizeTimeOrNull(patch.lastProgressAt);
+    if (patch.noProgressRounds !== undefined)
+      goal.noProgressRounds = Math.max(0, Math.trunc(Number(patch.noProgressRounds) || 0));
+    if (patch.stallReason !== undefined) goal.stallReason = cleanText(patch.stallReason, 500) || null;
+    if (patch.stopReason !== undefined) goal.stopReason = cleanText(patch.stopReason, 200) || null;
+    if (patch.lastCheckpoint !== undefined)
+      goal.lastCheckpoint = cleanText(patch.lastCheckpoint, 4000) || null;
+    if (patch.lastEvidence !== undefined)
+      goal.lastEvidence = normalizeTaskIds(patch.lastEvidence).slice(0, 50);
     goal.updatedAt = nowIso(this.now());
     this.save();
     this.onChange?.(goal, "update");

@@ -39,6 +39,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 PrivilegesRequired=lowest
+CloseApplications=yes
+RestartApplications=no
 UninstallDisplayIcon={app}\start.cmd
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
 VersionInfoCompany={#MyAppPublisher}
@@ -66,9 +68,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 [Run]
 Filename: "{sys}\wscript.exe"; Parameters: "//nologo ""{app}\start-hidden.vbs"""; Description: "Launch Agent IM Matrix"; Flags: postinstall nowait skipifsilent shellexec
 
+; Data preservation: installer upgrades/uninstalls must NOT unregister or delete the
+; private Tuwunel WSL distro (Matrix DB lives there) or app\data. Use purge.cmd
+; explicitly when a full data wipe is intended.
 [UninstallRun]
 Filename: "{sys}\wsl.exe"; Parameters: "--terminate {#TuwunelDistro}"; Flags: runhidden; RunOnceId: "stop-tuwunel"
-Filename: "{sys}\wsl.exe"; Parameters: "--unregister {#TuwunelDistro}"; Flags: runhidden; RunOnceId: "unregister-tuwunel"
-
-[UninstallDelete]
-Type: filesandordirs; Name: "{app}\wsl"

@@ -117,6 +117,9 @@ export const api = {
       method: "POST",
       body: { text },
     }),
+  goalAction: (goalId, action) =>
+    request(`/api/goals/${encodeURIComponent(goalId)}/${encodeURIComponent(action)}`, { method: "POST" }),
+  goalRuns: (goalId) => request(`/api/goals/${encodeURIComponent(goalId)}/runs`),
   automations: ({ enabled = "", trigger = "" } = {}) => {
     const params = new URLSearchParams();
     if (enabled !== "") params.set("enabled", String(enabled));

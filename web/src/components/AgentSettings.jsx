@@ -69,7 +69,6 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
       : [agent.templateId ?? "generic"];
   const [templateIds, setTemplateIds] = useState(initialTemplateIds);
   const templateId = templateIds[0] || "generic";
-  const extraTemplateIds = templateIds.slice(1);
   const [roles, setRoles] = useState(
     (agent.roles ?? []).filter((r) => !initialTemplateIds.includes(r)).join(", "),
   );

@@ -17,7 +17,6 @@ export default function NewAgentModal({
   const [displayName, setDisplayName] = useState("");
   const [templateIds, setTemplateIds] = useState(["generic"]);
   const templateId = templateIds[0] || "generic";
-  const extraTemplateIds = templateIds.slice(1);
   const [roles, setRoles] = useState("");
   const [runtime, setRuntime] = useState("claude");
   const [driver, setDriver] = useState("gateway");

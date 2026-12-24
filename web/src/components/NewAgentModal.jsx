@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import Icon from "./Icon";
 import { useDialogFocus } from "../useDialogFocus";
 import { RUNTIME_OPTIONS } from "../runtime";
+import { mergeRolePreview } from "../lib/role-template-preview.mjs";
 
 export default function NewAgentModal({
   templates,
@@ -38,6 +39,7 @@ export default function NewAgentModal({
   }, [templates]);
 
   const template = templates.find((t) => t.id === templateId) ?? templates[0] ?? null;
+  const rolePreview = mergeRolePreview(templates, templateIds);
   const toggleTemplate = (id, checked) =>
     setTemplateIds((prev) => {
       const next = checked ? [...prev, id] : prev.filter((item) => item !== id);
@@ -153,46 +155,32 @@ export default function NewAgentModal({
             {template && (
               <div className="template-preview">
                 <div className="template-preview-head">
-                  <strong>{template.name}</strong>
-                  <span>{template.mission}</span>
+                  <strong>{rolePreview.displayName}</strong>
+                  <span>{rolePreview.primary?.mission}</span>
                 </div>
+                {rolePreview.missions.length > 1 ? (
+                  <p className="template-meta">角色描述：{rolePreview.missions.join("；")}</p>
+                ) : null}
                 <ul>
-                  {template.responsibilities.slice(0, 4).map((x) => (
+                  {rolePreview.responsibilities.slice(0, 6).map((x) => (
                     <li key={x}>{x}</li>
                   ))}
                 </ul>
-                <p className="template-boundary">边界：{template.boundaries.slice(0, 3).join("；")}</p>
-                <p className="template-meta">
-                  工具：{(template.tools?.allow ?? []).join(" / ") || "无"} · 知识包：
-                  {(template.knowledgePacks ?? []).join("、") || "无"}
+                <p className="template-boundary">
+                  边界：{rolePreview.boundaries.slice(0, 4).join("；") || "无"}
                 </p>
-                {templateIds.length > 1 ? (
+                <p className="template-meta">
+                  工具：{rolePreview.tools.join(" / ") || "无"} · 知识包：
+                  {rolePreview.knowledgePacks.join("、") || "无"}
+                </p>
+                {rolePreview.ordered.length > 1 ? (
                   <p className="template-meta">
-                    角色组合：
-                    {templates
-                      .filter((t) => templateIds.includes(t.id))
-                      .map((t) => t.name)
-                      .join(" + ")}
-                    （主角色工具/只读优先）
+                    角色组合：{rolePreview.names.join(" + ")}（主角色 {rolePreview.primary?.name}{" "}
+                    的工具/只读优先）
                   </p>
                 ) : null}
               </div>
             )}
-            {templates
-              .filter((t) => extraTemplateIds.includes(t.id) && t.id !== templateId)
-              .map((t) => (
-                <div className="template-preview compact" key={t.id}>
-                  <div className="template-preview-head">
-                    <strong>附加角色：{t.name}</strong>
-                    <span>{t.mission}</span>
-                  </div>
-                  <p className="template-boundary">
-                    职责：{(t.responsibilities ?? []).slice(0, 3).join("；")}
-                  </p>
-                  <p className="template-boundary">边界：{(t.boundaries ?? []).slice(0, 2).join("；")}</p>
-                  <p className="template-meta">知识包：{(t.knowledgePacks ?? []).join("、") || "无"}</p>
-                </div>
-              ))}
             <div className="field-row">
               <label className="field">
                 <span>驱动方式</span>

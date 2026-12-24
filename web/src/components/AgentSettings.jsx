@@ -8,6 +8,7 @@ import {
   toolGateRuntimeSupported,
   toolsModeRuntimeSupported,
 } from "../agent-settings-model.mjs";
+import { mergeRolePreview } from "../lib/role-template-preview.mjs";
 
 const WAKE_OPTIONS = [
   { value: "human_all", label: "人类消息全部判断（默认）" },
@@ -121,6 +122,7 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
   const [saved, setSaved] = useState(false);
   const [dirty, setDirty] = useState(false);
   const template = templates.find((t) => t.id === templateId) ?? templates[0] ?? null;
+  const rolePreview = mergeRolePreview(templates, templateIds);
   const toggleTemplate = (id, checked) =>
     setTemplateIds((prev) => {
       const next = checked ? [...prev, id] : prev.filter((item) => item !== id);
@@ -534,24 +536,28 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
         <div className="template-preview compact">
           <div className="template-preview-head">
             <strong>
-              {template.name}
+              {rolePreview.displayName}
               <span className="template-readonly">只读模板</span>
             </strong>
-            <span>{template.mission}</span>
+            <span>{rolePreview.primary?.mission}</span>
           </div>
-          <p className="template-boundary">边界：{template.boundaries.slice(0, 3).join("；")}</p>
-          <p className="template-meta">
-            工具：{(template.tools?.allow ?? []).join(" / ") || "无"} · 知识包：
-            {(template.knowledgePacks ?? []).join("、") || "无"}
+          {rolePreview.missions.length > 1 ? (
+            <p className="template-meta">角色描述：{rolePreview.missions.join("；")}</p>
+          ) : null}
+          <p className="template-boundary">
+            职责：{rolePreview.responsibilities.slice(0, 6).join("；") || "无"}
           </p>
-          {templates
-            .filter((t) => extraTemplateIds.includes(t.id) && t.id !== templateId)
-            .map((t) => (
-              <p className="template-meta" key={t.id}>
-                附加角色：{t.name} · 职责：{(t.responsibilities ?? []).slice(0, 2).join("；")} · 知识包：
-                {(t.knowledgePacks ?? []).join("、") || "无"}
-              </p>
-            ))}
+          <p className="template-boundary">边界：{rolePreview.boundaries.slice(0, 4).join("；") || "无"}</p>
+          <p className="template-meta">
+            工具：{rolePreview.tools.join(" / ") || "无"} · 知识包：
+            {rolePreview.knowledgePacks.join("、") || "无"}
+          </p>
+          {rolePreview.ordered.length > 1 ? (
+            <p className="template-meta">
+              组合：{rolePreview.names.join(" + ")}（主角色 {rolePreview.primary?.name}{" "}
+              的工具/只读优先级优先）
+            </p>
+          ) : null}
           <p className="template-meta">
             角色卡来自模板，只读；要改这个 agent 的行为，编辑下方系统提示或它的私有知识文件。
           </p>

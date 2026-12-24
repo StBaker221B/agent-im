@@ -709,3 +709,5 @@
 - **R-SELF-EVOLVE-01 / R-UPDATE-01 设计与安装器修复（2026-12-24，分支 `feat/upgrade-evolve-design`）**：新增 `docs/design/agent-self-evolution.md`（Agent 自进化 skill/lesson 闭环、native memory/skills 适配、审批/版本/回滚/隔离验证）；新增 `docs/design/upgrade-preservation.md` 并修复安装器数据保留：移除 `wsl --unregister` 与 `[UninstallDelete] {app}\wsl`、关闭应用、launcher WSL 默认放 `app\data\tuwunel-wsl` 并兼容旧 `{app}\wsl`；需求表新增 R-SELF-EVOLVE-01(P2) 与 R-UPDATE-01(P1)。
 
 - **R-EXT-03 webhook 事件推送（2026-12-24，分支 `feat/ext-webhook`）**：新增 `app/agent-webhooks.mjs`（事件规范化/签名 payload/HMAC）；Agent API 新增 `GET/PUT/DELETE /api/agent/v1/webhook`（external agent token，PUT 返回一次性 secret，`agent-webhooks.json` 0600 持久化中文仅存 url/events/secret，GET 脱敏）；gateway 对 external inbox（`external_inbox`）和 `external_wake` 发出事件，server `dispatchAgentWebhook` 通过 `safeOutboundWebhookFetch` 推送 `X-AgentIM-Event/Timestamp/Signature`（HMAC sha256），安全过滤私有地址、审计 delivered/failed。单测 webhook helper + agent-api 全部通过。
+
+- **角色多选预览实时合并（2026-12-24，分支 `feat/role-preview-live`）**：新增 `web/src/lib/role-template-preview.mjs`，AgentSettings/NewAgentModal 角色卡预览实时按已选 templateIds 合并名称/角色描述/职责/边界/知识包/工具（主角色工具优先），选择/取消/设为主角色即时更新；新增单测。

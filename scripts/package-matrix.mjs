@@ -78,6 +78,8 @@ cpSync(join(root, "scripts", "agent-im-client.mjs"), join(out, "scripts", "agent
 cpSync(join(root, "scripts", "agent-im-mcp.mjs"), join(out, "scripts", "agent-im-mcp.mjs"));
 cpSync(join(root, "scripts", "agent-im-bridge.mjs"), join(out, "scripts", "agent-im-bridge.mjs"));
 cpSync(join(root, "scripts", "feishu-bridge.mjs"), join(out, "scripts", "feishu-bridge.mjs"));
+cpSync(join(root, "scripts", "setup-hermes-feishu.mjs"), join(out, "scripts", "setup-hermes-feishu.mjs"));
+cpSync(join(root, "scripts", "feishu-hermes-scopes.json"), join(out, "scripts", "feishu-hermes-scopes.json"));
 // Bundle Windows OpenSSL for automatic LAN federation CA/cert generation.
 const whereOpenSsl = spawnSync("where", ["openssl.exe"], { encoding: "utf8", windowsHide: true });
 const whereDirs = String(whereOpenSsl.stdout ?? "")

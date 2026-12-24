@@ -717,3 +717,5 @@
 - **Hermes 飞书图片/卡片实测（2026-12-24）**：通过飞书开放平台免审开通 `im:resource`（应用身份权限，上传/下载图片文件资源）；实测 bot API 上传 1x1 PNG 并发送到会话 `oc_b0fc...` 成功（`image_upload ok` / `image_send ok`），交互卡片发送成功（`card_send ok`，按钮回调 `card.action.trigger` 已配置，待用户点击验证）；此前 `99991672` 已解决。
 
 - **飞书应用 1.0.2 发布（2026-12-24）**：在开放平台创建并发布 1.0.2（免审自动上线），使卡片回调 `card.action.trigger` 与 `im:resource` 权限变更为线上生效；控制台顶部显示“当前修改均已发布”。
+
+- **R-EXT-03 bridge 托管（2026-12-24，分支 `feat/bridge-supervisor`）**：新增 `scripts/agent-bridge-manager.mjs`（status/start/stop/restart/supervise/autostart install|remove|status），注册表仅保存 config 路径不保存 token，supervise 每 15s 检查并拉起退出进程，Windows 写入 Startup vbs / Linux 写 systemd user unit；已注册当前本机 codex-ext/dsh-ext/hermes-ext（自启安装待用户确认）。

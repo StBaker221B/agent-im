@@ -713,3 +713,5 @@
 - **Hermes Feishu image/card verification (2026-12-24)**: granted no-review app permission `im:resource` via Feishu console; verified bot API image upload/send to chat `oc_b0fc...` succeeded (`image_upload ok` / `image_send ok`), interactive card send succeeded (`card_send ok`; `card.action.trigger` configured, awaiting user click); previous `99991672` resolved.
 
 - **Feishu app 1.0.2 release (2026-12-24)**: created and published version 1.0.2 (no-review auto-release) so card callback `card.action.trigger` and `im:resource` permission changes take effect online; console shows all changes published.
+
+- **R-EXT-03 bridge supervision (2026-12-24, branch `feat/bridge-supervisor`)**: added `scripts/agent-bridge-manager.mjs` (status/start/stop/restart/supervise/autostart install|remove|status); registry stores config paths only, no tokens; supervise checks/restarts dead bridges every 15s; Windows Startup vbs / Linux systemd user unit; registered local codex-ext/dsh-ext/hermes-ext (autostart installation awaits user approval).

@@ -711,3 +711,5 @@
 - **R-EXT-03 webhook 事件推送（2026-12-24，分支 `feat/ext-webhook`）**：新增 `app/agent-webhooks.mjs`（事件规范化/签名 payload/HMAC）；Agent API 新增 `GET/PUT/DELETE /api/agent/v1/webhook`（external agent token，PUT 返回一次性 secret，`agent-webhooks.json` 0600 持久化中文仅存 url/events/secret，GET 脱敏）；gateway 对 external inbox（`external_inbox`）和 `external_wake` 发出事件，server `dispatchAgentWebhook` 通过 `safeOutboundWebhookFetch` 推送 `X-AgentIM-Event/Timestamp/Signature`（HMAC sha256），安全过滤私有地址、审计 delivered/failed。单测 webhook helper + agent-api 全部通过。
 
 - **角色多选预览实时合并（2026-12-24，分支 `feat/role-preview-live`）**：新增 `web/src/lib/role-template-preview.mjs`，AgentSettings/NewAgentModal 角色卡预览实时按已选 templateIds 合并名称/角色描述/职责/边界/知识包/工具（主角色工具优先），选择/取消/设为主角色即时更新；新增单测。
+
+- **R-EXT-03 bridge 持久上下文（2026-12-24，分支 `feat/bridge-persistent-context`）**：`scripts/agent-im-bridge.mjs` 为每个外部 agent 持久化最近 8 轮对话摘要在 0600 session 文件（`AGENT_IM_BRIDGE_STATE_DIR` 或 tmp 默认），后续 bridge 事件 prompt 自动附带历史摘要保持上下文连续（`--no-session` 可关）；单测 external-bridge 通过。

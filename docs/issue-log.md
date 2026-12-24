@@ -693,3 +693,5 @@
 - **Hub 相关收尾（2026-12-24）**：R-HUB-AUTO-01/MODE-01/UI-01 核心实现、接口与测试均完成：策略账本、一次性邀请/accept/join/bootstrap、ledger-auth attach、自动接管+mesh 暂停/恢复、迁移状态机+真实 Matrix bundle 导出/导入（真实 Tuwunel export/import 验证）、hub ops 控制台（join/backup/audit/remove host）以及单 edge/多 edge 故障降级恢复测试；hub 测试全部通过。
 
 - **Hub join/bootstrap 接口集成测试（2026-12-24，分支 `test/hub-join-api`）**：新增 `app/test/hub-join-api.test.mjs`：真实 hub 进程 + 真实组织账本事件，未授权 `/api/hub/v1/org/bootstrap` 拒绝 401，hub admin 引导成功；`/api/hub/v1/join` 经模拟 edge invite-accept 返回账本事件后成功加入，测试通过。
+
+- **R-AGENT-DM-01 Agent 直接私聊/建群/邀请（2026-12-24，分支 `feat/agent-dm`）**：检查确认内部 Agent 已有 `REQUEST_ROOM: dm @peer <reason>` / `INVITE:` 动作且默认 `agentRooms=open`、`allowPeerDm=true`；外部 Agent 仅因 MCP 缺房间工具且外部发起时 requester 为空无法自动建房。本次新增 Agent API `GET /agents`、`POST /rooms`（dm/group，自动复用已有 DM，创建后发送 seed）、`POST /rooms/:roomId/invite`，MCP 增加 `agentim_agents`/`agentim_create_room`/`agentim_invite` 工具，外部 Agent 以 agentId 作为 requester 解析 owner；测试 external-bridge 通过。

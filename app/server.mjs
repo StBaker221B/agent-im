@@ -11945,6 +11945,9 @@ async function handleAgentApi(req, res, url, parts) {
   const isLeaseRenew = method === "POST" && sub.length === 2 && sub[0] === "lease" && sub[1] === "renew";
   const isLeaseRelease = method === "DELETE" && sub.length === 1 && sub[0] === "lease";
   const isLeaseRoute = isLeaseAcquire || isLeaseRenew || isLeaseRelease;
+  const isAgentsList = method === "GET" && sub.length === 1 && sub[0] === "agents";
+  const isCreateRoom = method === "POST" && sub.length === 1 && sub[0] === "rooms";
+  const isInviteRoom = method === "POST" && sub.length === 3 && sub[0] === "rooms" && sub[2] === "invite";
   if (
     !isWhoami &&
     !isRooms &&
@@ -11956,14 +11959,17 @@ async function handleAgentApi(req, res, url, parts) {
     !isKnowledge &&
     !isMediaDownload &&
     !isMediaUpload &&
-    !isLeaseRoute
+    !isLeaseRoute &&
+    !isAgentsList &&
+    !isCreateRoom &&
+    !isInviteRoom
   ) {
     return agentApiError(res, 404, "not found", "invalid_request");
   }
   const requiredScope =
     isWhoami || isLeaseRoute
       ? null
-      : (isMessages && method === "POST") || isMediaUpload
+      : (isMessages && method === "POST") || isMediaUpload || isCreateRoom || isInviteRoom
         ? "agent:send"
         : "agent:read";
   if (requiredScope && !(tokenRecord.scopes ?? []).includes(requiredScope)) {
@@ -11971,7 +11977,13 @@ async function handleAgentApi(req, res, url, parts) {
       required: requiredScope,
     });
   }
-  const isWrite = isAck || (isMessages && method === "POST") || isMediaUpload || isLeaseRoute;
+  const isWrite =
+    isAck ||
+    (isMessages && method === "POST") ||
+    isMediaUpload ||
+    isLeaseRoute ||
+    isCreateRoom ||
+    isInviteRoom;
   if (isWrite && !isLeaseRoute && agentDriver(agent) !== "external") {
     return agentApiError(res, 409, "agent is driven by gateway", "agent_driven_by_gateway");
   }
@@ -12236,6 +12248,109 @@ async function handleAgentApi(req, res, url, parts) {
     headers["Content-Length"] = body.length;
     res.writeHead(status, headers);
     return res.end(body);
+  }
+  if (isAgentsList) {
+    const tenantId = agent.tenantId ?? "default";
+    const agents = store.agents
+      .filter((item) => item.status !== "deleted")
+      .filter((item) => (item.tenantId ?? "default") === tenantId)
+      .filter((item) => item.id !== agent.id)
+      .filter(
+        (item) => ["public", "team"].includes(item.visibility ?? "public") || item.ownerId === agent.ownerId,
+      )
+      .map((item) => ({
+        id: item.id,
+        name: item.name,
+        displayName: item.displayName || item.name,
+        role: item.role ?? null,
+        visibility: item.visibility ?? "public",
+        allowPeerDm: item.allowPeerDm !== false,
+        status: item.status ?? "active",
+      }));
+    return json(res, 200, { agents });
+  }
+  if (isCreateRoom) {
+    if (agentDriver(agent) !== "external") {
+      return agentApiError(res, 409, "agent is driven by gateway", "agent_driven_by_gateway");
+    }
+    const parsedBody = await readAgentJsonBody(req);
+    if (!parsedBody.ok) {
+      return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
+    }
+    const body = parsedBody.body ?? {};
+    const kind = body.kind === "dm" ? "dm" : "group";
+    const rawTargets = Array.isArray(body.targetIds) ? body.targetIds : [];
+    const targetIds = [...new Set(rawTargets.map((id) => String(id).trim()).filter(Boolean))];
+    if (!targetIds.length || targetIds.includes(agent.id) || (kind === "dm" && targetIds.length !== 1)) {
+      return agentApiError(res, 400, "invalid targetIds", "invalid_targets");
+    }
+    const created = await roomRequestedByAgent({
+      agentId: agent.id,
+      roomKind: kind,
+      roomName: String(body.name ?? "").trim(),
+      targets: targetIds,
+      reason: String(body.reason ?? "").trim(),
+      requester: agent.id,
+      requesterKind: "agent",
+    });
+    if (!created?.room) {
+      return agentApiError(res, 403, "room creation denied by policy or visibility", "room_create_denied");
+    }
+    let seedSent = false;
+    if (created.seed?.text) {
+      try {
+        const sent = await host.gateway.externalSend(agent.id, {
+          roomId: created.room.id,
+          threadId: "main",
+          text: created.seed.text,
+          correlationId: randomUUID(),
+          authorize: agentWriteAuthorizer(agent, req),
+        });
+        seedSent = Boolean(sent.sent);
+      } catch (err) {
+        writeAudit({
+          kind: "agent_room_seed_failed",
+          agentId: agent.id,
+          roomId: created.room.id,
+          error: String(err.message).slice(0, 200),
+        });
+      }
+    }
+    writeAudit({
+      kind: "agent_room_created",
+      agentId: agent.id,
+      roomId: created.room.id,
+      roomKind: kind,
+      existing: Boolean(created.existing),
+    });
+    return json(res, 200, {
+      ok: true,
+      existing: Boolean(created.existing),
+      room: {
+        id: created.room.id,
+        name: created.room.name,
+        kind: created.room.kind ?? kind,
+        memberIds: created.room.memberIds ?? [],
+      },
+      seedSent,
+    });
+  }
+  if (isInviteRoom) {
+    if (agentDriver(agent) !== "external") {
+      return agentApiError(res, 409, "agent is driven by gateway", "agent_driven_by_gateway");
+    }
+    const parsedBody = await readAgentJsonBody(req);
+    if (!parsedBody.ok) {
+      return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
+    }
+    const roomId = decodeURIComponent(sub[1]);
+    const rawTargets = Array.isArray(parsedBody.body?.targetIds) ? parsedBody.body.targetIds : [];
+    const targetIds = [...new Set(rawTargets.map((id) => String(id).trim()).filter(Boolean))];
+    if (!targetIds.length) return agentApiError(res, 400, "targetIds are required", "invalid_targets");
+    const result = await roomInvitedByAgent({ agentId: agent.id, roomId, targets: targetIds });
+    if (result.error) return agentApiError(res, 400, result.error, "invite_failed");
+    writeAudit({ kind: "agent_room_invited", agentId: agent.id, roomId, added: result.added?.length ?? 0 });
+    return json(res, 200, { ok: true, roomId, added: result.added ?? [], skipped: result.skipped ?? [] });
   }
   if (isMessages) {
     const roomId = decodeURIComponent(sub[1]);

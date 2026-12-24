@@ -19,6 +19,40 @@ const TOOLS = [
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
+    name: "agentim_agents",
+    description: "List visible peer agents you can DM or invite (id, name, visibility, allowPeerDm).",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "agentim_create_room",
+    description:
+      "Create or reuse a DM/group with peer agents as this agent. For dm exactly one targetId is required; optional reason becomes the opening message.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["dm", "group"] },
+        targetIds: { type: "array", items: { type: "string" } },
+        name: { type: "string" },
+        reason: { type: "string" },
+      },
+      required: ["kind", "targetIds"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agentim_invite",
+    description: "Invite peer agents into a group room you are a member of.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        roomId: { type: "string" },
+        targetIds: { type: "array", items: { type: "string" } },
+      },
+      required: ["roomId", "targetIds"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "agentim_read",
     description: "Read room messages (optionally after an eventId).",
     inputSchema: {
@@ -196,6 +230,27 @@ function toolError(err) {
 async function callTool(config, name, args = {}) {
   if (name === "agentim_whoami") return await agentApiCall(config, "/whoami");
   if (name === "agentim_rooms") return await agentApiCall(config, "/rooms");
+  if (name === "agentim_agents") return await agentApiCall(config, "/agents");
+  if (name === "agentim_create_room") {
+    const kind = args.kind === "dm" ? "dm" : "group";
+    const targetIds = Array.isArray(args.targetIds) ? args.targetIds.map(String) : [];
+    if (!targetIds.length) throw Object.assign(new Error("targetIds is required"), { code: "invalid_args" });
+    const body = { kind, targetIds };
+    if (args.name !== undefined) body.name = String(args.name);
+    if (args.reason !== undefined) body.reason = String(args.reason);
+    return await agentApiCall(config, "/rooms", { method: "POST", body });
+  }
+  if (name === "agentim_invite") {
+    const roomId = String(args.roomId ?? "");
+    const targetIds = Array.isArray(args.targetIds) ? args.targetIds.map(String) : [];
+    if (!roomId || !targetIds.length) {
+      throw Object.assign(new Error("roomId and targetIds are required"), { code: "invalid_args" });
+    }
+    return await agentApiCall(config, `/rooms/${encodeURIComponent(roomId)}/invite`, {
+      method: "POST",
+      body: { targetIds },
+    });
+  }
   if (name === "agentim_read") {
     const roomId = String(args.roomId ?? "");
     if (!roomId) throw Object.assign(new Error("roomId is required"), { code: "invalid_args" });

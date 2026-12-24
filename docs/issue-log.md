@@ -715,3 +715,5 @@
 - **R-EXT-03 bridge 持久上下文（2026-12-24，分支 `feat/bridge-persistent-context`）**：`scripts/agent-im-bridge.mjs` 为每个外部 agent 持久化最近 8 轮对话摘要在 0600 session 文件（`AGENT_IM_BRIDGE_STATE_DIR` 或 tmp 默认），后续 bridge 事件 prompt 自动附带历史摘要保持上下文连续（`--no-session` 可关）；单测 external-bridge 通过。
 
 - **Hermes 飞书图片/卡片实测（2026-12-24）**：通过飞书开放平台免审开通 `im:resource`（应用身份权限，上传/下载图片文件资源）；实测 bot API 上传 1x1 PNG 并发送到会话 `oc_b0fc...` 成功（`image_upload ok` / `image_send ok`），交互卡片发送成功（`card_send ok`，按钮回调 `card.action.trigger` 已配置，待用户点击验证）；此前 `99991672` 已解决。
+
+- **飞书应用 1.0.2 发布（2026-12-24）**：在开放平台创建并发布 1.0.2（免审自动上线），使卡片回调 `card.action.trigger` 与 `im:resource` 权限变更为线上生效；控制台顶部显示“当前修改均已发布”。

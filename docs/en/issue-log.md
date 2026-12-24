@@ -711,3 +711,5 @@
 - **R-EXT-03 persistent bridge context (2026-12-24, branch `feat/bridge-persistent-context`)**: `scripts/agent-im-bridge.mjs` persists last 8 turns summary per external agent in a 0600 session file (`AGENT_IM_BRIDGE_STATE_DIR` or tmp default); later bridge event prompts include history summary for context continuity (`--no-session` disables); external-bridge tests pass.
 
 - **Hermes Feishu image/card verification (2026-12-24)**: granted no-review app permission `im:resource` via Feishu console; verified bot API image upload/send to chat `oc_b0fc...` succeeded (`image_upload ok` / `image_send ok`), interactive card send succeeded (`card_send ok`; `card.action.trigger` configured, awaiting user click); previous `99991672` resolved.
+
+- **Feishu app 1.0.2 release (2026-12-24)**: created and published version 1.0.2 (no-review auto-release) so card callback `card.action.trigger` and `im:resource` permission changes take effect online; console shows all changes published.

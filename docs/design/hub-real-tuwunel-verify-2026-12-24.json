@@ -2,14 +2,14 @@
   "generatedAt": "2026-12-23T14:33:55.676Z",
   "environment": {
     "edgeA": {
-      "name": "wdpc00066 (Windows local)",
-      "homeserver": "wdpc00066.agentim.lan",
+      "name": "node-a (Windows local)",
+      "homeserver": "node-a.agentim.lan",
       "server": "http://127.0.0.1:8790",
       "tuwunel": "real WSL Tuwunel 8008/8448"
     },
     "edgeB": {
-      "name": "ubuntu-server (SSH 172.19.16.221)",
-      "homeserver": "ubuntu-server.agentim.lan",
+      "name": "node-b (SSH <host>)",
+      "homeserver": "node-b.agentim.lan",
       "server": "http://127.0.0.1:8790 (on host)",
       "tuwunel": "real Tuwunel 8008/8448"
     },

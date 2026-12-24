@@ -222,6 +222,7 @@ import { IssueStore } from "./issues.mjs";
 import { ArtifactStore } from "./artifacts.mjs";
 import { OperatorNotifier } from "./notify.mjs";
 import { safeOutboundWebhookFetch, validateOutboundWebhookUrl } from "./outbound-url.mjs";
+import { buildAgentWebhookPayload, normalizeWebhookEvents, signAgentWebhook } from "./agent-webhooks.mjs";
 import { UploadSessionStore } from "./upload-sessions.mjs";
 import { LogPatrol } from "./log-patrol.mjs";
 import { SmtpClient, smtpConfigFromEnv } from "./smtp.mjs";
@@ -1106,6 +1107,81 @@ if (authEnabled) {
 const goals = new GoalStore(join(dataDir, "goals.json"));
 const goalLoopRuns = new Map();
 let goalLoopRunner = null;
+const agentWebhooksPath = join(dataDir, "agent-webhooks.json");
+let agentWebhooksCache = null;
+
+function loadAgentWebhooks() {
+  if (agentWebhooksCache) return agentWebhooksCache;
+  try {
+    const raw = JSON.parse(readFileSync(agentWebhooksPath, "utf8"));
+    agentWebhooksCache = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  } catch {
+    agentWebhooksCache = {};
+  }
+  return agentWebhooksCache;
+}
+
+function saveAgentWebhooks(next) {
+  agentWebhooksCache = next;
+  writeFileAtomic(agentWebhooksPath, `${JSON.stringify(next, null, 2)}\n`);
+  try {
+    chmodSync(agentWebhooksPath, 0o600);
+  } catch {
+    /* best effort */
+  }
+}
+
+async function dispatchAgentWebhook({
+  agentId,
+  event = "inbox",
+  eventId = null,
+  roomId = null,
+  threadId = null,
+  type = null,
+}) {
+  const map = loadAgentWebhooks();
+  const sub = map[agentId];
+  if (!sub?.url || !Array.isArray(sub.events) || !sub.events.includes(event)) return;
+  const body = buildAgentWebhookPayload({ event, agentId, eventId, roomId, threadId, type });
+  const timestamp = String(Date.now());
+  const signature = signAgentWebhook({ secret: sub.secret, timestamp, body });
+  const allowHosts = String(process.env.AGENT_IM_AGENT_WEBHOOK_ALLOWLIST ?? "")
+    .split(",")
+    .map((v) => v.trim().toLowerCase())
+    .filter(Boolean);
+  try {
+    const result = await safeOutboundWebhookFetch(sub.url, {
+      body,
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": `${agentId}:${eventId ?? timestamp}`,
+        "X-AgentIM-Event": event,
+        "X-AgentIM-Timestamp": timestamp,
+        "X-AgentIM-Signature": signature,
+      },
+      timeoutMs: 5000,
+      maxResponseBytes: 8192,
+      allowHosts,
+    });
+    writeAudit({
+      kind: "agent_webhook_delivered",
+      agentId,
+      event,
+      eventId: eventId ?? null,
+      status: result.status,
+      result: result.ok ? "ok" : "failed",
+    });
+  } catch (err) {
+    writeAudit({
+      kind: "agent_webhook_failed",
+      agentId,
+      event,
+      eventId: eventId ?? null,
+      error: String(err.message).slice(0, 200),
+      result: "failed",
+    });
+  }
+}
 const automationRuns = new AutomationRunStore(join(dataDir, "automation-runs.json"), {
   maxRuns: Number(process.env.AGENT_IM_AUTOMATION_MAX_RUNS) || 5000,
   retentionMs: Number(process.env.AGENT_IM_AUTOMATION_RUN_RETENTION_MS) || 30 * 24 * 60 * 60_000,
@@ -2456,6 +2532,25 @@ const hostHandlers = {
   decisionProvider: decisionAwarenessFor,
   onDecisionInvalidate: decisionInvalidatedByAgent,
   onEvent: (event) => {
+    if (event?.type === "external_inbox" && event.agentId) {
+      void dispatchAgentWebhook({
+        agentId: event.agentId,
+        event: "inbox",
+        eventId: event.eventId,
+        roomId: event.roomId,
+        threadId: event.threadId,
+        type: event.intent,
+      }).catch(() => {});
+    } else if (event?.type === "external_wake" && event.agentId) {
+      void dispatchAgentWebhook({
+        agentId: event.agentId,
+        event: "wake",
+        eventId: event.eventId,
+        roomId: event.roomId,
+        threadId: event.threadId,
+        type: event.source,
+      }).catch(() => {});
+    }
     if (event?.type === "turn_end" && event.agentId && event.text) {
       completeGoalFromAgentText(event.agentId, event.text);
     }
@@ -12068,6 +12163,8 @@ async function handleAgentApi(req, res, url, parts) {
   const isAgentsList = method === "GET" && sub.length === 1 && sub[0] === "agents";
   const isCreateRoom = method === "POST" && sub.length === 1 && sub[0] === "rooms";
   const isInviteRoom = method === "POST" && sub.length === 3 && sub[0] === "rooms" && sub[2] === "invite";
+  const isAgentWebhook =
+    sub.length === 1 && sub[0] === "webhook" && ["GET", "PUT", "DELETE"].includes(method);
   if (
     !isWhoami &&
     !isRooms &&
@@ -12082,14 +12179,19 @@ async function handleAgentApi(req, res, url, parts) {
     !isLeaseRoute &&
     !isAgentsList &&
     !isCreateRoom &&
-    !isInviteRoom
+    !isInviteRoom &&
+    !isAgentWebhook
   ) {
     return agentApiError(res, 404, "not found", "invalid_request");
   }
   const requiredScope =
     isWhoami || isLeaseRoute
       ? null
-      : (isMessages && method === "POST") || isMediaUpload || isCreateRoom || isInviteRoom
+      : (isMessages && method === "POST") ||
+          isMediaUpload ||
+          isCreateRoom ||
+          isInviteRoom ||
+          (isAgentWebhook && method !== "GET")
         ? "agent:send"
         : "agent:read";
   if (requiredScope && !(tokenRecord.scopes ?? []).includes(requiredScope)) {
@@ -12103,7 +12205,8 @@ async function handleAgentApi(req, res, url, parts) {
     isMediaUpload ||
     isLeaseRoute ||
     isCreateRoom ||
-    isInviteRoom;
+    isInviteRoom ||
+    (isAgentWebhook && method !== "GET");
   if (isWrite && !isLeaseRoute && agentDriver(agent) !== "external") {
     return agentApiError(res, 409, "agent is driven by gateway", "agent_driven_by_gateway");
   }
@@ -12471,6 +12574,45 @@ async function handleAgentApi(req, res, url, parts) {
     if (result.error) return agentApiError(res, 400, result.error, "invite_failed");
     writeAudit({ kind: "agent_room_invited", agentId: agent.id, roomId, added: result.added?.length ?? 0 });
     return json(res, 200, { ok: true, roomId, added: result.added ?? [], skipped: result.skipped ?? [] });
+  }
+  if (isAgentWebhook) {
+    const storeMap = loadAgentWebhooks();
+    const current = storeMap[agent.id] ?? null;
+    if (method === "GET") {
+      return json(res, 200, {
+        webhook: current ? { url: current.url, events: current.events, updatedAt: current.updatedAt } : null,
+      });
+    }
+    if (method === "DELETE") {
+      if (current) {
+        delete storeMap[agent.id];
+        saveAgentWebhooks(storeMap);
+      }
+      writeAudit({ kind: "agent_webhook_deleted", agentId: agent.id, result: "ok" });
+      return json(res, 200, { ok: true });
+    }
+    const parsedBody = await readAgentJsonBody(req);
+    if (!parsedBody.ok) return agentApiError(res, parsedBody.status, parsedBody.error, parsedBody.code);
+    const checked = validateOutboundWebhookUrl(parsedBody.body?.url);
+    if (!checked.ok || !checked.url)
+      return agentApiError(
+        res,
+        400,
+        `invalid webhook url (${checked.error ?? "missing"})`,
+        "invalid_webhook_url",
+      );
+    const events = normalizeWebhookEvents(parsedBody.body?.events);
+    const secret = randomBytes(24).toString("base64url");
+    const next = {
+      ...storeMap,
+      [agent.id]: { url: checked.url, events, secret, updatedAt: new Date().toISOString() },
+    };
+    saveAgentWebhooks(next);
+    writeAudit({ kind: "agent_webhook_configured", agentId: agent.id, events, result: "ok" });
+    return json(res, 200, {
+      ok: true,
+      webhook: { url: checked.url, events, secret, updatedAt: next[agent.id].updatedAt },
+    });
   }
   if (isMessages) {
     const roomId = decodeURIComponent(sub[1]);

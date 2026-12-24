@@ -3804,6 +3804,7 @@ export class Gateway {
     }
     this.#scheduleSave();
     this.audit.write({ kind: "external_wake", agentId, roomId: rid, threadId: tid, eventId: id, source });
+    this.onEvent?.({ type: "external_wake", agentId, roomId: rid, threadId: tid, eventId: id, source });
     return { woken: true, eventId: id, record: { ...record } };
   }
 
@@ -3959,6 +3960,14 @@ export class Gateway {
     if (this.engine.agents.get(agentId)?.driver === "external") {
       // External driver owns turns; gateway only records wakes in the durable inbox.
       this.#setInboxStatus(agentId, trigger.id, "pending", "external_driver");
+      this.onEvent?.({
+        type: "external_inbox",
+        agentId,
+        roomId,
+        threadId,
+        eventId: trigger.id,
+        intent: trigger.intent ?? null,
+      });
       return;
     }
     if (!this.runtimes.get(agentId)) {

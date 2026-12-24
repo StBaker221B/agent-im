@@ -248,7 +248,9 @@ export async function safeOutboundWebhookFetch(
   const result = await transportImpl(target, {
     body: String(body ?? ""),
     headers: Object.fromEntries(
-      Object.entries(headers ?? {}).filter(([key]) => ["Idempotency-Key"].includes(key)),
+      Object.entries(headers ?? {}).filter(
+        ([key]) => ["Idempotency-Key"].includes(key) || /^X-AgentIM-/i.test(String(key)),
+      ),
     ),
     timeoutMs: Math.max(250, Number(timeoutMs) || 5000),
     maxResponseBytes: Math.max(1024, Number(maxResponseBytes) || 65_536),

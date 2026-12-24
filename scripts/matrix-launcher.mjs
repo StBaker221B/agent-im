@@ -22,7 +22,12 @@ const rootfs = join(root, "runtime", "tuwunel-rootfs.tar.gz");
 const federationHelper = join(root, "scripts", "federation-wsl.mjs");
 const bundledOpenssl = join(root, "runtime", "openssl", "openssl.exe");
 const federationConfig = join(dataDir, "federation", "tuwunel.toml");
-const wslDir = join(root, "wsl");
+const legacyWslDir = join(root, "wsl");
+const dataWslDir = join(dataDir, "tuwunel-wsl");
+const wslDir =
+  existsSync(join(dataWslDir, "ext4.vhdx")) || !existsSync(join(legacyWslDir, "ext4.vhdx"))
+    ? dataWslDir
+    : legacyWslDir;
 const wslExe = join(process.env.SystemRoot || "C:\\Windows", "System32", "wsl.exe");
 const launcherRuntimePath = join(dataDir, "launcher-runtime.json");
 

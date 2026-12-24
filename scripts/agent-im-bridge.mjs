@@ -11,11 +11,15 @@
 //     node scripts/agent-im-bridge.mjs --runtime codex [--cwd dir] [--max-events N]
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { agentApiCall, loadClientConfig } from "./agent-im-client.mjs";
 
 function parseBridgeArgs(args) {
   const values = new Set(["runtime", "command", "cwd", "max-events", "timeout", "poll-timeout"]);
-  const flags = new Set(["once", "quiet"]);
+  const flags = new Set(["once", "quiet", "no-session"]);
   const out = {};
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
@@ -212,6 +216,47 @@ async function buildRoomPrompt(config, event, me) {
   return `你是 Agent IM 外部 Agent ${me?.agent?.id ?? ""}，正在参与一个群聊。以下是最近对话：\n${lines.join("\n")}${triggerLine}\n\n请以你自己的身份回复当前触发消息。只输出要发送到房间的回复正文，不要输出思考过程或代码块标记。`;
 }
 
+function sessionFilePath(agentId) {
+  const dir = process.env.AGENT_IM_BRIDGE_STATE_DIR || join(tmpdir(), "agent-im-bridge");
+  mkdirSync(dir, { recursive: true });
+  const key = createHash("sha256")
+    .update(String(agentId || "unknown"))
+    .digest("hex")
+    .slice(0, 24);
+  return join(dir, `session-${key}.json`);
+}
+
+function loadSessionHistory(filePath) {
+  try {
+    if (!existsSync(filePath)) return [];
+    const raw = JSON.parse(readFileSync(filePath, "utf8"));
+    return Array.isArray(raw?.turns) ? raw.turns.slice(-8) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSessionHistory(filePath, turns) {
+  try {
+    writeFileSync(filePath, JSON.stringify({ version: 1, turns: turns.slice(-8) }, null, 2) + "\n");
+    try {
+      chmodSync(filePath, 0o600);
+    } catch {
+      /* best effort */
+    }
+  } catch {
+    // session history is best effort
+  }
+}
+
+function withSessionContext(prompt, turns) {
+  if (!turns.length) return prompt;
+  const lines = turns.map(
+    (t) => `用户/事件: ${String(t.prompt ?? "").slice(0, 500)}\n回复: ${String(t.reply ?? "").slice(0, 500)}`,
+  );
+  return `以下是本 Agent 之前的对话摘要（用于保持上下文连续）：\n${lines.join("\n---\n")}\n\n${prompt}`;
+}
+
 async function main() {
   const loaded = loadClientConfig(process.argv.slice(2));
   const opts = parseBridgeArgs(loaded.args);
@@ -254,7 +299,10 @@ async function main() {
       const eventId = String(event.eventId ?? "");
       try {
         if (!eventId) continue;
-        const prompt = await buildRoomPrompt(loaded, event, who);
+        const basePrompt = await buildRoomPrompt(loaded, event, who);
+        const sessionPath = sessionFilePath(who?.agent?.id ?? "agent");
+        const sessionTurns = opts["no-session"] ? [] : loadSessionHistory(sessionPath);
+        const prompt = withSessionContext(basePrompt, sessionTurns);
         const { stdout } = await runCommand(spec.command, spec.args, {
           cwd: opts.cwd || process.cwd(),
           input: prompt,
@@ -262,6 +310,9 @@ async function main() {
           shell: spec.shell,
         });
         const reply = extractRuntimeReply(spec.parseAs, stdout);
+        if (!opts["no-session"] && reply) {
+          saveSessionHistory(sessionPath, [...sessionTurns, { prompt: basePrompt, reply, at: Date.now() }]);
+        }
         if (reply) {
           await agentApiCall(loaded, `/rooms/${encodeURIComponent(event.roomId)}/messages`, {
             method: "POST",

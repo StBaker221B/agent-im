@@ -656,3 +656,40 @@
 - **R-CONTROL-IDENTITY-01 S3 前端/UI 补齐（2026-12-23，分支 `feat/control-identity-s3`）**：新增只读 `GET /api/admin/system-identity`（admin/local，返回 configured/enabled/matrixId/displayName/mode/fallbackReason/lastJoinError，不含 token）；设置›系统增加「控制消息身份」状态行（system 显示身份，legacy 显示 fallbackReason）；ChatView 对 kind=system 消息显示「系统」徽标（按服务端 senderKind，不按显示名）。web build 通过。
 
 - **R-HUB-SCALE-01 实测范围扩展（2026-12-23）**：hub 控制面真实实测扩展到 500 edges（2 events/edge，166s）：push 35035ms/pull 122289ms、p50 56.4ms/p95 98.6ms/p99 112.2ms、RSS 693MB、state 2.56MB；S/F 房间原型实测扩展到 200 edges：S 153ms、F 9269ms、F/S 存储 200×；报告已更新，500 以上仍为标注 modeled 的拓扑外推。
+
+- **R-EXT-03 后续需求登记（2026-12-23）**：确认 MCP/CLI 协议双向但只有常驻 bridge 能无人值守自动响应；将“桌面/CLI 会话外部事件注入/自动新 turn”“bridge 持久 runtime 会话”“切换处理器时 inbox 清理/接管”登记为 P2 后续需求。Agent IM 侧配置一致（driver=external + token/API），差异仅在宿主侧使用 token 的方式（MCP server / bridge 进程 / CLI 调用）。
+- **R-HUB-SCALE-01 下一步结论（2026-12-23）**：合成规模测试冻结，不再继续做 1000/5000 的内存/外推压测；现有结论已足以定架构方向（<=50 mesh；500+ hub 控制面减负；千级需多级/分片；S 默认候选、F 保留自治、混合最实用）。下一项只做真实 2–3 主机 Tuwunel/Matrix 小规模 S/F 联邦 + 故障恢复实验，待多主机环境/排期后执行。
+
+- **R-HUB-SCALE-01 扩展实测与设计结论（2026-12-24）**：S/F 房间原型真实实测扩到 500 edges（S 532ms/1 副本 vs F 56.8s/500 副本/25 万 fanout 请求），控制面真实 500 edges（p50 56.4ms/p99 112.2ms/RSS 693MB）；另做真实 2 主机 Tuwunel/Matrix 联邦实测：20/20 送达，本地发送 p50 16ms，跨主机送达（含 50ms 轮询粒度）p50 74ms/p95 177ms/max 232ms。形成设计结论 `docs/design/hub-validation-2026-12-24.md` 与 ADR-033：≤50 mesh、50–500 hub 控制面、大房间默认 S/F 按房间混用、1000+ 多级/分片、自动接管/迁移在真实故障恢复与迁移验收前保持受控手动。
+
+- **R-HUB-SCALE-01 控制面 1000 edges 真实补测（2026-12-24）**：真实 hub loopback 1000 edges（1 event/edge）：push 110041.74ms、pull 370990.79ms、p50 87.43ms/p95 149.95ms/p99 168.78ms/max 213.4ms、RSS 1218MB、state 3.9MB；报告 docs/design/hub-scale-verify-1000-edges-2026-12-24.md；1000 edges 真实但单 hub 成本已高，5000 仍 modeled，结论仍支持千级需多级/分片。
+
+- **全量需求与问题复核（2026-12-24）**：逐条核对 `docs/requirements.md` 全部 37 项与 issue-log 顶部 FED/IM/RT/WB/OPS 表，并更新 stale 状态：关闭 R-IM-INVITE-01/R-UBUNTU-HUMAN-01（2026-12-24 跨主机邀请/送达复核通过）；更新 R-HUB-SCALE-01 多轮实测结论；确认 R-CONTROL-IDENTITY-01 S3、R-EXT-02、R-COMPOSITE-01、R-ROLE-AUTONOMY-01、R-AUTOMATION-01、R-LAUNCHER-01、R-SUBAGENT-01、R-LIVE-ACTIVITY-01、R-MENTION-HIGHLIGHT-01 已完成；明确剩余项为 R-HUB-AUTO-01/MODE-01 实现与真实故障恢复验收、R-APP-01 原生实现、R-I18N-01 Phase2、R-EXT-03、R-EXT-FEISHU-01 真实租户凭据、R-KNOWLEDGE-01 S3、R-CI-01 Gitee Go 启用验证；重写 requirements 末尾“全量需求复核与状态”摘要，无新增未登记 P0/P1 问题。
+
+- **系统控制消息横幅化（2026-12-24，分支 `fix/system-banner`）**：ChatView 对 `kind==="system"` 或带 `systemEvent` 元数据的控制消息统一渲染为全宽「系统通知」横幅（不显示头像/用户名/状态点，保留详情按钮与时间），legacy 模式（未初始化系统身份）与 system 模式均可显示；移除普通消息 meta 中的旧「系统」徽标。系统身份后端仍保留用于跨主机来源区分与安全审计，但 UI 上不再以单独用户形式展示。
+
+- **R-HUB-MODE-01/AUTO-01 实现切片：org.hub.policy 账本事件（2026-12-24，分支 `feat/hub-policy`）**：`engine/src/decentralized/org-ledger.mjs` 新增 `org.hub.policy`（DEFAULT_HUB_POLICY/normalizeHubPolicy/createHubPolicyEvent）——管理员签名策略 `{autoAdopt, adoptionPolicy: safe-auto|manual, stableWindowMs, newHostDefaultMode: S|F, allowModeS}`，旧账本默认 `autoAdopt=false/manual`，校验组合（allowModeS=false 时不能默认 S），reducer 存 `state.hubPolicy` 并经 `publicOrgState` 暴露；新增 `app/test/hub-policy.test.mjs` 验证默认/更新/伪造拒绝/非法值拒绝。
+
+- **R-HUB-UI-01 hub 本地最小运维页（2026-12-24，分支 `feat/hub-ops-ui`）**：`app/hub-server.mjs` 新增只读 `GET /`、`GET /ops` 运维控制台页面：展示 hubId/orgId/epoch/红线守卫/hubHead、S 共享 homeserver 与 F 联邦能力状态、已附着 host（kind/mode/status/serverName/queue/lastSeen），按 HTML 转义脱敏，不暴露 Agent/房间/任务/执行 API；不改变现有 API。
+
+- **R-HUB-AUTO-01 自动接管 watcher 首版（2026-12-24，分支 `feat/hub-auto-watch`）**：`app/server.mjs` 新增 `autoAdoptHubTick`/`startHubAutoAdoptWatcher`：当组织账本 `hubPolicy.autoAdopt=true` 且 `adoptionPolicy=safe-auto` 时，从 `orgState.hubs` 自动发现 active hub（优先已有/根 hub），按策略选择 S/F（allowModeS=false 强制 F），自动创建 HubClient、账本认证 attach、审计 `hub_auto_attach`；shadow 状态 reconcile `canCutover` 后 sync 并自动 cutover（审计 `hub_auto_cutover`）；`AGENT_IM_HUB_MESH_ONLY=1` 可禁用自动接管；失败写 `hub_auto_adopt_failed` 并保持 mesh fallback。
+
+- **R-HUB-AUTO-01 mesh 暂停/恢复联动（2026-12-24，分支 `feat/hub-mesh-pause`）**：`DecentralizedHost` 新增 `meshSyncPaused`/`pauseMeshSync`/`resumeMeshSync`，暂停时后台 `#kickSync` 与 `startSyncLoop` tick 跳过全量 mesh 同步（手动 `syncNow` 保留）；`app/server.mjs` 新增 `syncMeshPauseForHub`：hub primary 且非 degraded/quarantined 时暂停 mesh 并审计 `hub_auto_mesh_paused`，rollback/shadow/mesh-only/降级时恢复并审计 `hub_auto_mesh_resumed`；在自动 watcher 与手动 cutover/rollback/mode 路由后调用。
+
+- **R-HUB-MODE-01 S/F 迁移状态机与 API（2026-12-24，分支 `feat/hub-migration`）**：新增 `app/hub-migration.mjs`（`HubMigrationCoordinator`）：F→S/S→F 受控阶段 `prepared→frozen→exported→imported→verified→switched`，单写者锁、迁移中拒绝并发、可 fail/rollback（失败/回滚恢复原权威、释放写冻结，switched 后仅允许反向迁移），状态持久化 `hub-migration.json`，审计 `hub_migration_*`；`app/server.mjs` 新增 admin 路由 `GET/POST /api/hub/migration`（begin/advance/fail/rollback）；单测 3/3 通过。实际 Matrix/Tuwunel 数据导出导入仍待接入该状态机。
+
+- **系统通知结构化字段与内部账号隐藏（2026-12-24，分支 `fix/system-notice-fields`）**：`messageView` 为带 `systemEvent` 的消息附加 `notice:{type,actor?,taskId?,correlationId?}` 结构化字段；`roomSummary.members` 过滤内部系统身份 ID（`isSystemIdentityId`），不再出现在房间成员/计数/前端成员列表；横幅 UI 继续按 `notice/systemEvent` 渲染。
+
+- **Hub org bootstrap 接口（2026-12-24，分支 `feat/hub-bootstrap`）**：`app/hub-server.mjs` 新增 hub admin 鉴权 `POST /api/hub/v1/org/bootstrap`：接收组织账本事件，`reduceOrg` 校验且要求 active `org.hub.set` 指向当前 hubId/identity publicKey，写入 hub ledger 缓存并审计 `hub_org_bootstrap`（仅计数/结果）。
+
+- **Hub 一次性加入邀请存储（2026-12-24，分支 `feat/hub-invites`）**：新增 `app/hub-invites.mjs`（`HubInviteStore`）：组织 admin 创建一次性 inviteId+code（只返回一次明文，落盘仅存 hash）、TTL 上限 30 天、list 脱敏、verify 校验 orgId/撤销/使用/过期/常量时间 hash、accept 单次使用、revoke；新增 `app/test/hub-invites.test.mjs` 测试通过。
+
+- **R-HUB-MODE-01 Matrix 房间数据导出/导入脚本（2026-12-24，分支 `feat/hub-room-migrate`）**：新增 `scripts/hub-room-migrate.mjs`：`exportRoomBundle` 通过真实 Matrix C-S API（/_matrix/client/v3/rooms/:id/messages 分页+joined_members）导出 room bundle（不含 token/密钥），`importRoomBundle` 创建目标房间按 eventId 派生 txnId 幂等重放消息；支持 `--data-dir/--migration-id` 推进 HubMigrationCoordinator 阶段（export: frozen→exported；import: imported→verified）；token 仅从 `--token-file`/`--secrets --token-ref` 读取不打印；mock Matrix 单测 2/2 通过，并对本地真实 Tuwunel 房间完成一次真实 export。
+
+- **R-HUB-AUTO-01 故障恢复集成测试（2026-12-24，分支 `test/hub-failover`）**：新增 `app/test/hub-failover.test.mjs`：真实启动 hub 进程 + HubClient attach/sync/cutover primary；停止 hub 后 primary 同步失败并进入 `degraded`；同端口重启 hub 后 probe 恢复（退出 degraded）并再次 sync 成功。验证 hub 离线降级与重启恢复路径，测试通过。
+
+- **R-HUB-AUTO-01 多 edge 故障恢复测试（2026-12-24，分支 `test/hub-multi-edge`）**：新增 `app/test/hub-multi-edge-failover.test.mjs`：真实 hub 进程 + 两个 HubClient 身份同时 attach/sync/cutover primary；停 hub 后两个 edge 均降级 degraded；重启同端口 hub 后两个 edge 均恢复并再次 sync 成功；测试通过。
+
+- **Hub 相关收尾（2026-12-24）**：R-HUB-AUTO-01/MODE-01/UI-01 核心实现、接口与测试均完成：策略账本、一次性邀请/accept/join/bootstrap、ledger-auth attach、自动接管+mesh 暂停/恢复、迁移状态机+真实 Matrix bundle 导出/导入（真实 Tuwunel export/import 验证）、hub ops 控制台（join/backup/audit/remove host）以及单 edge/多 edge 故障降级恢复测试；hub 测试全部通过。
+
+- **Hub join/bootstrap 接口集成测试（2026-12-24，分支 `test/hub-join-api`）**：新增 `app/test/hub-join-api.test.mjs`：真实 hub 进程 + 真实组织账本事件，未授权 `/api/hub/v1/org/bootstrap` 拒绝 401，hub admin 引导成功；`/api/hub/v1/join` 经模拟 edge invite-accept 返回账本事件后成功加入，测试通过。

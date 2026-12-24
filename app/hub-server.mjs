@@ -650,28 +650,63 @@ export async function runHubServer({
       sendJson(res, 200, attachPayload(existingHost, attachId, { reused: true }));
       return;
     }
-    const inviteId = validateInviteId(body.inviteId);
-    const code = validateInviteCode(body.code);
-    if (!inviteId || !code) {
-      failAttach(403, "invalid or missing invite", "invite_invalid", { hostId, orgId });
-      return;
-    }
-    const invite = state.state.invites[inviteId] ?? null;
-    if (
-      !invite ||
-      invite.orgId !== state.orgId ||
-      !inviteCodeMatches(invite.codeHash, { orgId: state.orgId, inviteId, code })
-    ) {
-      failAttach(403, "invalid or missing invite", "invite_invalid", { hostId, orgId, inviteId });
-      return;
-    }
-    if (invite.usedAt) {
-      failAttach(409, "invite already used", "invite_used", { hostId, orgId, inviteId });
-      return;
-    }
-    if (Number(invite.expiresAt) <= Date.now()) {
-      failAttach(403, "invite expired", "invite_expired", { hostId, orgId, inviteId });
-      return;
+    const ledgerAuth = !body.inviteId && !body.code;
+    let inviteId = null;
+    let invite;
+    if (ledgerAuth) {
+      const ledger = deriveOrgState();
+      const hubRecord = ledger?.hubs?.[state.hubId] ?? null;
+      const ledgerHost = ledger?.hosts?.[hostId] ?? null;
+      if (!ledger || !hubRecord || hubRecord.status !== "active") {
+        failAttach(403, "hub is not active in organization ledger", "hub_not_registered", { hostId, orgId });
+        return;
+      }
+      if (String(hubRecord.publicKey ?? "").trim() !== String(identity.publicKey ?? "").trim()) {
+        failAttach(403, "hub public key does not match organization ledger", "hub_identity_mismatch", {
+          hostId,
+          orgId,
+        });
+        return;
+      }
+      if (
+        !ledgerHost ||
+        ledgerHost.status !== "active" ||
+        String(ledgerHost.publicKey ?? "").trim() !== String(publicKey).trim()
+      ) {
+        failAttach(403, "host is not active in organization ledger", "host_not_active", { hostId, orgId });
+        return;
+      }
+      invite = {
+        inviteId: null,
+        orgId: state.orgId,
+        certFingerprint: null,
+        serverName: null,
+        inviteePublicKey: null,
+      };
+    } else {
+      inviteId = validateInviteId(body.inviteId);
+      const code = validateInviteCode(body.code);
+      if (!inviteId || !code) {
+        failAttach(403, "invalid or missing invite", "invite_invalid", { hostId, orgId });
+        return;
+      }
+      invite = state.state.invites[inviteId] ?? null;
+      if (
+        !invite ||
+        invite.orgId !== state.orgId ||
+        !inviteCodeMatches(invite.codeHash, { orgId: state.orgId, inviteId, code })
+      ) {
+        failAttach(403, "invalid or missing invite", "invite_invalid", { hostId, orgId, inviteId });
+        return;
+      }
+      if (invite.usedAt) {
+        failAttach(409, "invite already used", "invite_used", { hostId, orgId, inviteId });
+        return;
+      }
+      if (Number(invite.expiresAt) <= Date.now()) {
+        failAttach(403, "invite expired", "invite_expired", { hostId, orgId, inviteId });
+        return;
+      }
     }
     if (invite.inviteePublicKey) {
       const providedInvitee = body.invitee?.publicKey ?? body.masterPublicKey ?? null;
@@ -777,6 +812,10 @@ export async function runHubServer({
       });
       return;
     }
+    if (ledgerAuth && modeRaw === "S" && deriveOrgState()?.hubPolicy?.allowModeS === false) {
+      failAttach(403, "mode S is disabled by organization policy", "mode_s_forbidden", { hostId, orgId });
+      return;
+    }
     const now = Date.now();
     const host = {
       hostId,
@@ -799,7 +838,7 @@ export async function runHubServer({
       updatedAt: now,
       lastSeenAt: null,
     };
-    const attached = state.attachHost({ invite, host, attachId, paramsDigest });
+    const attached = state.attachHost({ invite: ledgerAuth ? null : invite, host, attachId, paramsDigest });
     if (rejoining) {
       writeAudit({ kind: "host_rejoin", hostId, serverName, inviteId, result: "ok" });
     }
@@ -810,6 +849,7 @@ export async function runHubServer({
       mode: modeRaw,
       hostKind: kind,
       inviteId,
+      auth: ledgerAuth ? "ledger" : "invite",
       result: "ok",
     });
     sendJson(res, 200, attachPayload(attached ?? host, attachId));
@@ -1662,8 +1702,245 @@ export async function runHubServer({
         sendJson(res, 200, infoView());
         return;
       }
+      if ((path === "/" || path === "/ops") && method === "GET") {
+        const info = infoView();
+        const hosts = Object.values(state.state.hosts ?? {}).map((host) => ({
+          hostId: host.hostId,
+          kind: host.kind ?? "edge",
+          mode: host.mode ?? null,
+          status: host.status ?? "unknown",
+          serverName: host.serverName ?? null,
+          endpoint: host.endpoint ?? null,
+          lastSeenAt: host.lastSeenAt ?? null,
+          queue: state.queueDepth(host.hostId),
+        }));
+        const esc = (value) =>
+          String(value ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;");
+        const capabilities = info.capabilities ?? {};
+        const html = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent IM Hub Ops</title><style>body{font-family:system-ui,sans-serif;margin:24px;background:#0f1419;color:#e6edf3}h1{font-size:20px}table{border-collapse:collapse;width:100%;margin-top:12px}td,th{border:1px solid #30363d;padding:6px 8px;text-align:left;font-size:13px}code{color:#9ecbff}.muted{color:#8b949e}.card{border:1px solid #30363d;border-radius:8px;padding:12px 16px;margin:12px 0}</style></head><body>
+<h1>Agent IM Hub 运维控制台</h1>
+<p class="muted">只读最小运维页：不提供 Agent/房间/任务/执行 API。</p>
+<div class="card"><div>hubId: <code>${esc(state.hubId)}</code> · orgId: <code>${esc(state.orgId)}</code> · epoch: <code>${esc(state.epoch)}</code></div>
+<div>角色: <code>hub</code> · 红线守卫: <code>${esc(redline)}</code> · hubHead: <code>${esc(info.hubHead ?? "—")}</code></div>
+<div>S 共享 homeserver 能力: <code>${capabilities.modeS ? "enabled" : "disabled"}</code> (${esc(config.homeserver ?? "not configured")}) · F 联邦能力: <code>${capabilities.modeF ? "enabled" : "disabled"}</code></div></div>
+<h2>已附着 Host (${hosts.length})</h2>
+<table><thead><tr><th>hostId</th><th>kind</th><th>mode</th><th>status</th><th>serverName</th><th>queue</th><th>lastSeen</th><th>操作</th></tr></thead><tbody>${hosts.map((h) => `<tr><td>${esc(h.hostId)}</td><td>${esc(h.kind)}</td><td>${esc(h.mode)}</td><td>${esc(h.status)}</td><td>${esc(h.serverName)}</td><td>${esc(h.queue?.pending ?? 0)}</td><td>${h.lastSeenAt ? new Date(h.lastSeenAt).toISOString() : "—"}</td><td>${h.status === "active" ? `<button type="button" onclick="removeHost('${esc(h.hostId)}')">移除</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="8" class="muted">暂无</td></tr>'}</tbody></table>
+<h2>运维操作</h2>
+<div class="card"><input id="admin-token" placeholder="hub admin token" type="password" size="36"> <button type="button" id="btn-backup">下载备份</button> <button type="button" id="btn-audit">导出审计</button> <span id="ops-result" class="muted"></span><pre id="ops-output" class="muted" style="max-height:220px;overflow:auto"></pre></div>
+<h2>同意加入组织</h2>
+<div class="card"><p class="muted">粘贴邀请方 edge 地址、一次性 inviteId 与 code（不落盘、不写入 localStorage）。</p>
+<form id="join-form"><input id="join-edge" placeholder="edge endpoint 例如 http://host:8790" size="38"> <input id="join-id" placeholder="inviteId"> <input id="join-code" placeholder="code" type="password"> <input id="join-token" placeholder="hub admin token" type="password"> <button type="submit">同意加入</button></form><pre id="join-result" class="muted"></pre></div>
+<p class="muted">数据源: /api/hub/v1/info、hub-state；刷新页面更新。备份请使用 /api/hub/v1/backup（需 hub admin token）。</p>
+<script>
+async function hubAdminFetch(path, init = {}) {
+  const token = document.getElementById("admin-token").value || document.getElementById("join-token").value;
+  return fetch(path, { ...init, headers: { ...(init.headers || {}), Authorization: "Bearer " + token } });
+}
+async function removeHost(hostId) {
+  if (!confirm("移除 host " + hostId + "？")) return;
+  const res = await hubAdminFetch("/api/hub/v1/hosts/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hostId }) });
+  document.getElementById("ops-result").textContent = res.ok ? "已移除 " + hostId : "移除失败 " + res.status;
+}
+document.getElementById("btn-backup").addEventListener("click", async () => {
+  const res = await hubAdminFetch("/api/hub/v1/backup");
+  document.getElementById("ops-result").textContent = res.ok ? "备份已下载" : "备份失败 " + res.status;
+  if (res.ok) {
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = "hub-backup.json"; a.click();
+  }
+});
+document.getElementById("btn-audit").addEventListener("click", async () => {
+  const res = await hubAdminFetch("/api/hub/v1/audit/export?limit=200");
+  const text = await res.text();
+  document.getElementById("ops-result").textContent = res.ok ? "审计已导出" : "审计失败 " + res.status;
+  document.getElementById("ops-output").textContent = text.slice(0, 20000);
+});
+document.getElementById("join-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const out = document.getElementById("join-result");
+  out.textContent = "提交中…";
+  try {
+    const res = await fetch("/api/hub/v1/join", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + document.getElementById("join-token").value },
+      body: JSON.stringify({
+        edgeEndpoint: document.getElementById("join-edge").value.trim(),
+        inviteId: document.getElementById("join-id").value.trim(),
+        code: document.getElementById("join-code").value,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    out.textContent = res.ok ? "已加入: " + (data.orgName || data.orgId || "") + " (accepted=" + data.accepted + ")" : "失败: " + (data.code || res.status);
+  } catch (err) {
+    out.textContent = "失败: " + err.message;
+  }
+});
+</script>
+</body></html>`;
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(html);
+        return;
+      }
       if (path === "/api/hub/v1/invite" && method === "POST") {
         await handleInvite(req, res);
+        return;
+      }
+      if (path === "/api/hub/v1/join" && method === "POST") {
+        if (!adminAllowed(req)) {
+          deny(res, 401, "hub admin authorization required", "hub_admin_required", "hub_invite_denied");
+          return;
+        }
+        const parsed = await readJsonBody(req, res);
+        if (!parsed) return;
+        const { body } = parsed;
+        const edgeEndpoint = String(body?.edgeEndpoint ?? "").replace(/\/+$/, "");
+        const inviteId = String(body?.inviteId ?? "").trim();
+        const code = String(body?.code ?? "");
+        if (!/^https?:\/\/[^\s]{1,400}$/i.test(edgeEndpoint) || !inviteId || !code) {
+          deny(res, 400, "invalid hub join request", "invalid_hub_join", "hub_invite_denied");
+          return;
+        }
+        const resJoin = await fetch(`${edgeEndpoint}/api/hub/invite-accept`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            inviteId,
+            code,
+            orgId: state.orgId,
+            hub: {
+              hubId: state.hubId,
+              publicKey: identity.publicKey,
+              endpoint: config.endpoint,
+              tlsCertFingerprint: config.certFingerprint ?? null,
+              matrixServerName: config.serverName ?? null,
+            },
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const joined = await resJoin.json().catch(() => null);
+        if (!resJoin.ok || !joined?.ok || !Array.isArray(joined.events)) {
+          deny(
+            res,
+            403,
+            "hub join was rejected by organization",
+            joined?.code ?? "hub_join_denied",
+            "hub_invite_denied",
+            {
+              orgId: state.orgId,
+              inviteId: safeAuditString(inviteId),
+            },
+          );
+          return;
+        }
+        let reduced;
+        try {
+          reduced = reduceOrg(joined.events);
+        } catch {
+          deny(res, 400, "invalid organization ledger events", "invalid_org_event", "hub_invite_denied");
+          return;
+        }
+        const hubRecord = reduced?.hubs?.[state.hubId] ?? null;
+        if (
+          !hubRecord ||
+          hubRecord.status !== "active" ||
+          String(hubRecord.publicKey ?? "").trim() !== String(identity.publicKey).trim()
+        ) {
+          deny(
+            res,
+            403,
+            "organization ledger does not authorize this hub",
+            "hub_not_registered",
+            "hub_invite_denied",
+          );
+          return;
+        }
+        const pushed = state.pushEvents({ hostId: "org-join", stream: "ledger", events: joined.events });
+        writeAudit({
+          kind: "hub_org_joined",
+          orgId: state.orgId,
+          hubId: state.hubId,
+          accepted: pushed.accepted.length,
+          result: "ok",
+        });
+        sendJson(res, 200, {
+          ok: true,
+          orgId: state.orgId,
+          orgName: joined.orgName ?? reduced.name ?? "",
+          hubRegistryEpoch: Number(reduced.hubRegistryEpoch ?? 0),
+          accepted: pushed.accepted.length,
+          duplicates: pushed.duplicates.length,
+        });
+        return;
+      }
+      if (path === "/api/hub/v1/org/bootstrap" && method === "POST") {
+        if (!adminAllowed(req)) {
+          deny(res, 401, "hub admin authorization required", "hub_admin_required", "hub_invite_denied");
+          return;
+        }
+        const parsed = await readJsonBody(req, res);
+        if (!parsed) return;
+        const { body } = parsed;
+        const orgId = String(body?.orgId ?? state.orgId).trim();
+        const events = Array.isArray(body?.events) ? body.events : [];
+        if (orgId !== state.orgId || !events.length || events.length > config.maxQueueEvents) {
+          deny(res, 400, "invalid org bootstrap payload", "invalid_org_bootstrap", "hub_invite_denied", {
+            orgId,
+          });
+          return;
+        }
+        let reduced;
+        try {
+          reduced = reduceOrg(events);
+        } catch {
+          deny(res, 400, "invalid organization ledger events", "invalid_org_event", "hub_invite_denied", {
+            orgId,
+          });
+          return;
+        }
+        const hubRecord = reduced?.hubs?.[state.hubId] ?? null;
+        if (
+          !reduced ||
+          reduced.orgId !== state.orgId ||
+          !hubRecord ||
+          hubRecord.status !== "active" ||
+          String(hubRecord.publicKey ?? "").trim() !== String(identity.publicKey ?? "").trim()
+        ) {
+          deny(
+            res,
+            403,
+            "organization ledger does not authorize this hub",
+            "hub_not_registered",
+            "hub_invite_denied",
+            {
+              orgId,
+            },
+          );
+          return;
+        }
+        const pushed = state.pushEvents({ hostId: "org-bootstrap", stream: "ledger", events });
+        writeAudit({
+          kind: "hub_org_bootstrap",
+          orgId,
+          hubRegistryEpoch: Number(reduced.hubRegistryEpoch ?? 0),
+          accepted: pushed.accepted.length,
+          duplicates: pushed.duplicates.length,
+          rejected: pushed.rejected.length,
+          result: "ok",
+        });
+        sendJson(res, 200, {
+          ok: true,
+          orgId,
+          hubId: state.hubId,
+          hubRegistryEpoch: Number(reduced.hubRegistryEpoch ?? 0),
+          accepted: pushed.accepted,
+          duplicates: pushed.duplicates,
+          rejected: pushed.rejected,
+        });
         return;
       }
       if (path === "/api/hub/v1/attach" && method === "POST") {

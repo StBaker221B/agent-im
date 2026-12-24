@@ -312,3 +312,8 @@
 - 指标：控制面与房间消息 p50/p95/p99 延迟、吞吐、每 node 发送/接收字节与连接数、hub/db CPU、RSS、磁盘增长、队列深度/背压、错误/重试、hub 离线/恢复、S/F 最小切换或重建耗时、运维行动数。
 - 判定门槛：若 hub 相对 mesh 在目标规模无显著延迟/带宽/资源收益，或 hub 瓶颈/单点成本超过收益，则记录反作用并停止完整实现；若有明确收益，记录最佳适用规模与默认模式，再启动 R-HUB-MODE-01/AUTO-01 完整实现。
 - 已有初步基线（2026-12-23，`node scripts/hub-loadtest.mjs`，回环、20 events/edge、仅控制面）：10 edges push 270ms/pull 709ms/p50 17.6ms/p95 27.4ms/RSS 102MB；20 edges push 608ms/pull 1833ms/p50 23.3ms/p95 33.5ms/RSS 143MB；50 edges push 2564ms/pull 7758ms/p50 34.9ms/p95 70.6ms/RSS 219MB。注意：不含 Matrix 房间消息/联邦、不是 S vs F 对比、非最终结论。
+
+
+## 12. 验证结论与落地约束（2026-12-24）
+
+详见 `docs/design/hub-validation-2026-12-24.md`：控制面真实 10–500 edges、S/F 房间原型真实 10–200/500 edges、真实 Tuwunel 两主机联邦 20/20 送达；结论：≤50 mesh、50–500 hub 控制面、大规模默认 S/F 按房间混用、1000+ 需多级/分片；自动接管/迁移在真实故障恢复与迁移验收前保持手动/受控。

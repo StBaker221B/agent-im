@@ -81,6 +81,9 @@ import { AgentTokenStore } from "./agent-tokens.mjs";
 import { parseAgentImRole } from "./hub-role.mjs";
 import { runHubServer } from "./hub-server.mjs";
 import { HubClient, hubClientConfigFromEnv } from "./hub-client.mjs";
+import { HubMigrationCoordinator } from "./hub-migration.mjs";
+import { HubInviteStore } from "./hub-invites.mjs";
+import { createHubSetEvent } from "../engine/src/decentralized/org-ledger.mjs";
 import {
   hubSettingsLinkChanged,
   loadHubSettings,
@@ -1315,6 +1318,8 @@ function withActorLine(text, actor, label = "发起人") {
 
 let orgHost = null;
 let hubClient = null;
+let hubMigration = null;
+let hubInviteStore = null;
 let hubClientSettings = null;
 let hubClientError = null;
 let lastRemoteSystemIds = new Set();
@@ -3170,7 +3175,7 @@ function mentionIdsIn(text, room) {
     localpartOf: localpart,
     displayNameOf: mentionDisplayName,
     agentOf: (id) => store.agent(id),
-  });
+  }).filter((id) => !isSystemIdentityId(id));
 }
 
 function strictAutomationMentionIds(text, room, explicit = []) {
@@ -3337,6 +3342,16 @@ function messageView(m, roomId = null) {
     fileInfo: m.fileInfo ?? null,
     intent: m.intent ?? "chat",
     ...(m.systemEvent ? { systemEvent: m.systemEvent } : {}),
+    ...(m.systemEvent
+      ? {
+          notice: {
+            type: m.systemEvent,
+            ...(m.actor ? { actor: m.actor } : {}),
+            ...(m.taskId ? { taskId: m.taskId } : {}),
+            ...(m.correlationId ? { correlationId: m.correlationId } : {}),
+          },
+        }
+      : {}),
     ...(m.actor ? { actor: m.actor } : {}),
     tool: m.tool ?? null,
     room: m.room ?? null,
@@ -4005,17 +4020,19 @@ async function roomSummary(room, viewer = null) {
     hidden:
       Boolean(pref.hidden) && (!last || (last.createdAt ?? 0) <= (pref.hiddenAt ?? Number.MAX_SAFE_INTEGER)),
     isMember: (room.memberIds ?? []).includes(viewerId),
-    members: (room.memberIds ?? []).map((id) => ({
-      id,
-      name: nameOf.get(id) ?? localpart(id),
-      displayName: displayOf(id),
-      avatarUrl: avatarUrlFor(id),
-      kind: isHumanId(id) ? "human" : "agent",
-      role: store.agent(id)?.role ?? null,
-      roles: store.agent(id)?.roles ?? [],
-      isSelf: id === viewerId,
-    })),
-    humanless: !(room.memberIds ?? []).some((id) => isHumanId(id)),
+    members: (room.memberIds ?? [])
+      .filter((id) => !isSystemIdentityId(id))
+      .map((id) => ({
+        id,
+        name: nameOf.get(id) ?? localpart(id),
+        displayName: displayOf(id),
+        avatarUrl: avatarUrlFor(id),
+        kind: isHumanId(id) ? "human" : "agent",
+        role: store.agent(id)?.role ?? null,
+        roles: store.agent(id)?.roles ?? [],
+        isSelf: id === viewerId,
+      })),
+    humanless: !(room.memberIds ?? []).filter((id) => !isSystemIdentityId(id)).some((id) => isHumanId(id)),
     leaderName: room.leaderId
       ? (store.agent(room.leaderId)?.displayName ??
         auth.listUsers().find((item) => item.id === room.leaderId)?.displayName ??
@@ -4190,6 +4207,7 @@ async function bootstrap(user = null) {
           (item) =>
             item.status !== "deleted" &&
             item.matrixId &&
+            !isSystemIdentityId(item.matrixId) &&
             item.matrixId !== viewerId &&
             (item.tenantId ?? "default") === (viewer.tenantId ?? store.human.tenantId ?? "default"),
         )
@@ -4210,6 +4228,7 @@ async function bootstrap(user = null) {
   for (const remoteUser of remoteUsers) {
     if (!remoteUser?.id || knownHumanIds.has(remoteUser.id) || knownHumanIds.has(remoteUser.matrixId))
       continue;
+    if (isSystemIdentityId(remoteUser.id) || isSystemIdentityId(remoteUser.matrixId)) continue;
     knownHumanIds.add(remoteUser.id);
     humans.push(remoteUser);
   }
@@ -12626,6 +12645,8 @@ async function handleApi(req, res, url) {
       hubPath === "rollback" ||
       hubPath === "mode" ||
       hubPath === "sync" ||
+      hubPath === "migration" ||
+      hubPath === "invites" ||
       hubPath === "anchor";
     if (hubAdminOnly) {
       try {
@@ -12633,6 +12654,118 @@ async function handleApi(req, res, url) {
       } catch (err) {
         return json(res, err.status ?? 403, { error: err.message });
       }
+    }
+    if (req.method === "POST" && hubPath === "invite-accept") {
+      const body = await readBody(req);
+      if (!orgHost)
+        return json(res, 503, { error: "org network is not initialized", code: "hub_org_missing" });
+      if (!hubInviteStore) hubInviteStore = new HubInviteStore({ dataDir });
+      const inviteId = String(body?.inviteId ?? "").trim();
+      const code = String(body?.code ?? "");
+      const orgId = String(body?.orgId ?? "").trim();
+      const hub = body?.hub && typeof body.hub === "object" ? body.hub : {};
+      const inv = hubInviteStore.data?.invites?.[inviteId];
+      if (inv?.endpoint && hub.endpoint && String(inv.endpoint) !== String(hub.endpoint)) {
+        return json(res, 403, { error: "hub endpoint does not match invite", code: "hub_endpoint_mismatch" });
+      }
+      const state = orgHost.orgState(orgId);
+      if (!state || !state.admins?.[orgHost.master.id]) {
+        return json(res, 403, { error: "organization admin required", code: "hub_invite_forbidden" });
+      }
+      let event;
+      try {
+        event = createHubSetEvent(orgHost.master, state, {
+          hubId: String(hub.hubId ?? "").trim(),
+          publicKey: String(hub.publicKey ?? ""),
+          endpoint: String(hub.endpoint ?? ""),
+          parent: hub.parent ?? null,
+          scope: hub.scope ?? "org",
+          status: "active",
+          tlsCertFingerprint: hub.tlsCertFingerprint ?? null,
+          caFingerprint: hub.caFingerprint ?? null,
+          matrixServerName: hub.matrixServerName ?? null,
+          matrixPort: hub.matrixPort ?? null,
+          reason: "hub_join_invite",
+        });
+      } catch (err) {
+        return json(res, 400, { error: err.message, code: "invalid_hub_registration" });
+      }
+      const accepted = hubInviteStore.accept({ inviteId, code, orgId, hubId: hub.hubId });
+      if (!accepted.ok) return json(res, 403, { error: "invalid hub invite", code: accepted.code });
+      const result = orgHost.receiveOrgEvents([event]);
+      if (result.rejected?.length)
+        return json(res, 400, { error: "hub registration rejected", code: "hub_registration_rejected" });
+      writeAudit({ kind: "hub_registered", orgId, hubId: hub.hubId, result: "ok" });
+      return json(res, 200, {
+        ok: true,
+        orgId,
+        orgName: state.name ?? "",
+        events: orgHost.orgEventsFor(orgId),
+      });
+    }
+    if (hubPath === "invites" || hubPath.startsWith("invites/")) {
+      const inviteAdmin = () => {
+        try {
+          requireHostTenantAdmin(authUser);
+          return null;
+        } catch (err) {
+          return err;
+        }
+      };
+      const forbidden = inviteAdmin();
+      if (forbidden) return json(res, forbidden.status ?? 403, { error: forbidden.message });
+      if (!hubInviteStore) hubInviteStore = new HubInviteStore({ dataDir });
+      const inviteId = hubPath.startsWith("invites/") ? decodeURIComponent(hubPath.slice(8)) : null;
+      if (!inviteId && req.method === "GET") {
+        return json(res, 200, { invites: hubInviteStore.list() });
+      }
+      if (!inviteId && req.method === "POST") {
+        const body = await readBody(req);
+        const orgIdRaw = String(body?.orgId ?? "").trim();
+        const orgId = orgIdRaw || (orgHost ? orgHost.listOrgs?.().find((org) => org.member)?.orgId : null);
+        if (!orgId) return json(res, 400, { error: "orgId is required", code: "invalid_invite" });
+        const orgState = orgHost?.orgState?.(orgId);
+        if (
+          orgHost &&
+          (!orgState || !orgState.admins?.[authUser?.matrixId ?? authUser?.id ?? store.human.id])
+        ) {
+          return json(res, 403, {
+            error: "only an active org admin can invite a hub",
+            code: "hub_invite_forbidden",
+          });
+        }
+        const created = hubInviteStore.create({
+          orgId,
+          orgName: orgState?.name ?? "",
+          endpoint: `http://${req.headers.host ?? `127.0.0.1:${port}`}`,
+          createdBy: authUser?.matrixId ?? authUser?.id ?? store.human.id,
+          ttlMs: body?.ttlMs,
+        });
+        writeAudit({
+          kind: "hub_invite_created",
+          inviteId: created.inviteId,
+          orgId,
+          expiresAt: new Date(created.expiresAt).toISOString(),
+        });
+        return json(res, 200, {
+          ok: true,
+          invite: {
+            inviteId: created.inviteId,
+            code: created.code,
+            orgId: created.orgId,
+            orgName: created.orgName,
+            endpoint: created.endpoint,
+            expiresAt: created.expiresAt,
+          },
+        });
+      }
+      if (inviteId && (req.method === "DELETE" || req.method === "POST")) {
+        const revoked = hubInviteStore.revoke(inviteId);
+        if (!revoked) return json(res, 404, { error: "invite not found", code: "invite_not_found" });
+        writeAudit({ kind: "hub_invite_revoked", inviteId, orgId: revoked.orgId });
+        return json(res, 200, { ok: true, invite: revoked });
+      }
+      return json(res, 405, { error: "method not allowed" });
     }
     if (req.method === "GET" && hubPath === "status") {
       return json(res, 200, hubClientStatusPayload());
@@ -12740,11 +12873,13 @@ async function handleApi(req, res, url) {
           confirm: body?.confirm !== false,
           force: Boolean(body?.force),
         });
+        syncMeshPauseForHub();
         return json(res, 200, result);
       }
       if (req.method === "POST" && hubPath === "rollback") {
         const body = await readBody(req);
         const result = await hubClient.rollback({ reason: body?.reason || "admin" });
+        syncMeshPauseForHub();
         return json(res, 200, result);
       }
       if (req.method === "POST" && hubPath === "mode") {
@@ -12756,7 +12891,41 @@ async function handleApi(req, res, url) {
         else if (mode === "primary")
           result = await hubClient.cutover({ confirm: true, force: Boolean(body?.force) });
         else return json(res, 400, { error: "invalid hub mode", code: "invalid_hub_mode" });
+        syncMeshPauseForHub();
         return json(res, 200, result);
+      }
+      if (hubPath === "migration") {
+        if (!hubMigration) {
+          hubMigration = new HubMigrationCoordinator({
+            dataDir,
+            audit: (entry) => {
+              try {
+                writeAudit(entry);
+              } catch {
+                // best effort
+              }
+            },
+          });
+        }
+        if (req.method === "GET") return json(res, 200, hubMigration.status());
+        if (req.method === "POST") {
+          const body = await readBody(req);
+          const action = String(body?.action ?? "begin");
+          if (action === "begin") {
+            return json(res, 200, { ok: true, migration: hubMigration.begin(body ?? {}) });
+          }
+          if (action === "advance") {
+            return json(res, 200, { ok: true, migration: hubMigration.advance(body?.id, body?.phase, body) });
+          }
+          if (action === "fail") {
+            return json(res, 200, { ok: true, migration: hubMigration.fail(body?.id, body ?? {}) });
+          }
+          if (action === "rollback") {
+            return json(res, 200, { ok: true, migration: hubMigration.rollback(body?.id, body ?? {}) });
+          }
+          return json(res, 400, { error: "invalid migration action", code: "invalid_migration_action" });
+        }
+        return json(res, 405, { error: "method not allowed" });
       }
       if (req.method === "POST" && hubPath === "anchor") {
         const body = await readBody(req);
@@ -18180,6 +18349,114 @@ async function initHubClient() {
   }
 }
 
+function syncMeshPauseForHub() {
+  if (!orgHost) return;
+  const hubPrimary = Boolean(
+    hubClient &&
+    hubClient.link &&
+    hubClient.mode === "primary" &&
+    !hubClient.status().degraded &&
+    !hubClient.status().quarantined,
+  );
+  if (hubPrimary && !orgHost.meshSyncPaused) {
+    orgHost.pauseMeshSync?.("hub_primary");
+    writeAudit({ kind: "hub_auto_mesh_paused", hubId: hubClient.hubId, result: "ok" });
+  } else if (!hubPrimary && orgHost.meshSyncPaused) {
+    orgHost.resumeMeshSync?.();
+    writeAudit({ kind: "hub_auto_mesh_resumed", hubId: hubClient?.hubId ?? null, result: "ok" });
+  }
+}
+
+let hubAutoAdoptBusy = false;
+let hubAutoAdoptTimer = null;
+async function autoAdoptHubTick() {
+  if (hubAutoAdoptBusy || !orgHost) return;
+  if (/^(1|true|on|yes)$/i.test(String(process.env.AGENT_IM_HUB_MESH_ONLY ?? "").trim())) return;
+  hubAutoAdoptBusy = true;
+  try {
+    const orgId = hubOrgIdForClient(hubClientSettings?.orgId ?? null);
+    if (!orgId) return;
+    const state = orgHost.orgState(orgId);
+    const policy = state?.hubPolicy ?? null;
+    if (!policy?.autoAdopt || policy.adoptionPolicy !== "safe-auto") return;
+    const hubs = Object.values(state.hubs ?? {}).filter((hub) => hub && hub.status === "active");
+    if (!hubs.length) return;
+    const hub =
+      hubs.find((item) => item.hubId === hubClient?.hubId) ?? hubs.find((item) => !item.parent) ?? hubs[0];
+    if (!hub?.endpoint || !hub?.hubId) return;
+    if (!hubClient || hubClient.hubId !== hub.hubId || hubClient.endpoint !== hub.endpoint) {
+      const settings = mergeHubSettings(hubClientSettings ?? loadHubSettings(dataDir), {
+        orgId,
+        endpoint: hub.endpoint,
+        hubId: hub.hubId,
+        publicKey: hub.publicKey ?? undefined,
+        tlsCertFingerprint: hub.tlsCertFingerprint ?? undefined,
+        attachMode: policy.allowModeS === false ? "F" : policy.newHostDefaultMode === "F" ? "F" : "S",
+        inviteId: undefined,
+      });
+      const client = createHubClient(settings);
+      hubClient?.stop?.();
+      hubClient = client;
+      hubClientSettings = saveHubSettings(dataDir, settings);
+      hubClientError = null;
+      const info = await client.attach({ orgState: orgHost.orgState(orgId) });
+      writeAudit({
+        kind: "hub_auto_attach",
+        hubId: hub.hubId,
+        endpoint: hub.endpoint,
+        mode: info?.link?.mode ?? client.mode,
+        result: "ok",
+      });
+      client.start(hubClientConfigFromEnv(process.env).pollMs);
+    }
+    if (hubClient?.link && hubClient.mode === "shadow") {
+      const report = hubClient.reconcile();
+      if (report.canCutover) {
+        await hubClient.syncOnce();
+        const latest = hubClient.reconcile();
+        if (latest.canCutover) {
+          const result = await hubClient.cutover({ confirm: true, force: false });
+          writeAudit({
+            kind: "hub_auto_cutover",
+            hubId: hubClient.hubId,
+            mode: result.mode,
+            result: "ok",
+          });
+        }
+      }
+    }
+    syncMeshPauseForHub();
+  } catch (err) {
+    const code = err?.code || String(err?.message ?? "hub_auto_adopt_failed").slice(0, 120);
+    if (hubClientError !== code) {
+      hubClientError = code;
+      log(`[hub-auto] adopt/cutover skipped: ${code}`);
+      try {
+        writeAudit({ kind: "hub_auto_adopt_failed", code, result: "failed" });
+      } catch {
+        // best effort
+      }
+    }
+  } finally {
+    syncMeshPauseForHub();
+    hubAutoAdoptBusy = false;
+  }
+}
+
+function startHubAutoAdoptWatcher() {
+  if (hubAutoAdoptTimer) return;
+  hubAutoAdoptTimer = setInterval(
+    () => {
+      void autoAdoptHubTick();
+    },
+    Math.max(2000, Number(process.env.AGENT_IM_HUB_AUTO_POLL_MS) || 5000),
+  );
+  hubAutoAdoptTimer.unref?.();
+  setTimeout(() => {
+    void autoAdoptHubTick();
+  }, 1500).unref?.();
+}
+
 async function initOrgNetwork() {
   if (!orgNetworkEnabled) return;
   try {
@@ -18250,6 +18527,7 @@ async function initOrgNetwork() {
 
 await initOrgNetwork();
 await initHubClient();
+startHubAutoAdoptWatcher();
 {
   setInterval(() => {
     acceptHumanInvites();

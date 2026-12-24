@@ -10292,3 +10292,37 @@ button.reaction-chip {
   align-items: center;
   gap: 4px;
 }
+
+.system-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 12px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2, var(--panel));
+  color: var(--muted);
+  font-size: 13px;
+}
+.system-notice-badge {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(120, 160, 220, 0.16);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.system-notice-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.system-notice-time {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+}

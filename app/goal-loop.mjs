@@ -188,7 +188,14 @@ export function applyGoalTurn(goal, text, { now = Date.now(), tokens = 0, durati
 }
 
 export class GoalLoopRunner {
-  constructor({ store, wake, audit = null, now = Date.now, intervalMs = 1000, iterationTimeoutMs = DEFAULT_ITERATION_TIMEOUT_MS } = {}) {
+  constructor({
+    store,
+    wake,
+    audit = null,
+    now = Date.now,
+    intervalMs = 1000,
+    iterationTimeoutMs = DEFAULT_ITERATION_TIMEOUT_MS,
+  } = {}) {
     this.iterationTimeoutMs = Math.max(10_000, Number(iterationTimeoutMs) || DEFAULT_ITERATION_TIMEOUT_MS);
     if (!store || typeof store.list !== "function") throw new Error("GoalLoopRunner requires a goal store");
     if (typeof wake !== "function") throw new Error("GoalLoopRunner requires wake(goal, prompt)");
@@ -221,7 +228,11 @@ export class GoalLoopRunner {
       if (now - info.startedAt < timeout) continue;
       this.pending.delete(goalId);
       this.running.delete(goalId);
-      this.store.update(goalId, { state: "waiting_human", stallReason: "iteration_timeout", nextWakeAt: null });
+      this.store.update(goalId, {
+        state: "waiting_human",
+        stallReason: "iteration_timeout",
+        nextWakeAt: null,
+      });
       this.audit?.({ kind: "goal_iteration_timeout", goalId, agentId: goal.agentId, result: "timeout" });
     }
   }

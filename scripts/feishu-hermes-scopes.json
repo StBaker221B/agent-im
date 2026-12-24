@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "description": "Broad Feishu/Lark Open Platform permission manifest for Hermes Agent (all commonly non-review / self-service scopes; verify current approval class in developer console before applying).",
+  "domains": {
+    "im": [
+      "im:message", "im:message:send_as_bot", "im:message:readonly", "im:message:update",
+      "im:message:recall", "im:message.p2p_msg:readonly", "im:message.group_msg",
+      "im:message.group_at_msg:readonly", "im:message.group_msg:readonly",
+      "im:message.reactions:read", "im:message.reactions:write_only",
+      "im:chat", "im:chat:readonly", "im:chat:update", "im:chat:delete",
+      "im:chat.members:read", "im:chat.members:write_only",
+      "im:resource", "im:message:bind_message_card", "im:message:card:write"
+    ],
+    "contact": [
+      "contact:user.base:readonly", "contact:user.employee_id:readonly", "contact:user.id:readonly",
+      "contact:user.email:readonly", "contact:user.phone:readonly", "contact:user.gender:readonly",
+      "contact:user.department:readonly", "contact:user.work_city:readonly", "contact:user.employee:readonly",
+      "contact:department.base:readonly", "contact:department.organize:readonly",
+      "contact:user:search", "contact:contact:readonly"
+    ],
+    "docs_drive": [
+      "docx:document", "docx:document:readonly", "docx:document.block:convert",
+      "docs:document", "docs:document:readonly", "docs:permission.member:readonly",
+      "drive:drive", "drive:drive:readonly", "drive:file", "drive:file:readonly",
+      "drive:file:upload", "drive:file:download", "drive:comment:read", "drive:comment:write",
+      "drive:permission:readonly", "drive:permission:write"
+    ],
+    "wiki_sheets_base_slides": [
+      "wiki:wiki", "wiki:wiki:readonly", "wiki:node:read",
+      "sheets:spreadsheet", "sheets:spreadsheet:readonly",
+      "bitable:app", "bitable:app:readonly",
+      "slides:presentation:read", "slides:presentation:write",
+      "board:whiteboard:node:read", "board:whiteboard:node:write"
+    ],
+    "calendar_task_approval": [
+      "calendar:calendar", "calendar:calendar:readonly",
+      "calendar:calendar.event:create", "calendar:calendar.event:read",
+      "calendar:calendar.event:update", "calendar:calendar.event:delete",
+      "task:task", "task:task:readonly", "task:task:write",
+      "task:tasklist:read", "task:tasklist:write",
+      "approval:approval", "approval:approval:readonly"
+    ],
+    "attendance_vc_minutes_okr_mail": [
+      "attendance:attendance", "attendance:attendance:readonly",
+      "vc:meeting", "vc:meeting:readonly", "vc:room:readonly",
+      "minutes:minutes", "minutes:minutes:readonly",
+      "okr:okr", "okr:okr:readonly",
+      "mail:user_mailbox", "mail:user_mailbox.message:readonly", "mail:user_mailbox.message:send",
+      "mail:user_mailbox.folder:read"
+    ],
+    "search_events": [
+      "search:message", "search:docs", "search:wiki", "search:calendar",
+      "event:event:read", "event:event:write"
+    ]
+  }
+}

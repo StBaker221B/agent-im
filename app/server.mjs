@@ -16115,15 +16115,19 @@ async function handleApi(req, res, url) {
       let agentId = null;
       if (scope === "agent") {
         const rawAgentId = String(body.agentId ?? (store.agent(ownerId) ? ownerId : "")).trim();
-        const agent = rawAgentId ? store.agent(rawAgentId) : null;
-        if (!agent || agent.status === "deleted" || agentTenantId(agent) !== tenantId) {
+        if (rawAgentId) {
+          const agent = store.agent(rawAgentId);
+          if (!agent || agent.status === "deleted" || agentTenantId(agent) !== tenantId) {
+            throw Object.assign(new Error("agentId agent not found for agent goal"), { status: 404 });
+          }
+          if (authEnabled && authUser && authUser.role !== "admin" && !canSeeAgent(authUser, agent)) {
+            throw Object.assign(new Error("agentId agent not found for agent goal"), { status: 404 });
+          }
+          agentId = agent.id;
+        } else if (body.scope === "agent") {
           throw Object.assign(new Error("agentId agent not found for agent goal"), { status: 404 });
         }
-        if (authEnabled && authUser && authUser.role !== "admin" && !canSeeAgent(authUser, agent)) {
-          throw Object.assign(new Error("agentId agent not found for agent goal"), { status: 404 });
-        }
-        agentId = agent.id;
-      } else if (!roomId) {
+      } else if (body.scope === "room" && !roomId) {
         throw Object.assign(new Error("roomId is required for room goal"), { status: 400 });
       }
       const loopInput = scope === "agent" && body.loop && typeof body.loop === "object" ? body.loop : {};

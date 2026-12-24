@@ -1341,7 +1341,7 @@ test("external S2d: lease gate, persistent idempotency, stale/restart/switch and
     .filter(Boolean)
     .map((line) => JSON.parse(line));
   const toolsList = mcpMessages.find((msg) => msg.id === 2).result.tools;
-  assert.equal(toolsList.length, 16);
+  assert.equal(toolsList.length, 19);
   for (const name of [
     "agentim_tasks",
     "agentim_task",

@@ -2,7 +2,7 @@
 // Manage resident external-agent bridges: start/stop/status/restart and optional
 // login autostart. Registry contains config paths only (never tokens):
 //   ~/.agent-im/bridge-manager.json
-//   { "bridges": [{ "name": "codex-ext", "runtime": "codex", "config": "C:/Users/me/.agent-im/codex-ext.json" }] }
+//   { "bridges": [{ "name": "codex-ext", "runtime": "codex", "config": "<home>/.agent-im/codex-ext.json" }] }
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";

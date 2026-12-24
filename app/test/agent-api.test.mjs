@@ -1136,7 +1136,10 @@ test("external S1 API end-to-end: tokens, isolation, driver, send, wait/ack, res
   assert.equal(toolsListMsg.result.tools.length, 19);
   assert.deepEqual(toolsListMsg.result.tools.map((tool) => tool.name).sort(), [
     "agentim_ack",
+    "agentim_agents",
+    "agentim_create_room",
     "agentim_events",
+    "agentim_invite",
     "agentim_knowledge",
     "agentim_lease_acquire",
     "agentim_lease_release",

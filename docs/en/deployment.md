@@ -394,7 +394,7 @@ node scripts/decentralized-restore.mjs --backup backup.json --data-dir app/data 
 
 ## CI (Gitee Go)
 
-Gitee Go workflow definitions live in `.workflow/pr-pipeline.yml` (PRs targeting `main`) and `.workflow/main-pipeline.yml` (push to `main`). Both use the `execute@docker` step with the `node:22.12.0-bookworm` image (required by Node ≥ 22 and Vite 8; the built-in `build@nodejs` versions are too old) to run dependency install, redaction scan, lint, app/engine tests and web build. Binds are managed in Gitee under Services → Gitee Go; PR triggers read `.workflow` from the source branch HEAD.
+The Gitee Go pipelines were removed on 2026-12-24: Gitee Go cloud runners only provide old Node versions (previously `build@nodejs` topped out at 20.10.0, which cannot run Vite 8 or Node 22's `node --test --test-force-exit`; the `execute@docker` step fails immediately on cloud runners with no logs). CI is handled solely by GitHub Actions (`.github/workflows/ci.yml`, Node 22); Gitee is only a code mirror. If Gitee Go is needed later, first confirm a Node ≥ 22-capable execution environment (e.g. a self-hosted build node).
 **Matrix Windows installer WSL2 troubleshooting**: if `start.cmd` reports `HCS_E_SERVICE_NOT_AVAILABLE` or `wsl --import` fails: run `enable-wsl.cmd` in the install directory as Administrator (enables WSL and Virtual Machine Platform, sets `hypervisorlaunchtype auto`, installs the WSL2 kernel) and reboot Windows; enable Intel VT-x/AMD-V in BIOS/UEFI; if this Windows runs inside a VM, enable nested virtualization on the host; after reboot verify with `wsl --status` and the `systeminfo` Hyper-V Requirements section. Raw errors are saved to `app/data/wsl-error.txt`.
 
 ## 18. Matrix Communication Hub (R-HUB-01 Complete Implementation)

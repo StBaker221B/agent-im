@@ -404,7 +404,7 @@ node scripts/decentralized-restore.mjs --backup backup.json --data-dir app/data 
 
 ## CI（Gitee Go）
 
-Gitee Go 流水线定义位于 `.workflow/pr-pipeline.yml`（PR 目标 main 触发）与 `.workflow/main-pipeline.yml`（push main 触发），通过 `execute@docker` 步骤使用 `node:22.12.0-bookworm` 镜像（满足项目 Node ≥ 22 与 Vite 8 要求；`build@nodejs` 内置版本过旧）执行依赖安装、脱敏扫描、lint、app/engine 测试与 web 构建。需在 Gitee「服务 → Gitee Go」关联/启用；PR 触发读取源分支最新提交的 `.workflow`。
+Gitee Go 流水线已于 2026-12-24 移除：Gitee Go 云端构建节点只提供旧版 Node（此前 `build@nodejs` 最高 20.10.0，无法运行 Vite 8 与 Node 22 的 `node --test --test-force-exit`；`execute@docker` 步骤在云执行机上任务直接失败且无日志）。CI 统一由 GitHub Actions（`.github/workflows/ci.yml`，Node 22）执行；Gitee 侧仅作为代码镜像，若后续需要 Gitee Go 请先确认可用 Node ≥ 22 的执行环境（如自托管构建节点）。
 **Matrix Windows 安装包 WSL2 排障**：若 `start.cmd` 报 `HCS_E_SERVICE_NOT_AVAILABLE` 或 `wsl --import` 失败：以管理员运行安装目录下 `enable-wsl.cmd`（启用 WSL 与 Virtual Machine Platform、设置 hypervisorlaunchtype auto、安装 WSL2 内核），重启 Windows；确认 BIOS/UEFI 已开启 Intel VT-x/AMD-V；若当前 Windows 运行在虚拟机内，请在宿主虚拟机设置中开启嵌套虚拟化；重启后用 `wsl --status` 与 `systeminfo` 的 Hyper-V Requirements 复核。原始错误写入 `app/data/wsl-error.txt`。
 
 ## 18. Matrix 通信中枢（R-HUB-01 完整实现）

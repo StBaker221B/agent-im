@@ -1721,12 +1721,6 @@ export async function runHubServer({
             .replace(/>/g, "&gt;")
             .replace(/"/g, "&quot;");
         const capabilities = info.capabilities ?? {};
-        const rows = hosts
-          .map(
-            (h) =>
-              `<tr><td>${esc(h.hostId)}</td><td>${esc(h.kind)}</td><td>${esc(h.mode)}</td><td>${esc(h.status)}</td><td>${esc(h.serverName)}</td><td>${esc(h.queue?.pending ?? 0)}</td><td>${h.lastSeenAt ? new Date(h.lastSeenAt).toISOString() : "—"}</td></tr>`,
-          )
-          .join("");
         const html = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent IM Hub Ops</title><style>body{font-family:system-ui,sans-serif;margin:24px;background:#0f1419;color:#e6edf3}h1{font-size:20px}table{border-collapse:collapse;width:100%;margin-top:12px}td,th{border:1px solid #30363d;padding:6px 8px;text-align:left;font-size:13px}code{color:#9ecbff}.muted{color:#8b949e}.card{border:1px solid #30363d;border-radius:8px;padding:12px 16px;margin:12px 0}</style></head><body>
 <h1>Agent IM Hub 运维控制台</h1>
 <p class="muted">只读最小运维页：不提供 Agent/房间/任务/执行 API。</p>

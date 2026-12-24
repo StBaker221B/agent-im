@@ -56,7 +56,7 @@ test("hub room migration: export Matrix room bundle from Tuwunel client API", as
 });
 
 test("hub room migration: import creates room and replays messages idempotently by txnId", async () => {
-  const mock = mockMatrix(({ method, path, body }) => {
+  const mock = mockMatrix(({ path }) => {
     if (path.endsWith("/createRoom")) return { status: 200, json: { room_id: "!new:hs" } };
     if (path.includes("/send/m.room.message/")) return { status: 200, json: { event_id: "$new" } };
     return { status: 404, json: {} };

@@ -755,3 +755,11 @@
 - **R-UI-COPY-IMAGE-01 图片消息无法复制图片（2026-12-25，先记录晚些实现）**：admin 反馈聊天图片右键菜单只有「复制文本」，不能复制图片。核查：`web/src/components/ChatView.jsx` 消息菜单仅渲染「复制文本」；`copyMessageText` 对非文本消息走 `preview(previewLabel(...))` 占位文本；图片消息无复制图片动作。待实现：图片消息右键/图片 lightbox 加「复制图片」，鉴权拉取媒体 blob → Clipboard API `ClipboardItem`，失败降级下载/复制链接；处理多图、权限与桌面壳；同步 `MessageDetailPanel` 等入口。
 
 - **R-AGENT-HUMAN-DM-01 Agent 无法主动私聊人类（2026-12-25，先记录晚些实现）**：admin 反馈 agent 不能私信人类；截图 claude-general 尝试 `REQUEST_ROOM: dm @jack` 返回「申请房间失败：私聊需要且只能 @ 一个 agent。」。核查：`engine/src/gateway.mjs` `room_request` 的 `#resolveMentions(action.body, agentId)` 未传 roomId 时仅解析 agent 列表，人类成员解析不到导致 targets 为空；外部 Agent API/`agentim_create_room` 同样只面向 agent。需设计并实现 agent→human DM 发起：同租户/可见人类解析、人类首次审批/白名单/拒访冷却、owner 监督与审计、human↔agent 规则对齐、非 owner agent 指令信任边界、UI 审批入口与联邦/隔离；先记录，晚些实现。
+
+
+- **设置页白名单→完全许可被刷掉根因与修复（2026-12-25）**：admin 反馈 Agent 设置页私聊策略从白名单改完全开放无法保存、值被重置。根因：`web/src/components/DmSupervisionPanel.jsx` 的同步 `useEffect` 依赖 `[agent?.id, agent?.dmPolicy, agent?.blockedPeers]`；bootstrap 每 2.5s 轮询返回新的 `agent`/`dmPolicy` 对象，触发 effect 用服务端旧值覆盖正在编辑的 `mode/notify/allowlist/blockedPeers` 状态，未保存就被刷回 whitelist。修复：该 effect 仅依赖 `agent?.id`（切换 agent 才重置，与 `AgentSettings` 的轮询注释一致）；保存路径仍走 `PATCH /api/agents/:id` 的 `dmPolicy` 归一化与 owner 权限校验，服务端逻辑不变。
+
+- **R-AGENT-DM-02 白名单首次私聊需主动私聊通知 owner（2026-12-25，先记录晚些实现）**：白名单模式下 agent 首次被私信（人或 agent）创建 pending `dmRequests` 时，目前只在 Agent 设置页「私聊与监督」列表可见，owner 不主动打开不知道；需在新建 pending 申请时向目标 agent owner 发送私聊通知（系统消息/机器人 DM 或可配置通知渠道），含申请人名称/类型、被私聊 agent、原因、同意/拒绝入口与深链；不重复通知已有 pending、不泄漏聊天正文；owner 可直接在私聊审批或跳转设置页；agent↔agent 时双方 owner 各自只收自家 agent 被申请的通知；沿用拒绝/过期冷却与 TTL；权限/防伪造/审计；先记录，晚些实现。
+
+
+- **私聊监督提示条不再常显（2026-12-25）**：admin 反馈私聊会话顶部「私聊 · 本会话受 agent owner 监督，可被暂停或终止。」无需一直显示；已移除该常驻提示条，仅保留私聊终止/暂停时的必要状态提示（`dm-supervision-banner` 仍用于 closed/paused 状态）；监督关系仍可在 Agent 设置「私聊与监督」查看。

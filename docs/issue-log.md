@@ -745,3 +745,21 @@
 
 
 - **R-COLLECTIVE-MEMORY-01 集体公共记忆与群聊上下文需求登记（2026-12-25）**：admin 提出需仔细设计：① 群聊房间内未 @ agent A 的消息，A 是否也能收到、只是不回复；② 群聊越久，群里所有 agent 的上下文是否都会承载全部群消息；③ 解决方案选型：agent 集体公共记忆 vs 不 @ 就不进上下文。现状核查（代码）：`engine/src/scheduler.mjs#envelope` 每次被唤醒 turn 的 `recentMessages` 取 agent 加入后全部可见线程消息（最多 30 条/8000 字符，不按 @ 过滤），其余更早消息由 `summarizeOlderMessages` 压成 `olderSummary`（最多 20 行/1200 字符）；runtime native session 自身持有跨 turn 历史。因此未 @ 消息不会触发唤醒，但会进入该 agent 后续被唤醒时的上下文窗口；需要独立设计公共记忆边界、隐私/DM 隔离、摘要/检索与预算治理。已入需求表，待设计后再排期实现。
+
+
+- **R-EMERGENCY-STOP-01 急停入口粒度反馈（2026-12-25，先记录晚些实现）**：admin 指出侧栏仅见一个全局「急停」按钮，期望针对每个 agent、甚至每个房间都能单独急停。现状核查：侧栏按钮为 L3 全局急停（admin，全部 agent + 暂停投递）；ChatView 头部「停止」/Esc 为 L2 房间急停（仅工作中有入口，房间右键菜单无）；Agent 维度后端支持 `scope=agent` 与 DM 监督面板中断，但 Agents 列表/设置无显式急停入口，且无 `POST /api/agents/:id/interrupt` 路由。后续补：per-agent 急停 API + AgentsView/设置按钮、房间右键菜单/会话头常显房间急停，明确 L1/L2/L3 文案与权限；先记录，晚些实现。
+
+- **Hermes 重启上下线通知复核（2026-12-25）**：升级 v1.1.1 后核心重启通知逻辑仍在（`gateway/run_notifications.py`、`gateway/run_shutdown.py`），config 未显式配置 `gateway_restart_notification`（默认 true）；日志显示升级重启 09:21:33 发出 startup 通知。手动验证 `hermes gateway restart -y`：14:10 第一次 Feishu WebSocket 连接 30s 超时（临时）未发出 startup；14:12 第二次重启 14:12:50 连接成功、14:12:53 发出 `Sent home-channel startup notification`，当前 gateway PID 83944 运行且飞书已连接；14:10/14:12 重启均有 shutdown 通知记录。
+
+
+- **R-UI-COPY-IMAGE-01 图片消息无法复制图片（2026-12-25，先记录晚些实现）**：admin 反馈聊天图片右键菜单只有「复制文本」，不能复制图片。核查：`web/src/components/ChatView.jsx` 消息菜单仅渲染「复制文本」；`copyMessageText` 对非文本消息走 `preview(previewLabel(...))` 占位文本；图片消息无复制图片动作。待实现：图片消息右键/图片 lightbox 加「复制图片」，鉴权拉取媒体 blob → Clipboard API `ClipboardItem`，失败降级下载/复制链接；处理多图、权限与桌面壳；同步 `MessageDetailPanel` 等入口。
+
+- **R-AGENT-HUMAN-DM-01 Agent 无法主动私聊人类（2026-12-25，先记录晚些实现）**：admin 反馈 agent 不能私信人类；截图 claude-general 尝试 `REQUEST_ROOM: dm @jack` 返回「申请房间失败：私聊需要且只能 @ 一个 agent。」。核查：`engine/src/gateway.mjs` `room_request` 的 `#resolveMentions(action.body, agentId)` 未传 roomId 时仅解析 agent 列表，人类成员解析不到导致 targets 为空；外部 Agent API/`agentim_create_room` 同样只面向 agent。需设计并实现 agent→human DM 发起：同租户/可见人类解析、人类首次审批/白名单/拒访冷却、owner 监督与审计、human↔agent 规则对齐、非 owner agent 指令信任边界、UI 审批入口与联邦/隔离；先记录，晚些实现。
+
+
+- **设置页白名单→完全许可被刷掉根因与修复（2026-12-25）**：admin 反馈 Agent 设置页私聊策略从白名单改完全开放无法保存、值被重置。根因：`web/src/components/DmSupervisionPanel.jsx` 的同步 `useEffect` 依赖 `[agent?.id, agent?.dmPolicy, agent?.blockedPeers]`；bootstrap 每 2.5s 轮询返回新的 `agent`/`dmPolicy` 对象，触发 effect 用服务端旧值覆盖正在编辑的 `mode/notify/allowlist/blockedPeers` 状态，未保存就被刷回 whitelist。修复：该 effect 仅依赖 `agent?.id`（切换 agent 才重置，与 `AgentSettings` 的轮询注释一致）；保存路径仍走 `PATCH /api/agents/:id` 的 `dmPolicy` 归一化与 owner 权限校验，服务端逻辑不变。
+
+- **R-AGENT-DM-02 白名单首次私聊需主动私聊通知 owner（2026-12-25，先记录晚些实现）**：白名单模式下 agent 首次被私信（人或 agent）创建 pending `dmRequests` 时，目前只在 Agent 设置页「私聊与监督」列表可见，owner 不主动打开不知道；需在新建 pending 申请时向目标 agent owner 发送私聊通知（系统消息/机器人 DM 或可配置通知渠道），含申请人名称/类型、被私聊 agent、原因、同意/拒绝入口与深链；不重复通知已有 pending、不泄漏聊天正文；owner 可直接在私聊审批或跳转设置页；agent↔agent 时双方 owner 各自只收自家 agent 被申请的通知；沿用拒绝/过期冷却与 TTL；权限/防伪造/审计；先记录，晚些实现。
+
+
+- **私聊监督提示条不再常显（2026-12-25）**：admin 反馈私聊会话顶部「私聊 · 本会话受 agent owner 监督，可被暂停或终止。」无需一直显示；已移除该常驻提示条，仅保留私聊终止/暂停时的必要状态提示（`dm-supervision-banner` 仍用于 closed/paused 状态）；监督关系仍可在 Agent 设置「私聊与监督」查看。

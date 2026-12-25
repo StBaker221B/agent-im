@@ -53,7 +53,9 @@ export default function DmSupervisionPanel({ agent }) {
     setNotify(policy.notify ?? "off");
     setAllowlist((policy.allowlist ?? []).join("\n"));
     setBlockedPeers((agent?.blockedPeers ?? []).join("\n"));
-  }, [agent?.id, agent?.dmPolicy, agent?.blockedPeers]);
+    // bootstrap polls every 2.5s and gives fresh agent/dmPolicy objects; only reset on agent switch
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agent?.id]);
 
   async function reload() {
     if (!agent?.id) return;

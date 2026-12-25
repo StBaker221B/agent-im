@@ -1877,14 +1877,6 @@ export default function ChatView({
           <span>私聊已被 owner 暂停：双方暂时不能发送消息。</span>
         </div>
       ) : null}
-      {room?.kind === "dm" &&
-      !room?.closedAt &&
-      !room?.paused &&
-      (room?.members ?? []).some((member) => member.kind === "agent") ? (
-        <div className="pause-banner dm-supervision-banner">
-          <span>私聊 · 本会话受 agent owner 监督，可被暂停或终止。</span>
-        </div>
-      ) : null}
       {room?.paused && room?.kind !== "dm" && (
         <div className="pause-banner">
           <span>群聊已暂停：agent 不会响应新消息。</span>

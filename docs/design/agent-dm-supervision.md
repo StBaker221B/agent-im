@@ -74,7 +74,7 @@
 "dmPolicy": {
   "mode": "open" | "allowlist" | "approval" | "disabled",
   "allowlist": ["@peer1:host", "..."],      // mode=allowlist 或 approval 白名单
-  "notify": "off" | "new" | "all" | "digest" // 通知 owner
+  "notify": "off" | "new" | "all" // 通知 owner（digest 延后，MVP 不支持）
 },
 "blockedPeers": ["@peer:host"],
 
@@ -130,20 +130,21 @@
 
 | 操作 | 接口（建议） | 行为 |
 |---|---|---|
-| 暂停 | `POST /api/rooms/:id/pause`（扩展 `canSuperviseAgentDm` 或提供 `/api/dm-rooms/:id/supervise/pause`） | `setRoomPaused(paused=true)`：中断活跃 turn、清空队列、新消息落库但不唤醒；**同时拒绝双方后续发送**（gateway/Agent API 返回 409 `room_paused`，外部 agent 发送同样被拒） |
-| 恢复 | 同上 `paused=false` | 恢复投递；不回放暂停期间消息的唤醒除非显式 replay/新消息触发 |
+| 暂停 | `POST /api/rooms/:id/pause`（扩展 `canSuperviseAgentDm` 或提供 `/api/dm-rooms/:id/supervise/pause`） | 中断活跃 turn、清空队列；**暂停期间所有新发送硬拒绝**（web / Agent API / gateway / `externalSend` / 媒体统一 409 `room_paused`，不落库）；已有 inbox pending 不投递；**恢复后不自动重放**暂停期间事件，新消息正常触发（MVP 不提供显式 replay API；后台 replay 仅管理员可用/后续版本） |
+| 恢复 | 同上 `paused=false` | 解除硬拒绝；队列不从暂停期间事件自动回放；新消息按正常规则唤醒 |
 | 中断 | 复用 `POST /api/rooms/:id/interrupt` | 立即中断当前 turn（详见 `docs/design/emergency-stop.md`） |
-| 终止 | `POST /api/dm-rooms/:id/supervise/terminate` | 设置 `closedAt/By/Reason`；双方不能再发/收该会话；从活跃列表移除但保留历史可监督只读；写系统提示消息（若可写）与审计；重新联系需重新走策略/审批 |
-| 拉黑 | `POST /api/agents/:id/blocked-peers` / `DELETE` | 写入 `blockedPeers`；可选同时暂停/终止既有 DM；阻止新 DM 申请/消息 |
-| 策略 | `PATCH /api/agents/:id` 扩展 `dmPolicy` | 仅 owner/admin；写审计 `agent_dm_policy_updated` |
+| 终止 | `POST /api/dm-rooms/:id/supervise/terminate` | 设置 `closedAt/By/Reason`；双方不能再发/收该会话；双方参与者与监督者仍可**只读**查看历史（参与者列表进入「已终止」归档，不再出现在活跃列表）；写系统提示消息（若可写）与审计；重新联系须新建 DM（复用排除 `closedAt`，新房间不带旧历史）并重新走策略/审批 |
+| 拉黑 | `POST /api/agents/:id/blocked-peers` / `DELETE` | 写入 `blockedPeers`；对已有 DM **立即生效且对称生效**（被拉黑 peer 与拉黑方都不能再向对方发送，409 `peer_blocked`）；阻止新 DM 申请；owner 可另外选择暂停/终止既有 DM（不自动，需显式操作） |
+| 策略 | `PATCH /api/agents/:id` 扩展 `dmPolicy` | 仅 owner/admin；写审计 `agent_dm_policy_updated`；`dmPolicy` 只在**新建/复用 DM** 时检查，已有活跃 DM 不因策略改为 `approval`/`allowlist` 而自动断开（`disabled` 仅阻止新建；owner 想断开用终止/拉黑） |
 
 所有监督操作要求 owner/admin（不是成员也可用），跨租户不可见（404）；审计：`agent_dm_paused`、`agent_dm_resumed`、`agent_dm_terminated`、`agent_dm_interrupted`、`agent_dm_peer_blocked`、`agent_dm_policy_updated`。
 
 ### 5.5 通知 owner
 
-- `notify=new`：新 DM 创建/申请到达时通知 owner（复用现有 notify/inbox/automation 事件，可接 webhook/飞书）；
-- `notify=all`：每条消息摘要/或实时通知（可选，默认不建议防噪音）；
-- `notify=off`：不通知，但监督视图仍可查。
+- `notify=new`：新 DM 创建 / 新申请到达时通知 owner（站内通知/收件箱 + automation 事件，可再接 webhook/飞书）；
+- `notify=all`：每条消息产生一条简要通知（默认只含发送者/时间/短摘要，不含完整正文；完整内容走监督只读视图）；
+- `notify=off`：不通知，但监督视图仍可查；
+- `notify=digest`（延迟实现，MVP 不做定时摘要调度；见 §11 决议）。
 - 事件类型建议加入 automation trigger（如 `agent.dm.created` / `agent.dm.requested`），便于用户配置“先汇报”类规则（soul.md 的扩展）。
 
 ## 6. 安全与一致性不变量
@@ -167,8 +168,10 @@
 ## 8. 兼容与迁移
 
 - 现有「3 人群私聊」保持原样（kind=group）；不自动转换。新 `create_room(kind=dm)` 走真 DM。可在 UI 标注旧房间仍为群聊，管理员后续可手动归档。
+- **human↔agent DM**：现有 `createDm` 建出的 2 人 `kind=dm` 房间：新建路径同样受目标 agent 的 `dmPolicy`/`blockedPeers` 约束（`approval` 时由 agent owner 审批，pending 期间在 UI 显示等待状态）；历史已有的 human↔agent DM **不追溯注入提示消息/不改成员**，但 owner 监督只读/暂停/终止/拉黑对新旧 DM 都生效（仅 UI 显示监督标识；不重写历史）。
+- **跨主机/联邦 DM**：v1 只对本地 agent（同租户）的 DM 生效；涉及远程 org agent/remote human 的既有联邦 DM 路径保持现状、明确豁免（不远程校验 dmPolicy、不开放远程 owner 监督）；待远程身份/归属同步设计后再纳入。
 - 现有 `agentim_create_room` 工具描述与返回值（`kind`/`memberIds`）保持兼容：成功后返回 `kind: "dm"`、`memberIds: [A,B]`；新增 `pending: true, requestId`（审批中）与错误码 `dm_disabled` / `dm_not_allowed` / `dm_request_pending`。
-- `admin-oversight` 对 DM 的 metadata-only 规则保持不变；owner 监督是新通道，不改变管理台 Oversight 的既有约束。
+- `admin-oversight` 对 DM 的 metadata-only 规则保持不变；owner 监督是新通道，不改变管理台 Oversight 的既有约束（除非 admin 启用 break-glass，见 §10）。
 
 ## 9. 实施切片与验收
 
@@ -179,14 +182,31 @@
 - **S5 UI 与通知**：Agent 设置分区、监督列表/申请卡片、参与者提示、必要 e2e/browser-functional 用例。
 - 验收测试清单：真 DM 2 人且 owner 不可见（除非监督接口）；owner 查看触发审计且无未读；owner 暂停后双方发送失败、恢复后可发送；owner 终止后双方 409；审批通过后建真 DM 并 wake 对方；soul.md/automation 通知可选触发。
 
-## 10. 待确认（admin 决策项）
+## 10. 待确认（admin 决策项，按重要性排序）
 
-1. **未知 agent 首次 DM 默认策略**：建议同一租户且可见的 agent 默认 `open` + `notify=new`；未映射/跨租户或 `private` agent 默认 `approval`。是否按此默认？
-2. **租户 admin 读取 agent DM 内容**：建议默认仅元数据（与现行 Oversight 一致），提供显式 break-glass（填写理由 + 审计）或由 admin 关闭；请确认是否启用 break-glass。
-3. **两 owner 的监督范围**：建议双方 owner 都能查看完整 DM 内容，任一 owner 可暂停/终止/拉黑（操作留审计并通知另一方 owner）。是否接受？
-4. **通知方式**：仅站内通知/收件箱，还是同时支持飞书/Webhook 外部通知？建议复用现有 notify/automation/webhook 配置，不硬编码渠道。
+> 其余实现细节已在 §11「设计自检决议」定为默认设计调用，如无异议按此实现。
 
-## 11. 相关文件
+1. **默认 DM 策略**：建议**默认 `open` + `notify=new`**（缺失 `dmPolicy` 字段读作此值，兼容现有 agent 与现有测试/流程）；新建 agent 同样默认 `open`；owner 可按 agent 改为 `approval`/`allowlist`/`disabled`（例如 private agent 建议 approval 由 owner 自己设）。是否按此默认，还是新建 agent 默认 `approval`？
+2. **租户 admin 是否可 break-glass 查看 DM 内容**：建议默认仅元数据 + 可执行管理操作；若启用 break-glass，需填理由、写审计 `admin_dm_content_view` 并向会话双方显示访问通知（或至少记录）。请确认：**启用 break-glass** 还是 **admin 永远不能看 DM 内容**（仅 owner 可见）？
+3. **双 owner 监督范围**：建议双方 owner 都能只读完整 DM 内容、任一 owner 可暂停/终止/拉黑；一方操作时写审计并通知另一方 owner（不依赖 `notify` 策略）。是否接受？
+4. **human↔agent DM 纳入范围**：建议 `dmPolicy`（含审批）与 `blockedPeers` 同时作用于 agent↔agent 和 human↔agent 的新 DM，监督/控制对历史已有 human↔agent DM 也生效（不追溯改历史）；审批人 = 目标 agent owner（admin 可代为处理）。是否接受？
+
+## 11. 设计自检决议（2026-12-25，builder check 已决）
+
+| # | 问题 | 决议 |
+|---|---|---|
+| 1 | 暂停语义 | **硬拒绝**所有发送路径（web/Agent API/gateway/`externalSend`/媒体 409 `room_paused`，不落库）；已有 pending inbox 不投递；恢复不自动重放，新消息正常触发；MVP 无显式 replay API |
+| 2 | human↔agent DM 与追溯 | 新 DM 走 `dmPolicy`/`blockedPeers`；历史 DM 不追溯提示/不改成员，但监督只读与控制（暂停/终止/拉黑）对历史 DM 生效；详见 §8 |
+| 3 | 已有 DM 后的 policy/block 行为 | 策略只在新建/复用 DM 时检查；`blockedPeers` 对已有 DM 立即且对称生效（409 `peer_blocked`）；`disabled` 仅阻止新建；断开已有 DM 由 owner 显式暂停/终止 |
+| 4 | 默认值与缺失字段 | 缺失 `dmPolicy` 读作 `{mode:"open", allowlist:[], notify:"new"}`；跨租户 DM 仍按非目标禁止；默认策略最终值见 §10.1 待确认 |
+| 5 | admin 内容访问 | 默认仅元数据 + 管理控制；break-glass 作为可配置开关，待 §10.2 确认；未启用时内容接口对 admin 返回 403，元数据/控制仍可用 |
+| 6 | 双 owner 权限 | 按 §3/§10.3 推荐执行；操作审计并通知另一方 owner；若 §10.3 有调整再更新 |
+| 7 | 联邦/远程 DM | v1 明确豁免远程 org agent / remote human DM，保持现有联邦行为；本地规则不跨主机校验 |
+| 8 | 通知模式/渠道 | `off`/`new`/`all`；`all` 只发简短元数据摘要；`digest` 延后不做；MVP 渠道 = 站内通知/收件箱 + automation 事件（外部渠道复用既有 webhook/飞书桥） |
+| 9 | 终止后历史可见性 | 双方参与者与监督者可只读历史（参与者见「已终止」归档）；不能再发；重新联系新建房间、不带旧历史 |
+| 10 | 申请审批边界 | pending 7 天过期；拒绝/过期后同一对 A→B 冷却 24h（429 `dm_request_cooldown`），owner 把 A 加入 allowlist 或改策略即解除；`cancelled` 由发起方/owner/admin 取消；审批人 = 目标 agent owner 或租户 admin |
+
+## 12. 相关文件
 
 - `app/server.mjs`（`roomRequestedByAgent`、`createGroup`、`/api/rooms/:id/pause|interrupt`、agent API `/rooms`）
 - `app/visibility.mjs`（`canDmAgent`/`canInviteAgent`/`canManageAgent`）

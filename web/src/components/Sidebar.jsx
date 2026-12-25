@@ -30,6 +30,9 @@ export default function Sidebar({
   mentionCount = 0,
   onOpenPalette,
   isAdmin = false,
+  onEmergencyStop = null,
+  emergencyStopActive = false,
+  onResumeEmergencyStop = null,
   onSearch,
   onProfile,
   onDeleteRoom,
@@ -59,6 +62,24 @@ export default function Sidebar({
   const suppressRoomClickRef = useRef(false);
   const suppressRoomClickResetRef = useRef(null);
   const agents = data?.agents ?? [];
+  useEffect(() => {
+    if (!onEmergencyStop) return undefined;
+    const onKeyDown = (event) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey) return;
+      if (String(event.key).toLowerCase() !== "x") return;
+      if (
+        document.querySelector(
+          ".modal-backdrop, .image-lightbox, .command-backdrop, .room-settings-backdrop, [role='dialog']",
+        )
+      )
+        return;
+      event.preventDefault();
+      onEmergencyStop();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onEmergencyStop]);
   const visibleRooms = useMemo(
     () => (data?.rooms ?? []).filter((room) => !removedRoomIds?.has?.(room.id)),
     [data, removedRoomIds],
@@ -559,6 +580,18 @@ export default function Sidebar({
       </div>
 
       <footer className="side-foot">
+        {onEmergencyStop ? (
+          <button
+            type="button"
+            className={`foot-item emergency-stop-foot${emergencyStopActive ? " active" : ""}`}
+            onClick={emergencyStopActive && onResumeEmergencyStop ? onResumeEmergencyStop : onEmergencyStop}
+            title={emergencyStopActive ? "解除全局急停，恢复 Agent 运行" : "急停全部 Agent（Ctrl+Shift+X）"}
+            aria-label={emergencyStopActive ? "恢复 Agent 运行" : "急停全部 Agent"}
+          >
+            <Icon name={emergencyStopActive ? "play" : "stop"} size={17} />
+            <span>{emergencyStopActive ? "恢复 Agent" : "急停"}</span>
+          </button>
+        ) : null}
         <button
           type="button"
           className={`foot-item${view === "settings" ? " active" : ""}`}

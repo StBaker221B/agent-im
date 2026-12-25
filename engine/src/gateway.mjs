@@ -6397,6 +6397,7 @@ export class Gateway {
    */
   #dmRoomBlocked(roomId) {
     const meta = this.roomMetaProvider?.(roomId) ?? null;
+    if (meta?.globalStopped) return true;
     const dm = meta?.dm;
     if (!dm) return false;
     if (dm.closedAt || dm.blocked) return true;

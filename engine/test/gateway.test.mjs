@@ -3875,3 +3875,43 @@ test("paused DM room meta blocks wake and resume allows it", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("globalStopped room meta blocks wakes until cleared", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-global-stop-"));
+  let gatewayRef = null;
+  try {
+    let stopped = true;
+    const events = [];
+    const { gateway, bus } = await setup(dir, {
+      onEvent: (event) => events.push(event),
+      roomMetaProvider: () => ({
+        leaderId: CLAUDE,
+        speakingMode: "all",
+        kind: "group",
+        globalStopped: stopped,
+      }),
+      mockReply: () => "PASS",
+    });
+    gatewayRef = gateway;
+    await gateway.start();
+    await bus.clientFor(HUMAN).send(GROUP, { text: "hello while stopped", mentions: [CLAUDE] });
+    await sleep(120);
+    assert.equal(
+      events.filter((event) => event.type === "turn_start").length,
+      0,
+      "global stop must block wakes",
+    );
+    stopped = false;
+    await bus.clientFor(HUMAN).send(GROUP, { text: "hello after resume", mentions: [CLAUDE] });
+    await waitFor(
+      () =>
+        events.some(
+          (event) => event.type === "turn_start" && event.agentId === CLAUDE && event.roomId === GROUP,
+        ),
+      "wake after global stop cleared",
+    );
+  } finally {
+    await gatewayRef?.stop().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

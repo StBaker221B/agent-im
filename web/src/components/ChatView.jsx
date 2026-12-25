@@ -293,6 +293,7 @@ export default function ChatView({
   onPause,
   onResume,
   onInterruptAgent,
+  onInterruptRoom = null,
   onOpenActivityTab,
   onOpenInRoomSearch,
   onTogglePanel,
@@ -496,11 +497,43 @@ export default function ChatView({
   const agentOverview = Array.isArray(agentOverviewProp) ? agentOverviewProp : derivedAgentOverview;
 
   function stopAllActive() {
+    if (onInterruptRoom) {
+      onInterruptRoom();
+      return;
+    }
     if (!onInterruptAgent) return;
     for (const row of agentOverview) {
       if (row.state === "thinking" || row.state === "working") onInterruptAgent(row.member.id);
     }
   }
+  useEffect(() => {
+    if (!onInterruptRoom) return undefined;
+    const onEscape = (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (messageMenu || inputEmojiOpen) return;
+      if (
+        document.querySelector(
+          ".modal-backdrop, .image-lightbox, .command-backdrop, .room-settings-backdrop, [role='dialog'], .ctx-menu",
+        )
+      )
+        return;
+      if (replyTarget) {
+        event.preventDefault();
+        setReplyTarget(null);
+        return;
+      }
+      const target = event.target instanceof Element ? event.target : null;
+      if (
+        target?.closest?.(".right-panel input, .right-panel textarea, .right-panel [contenteditable='true']")
+      ) {
+        return;
+      }
+      event.preventDefault();
+      onInterruptRoom();
+    };
+    document.addEventListener("keydown", onEscape);
+    return () => document.removeEventListener("keydown", onEscape);
+  }, [onInterruptRoom, messageMenu, inputEmojiOpen, replyTarget]);
   const workingCount = countWorkingAgents(agentOverview);
   const panelOpen = Boolean(panelState?.open);
   const panelActiveType = panelState?.activeTabId ?? null;
@@ -1057,7 +1090,8 @@ export default function ChatView({
         return;
       }
     }
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && (mention || candidates.length)) {
+      e.preventDefault();
       setMention(null);
       setDismissed(true);
       return;
@@ -1294,7 +1328,7 @@ export default function ChatView({
               type="button"
               className="head-action"
               onClick={stopAllActive}
-              title="停止所有正在运行的 Agent 轮次"
+              title="停止所有正在运行的 Agent 轮次（Esc）"
             >
               <Icon name="stop" size={15} />
               <span className="head-action-label">停止</span>

@@ -1,7 +1,7 @@
 // Signed event push subscriptions for external agents (R-EXT-03 slice 1).
 import { createHmac } from "node:crypto";
 
-export const AGENT_WEBHOOK_EVENTS = ["inbox", "wake"];
+export const AGENT_WEBHOOK_EVENTS = ["inbox", "wake", "interrupt"];
 
 export function signAgentWebhook({ secret, timestamp, body }) {
   const mac = createHmac("sha256", String(secret ?? ""))

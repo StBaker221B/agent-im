@@ -1144,10 +1144,57 @@ export default function App() {
   async function interruptAgent(roomId, agentId) {
     try {
       const result = await api.interruptRoom(roomId, "main", agentId);
-      notify(result.ok ? "已停止该 agent 当前 turn" : "该 agent 当前没有运行中的 turn");
+      const stalled = result?.externalInterrupted?.length ?? 0;
+      notify(
+        result.ok || stalled
+          ? `已停止该 agent 当前 turn${stalled ? "（已通知外部桥接取消）" : ""}`
+          : "该 agent 当前没有运行中的 turn",
+      );
       await loadBootstrap();
     } catch (err) {
       notify(err.message);
+    }
+  }
+
+  async function interruptRoom(roomId, reason = "user_escape") {
+    try {
+      const result = await api.interruptRoom(roomId, "main", null, { reason });
+      const localCount = result?.interruptedAgents?.length ?? 0;
+      const externalCount = result?.externalInterrupted?.length ?? 0;
+      const count = localCount + externalCount;
+      notify(
+        count
+          ? `已急停 ${count} 个 Agent${externalCount ? "（已通知外部桥接取消，宿主可能需配合停止）" : ""}`
+          : "当前会话没有运行中的 Agent",
+      );
+      await loadBootstrap();
+    } catch (err) {
+      notify(err.message || String(err));
+    }
+  }
+
+  async function emergencyStopAll() {
+    if (
+      !window.confirm("急停全部 Agent？将立即中断所有运行中的 Agent 并暂停投递，需要手动恢复后才会继续响应。")
+    )
+      return;
+    try {
+      const result = await api.emergencyStop({ reason: "manual emergency stop" });
+      const count = (result?.interrupted?.length ?? 0) + (result?.externalInterrupted?.length ?? 0);
+      notify(count ? `已急停全部 Agent（${count} 个活动项）` : "已开启全局急停");
+      await loadBootstrap();
+    } catch (err) {
+      notify(err.message || String(err));
+    }
+  }
+
+  async function resumeEmergencyStop() {
+    try {
+      await api.resumeEmergencyStop();
+      notify("已解除全局急停，Agent 可继续响应");
+      await loadBootstrap();
+    } catch (err) {
+      notify(err.message || String(err));
     }
   }
 
@@ -2110,6 +2157,26 @@ export default function App() {
     { id: "org", label: "组织网络", hint: "联邦组织与组织账本", icon: "org", run: openOrg },
     ...(isAdmin
       ? [
+          {
+            id: "emergency-stop",
+            label: "急停全部 Agent",
+            hint: "立即中断所有运行中的 Agent 并暂停投递（Ctrl+Shift+X）",
+            icon: "stop",
+            keywords: ["emergency", "stop", "急停", "刹车"],
+            run: emergencyStopAll,
+          },
+          ...(data?.emergencyStop?.active
+            ? [
+                {
+                  id: "emergency-resume",
+                  label: "恢复 Agent 运行",
+                  hint: "解除全局急停",
+                  icon: "play",
+                  keywords: ["resume", "恢复", "急停"],
+                  run: resumeEmergencyStop,
+                },
+              ]
+            : []),
           { id: "admin-rooms", label: "管理台", hint: "房间与成员管理", icon: "users", run: openAdminRooms },
           {
             id: "activity",
@@ -2268,6 +2335,25 @@ export default function App() {
           </button>
         </div>
       )}
+      {data?.emergencyStop?.active ? (
+        <div className="emergency-stop-banner" role="alert">
+          <strong>全局急停中</strong>
+          <span>
+            所有 Agent 已停止并暂停投递
+            {data.emergencyStop.by ? `（操作者：${data.emergencyStop.by}）` : ""}
+            {data.emergencyStop.at
+              ? ` · ${new Date(data.emergencyStop.at).toLocaleTimeString("zh-CN", { hour12: false })}`
+              : ""}
+          </span>
+          {isAdmin ? (
+            <button type="button" className="primary small" onClick={resumeEmergencyStop}>
+              恢复 Agent 运行
+            </button>
+          ) : (
+            <span className="muted">等待管理员恢复</span>
+          )}
+        </div>
+      ) : null}
       {orgInvites.length > 0 && (
         <div
           style={{
@@ -2425,6 +2511,9 @@ export default function App() {
           setCommandOpen(true);
         }}
         isAdmin={isAdmin}
+        onEmergencyStop={isAdmin ? emergencyStopAll : null}
+        emergencyStopActive={Boolean(data?.emergencyStop?.active)}
+        onResumeEmergencyStop={isAdmin ? resumeEmergencyStop : null}
         onTasks={() => {
           closeMobileDrawer();
           openTasks();
@@ -2675,6 +2764,7 @@ export default function App() {
                 onPause={() => setRoomPaused(activeRoom.id, true)}
                 onResume={() => setRoomPaused(activeRoom.id, false)}
                 onInterruptAgent={(agentId) => interruptAgent(activeRoom.id, agentId)}
+                onInterruptRoom={() => interruptRoom(activeRoom.id)}
                 onOpenActivityTab={openActivityPanel}
                 onOpenInRoomSearch={openInRoomSearch}
                 onTogglePanel={togglePanelAction}

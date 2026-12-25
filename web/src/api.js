@@ -384,11 +384,14 @@ export const api = {
       method: "POST",
       body: { typing: Boolean(typing) },
     }),
-  interruptRoom: (roomId, threadId = "main", agentId = null) =>
+  interruptRoom: (roomId, threadId = "main", agentId = null, extra = {}) =>
     request(`/api/rooms/${encodeURIComponent(roomId)}/interrupt`, {
       method: "POST",
-      body: { threadId, ...(agentId ? { agentId } : {}) },
+      body: { threadId, ...(agentId ? { agentId } : {}), ...extra },
     }),
+  emergencyStopStatus: () => request("/api/emergency-stop/status"),
+  emergencyStop: (payload = {}) => request("/api/emergency-stop", { method: "POST", body: payload }),
+  resumeEmergencyStop: () => request("/api/emergency-stop/resume", { method: "POST", body: {} }),
   updateRoomUi: (roomId, payload) =>
     request(`/api/rooms/${encodeURIComponent(roomId)}/ui`, { method: "POST", body: payload }),
   pauseRoom: (roomId, paused = true) =>

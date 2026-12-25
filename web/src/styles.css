@@ -10380,3 +10380,33 @@ button.reaction-chip {
 .dm-supervision-banner {
   background: color-mix(in srgb, var(--accent, #4c7dff) 12%, transparent);
 }
+
+/* ---------- emergency stop ---------- */
+.emergency-stop-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  background: color-mix(in srgb, #d83b3b 18%, var(--panel, #1c1f24));
+  border-bottom: 1px solid color-mix(in srgb, #d83b3b 55%, transparent);
+  color: var(--text, inherit);
+  font-size: 13px;
+}
+.emergency-stop-foot {
+  color: #d83b3b;
+}
+.emergency-stop-foot.active {
+  color: inherit;
+}
+.emergency-stop-banner {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 130;
+  max-width: min(760px, calc(100vw - 32px));
+  border: 1px solid color-mix(in srgb, #d83b3b 55%, transparent);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}

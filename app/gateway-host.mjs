@@ -720,6 +720,7 @@ export async function createHost({
     leaderId: room.leaderId ?? null,
     speakingMode: room.speakingMode ?? "lead",
     kind: room.kind,
+    globalStopped: Boolean(store.state.emergencyStop?.active),
     dm: dmMetaForRoom(room),
   });
   const roomMeta = new Map(store.rooms.map((room) => [room.id, metaForRoom(room)]));

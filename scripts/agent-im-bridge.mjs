@@ -42,7 +42,11 @@ function log(message) {
   process.stdout.write(`[agent-im-bridge] ${message}\n`);
 }
 
-function runCommand(command, args, { cwd, input, timeoutMs = 300_000, shell = false } = {}) {
+function runCommand(
+  command,
+  args,
+  { cwd, input, timeoutMs = 300_000, shell = false, cancelRef = null } = {},
+) {
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -64,15 +68,33 @@ function runCommand(command, args, { cwd, input, timeoutMs = 300_000, shell = fa
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (cancelRef) cancelRef.kill = null;
       if (err) reject(err);
       else resolve(value);
     };
-    const timer = setTimeout(() => {
+    const killProcess = () => {
       try {
-        child.kill("SIGKILL");
+        if (process.platform === "win32" && child?.pid) {
+          spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `taskkill /PID ${child.pid} /T /F`], {
+            windowsHide: true,
+            stdio: "ignore",
+          });
+        } else {
+          child?.kill("SIGKILL");
+        }
       } catch {
         // ignore
       }
+    };
+    if (cancelRef) {
+      cancelRef.kill = () => {
+        cancelRef.interrupted = true;
+        killProcess();
+        finish(Object.assign(new Error("runtime interrupted"), { code: "runtime_interrupted" }));
+      };
+    }
+    const timer = setTimeout(() => {
+      killProcess();
       finish(Object.assign(new Error("runtime timed out"), { code: "runtime_timeout" }));
     }, timeoutMs);
     timer.unref?.();
@@ -268,13 +290,46 @@ async function main() {
   const who = await agentApiCall(loaded, "/whoami");
   if (!quiet) log(`bridge ready runtime=${runtime} agent=${who?.agent?.id ?? "?"}`);
   let cursor = null;
+  let controlCursor = 0;
   let handled = 0;
   let stopping = false;
   const stop = () => {
     stopping = true;
   };
+  const pollControl = async () => {
+    let res;
+    try {
+      res = await agentApiCall(loaded, `/control?after=${encodeURIComponent(String(controlCursor))}`);
+    } catch {
+      return [];
+    }
+    if (res?.nextCursor !== undefined) {
+      const next = Number(res.nextCursor);
+      if (Number.isFinite(next)) controlCursor = next;
+    }
+    return Array.isArray(res?.events) ? res.events : [];
+  };
+  const startControlWatcher = (onInterrupt) => {
+    let stopped = false;
+    let timer = null;
+    const tick = async () => {
+      if (stopped) return;
+      const events = await pollControl();
+      for (const event of events) {
+        if (event?.type === "interrupt") onInterrupt(event);
+      }
+      if (!stopped) timer = setTimeout(tick, 200);
+    };
+    void tick();
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    };
+  };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+  // Drain stale control directives queued before this bridge started.
+  await pollControl();
   while (!stopping && (!maxEvents || handled < maxEvents)) {
     const query = new URLSearchParams({ timeout: String(pollTimeout) });
     if (cursor) query.set("after", cursor);
@@ -293,8 +348,20 @@ async function main() {
       if (opts.once) break;
       continue;
     }
+    let interruptedBatch = false;
     for (const event of events) {
       if (stopping || (maxEvents && handled >= maxEvents)) break;
+      if (interruptedBatch) {
+        const restId = String(event.eventId ?? "");
+        if (restId) {
+          await agentApiCall(loaded, `/inbox/${encodeURIComponent(restId)}/ack`, {
+            method: "POST",
+            body: { status: "skipped" },
+          }).catch(() => {});
+        }
+        handled += 1;
+        continue;
+      }
       if (event.status && event.status !== "pending") continue;
       const eventId = String(event.eventId ?? "");
       try {
@@ -303,12 +370,40 @@ async function main() {
         const sessionPath = sessionFilePath(who?.agent?.id ?? "agent");
         const sessionTurns = opts["no-session"] ? [] : loadSessionHistory(sessionPath);
         const prompt = withSessionContext(basePrompt, sessionTurns);
-        const { stdout } = await runCommand(spec.command, spec.args, {
-          cwd: opts.cwd || process.cwd(),
-          input: prompt,
-          timeoutMs: Math.max(30_000, Number(process.env.AGENT_IM_BRIDGE_TIMEOUT_MS || 300_000)),
-          shell: spec.shell,
+        const runStartedAt = Date.now();
+        const cancelRef = { kill: null, interrupted: false };
+        const stopWatcher = startControlWatcher((controlEvent) => {
+          if (typeof controlEvent.at === "number" && controlEvent.at < runStartedAt - 1000) return;
+          if (controlEvent.roomId && event.roomId && controlEvent.roomId !== event.roomId) return;
+          cancelRef.interrupted = true;
+          cancelRef.kill?.();
         });
+        let stdout = "";
+        let runError = null;
+        try {
+          ({ stdout } = await runCommand(spec.command, spec.args, {
+            cwd: opts.cwd || process.cwd(),
+            input: prompt,
+            timeoutMs: Math.max(30_000, Number(process.env.AGENT_IM_BRIDGE_TIMEOUT_MS || 300_000)),
+            shell: spec.shell,
+            cancelRef,
+          }));
+        } catch (err) {
+          runError = err;
+        } finally {
+          stopWatcher();
+        }
+        if (cancelRef.interrupted || runError?.code === "runtime_interrupted") {
+          await agentApiCall(loaded, `/inbox/${encodeURIComponent(eventId)}/ack`, {
+            method: "POST",
+            body: { status: "skipped" },
+          }).catch(() => {});
+          handled += 1;
+          interruptedBatch = true;
+          if (!quiet) log(`interrupted event=${eventId} room=${event.roomId}`);
+          continue;
+        }
+        if (runError) throw runError;
         const reply = extractRuntimeReply(spec.parseAs, stdout);
         if (!opts["no-session"] && reply) {
           saveSessionHistory(sessionPath, [...sessionTurns, { prompt: basePrompt, reply, at: Date.now() }]);

@@ -618,6 +618,7 @@ async function uploadAttachmentMessage(roomId, room, sender, { filename, content
     throw err;
   }
   store.markRead(roomId, Date.now(), sender.id);
+  clearRoomInterruptFences(roomId);
   return {
     eventId: sent.eventId,
     mentions,
@@ -4446,6 +4447,7 @@ async function bootstrap(user = null) {
     presence: presenceFor(viewer),
     rooms,
     policy: store.policy,
+    emergencyStop: emergencyStopView(user),
     parallelism: globalParallelismState(parallelismConfig, gatewayParallelismGate()),
     upload: { maxMb: uploadMaxMb, maxBytes: uploadMaxBytes, chunkBytes: uploadChunkBytes },
     node: publicNodeInfo(nodeIdentity, { endpoint: nodeEndpoint }),
@@ -9394,6 +9396,277 @@ function dmDisplayName(agent) {
   return agent?.displayName || agent?.name || agent?.id || "?";
 }
 
+// --- Emergency stop (room / agent / global) --------------------------------
+const agentControlEvents = new Map(); // agentId -> [{ id, seq, type, roomId, scope, reason, at }]
+const agentInterruptFences = new Map(); // `${agentId}|${roomId}` -> { at, by, reason }
+let agentControlSeq = 0;
+const AGENT_CONTROL_TTL_MS = 5 * 60 * 1000;
+const AGENT_INTERRUPT_FENCE_TTL_MS = 10 * 60 * 1000;
+
+function emergencyStopState() {
+  const raw = store.state.emergencyStop;
+  if (raw && typeof raw === "object") {
+    return {
+      active: Boolean(raw.active),
+      by: raw.by ?? null,
+      reason: raw.reason ?? null,
+      at: raw.at ?? null,
+      pausedRoomIds: Array.isArray(raw.pausedRoomIds) ? raw.pausedRoomIds : [],
+      resumedAt: raw.resumedAt ?? null,
+      resumedBy: raw.resumedBy ?? null,
+    };
+  }
+  return { active: false, by: null, reason: null, at: null, pausedRoomIds: [] };
+}
+
+function emergencyStopActive() {
+  return Boolean(store.state.emergencyStop?.active);
+}
+
+function emergencyStopStatus() {
+  const state = emergencyStopState();
+  return {
+    active: state.active,
+    by: state.by,
+    reason: state.reason,
+    at: state.at,
+    pausedRoomIds: state.pausedRoomIds,
+    resumedAt: state.resumedAt ?? null,
+    resumedBy: state.resumedBy ?? null,
+  };
+}
+
+function emergencyStopView(user = null) {
+  const status = emergencyStopStatus();
+  const admin = !authEnabled || user?.role === "admin";
+  return admin ? status : { ...status, pausedRoomIds: [] };
+}
+
+function enqueueAgentControlEvent(
+  agentId,
+  { type = "interrupt", roomId = null, scope = "room", reason = "" } = {},
+) {
+  agentControlSeq += 1;
+  const event = {
+    id: `ctl_${agentControlSeq}`,
+    seq: agentControlSeq,
+    type,
+    roomId: roomId ?? null,
+    scope,
+    reason: String(reason ?? "").slice(0, 500),
+    at: Date.now(),
+  };
+  const list = agentControlEvents.get(agentId) ?? [];
+  list.push(event);
+  if (list.length > 100) list.splice(0, list.length - 100);
+  agentControlEvents.set(agentId, list);
+  const agent = store.agent(agentId);
+  if (agent && agentDriver(agent) === "external") {
+    void dispatchAgentWebhook({
+      agentId,
+      event: "interrupt",
+      eventId: event.id,
+      roomId: event.roomId,
+      type: "interrupt",
+    }).catch(() => {});
+  }
+  return event;
+}
+
+function listAgentControlEvents(agentId, afterSeq = 0) {
+  const now = Date.now();
+  const list = (agentControlEvents.get(agentId) ?? []).filter(
+    (event) => now - event.at <= AGENT_CONTROL_TTL_MS,
+  );
+  agentControlEvents.set(agentId, list);
+  return list.filter((event) => event.seq > afterSeq).map((event) => ({ ...event }));
+}
+
+function setAgentInterruptFence(agentId, roomId, { by = null, reason = "" } = {}) {
+  agentInterruptFences.set(`${agentId}|${roomId ?? "*"}`, {
+    at: Date.now(),
+    by: by ?? null,
+    reason: String(reason ?? "").slice(0, 500),
+  });
+}
+
+function agentInterruptFenceActive(agentId, roomId) {
+  const now = Date.now();
+  for (const key of [`${agentId}|${roomId}`, `${agentId}|*`]) {
+    const fence = agentInterruptFences.get(key);
+    if (!fence) continue;
+    if (now - fence.at <= AGENT_INTERRUPT_FENCE_TTL_MS) return true;
+    agentInterruptFences.delete(key);
+  }
+  return false;
+}
+
+function clearRoomInterruptFences(roomId) {
+  for (const key of [...agentInterruptFences.keys()]) {
+    if (key.endsWith(`|${roomId}`) || key.endsWith("|*")) agentInterruptFences.delete(key);
+  }
+}
+
+function clearAllInterruptFences() {
+  agentInterruptFences.clear();
+}
+
+function interruptExternalAgentsInRoom(
+  room,
+  { agentId = null, scope = "room", reason = "", by = null } = {},
+) {
+  if (!room) return [];
+  const interrupted = [];
+  for (const id of Array.isArray(room.memberIds) ? room.memberIds : []) {
+    if (agentId && id !== agentId) continue;
+    const agent = store.agent(id);
+    if (!agent || agent.status === "deleted") continue;
+    if (agentDriver(agent) !== "external") continue;
+    const event = enqueueAgentControlEvent(agent.id, {
+      type: "interrupt",
+      roomId: room.id,
+      scope: scope === "agent" ? "agent" : "room",
+      reason,
+    });
+    setAgentInterruptFence(agent.id, room.id, { by, reason });
+    interrupted.push({ agentId: agent.id, roomId: room.id, controlEventId: event.id });
+  }
+  if (interrupted.length) {
+    writeAudit({
+      kind: "external_agent_interrupt_queued",
+      roomId: room.id ?? null,
+      agents: interrupted.map((item) => item.agentId),
+      scope,
+      by: by ?? null,
+    });
+  }
+  return interrupted;
+}
+
+function emergencySendBlock(agent, room) {
+  if (emergencyStopActive()) {
+    return { status: 409, code: "emergency_stop", error: "全局急停中，等待管理员恢复" };
+  }
+  if (room && agentInterruptFenceActive(agent.id, room.id)) {
+    return { status: 409, code: "agent_interrupted", error: "该 agent 已被急停，新消息后才能再次回复" };
+  }
+  const dmBlock = dmSendBlock(room, agent.id, (id) => store.agent(id));
+  if (dmBlock) return dmBlock;
+  return null;
+}
+
+async function performEmergencyStop({ by = null, reason = "manual emergency stop" } = {}) {
+  const label =
+    String(reason ?? "")
+      .trim()
+      .slice(0, 500) || "manual emergency stop";
+  if (emergencyStopActive()) {
+    return { ok: true, alreadyActive: true, ...emergencyStopStatus() };
+  }
+  const at = Date.now();
+  store.state.emergencyStop = { active: true, by, reason: label, at, pausedRoomIds: [] };
+  store.save();
+  const pausedRoomIds = [];
+  for (const room of store.rooms) {
+    if (room.paused) continue;
+    pausedRoomIds.push(room.id);
+    store.updateRoom(room.id, { paused: true, pausedReason: "emergency_stop" });
+    await host
+      .setRoomPaused({ roomId: room.id, paused: true, by, reason: label, silent: true })
+      .catch((err) => log(`[app] emergency pause room ${room.id} failed: ${err.message}`));
+  }
+  store.state.emergencyStop.pausedRoomIds = pausedRoomIds;
+  store.save();
+
+  const interrupted = [];
+  try {
+    const activeTurns = (host.turnStore?.turns ?? []).filter(
+      (turn) => turn.status === "running" || turn.status === "awaiting_approval",
+    );
+    for (const turn of activeTurns) {
+      try {
+        const result = await host.interruptTurn({
+          scope: "agent",
+          roomId: turn.roomId,
+          threadId: turn.threadId ?? "main",
+          agentId: turn.agentId,
+          turnId: turn.id,
+          reason: label,
+          by,
+        });
+        interrupted.push({
+          agentId: turn.agentId,
+          roomId: turn.roomId,
+          turnId: turn.id,
+          ok: result?.ok !== false,
+        });
+      } catch (err) {
+        log(`[app] emergency interrupt ${turn.agentId} failed: ${err.message}`);
+      }
+    }
+  } catch (err) {
+    log(`[app] emergency active turn scan failed: ${err.message}`);
+  }
+
+  const externalInterrupted = [];
+  for (const agent of store.agents) {
+    if (!agent || agent.status === "deleted") continue;
+    if (agentDriver(agent) !== "external") continue;
+    const event = enqueueAgentControlEvent(agent.id, {
+      type: "interrupt",
+      roomId: null,
+      scope: "all",
+      reason: label,
+    });
+    externalInterrupted.push({ agentId: agent.id, controlEventId: event.id });
+  }
+  for (const room of store.rooms) await host.syncRoomMeta?.(room);
+  writeAudit({
+    kind: "emergency_stop",
+    by: by ?? null,
+    reason: label,
+    pausedRooms: pausedRoomIds.length,
+    interruptedTurns: interrupted.length,
+    externalAgents: externalInterrupted.length,
+  });
+  return {
+    ok: true,
+    ...emergencyStopStatus(),
+    interrupted,
+    externalInterrupted,
+  };
+}
+
+async function performEmergencyStopResume({ by = null } = {}) {
+  const state = emergencyStopState();
+  if (!state.active) return { ok: true, active: false, ...emergencyStopStatus() };
+  const pausedRoomIds = state.pausedRoomIds;
+  store.state.emergencyStop = {
+    active: false,
+    by: state.by,
+    reason: state.reason,
+    at: state.at,
+    pausedRoomIds: [],
+    resumedAt: Date.now(),
+    resumedBy: by ?? null,
+  };
+  store.save();
+  let resumedRooms = 0;
+  for (const roomId of pausedRoomIds) {
+    const room = store.room(roomId);
+    if (!room || !room.paused || room.pausedReason !== "emergency_stop") continue;
+    store.updateRoom(roomId, { paused: false, pausedReason: null });
+    await host
+      .setRoomPaused({ roomId, paused: false, by, reason: "emergency stop resumed", silent: true })
+      .catch((err) => log(`[app] emergency resume room ${roomId} failed: ${err.message}`));
+    resumedRooms += 1;
+  }
+  clearAllInterruptFences();
+  for (const room of store.rooms) await host.syncRoomMeta?.(room);
+  writeAudit({ kind: "emergency_stop_resume", by: by ?? null, resumedRooms });
+  return { ok: true, ...emergencyStopStatus(), resumedRooms };
+}
+
 function requireDmSupervisor(user, agent) {
   if (!authEnabled) return;
   if (!user || !canSuperviseAgentDm(user, agent)) {
@@ -12551,6 +12824,7 @@ async function handleAgentApi(req, res, url, parts) {
     (method === "GET" || method === "POST");
   const isWait = method === "GET" && sub.length === 1 && sub[0] === "wait";
   const isEvents = method === "GET" && sub.length === 1 && sub[0] === "events";
+  const isControl = method === "GET" && sub.length === 1 && sub[0] === "control";
   const isAck = method === "POST" && sub.length === 3 && sub[0] === "inbox" && sub[2] === "ack";
   const isTaskList = method === "GET" && sub.length === 1 && sub[0] === "tasks";
   const isTaskDetail = method === "GET" && sub.length === 2 && sub[0] === "tasks";
@@ -12574,6 +12848,7 @@ async function handleAgentApi(req, res, url, parts) {
     !isMessages &&
     !isWait &&
     !isEvents &&
+    !isControl &&
     !isAck &&
     !isTaskRead &&
     !isKnowledge &&
@@ -13045,8 +13320,8 @@ async function handleAgentApi(req, res, url, parts) {
       return agentApiError(res, 403, "not a room member", "not_room_member");
     }
     if (method === "POST") {
-      const dmBlock = dmSendBlock(room, agent.id, (id) => store.agent(id));
-      if (dmBlock) return agentApiError(res, dmBlock.status, dmBlock.error, dmBlock.code);
+      const sendBlock = emergencySendBlock(agent, room);
+      if (sendBlock) return agentApiError(res, sendBlock.status, sendBlock.error, sendBlock.code);
     }
     if (method === "GET") {
       const limitRaw = url.searchParams.get("limit");
@@ -13154,7 +13429,10 @@ async function handleAgentApi(req, res, url, parts) {
         correlationId: randomUUID(),
         authorize: agentWriteAuthorizer(agent, req),
       });
-      if (sent.sent) completeGoalFromAgentText(agent.id, text);
+      if (sent.sent) {
+        clearRoomInterruptFences(room.id);
+        completeGoalFromAgentText(agent.id, text);
+      }
       const status = sent.sent ? 201 : 200;
       const result = {
         action: sent.action,
@@ -13207,8 +13485,8 @@ async function handleAgentApi(req, res, url, parts) {
     if (!Array.isArray(room.memberIds) || !room.memberIds.includes(agent.id)) {
       return agentApiError(res, 403, "not a room member", "not_room_member");
     }
-    const dmBlock = dmSendBlock(room, agent.id, (id) => store.agent(id));
-    if (dmBlock) return agentApiError(res, dmBlock.status, dmBlock.error, dmBlock.code);
+    const sendBlock = emergencySendBlock(agent, room);
+    if (sendBlock) return agentApiError(res, sendBlock.status, sendBlock.error, sendBlock.code);
     const parsedBody = await readAgentJsonBody(req, {
       maxBytes: agentMediaBodyLimit,
       tooLargeCode: "file_too_large",
@@ -13367,6 +13645,19 @@ async function handleAgentApi(req, res, url, parts) {
   }
   if (isEvents) {
     return await handleAgentApiEvents(req, res, url, agent, tokenRecord);
+  }
+  if (isControl) {
+    const afterRaw = url.searchParams.get("after");
+    let after = 0;
+    if (afterRaw !== null && afterRaw !== "") {
+      after = Number(afterRaw);
+      if (!Number.isInteger(after) || after < 0) {
+        return agentApiError(res, 400, "invalid cursor", "invalid_cursor");
+      }
+    }
+    const events = listAgentControlEvents(agent.id, after);
+    const nextCursor = events.length ? events[events.length - 1].seq : after;
+    return json(res, 200, { events, nextCursor: String(nextCursor) });
   }
   if (isWait) {
     const timeoutRaw = url.searchParams.get("timeout");
@@ -15497,6 +15788,12 @@ async function handleApi(req, res, url) {
     if (action === "interrupt") {
       const reason = String(body?.reason ?? "interrupted by DM owner").slice(0, 500);
       try {
+        const externalInterrupted = interruptExternalAgentsInRoom(room, {
+          agentId: agent.id,
+          scope: "agent",
+          reason,
+          by: actorId,
+        });
         const result = await host.interruptTurn({
           scope: "agent",
           roomId: room.id,
@@ -15505,14 +15802,25 @@ async function handleApi(req, res, url) {
           reason,
           by: actorId,
         });
+        const interruptedAgents = [
+          ...new Set([
+            ...(Array.isArray(result?.agents) ? result.agents : []),
+            ...(result?.agentId ? [result.agentId] : []),
+          ]),
+        ];
         writeAudit({
           kind: "agent_dm_interrupted",
           agentId: agent.id,
           roomId: room.id,
           by: actorId,
-          ok: Boolean(result?.ok),
+          ok: Boolean(result?.ok) || externalInterrupted.length > 0,
         });
-        return json(res, 200, { ok: true, result });
+        return json(res, 200, {
+          ok: true,
+          result,
+          interruptedAgents,
+          externalInterrupted,
+        });
       } catch (err) {
         return json(res, 400, { error: err.message });
       }
@@ -15596,6 +15904,29 @@ async function handleApi(req, res, url) {
     presenceSeen.set(key, { at: Date.now(), status });
     human?.setPresence?.(status === "away" ? "unavailable" : "online").catch(() => {});
     return json(res, 200, { ok: true, status });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/emergency-stop/status") {
+    if (authEnabled && !authUser) return json(res, 401, { error: "unauthorized" });
+    return json(res, 200, { emergencyStop: emergencyStopView(authUser) });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/emergency-stop") {
+    requireAdminOrLocal(authUser);
+    const body = await readBody(req);
+    const by = authUser?.id ?? store.human.id;
+    const result = await performEmergencyStop({
+      by,
+      reason: String(body?.reason ?? "manual emergency stop").slice(0, 500),
+    });
+    return json(res, 200, result);
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/emergency-stop/resume") {
+    requireAdminOrLocal(authUser);
+    const by = authUser?.id ?? store.human.id;
+    const result = await performEmergencyStopResume({ by });
+    return json(res, 200, result);
   }
 
   if (req.method === "GET" && url.pathname === "/api/bootstrap") {
@@ -18006,6 +18337,7 @@ async function handleApi(req, res, url) {
       });
     }
     store.markRead(roomId, Date.now(), sender.id);
+    clearRoomInterruptFences(roomId);
     return json(res, 200, {
       eventId: sent.eventId,
       ...(sent.queued ? { queued: true, txnId: sent.txnId } : {}),
@@ -18327,9 +18659,6 @@ async function handleApi(req, res, url) {
     if (authEnabled && (!authUser || !canAccessRoom(authUser, room))) {
       return json(res, 404, { error: "room not found" });
     }
-    if (!canControlRoom(authUser, room)) {
-      return json(res, 403, { error: "only the room owner or an admin can interrupt the room" });
-    }
     const body = await readBody(req);
     const threadId = String(body?.threadId ?? "main");
     const agentId = body?.agentId ? String(body.agentId) : null;
@@ -18341,6 +18670,12 @@ async function handleApi(req, res, url) {
     }
     const by = authUser?.matrixId ?? authUser?.id ?? store.human.id;
     try {
+      const externalInterrupted = interruptExternalAgentsInRoom(room, {
+        agentId: agentId || null,
+        scope: agentId ? "agent" : "room",
+        reason,
+        by,
+      });
       const result = await host.interruptTurn({
         scope,
         roomId,
@@ -18350,7 +18685,13 @@ async function handleApi(req, res, url) {
         reason,
         by,
       });
-      return json(res, 200, result);
+      const interruptedAgents = [
+        ...new Set([
+          ...(Array.isArray(result?.agents) ? result.agents : []),
+          ...(result?.agentId ? [result.agentId] : []),
+        ]),
+      ];
+      return json(res, 200, { ...result, interruptedAgents, externalInterrupted });
     } catch (err) {
       return json(res, 400, { error: err.message });
     }

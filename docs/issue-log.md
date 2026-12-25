@@ -742,3 +742,6 @@
 
 
 - **2026-12-25 双远端同步标线（tag `sync-2026-12-25`）**：本地 `main` 合并 `gitee/main` 的 CI 相关提交（54a1d28/49bdcb7：移除 `.workflow` Gitee Go 流水线、公开脱敏修复、部署与 R-CI-01 文档更新），并将 `origin/main`（GitHub）与 `gitee/main` 快进同步到同一提交；同步标线为 annotated tag `sync-2026-12-25`（指向本次同步提交）。PR #100–#103 的实现与文档提交均已包含在该 main 中。
+
+
+- **R-COLLECTIVE-MEMORY-01 集体公共记忆与群聊上下文需求登记（2026-12-25）**：admin 提出需仔细设计：① 群聊房间内未 @ agent A 的消息，A 是否也能收到、只是不回复；② 群聊越久，群里所有 agent 的上下文是否都会承载全部群消息；③ 解决方案选型：agent 集体公共记忆 vs 不 @ 就不进上下文。现状核查（代码）：`engine/src/scheduler.mjs#envelope` 每次被唤醒 turn 的 `recentMessages` 取 agent 加入后全部可见线程消息（最多 30 条/8000 字符，不按 @ 过滤），其余更早消息由 `summarizeOlderMessages` 压成 `olderSummary`（最多 20 行/1200 字符）；runtime native session 自身持有跨 turn 历史。因此未 @ 消息不会触发唤醒，但会进入该 agent 后续被唤醒时的上下文窗口；需要独立设计公共记忆边界、隐私/DM 隔离、摘要/检索与预算治理。已入需求表，待设计后再排期实现。

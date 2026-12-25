@@ -54,6 +54,7 @@ function runCommand(
         cwd: cwd || process.cwd(),
         shell,
         windowsHide: true,
+        detached: process.platform !== "win32",
         stdio: ["pipe", "pipe", "pipe"],
         env: process.env,
       });
@@ -79,6 +80,12 @@ function runCommand(
             windowsHide: true,
             stdio: "ignore",
           });
+        } else if (child?.pid) {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            child?.kill("SIGKILL");
+          }
         } else {
           child?.kill("SIGKILL");
         }
@@ -86,15 +93,25 @@ function runCommand(
         // ignore
       }
     };
+    const stopChild = () => {
+      killProcess();
+      try {
+        child?.stdout?.destroy?.();
+        child?.stderr?.destroy?.();
+        child?.stdin?.destroy?.();
+      } catch {
+        // ignore
+      }
+    };
     if (cancelRef) {
       cancelRef.kill = () => {
         cancelRef.interrupted = true;
-        killProcess();
+        stopChild();
         finish(Object.assign(new Error("runtime interrupted"), { code: "runtime_interrupted" }));
       };
     }
     const timer = setTimeout(() => {
-      killProcess();
+      stopChild();
       finish(Object.assign(new Error("runtime timed out"), { code: "runtime_timeout" }));
     }, timeoutMs);
     timer.unref?.();

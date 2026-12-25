@@ -25,6 +25,7 @@ import {
   normalizeStoredAgentParallelism,
   readParallelismConfig,
 } from "./agent-parallelism.mjs";
+import { effectiveDmPolicy } from "./agent-dm.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appRoot = here;
@@ -245,6 +246,10 @@ export class Store {
       agent.ownerId = agent.ownerId ?? this.state.human.id;
       agent.visibility = agent.visibility ?? "private";
       if (agent.allowPeerDm === undefined) agent.allowPeerDm = true;
+      if (!agent.dmPolicy || typeof agent.dmPolicy !== "object") {
+        agent.dmPolicy = { mode: "whitelist", allowlist: [], notify: "off" };
+      }
+      if (!Array.isArray(agent.blockedPeers)) agent.blockedPeers = [];
       agent.hostId = agent.hostId ?? "local";
       if (!Array.isArray(agent.teamIds)) agent.teamIds = [];
       if (agent.dshProfile === undefined) agent.dshProfile = null;
@@ -992,6 +997,29 @@ export class Store {
     );
   }
 
+  dmRequests() {
+    if (!Array.isArray(this.state.dmRequests)) this.state.dmRequests = [];
+    return this.state.dmRequests;
+  }
+
+  dmRequest(id) {
+    return this.dmRequests().find((item) => item.id === id) ?? null;
+  }
+
+  addDmRequest(request) {
+    this.dmRequests().push(request);
+    this.save();
+    return request;
+  }
+
+  updateDmRequest(id, patch) {
+    const request = this.dmRequest(id);
+    if (!request) return null;
+    Object.assign(request, patch);
+    this.save();
+    return request;
+  }
+
   publicAgents() {
     return this.state.agents.map((a) => {
       const template = getTemplate(a.templateId) ?? getTemplate("generic");
@@ -1005,6 +1033,8 @@ export class Store {
         ownerId: a.ownerId ?? null,
         visibility: a.visibility ?? "private",
         allowPeerDm: a.allowPeerDm !== false,
+        dmPolicy: effectiveDmPolicy(a),
+        blockedPeers: Array.isArray(a.blockedPeers) ? [...a.blockedPeers] : [],
         hostId: a.hostId ?? "local",
         teamIds: a.teamIds ?? [],
         dshProfile: a.dshProfile ?? null,

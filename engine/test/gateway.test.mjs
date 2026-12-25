@@ -3839,3 +3839,39 @@ test("wakeExternal records prompt-bearing pending inbox for external agents", as
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("paused DM room meta blocks wake and resume allows it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-im-gw-dm-paused-"));
+  let gatewayRef = null;
+  try {
+    let dmMeta = { states: { [PEER]: "paused" }, closedAt: null, blocked: false };
+    const events = [];
+    const { gateway, bus } = await setup(dir, {
+      onEvent: (event) => events.push(event),
+      roomMetaProvider: (roomId) =>
+        roomId === DM ? { leaderId: PEER, speakingMode: "lead", kind: "dm", dm: dmMeta } : null,
+      mockReply: () => "PASS",
+    });
+    gatewayRef = gateway;
+    await gateway.start();
+    await bus.clientFor(HUMAN).send(DM, { text: "hello while paused" });
+    await sleep(120);
+    assert.equal(
+      events.filter((event) => event.type === "turn_start" && event.agentId === PEER && event.roomId === DM)
+        .length,
+      0,
+      "paused DM must not wake its agent",
+    );
+    dmMeta = { states: { [PEER]: "active" }, closedAt: null, blocked: false };
+    await bus.clientFor(HUMAN).send(DM, { text: "hello after resume" });
+    await waitFor(
+      () =>
+        events.some((event) => event.type === "turn_start" && event.agentId === PEER && event.roomId === DM),
+      "active DM wake",
+    );
+    await gateway.stop();
+  } finally {
+    await gatewayRef?.stop().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

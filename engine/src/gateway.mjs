@@ -2490,6 +2490,7 @@ export class Gateway {
       id: ev.id,
       roomId: ev.roomId,
       threadId: ev.threadId ?? "main",
+      suppressWake: this.#dmRoomBlocked(ev.roomId),
       sender: ev.sender,
       senderKind: ev.senderKind,
       text: agentText,
@@ -3218,6 +3219,12 @@ export class Gateway {
     }
     if (!room.members.includes(agentId)) {
       throw Object.assign(new Error("not a room member"), { status: 403, code: "not_room_member" });
+    }
+    if (this.#dmRoomBlocked(rid)) {
+      throw Object.assign(new Error("dm room is paused, closed or blocked"), {
+        status: 409,
+        code: "dm_blocked",
+      });
     }
     const tid = String(threadId ?? "").trim() || "main";
     const client = this.clients.get(agentId);
@@ -4959,7 +4966,31 @@ export class Gateway {
         } catch (err) {
           this.audit.write({ kind: "room_create_error", agentId, error: String(err) });
         }
-        if (created?.room) {
+        if (created?.pending) {
+          outbound = {
+            type: "message",
+            text: `已向 ${names.join("、")} 的 owner 发送私聊申请，等待许可。`,
+            intent: "room_request",
+          };
+          this.audit.write({
+            kind: "room_request_pending",
+            agentId,
+            requestId: created.requestId ?? null,
+            targets,
+          });
+        } else if (created?.error) {
+          outbound = {
+            type: "message",
+            text: `申请房间失败：${created.error}`,
+            intent: "chat",
+          };
+          this.audit.write({
+            kind: "room_request_denied",
+            agentId,
+            code: created.code ?? null,
+            error: String(created.error),
+          });
+        } else if (created?.room) {
           const label = kind === "dm" ? "私聊" : "群";
           const receipt = created.existing
             ? created.seed?.text
@@ -5903,6 +5934,22 @@ export class Gateway {
     }
 
     if (outbound.type !== "pass" && (outbound.text ?? "").trim()) {
+      if (this.#dmRoomBlocked(roomId)) {
+        this.audit.write({
+          kind: "dm_send_blocked",
+          agentId,
+          roomId,
+          turnId: turn?.id ?? null,
+        });
+        if (turn?.id) {
+          this.turnStore?.update(turn.id, {
+            status: "failed",
+            error: "DM room is paused, closed or blocked",
+            errorCode: "dm_blocked",
+          });
+        }
+        return null;
+      }
       const rawText = String(outbound.text ?? "").trim();
       const txnId = `ai-${fnv1a(agentId + ":" + triggerId)}`;
       try {
@@ -6348,8 +6395,21 @@ export class Gateway {
    * lead     - for a human message without mentions, only the leader runs;
    *            leader can @ others to bring them in.
    */
+  #dmRoomBlocked(roomId) {
+    const meta = this.roomMetaProvider?.(roomId) ?? null;
+    const dm = meta?.dm;
+    if (!dm) return false;
+    if (dm.closedAt || dm.blocked) return true;
+    const states = dm.states && typeof dm.states === "object" ? Object.values(dm.states) : [];
+    return states.some((state) => state === "paused" || state === "terminated");
+  }
+
   #filterWake(roomId, result) {
     const meta = this.roomMetaProvider?.(roomId) ?? null;
+    if (this.#dmRoomBlocked(roomId)) {
+      if (Array.isArray(result.granted)) result.granted = [];
+      return [];
+    }
     const mode = meta?.speakingMode ?? "all";
     const wake = [...(result.wake ?? [])];
     const explicit = (agentId) =>

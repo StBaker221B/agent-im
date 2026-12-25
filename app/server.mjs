@@ -63,9 +63,22 @@ import {
   canSeeAgent,
   canSeeArtifact,
   canSeeTask,
+  canSuperviseAgentDm,
   sameTenant,
   scopeToTenant,
 } from "./visibility.mjs";
+import {
+  agentBlockedPeer,
+  dmMemberState,
+  dmRoomName,
+  dmSendBlock,
+  DM_REQUEST_COOLDOWN_MS,
+  DM_REQUEST_TTL_MS,
+  effectiveDmPolicy,
+  findActiveDmRoom,
+  normalizeBlockedPeers,
+  normalizeDmPolicy,
+} from "./agent-dm.mjs";
 import { defaultModelForRuntime, estimateCost } from "./model-pricing.mjs";
 import {
   AuthStore,
@@ -4823,6 +4836,11 @@ async function createAgent(body, actor = null) {
 
   const model = modelInput ?? undefined;
   const defaultContextWindow = contextWindowForModel(model ?? defaultModelForRuntime(runtime));
+  const dmPolicy =
+    body.dmPolicy !== undefined
+      ? normalizeDmPolicy(body.dmPolicy)
+      : { mode: "whitelist", allowlist: [], notify: "off" };
+  const blockedPeers = body.blockedPeers !== undefined ? normalizeBlockedPeers(body.blockedPeers) : [];
   const agent = {
     id: account.userId,
     name: username,
@@ -4837,6 +4855,8 @@ async function createAgent(body, actor = null) {
     tenantId,
     ownerId,
     visibility: ["private", "team", "public"].includes(body.visibility) ? body.visibility : "public",
+    dmPolicy,
+    blockedPeers,
     ...(teamIds.length ? { teamIds } : {}),
     ...(hostId !== "local" ? { hostId } : {}),
     role: template.role,
@@ -5155,6 +5175,30 @@ async function updateAgent(agentId, body, actor = null) {
   if (body.allowPeerDm !== undefined) {
     patch.allowPeerDm = Boolean(body.allowPeerDm);
   }
+  let dmPolicyChanged = false;
+  if (body.dmPolicy !== undefined) {
+    if (authEnabled && actor && !canSuperviseAgentDm(actor, agent)) {
+      throw Object.assign(new Error("only the agent owner can change dmPolicy"), {
+        status: 403,
+        code: "dm_policy_forbidden",
+      });
+    }
+    const next = normalizeDmPolicy(body.dmPolicy);
+    dmPolicyChanged = JSON.stringify(next) !== JSON.stringify(effectiveDmPolicy(agent));
+    patch.dmPolicy = next;
+  }
+  let blockedPeersChanged = false;
+  if (body.blockedPeers !== undefined) {
+    if (authEnabled && actor && !canSuperviseAgentDm(actor, agent)) {
+      throw Object.assign(new Error("only the agent owner can change blockedPeers"), {
+        status: 403,
+        code: "dm_policy_forbidden",
+      });
+    }
+    const next = normalizeBlockedPeers(body.blockedPeers);
+    blockedPeersChanged = JSON.stringify(next) !== JSON.stringify(agent.blockedPeers ?? []);
+    patch.blockedPeers = next;
+  }
   if (body.teamIds !== undefined) {
     if (!Array.isArray(body.teamIds)) {
       throw Object.assign(new Error("teamIds must be an array"), { status: 400 });
@@ -5363,6 +5407,22 @@ async function updateAgent(agentId, body, actor = null) {
       by: actor?.id ?? "local",
     });
   }
+  if (dmPolicyChanged) {
+    writeAudit({
+      kind: "agent_dm_policy_updated",
+      agentId: agent.id,
+      mode: agent.dmPolicy?.mode ?? null,
+      by: actor?.id ?? "local",
+    });
+  }
+  if (blockedPeersChanged) {
+    writeAudit({
+      kind: "agent_dm_peer_blocked",
+      agentId: agent.id,
+      count: (agent.blockedPeers ?? []).length,
+      by: actor?.id ?? "local",
+    });
+  }
   if (patch.status === "paused") releaseAgentLeases(agent.id, "agent_paused");
   const engineAgent = host.engine.agents.get(agent.id);
   if (engineAgent) {
@@ -5378,6 +5438,13 @@ async function updateAgent(agentId, body, actor = null) {
   }
   if (runtimeRelated) {
     await runtimeSync.schedule(agent.id, { source: runtimeReason });
+  }
+  if (blockedPeersChanged) {
+    for (const room of store.rooms.filter(
+      (item) => item.kind === "dm" && Array.isArray(item.memberIds) && item.memberIds.includes(agent.id),
+    )) {
+      await host.syncRoomMeta?.(room);
+    }
   }
   if (parallelismChanged || hostChanged) auditParallelism(agent, actor?.id ?? "local");
   log(`[app] agent updated ${agent.id}`);
@@ -5416,6 +5483,8 @@ async function updateAgent(agentId, body, actor = null) {
     triage: agent.triage ?? {},
     approvedTools: agent.approvedTools ?? [],
     wakePolicy: agent.wakePolicy,
+    dmPolicy: effectiveDmPolicy(agent),
+    blockedPeers: Array.isArray(agent.blockedPeers) ? [...agent.blockedPeers] : [],
     security: runtimeSecurity(agent.runtime, agent),
     status: host.agentStatus(agent.id),
   };
@@ -6491,7 +6560,19 @@ async function roomRequestedByAgent({ agentId, roomKind, roomName, targets, reas
   if (authEnabled && !initiator) return null;
   if (roomKind === "dm" && targets?.length === 1) {
     const target = store.agent(targets[0]);
-    if (target && target.allowPeerDm === false) return null;
+    if (!target || target.status === "deleted") {
+      return { error: "agent not found", code: "agent_not_found", status: 404 };
+    }
+    if ((target.tenantId ?? "default") !== (requesterAgent.tenantId ?? "default")) {
+      return { error: "cross-tenant DM is not supported", code: "cross_tenant", status: 403 };
+    }
+    if (target.allowPeerDm === false) {
+      return { error: "agent does not accept peer DMs", code: "dm_disabled", status: 403 };
+    }
+    if (owner && !canInviteAgent(owner, target)) {
+      return { error: "没有私聊该 agent 的权限", code: "room_create_denied", status: 403 };
+    }
+    return await requestAgentDm({ agentId, targetId: target.id, reason });
   }
   // REQUEST_ROOM is always emitted by the acting agent, so the agent joins as
   // the room leader even when a human message triggered the turn. The human
@@ -9309,6 +9390,292 @@ async function keepOneDmRoom(rooms) {
   return keep;
 }
 
+function dmDisplayName(agent) {
+  return agent?.displayName || agent?.name || agent?.id || "?";
+}
+
+function requireDmSupervisor(user, agent) {
+  if (!authEnabled) return;
+  if (!user || !canSuperviseAgentDm(user, agent)) {
+    throw Object.assign(new Error("only the agent owner can supervise its DMs"), {
+      status: 403,
+      code: "dm_supervisor_forbidden",
+    });
+  }
+}
+
+function dmRoomForSupervisor(agent, roomId) {
+  const room = store.room(String(roomId ?? ""));
+  if (
+    !room ||
+    room.kind !== "dm" ||
+    (room.tenantId ?? "default") !== (agent.tenantId ?? "default") ||
+    !Array.isArray(room.memberIds) ||
+    !room.memberIds.includes(agent.id)
+  ) {
+    throw Object.assign(new Error("DM room not found"), { status: 404, code: "dm_room_not_found" });
+  }
+  return room;
+}
+
+function dmBlockedBetween(agent, peerIds) {
+  if (!agent) return false;
+  const ids = (Array.isArray(peerIds) ? peerIds : [peerIds]).map(String).filter(Boolean);
+  return ids.some((id) => agentBlockedPeer(agent, id));
+}
+
+function dmHumanOwnerBypass(user, agent) {
+  if (!user || !agent) return false;
+  if (agent.ownerId === user.id || (user.matrixId && agent.ownerId === user.matrixId)) return true;
+  return (agent.grants ?? []).some((grant) => grant.subjectId === user.id && grant.capability === "admin");
+}
+
+function dmRequestExpire(request, now = Date.now()) {
+  if (request && request.status === "pending" && request.expiresAt && now > Number(request.expiresAt)) {
+    request.status = "expired";
+    request.decidedAt = now;
+    store.save();
+  }
+  return request;
+}
+
+function dmRequestView(request) {
+  if (!request) return null;
+  return {
+    id: request.id,
+    fromKind: request.fromKind,
+    fromId: request.fromId,
+    fromAgentId: request.fromAgentId ?? null,
+    fromDisplayName:
+      request.fromKind === "agent"
+        ? dmDisplayName(store.agent(request.fromId))
+        : (auth.listUsers().find((user) => user.id === request.fromId || user.matrixId === request.fromId)
+            ?.displayName ?? request.fromId),
+    toAgentId: request.toAgentId,
+    reason: request.reason ?? "",
+    status: request.status,
+    createdAt: request.createdAt ?? null,
+    expiresAt: request.expiresAt ?? null,
+    decidedBy: request.decidedBy ?? null,
+    decidedAt: request.decidedAt ?? null,
+  };
+}
+
+function dmSupervisorRoomView(agent, room) {
+  const peers = (room.memberIds ?? []).filter((id) => id !== agent.id);
+  const peerAgents = peers.map((id) => store.agent(id)).filter(Boolean);
+  return {
+    id: room.id,
+    kind: room.kind,
+    name: room.name,
+    memberIds: room.memberIds ?? [],
+    peerIds: peers,
+    peerName: peerAgents.length
+      ? peerAgents.map(dmDisplayName).join("、")
+      : peers.map((id) => displayOf(id)).join("、"),
+    agentState: dmMemberState(room, agent.id),
+    dmStates: room.dmStates ?? {},
+    closedAt: room.closedAt ?? null,
+    closedBy: room.closedBy ?? null,
+    closedReason: room.closedReason ?? null,
+    paused: Boolean(room.paused),
+    createdAt: room.createdAt ?? null,
+  };
+}
+
+function dmPolicyGate({ fromKind, fromId, fromIds = [], targetAgent, reason = "", requesterUser = null }) {
+  if (dmBlockedBetween(targetAgent, fromIds)) {
+    return { error: "已拉黑对方", code: "peer_blocked", status: 403 };
+  }
+  const policy = effectiveDmPolicy(targetAgent);
+  if (policy.mode === "disabled") {
+    return { error: "该 agent 已关闭私聊", code: "dm_disabled", status: 403 };
+  }
+  const ownerBypass = fromKind === "human" && dmHumanOwnerBypass(requesterUser, targetAgent);
+  const allowlisted =
+    policy.allowlist.includes(String(fromId)) || fromIds.some((id) => policy.allowlist.includes(String(id)));
+  if (policy.mode === "open" || ownerBypass || allowlisted) {
+    return { action: "allow", policy };
+  }
+  const now = Date.now();
+  const requests = store.dmRequests().map((request) => dmRequestExpire(request, now));
+  const pending = requests.find(
+    (request) =>
+      request.status === "pending" &&
+      request.fromKind === fromKind &&
+      request.fromId === String(fromId) &&
+      request.toAgentId === targetAgent.id,
+  );
+  if (pending) return { action: "pending", request: pending, existing: true };
+  const recentBlocked = requests
+    .filter(
+      (request) =>
+        request.toAgentId === targetAgent.id &&
+        request.fromKind === fromKind &&
+        request.fromId === String(fromId) &&
+        (request.status === "denied" || request.status === "expired"),
+    )
+    .sort(
+      (left, right) =>
+        Number(right.decidedAt ?? right.createdAt ?? 0) - Number(left.decidedAt ?? left.createdAt ?? 0),
+    )[0];
+  const blockedAt = Number(recentBlocked?.decidedAt ?? recentBlocked?.createdAt ?? 0);
+  if (recentBlocked && now - blockedAt < DM_REQUEST_COOLDOWN_MS) {
+    return {
+      error: "私聊申请冷却中，请稍后再试",
+      code: "dm_request_cooldown",
+      status: 429,
+      retryAt: blockedAt + DM_REQUEST_COOLDOWN_MS,
+    };
+  }
+  const request = {
+    id: `dmreq_${randomUUID()}`,
+    fromKind,
+    fromId: String(fromId),
+    fromIds: [...new Set(fromIds.map(String).filter(Boolean))],
+    fromAgentId: fromKind === "agent" ? String(fromId) : null,
+    toAgentId: targetAgent.id,
+    reason: String(reason ?? "")
+      .trim()
+      .slice(0, 500),
+    createdAt: now,
+    expiresAt: now + DM_REQUEST_TTL_MS,
+    status: "pending",
+    decidedBy: null,
+    decidedAt: null,
+    tenantId: targetAgent.tenantId ?? "default",
+  };
+  store.addDmRequest(request);
+  writeAudit({
+    kind: "agent_dm_request_created",
+    agentId: targetAgent.id,
+    requestId: request.id,
+    fromKind,
+    fromId: request.fromId,
+  });
+  return { action: "pending", request, existing: false };
+}
+
+function dmSeedFor(requesterAgent, targetAgent, reason) {
+  const targetName = dmDisplayName(targetAgent);
+  return {
+    text: dmSeedText({ targetName, body: reason ?? "", targetNames: [targetName] }),
+    mentions: [targetAgent.id],
+    intent: "chat",
+  };
+}
+
+async function createAgentDmRoom(requesterAgent, targetAgent) {
+  const existing = findActiveDmRoom(store.rooms, requesterAgent.id, targetAgent.id);
+  if (existing) return { room: existing, existing: true };
+  if (!requesterAgent.accessToken || !targetAgent.accessToken) {
+    throw Object.assign(new Error("agent Matrix token unavailable"), { status: 502 });
+  }
+  const name = dmRoomName(dmDisplayName(requesterAgent), dmDisplayName(targetAgent));
+  const roomId = await admin.createRoom(requesterAgent.accessToken, {
+    name,
+    invite: [targetAgent.id],
+    isDirect: true,
+  });
+  await admin.join(targetAgent.accessToken, roomId);
+  const room = store.addRoom({
+    id: roomId,
+    kind: "dm",
+    mode: "brief",
+    name,
+    peerId: null,
+    memberIds: [requesterAgent.id, targetAgent.id],
+    ownerId: null,
+    dmStates: {
+      [requesterAgent.id]: { state: "active", by: null, reason: null, at: 0 },
+      [targetAgent.id]: { state: "active", by: null, reason: null, at: 0 },
+    },
+    invitePolicy: "owner",
+    tenantId: requesterAgent.tenantId ?? "default",
+    createdAt: new Date().toISOString(),
+    lastReadTs: Date.now(),
+  });
+  await host.attachRoom(roomId, "brief", room);
+  await host.syncRoomMeta?.(room);
+  writeAudit({
+    kind: "agent_dm_created",
+    agentId: requesterAgent.id,
+    peerId: targetAgent.id,
+    roomId,
+    existing: false,
+  });
+  log(`[app] agent dm created ${roomId} ${requesterAgent.id} <-> ${targetAgent.id}`);
+  return { room, existing: false };
+}
+
+async function sendDmSeed(requesterAgent, room, seed) {
+  if (!seed?.text || !room) return false;
+  try {
+    if (agentDriver(requesterAgent) === "external" && host.gateway?.externalSend) {
+      const sent = await host.gateway.externalSend(requesterAgent.id, {
+        roomId: room.id,
+        threadId: "main",
+        text: seed.text,
+        correlationId: randomUUID(),
+      });
+      return Boolean(sent?.sent);
+    }
+    const client = agentReadClient(requesterAgent);
+    await client.send(room.id, {
+      threadId: "main",
+      text: seed.text,
+      mentions: seed.mentions ?? [],
+      intent: seed.intent ?? "chat",
+      txnId: `dm-seed-${randomUUID()}`,
+    });
+    return true;
+  } catch (err) {
+    log(`[app] dm seed send failed ${room.id}: ${err.message}`);
+    return false;
+  }
+}
+
+async function requestAgentDm({ agentId, targetId, reason = "" }) {
+  const requesterAgent = store.agent(agentId);
+  const targetAgent = store.agent(targetId);
+  if (
+    !requesterAgent ||
+    requesterAgent.status === "deleted" ||
+    !targetAgent ||
+    targetAgent.status === "deleted"
+  ) {
+    return { error: "agent not found", code: "agent_not_found", status: 404 };
+  }
+  if ((requesterAgent.tenantId ?? "default") !== (targetAgent.tenantId ?? "default")) {
+    return { error: "cross-tenant DM is not supported", code: "cross_tenant", status: 403 };
+  }
+  if (targetAgent.allowPeerDm === false) {
+    return { error: "agent does not accept peer DMs", code: "dm_disabled", status: 403 };
+  }
+  if (
+    dmBlockedBetween(targetAgent, [requesterAgent.id]) ||
+    dmBlockedBetween(requesterAgent, [targetAgent.id])
+  ) {
+    return { error: "已拉黑对方", code: "peer_blocked", status: 403 };
+  }
+  const existing = findActiveDmRoom(store.rooms, requesterAgent.id, targetAgent.id);
+  const seed = dmSeedFor(requesterAgent, targetAgent, reason);
+  if (existing) return { room: existing, existing: true, seed };
+  const gate = dmPolicyGate({
+    fromKind: "agent",
+    fromId: requesterAgent.id,
+    fromIds: [requesterAgent.id],
+    targetAgent,
+    reason,
+  });
+  if (gate.action === "pending") {
+    return { pending: true, existing: false, requestId: gate.request.id, request: gate.request };
+  }
+  if (gate.error) return gate;
+  const created = await createAgentDmRoom(requesterAgent, targetAgent);
+  return { ...created, seed };
+}
+
 async function createHumanDm(target, user) {
   const creatorId = user?.matrixId ?? store.human.id;
   const ownerId = user?.id ?? store.human.id;
@@ -9633,15 +10000,43 @@ async function createDmLocked(body, user = null) {
   }
   const creatorId = user?.matrixId ?? store.human.id;
   const ownerId = user?.id ?? store.human.id;
+  const identityIds = [...new Set([user?.matrixId, user?.id].filter(Boolean).map(String))];
+  const fromId = user?.matrixId ?? user?.id ?? store.human.id;
+  if (!identityIds.length) identityIds.push(fromId);
+  if (dmBlockedBetween(agent, identityIds)) {
+    throw Object.assign(new Error("已拉黑对方"), { status: 403, code: "peer_blocked" });
+  }
   const existing = await keepOneDmRoom(
     store.rooms.filter(
       (room) =>
         room.kind === "dm" &&
+        !room.closedAt &&
         room.peerId === agent.id &&
         (room.ownerId === ownerId || (!room.ownerId && ownerId === store.human.id)),
     ),
   );
   if (existing) return { room: await roomSummary(existing, user), existing: true };
+
+  const gate = dmPolicyGate({
+    fromKind: "human",
+    fromId,
+    fromIds: identityIds,
+    targetAgent: agent,
+    reason: "",
+    requesterUser: user ?? (authEnabled ? null : store.human),
+  });
+  if (gate.action === "pending") {
+    return {
+      pending: true,
+      existing: false,
+      requestId: gate.request.id,
+      agentId: agent.id,
+      toAgentId: agent.id,
+    };
+  }
+  if (gate.error) {
+    throw Object.assign(new Error(gate.error), { status: gate.status, code: gate.code });
+  }
 
   const creatorClient = await clientForUser(user);
   const roomId = await admin.createRoom(creatorClient.accessToken ?? store.human.accessToken, {
@@ -9658,6 +10053,7 @@ async function createDmLocked(body, user = null) {
     peerId: agent.id,
     memberIds: [creatorId, agent.id],
     ownerId,
+    dmStates: { [agent.id]: { state: "active", by: null, reason: null, at: 0 } },
     invitePolicy: "owner",
     tenantId: user?.tenantId ?? store.human.tenantId,
     createdAt: new Date().toISOString(),
@@ -9665,6 +10061,13 @@ async function createDmLocked(body, user = null) {
   });
   await host.attachRoom(roomId, "brief", room);
   await host.syncRoomMeta?.(room);
+  writeAudit({
+    kind: "agent_dm_created",
+    agentId: agent.id,
+    peerId: fromId,
+    roomId,
+    existing: false,
+  });
   log(`[app] dm created ${room.id} with ${agent.id}`);
   return { room: await roomSummary(room, user), existing: false };
 }
@@ -12516,6 +12919,24 @@ async function handleAgentApi(req, res, url, parts) {
       requester: agent.id,
       requesterKind: "agent",
     });
+    if (created?.error) {
+      return agentApiError(
+        res,
+        created.status ?? 403,
+        created.error ?? "room creation denied by policy or visibility",
+        created.code ?? "room_create_denied",
+      );
+    }
+    if (created?.pending) {
+      return json(res, 200, {
+        ok: true,
+        pending: true,
+        existing: false,
+        requestId: created.requestId,
+        room: null,
+        seedSent: false,
+      });
+    }
     if (!created?.room) {
       return agentApiError(res, 403, "room creation denied by policy or visibility", "room_create_denied");
     }
@@ -12622,6 +13043,10 @@ async function handleAgentApi(req, res, url, parts) {
     }
     if (!Array.isArray(room.memberIds) || !room.memberIds.includes(agent.id)) {
       return agentApiError(res, 403, "not a room member", "not_room_member");
+    }
+    if (method === "POST") {
+      const dmBlock = dmSendBlock(room, agent.id, (id) => store.agent(id));
+      if (dmBlock) return agentApiError(res, dmBlock.status, dmBlock.error, dmBlock.code);
     }
     if (method === "GET") {
       const limitRaw = url.searchParams.get("limit");
@@ -12782,6 +13207,8 @@ async function handleAgentApi(req, res, url, parts) {
     if (!Array.isArray(room.memberIds) || !room.memberIds.includes(agent.id)) {
       return agentApiError(res, 403, "not a room member", "not_room_member");
     }
+    const dmBlock = dmSendBlock(room, agent.id, (id) => store.agent(id));
+    if (dmBlock) return agentApiError(res, dmBlock.status, dmBlock.error, dmBlock.code);
     const parsedBody = await readAgentJsonBody(req, {
       maxBytes: agentMediaBodyLimit,
       tooLargeCode: "file_too_large",
@@ -14878,6 +15305,284 @@ async function handleApi(req, res, url) {
       liveClients.delete(client);
     });
     return;
+  }
+
+  if (req.method === "GET" && parts[1] === "agents" && parts[3] === "dms" && parts.length === 4) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    requireDmSupervisor(authUser, agent);
+    const rooms = store.rooms
+      .filter(
+        (room) => room.kind === "dm" && Array.isArray(room.memberIds) && room.memberIds.includes(agent.id),
+      )
+      .map((room) => dmSupervisorRoomView(agent, room))
+      .sort((left, right) => String(right.createdAt ?? "").localeCompare(String(left.createdAt ?? "")));
+    return json(res, 200, { agent: { id: agent.id, displayName: dmDisplayName(agent) }, rooms });
+  }
+
+  if (
+    req.method === "GET" &&
+    parts[1] === "agents" &&
+    parts[3] === "dms" &&
+    parts[5] === "messages" &&
+    parts.length === 6
+  ) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    requireDmSupervisor(authUser, agent);
+    const room = dmRoomForSupervisor(agent, decodeURIComponent(parts[4]));
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 100));
+    const from = url.searchParams.get("from") || url.searchParams.get("before") || null;
+    try {
+      await drainDecisionEffects();
+    } catch (err) {
+      log(`[app] decision outbox drain failed: ${err.message}`);
+    }
+    const page = await roomMessagesPage(room.id, {
+      limit,
+      from,
+      viewer: null,
+      client: agentReadClient(agent),
+      ignoreRoomPrefs: true,
+    });
+    writeAudit({
+      kind: "agent_dm_supervisor_view",
+      agentId: agent.id,
+      roomId: room.id,
+      by: authUser?.id ?? "local",
+      limit,
+      from,
+    });
+    return json(res, 200, {
+      room: dmSupervisorRoomView(agent, room),
+      messages: page.messages.map((message) => messageView(message, room.id)),
+      reactions: page.reactions,
+      threadCounts: page.threadCounts,
+      next: page.next,
+    });
+  }
+
+  if (req.method === "GET" && parts[1] === "agents" && parts[3] === "dm-requests" && parts.length === 4) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    requireDmSupervisor(authUser, agent);
+    const requests = store
+      .dmRequests()
+      .filter((request) => request.toAgentId === agent.id)
+      .map((request) => dmRequestView(dmRequestExpire(request)))
+      .sort((left, right) => Number(right.createdAt ?? 0) - Number(left.createdAt ?? 0));
+    return json(res, 200, { requests });
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "agents" &&
+    parts[3] === "dm-requests" &&
+    parts.length === 6 &&
+    (parts[5] === "approve" || parts[5] === "deny")
+  ) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    requireDmSupervisor(authUser, agent);
+    const request = store.dmRequest(decodeURIComponent(parts[4]));
+    if (!request || request.toAgentId !== agent.id) return json(res, 404, { error: "dm request not found" });
+    dmRequestExpire(request);
+    if (request.status !== "pending") {
+      return json(res, 409, { error: `dm request is ${request.status}`, code: "dm_request_not_pending" });
+    }
+    const body = await readBody(req).catch(() => ({}));
+    const actorId = authUser?.id ?? "local";
+    if (parts[5] === "deny") {
+      store.updateDmRequest(request.id, {
+        status: "denied",
+        decidedBy: actorId,
+        decidedAt: Date.now(),
+        decisionNote: String(body?.note ?? "").slice(0, 500) || null,
+      });
+      writeAudit({ kind: "agent_dm_request_denied", agentId: agent.id, requestId: request.id, by: actorId });
+      return json(res, 200, { ok: true, status: "denied", request: dmRequestView(request) });
+    }
+    const policy = effectiveDmPolicy(agent);
+    const allowIds = [request.fromId, ...(request.fromIds ?? [])].map(String).filter(Boolean);
+    agent.dmPolicy = { ...policy, allowlist: [...new Set([...policy.allowlist, ...allowIds])] };
+    store.updateDmRequest(request.id, {
+      status: "approved",
+      decidedBy: actorId,
+      decidedAt: Date.now(),
+    });
+    writeAudit({ kind: "agent_dm_request_approved", agentId: agent.id, requestId: request.id, by: actorId });
+    if (request.fromKind === "agent") {
+      const fromAgent = store.agent(request.fromId);
+      if (!fromAgent || fromAgent.status === "deleted") {
+        return json(res, 409, { error: "requester agent no longer exists", code: "requester_missing" });
+      }
+      const created = await createAgentDmRoom(fromAgent, agent);
+      const seedSent = await sendDmSeed(fromAgent, created.room, dmSeedFor(fromAgent, agent, request.reason));
+      return json(res, 200, {
+        ok: true,
+        status: "approved",
+        request: dmRequestView(request),
+        room: {
+          id: created.room.id,
+          name: created.room.name,
+          kind: created.room.kind,
+          memberIds: created.room.memberIds ?? [],
+        },
+        existing: Boolean(created.existing),
+        seedSent,
+      });
+    }
+    const fromUser =
+      auth.listUsers().find((user) => user.id === request.fromId || user.matrixId === request.fromId) ?? null;
+    if (!fromUser) {
+      return json(res, 409, { error: "requester user no longer exists", code: "requester_missing" });
+    }
+    const createdDm = await createDm({ agentId: agent.id }, fromUser);
+    return json(res, 200, {
+      ok: true,
+      status: "approved",
+      request: dmRequestView(request),
+      room: createdDm.room,
+      existing: Boolean(createdDm.existing),
+    });
+  }
+
+  if (
+    req.method === "POST" &&
+    parts[1] === "agents" &&
+    parts[3] === "dms" &&
+    parts.length === 6 &&
+    ["pause", "interrupt", "terminate"].includes(parts[5])
+  ) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    requireDmSupervisor(authUser, agent);
+    const room = dmRoomForSupervisor(agent, decodeURIComponent(parts[4]));
+    const body = await readBody(req).catch(() => ({}));
+    const actorId = authUser?.id ?? "local";
+    const action = parts[5];
+    if (action === "pause") {
+      const paused = body?.paused !== false;
+      const reason = String(body?.reason ?? (paused ? "paused by owner" : "resumed by owner")).slice(0, 500);
+      const dmStates = { ...(room.dmStates ?? {}) };
+      dmStates[agent.id] = {
+        state: paused ? "paused" : "active",
+        by: actorId,
+        reason: paused ? reason : null,
+        at: Date.now(),
+      };
+      const updated = store.updateRoom(room.id, { dmStates });
+      await host.syncRoomMeta?.(updated);
+      if (paused) {
+        await host
+          .interruptTurn({
+            scope: "agent",
+            roomId: room.id,
+            threadId: "main",
+            agentId: agent.id,
+            reason,
+            by: actorId,
+          })
+          .catch(() => {});
+      }
+      writeAudit({
+        kind: paused ? "agent_dm_member_paused" : "agent_dm_member_resumed",
+        agentId: agent.id,
+        roomId: room.id,
+        by: actorId,
+        reason,
+      });
+      return json(res, 200, { ok: true, paused, room: dmSupervisorRoomView(agent, updated) });
+    }
+    if (action === "interrupt") {
+      const reason = String(body?.reason ?? "interrupted by DM owner").slice(0, 500);
+      try {
+        const result = await host.interruptTurn({
+          scope: "agent",
+          roomId: room.id,
+          threadId: "main",
+          agentId: agent.id,
+          reason,
+          by: actorId,
+        });
+        writeAudit({
+          kind: "agent_dm_interrupted",
+          agentId: agent.id,
+          roomId: room.id,
+          by: actorId,
+          ok: Boolean(result?.ok),
+        });
+        return json(res, 200, { ok: true, result });
+      } catch (err) {
+        return json(res, 400, { error: err.message });
+      }
+    }
+    const reason = String(body?.reason ?? "terminated by DM owner").slice(0, 500);
+    const dmStates = { ...(room.dmStates ?? {}) };
+    dmStates[agent.id] = { state: "terminated", by: actorId, reason, at: Date.now() };
+    const updated = store.updateRoom(room.id, {
+      dmStates,
+      closedAt: room.closedAt ?? new Date().toISOString(),
+      closedBy: room.closedBy ?? actorId,
+      closedReason: room.closedReason ?? reason,
+    });
+    await host
+      .setRoomPaused({ roomId: room.id, paused: true, by: actorId, reason: "dm terminated" })
+      .catch(() => {});
+    await host.syncRoomMeta?.(updated);
+    writeAudit({
+      kind: "agent_dm_member_terminated",
+      agentId: agent.id,
+      roomId: room.id,
+      by: actorId,
+      reason,
+    });
+    return json(res, 200, { ok: true, room: dmSupervisorRoomView(agent, updated) });
+  }
+
+  if (req.method === "POST" && parts[1] === "agents" && parts[3] === "blocked-peers" && parts.length === 4) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    requireDmSupervisor(authUser, agent);
+    const body = await readBody(req);
+    const peerId = String(body?.peerId ?? "").trim();
+    if (!peerId) return json(res, 400, { error: "peerId is required", code: "invalid_blocked_peers" });
+    const blocked = body?.blocked !== false;
+    const next = new Set(Array.isArray(agent.blockedPeers) ? agent.blockedPeers : []);
+    if (blocked) next.add(peerId);
+    else next.delete(peerId);
+    agent.blockedPeers = [...next];
+    store.save();
+    const actorId = authUser?.id ?? "local";
+    writeAudit({ kind: "agent_dm_peer_blocked", agentId: agent.id, peerId, blocked, by: actorId });
+    for (const room of store.rooms.filter(
+      (item) => item.kind === "dm" && Array.isArray(item.memberIds) && item.memberIds.includes(agent.id),
+    )) {
+      await host.syncRoomMeta?.(room);
+    }
+    return json(res, 200, { ok: true, blockedPeers: agent.blockedPeers });
+  }
+
+  if (
+    req.method === "DELETE" &&
+    parts[1] === "agents" &&
+    parts[3] === "blocked-peers" &&
+    parts.length === 5
+  ) {
+    const agent = store.agent(decodeURIComponent(parts[2]));
+    if (!agent || agent.status === "deleted") return json(res, 404, { error: "agent not found" });
+    requireDmSupervisor(authUser, agent);
+    const peerId = decodeURIComponent(parts[4]);
+    agent.blockedPeers = (agent.blockedPeers ?? []).filter((id) => id !== peerId);
+    store.save();
+    const actorId = authUser?.id ?? "local";
+    writeAudit({ kind: "agent_dm_peer_blocked", agentId: agent.id, peerId, blocked: false, by: actorId });
+    for (const room of store.rooms.filter(
+      (item) => item.kind === "dm" && Array.isArray(item.memberIds) && item.memberIds.includes(agent.id),
+    )) {
+      await host.syncRoomMeta?.(room);
+    }
+    return json(res, 200, { ok: true, blockedPeers: agent.blockedPeers });
   }
 
   if (req.method === "GET" && url.pathname === "/api/presence") {
@@ -17162,6 +17867,11 @@ async function handleApi(req, res, url) {
     const roomId = decodeURIComponent(parts[2]);
     const room = store.room(roomId);
     if (!room) return json(res, 404, { error: "room not found" });
+    {
+      const senderIdentity = authUser?.matrixId ?? authUser?.id ?? store.human.id;
+      const dmBlock = dmSendBlock(room, senderIdentity, (id) => store.agent(id));
+      if (dmBlock) return json(res, dmBlock.status, { error: dmBlock.error, code: dmBlock.code });
+    }
     const body = await readBody(req);
     const text = String(body.text ?? "").trim();
     if (!text) return json(res, 400, { error: "消息不能为空" });
@@ -17320,6 +18030,11 @@ async function handleApi(req, res, url) {
     const roomId = decodeURIComponent(parts[2]);
     const room = store.room(roomId);
     if (!room) return json(res, 404, { error: "room not found" });
+    {
+      const senderIdentity = authUser?.matrixId ?? authUser?.id ?? store.human.id;
+      const dmBlock = dmSendBlock(room, senderIdentity, (id) => store.agent(id));
+      if (dmBlock) return json(res, dmBlock.status, { error: dmBlock.error, code: dmBlock.code });
+    }
     const body = await readBody(req, uploadBodyLimit);
     const filename = String(body.filename ?? "file").slice(0, 200) || "file";
     const contentType = String(body.contentType ?? "application/octet-stream").slice(0, 120);

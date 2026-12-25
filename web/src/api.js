@@ -410,6 +410,34 @@ export const api = {
   createAgent: (payload) => request("/api/agents", { method: "POST", body: payload }),
   updateAgent: (agentId, payload) =>
     request(`/api/agents/${encodeURIComponent(agentId)}`, { method: "PATCH", body: payload }),
+  agentDms: (agentId) => request(`/api/agents/${encodeURIComponent(agentId)}/dms`),
+  agentDmMessages: (agentId, roomId, { limit = 100, from = null } = {}) => {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (from) query.set("from", String(from));
+    return request(
+      `/api/agents/${encodeURIComponent(agentId)}/dms/${encodeURIComponent(roomId)}/messages?${query.toString()}`,
+    );
+  },
+  agentDmRequests: (agentId) => request(`/api/agents/${encodeURIComponent(agentId)}/dm-requests`),
+  decideDmRequest: (agentId, requestId, action, payload = {}) =>
+    request(
+      `/api/agents/${encodeURIComponent(agentId)}/dm-requests/${encodeURIComponent(requestId)}/${action}`,
+      { method: "POST", body: payload },
+    ),
+  superviseDm: (agentId, roomId, action, payload = {}) =>
+    request(`/api/agents/${encodeURIComponent(agentId)}/dms/${encodeURIComponent(roomId)}/${action}`, {
+      method: "POST",
+      body: payload,
+    }),
+  setBlockedPeer: (agentId, peerId, blocked = true) =>
+    request(`/api/agents/${encodeURIComponent(agentId)}/blocked-peers`, {
+      method: "POST",
+      body: { peerId, blocked },
+    }),
+  unblockPeer: (agentId, peerId) =>
+    request(`/api/agents/${encodeURIComponent(agentId)}/blocked-peers/${encodeURIComponent(peerId)}`, {
+      method: "DELETE",
+    }),
   deleteAgent: (agentId) => request(`/api/agents/${encodeURIComponent(agentId)}`, { method: "DELETE" }),
   agentTokens: (agentId) => request(`/api/agents/${encodeURIComponent(agentId)}/tokens`),
   createAgentToken: (agentId, payload) =>

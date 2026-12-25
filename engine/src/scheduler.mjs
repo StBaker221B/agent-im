@@ -524,9 +524,11 @@ export class Engine {
       message.senderKind === "agent" &&
       this.maxAgentChain > 0 &&
       thread.agentChainDepth >= this.maxAgentChain;
+    const suppressWake = input.suppressWake === true;
     const decisions = this.#wakeDecisions(thread, message);
-    const wake = chainCapped ? [] : decisions.filter((item) => item.wake).map((item) => item.agentId);
-    if (this.busMode) {
+    const wake =
+      suppressWake || chainCapped ? [] : decisions.filter((item) => item.wake).map((item) => item.agentId);
+    if (this.busMode && !suppressWake) {
       for (const agentId of resumed) {
         if (!wake.includes(agentId)) wake.push(agentId);
       }
@@ -535,17 +537,17 @@ export class Engine {
       .filter((item) => !wake.includes(item.agentId))
       .map((item) => ({
         agentId: item.agentId,
-        reason: chainCapped ? "chain_capped" : item.reason,
+        reason: suppressWake ? "dm_blocked" : chainCapped ? "chain_capped" : item.reason,
       }));
 
     // Bus mode: wake-only, no cross-agent floor queue. The gateway runs each
     // woken agent in its own lane.
-    if (!this.busMode) {
+    if (!this.busMode && !suppressWake) {
       // Auto-enqueue direct mention / reply / task owner. Volunteers call requestFloor().
       this.#enqueueCandidates(message, thread, deliveredTo);
     }
 
-    const granted = this.busMode ? null : this.grantNext(input.roomId, input.threadId);
+    const granted = this.busMode || suppressWake ? null : this.grantNext(input.roomId, input.threadId);
     return { duplicate: false, id, message, deliveredTo, wake, wakeSkips, floor: thread.floor, granted };
   }
 

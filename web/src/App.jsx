@@ -1941,6 +1941,8 @@ export default function App() {
           return { ...prev, rooms: [res.room, ...(prev.rooms ?? [])] };
         });
         openRoom(res.room.id);
+      } else if (res?.pending) {
+        notify("已发送私聊申请，等待对方 agent 的 owner 许可");
       }
       await loadBootstrap();
     }).finally(() => {

@@ -27,6 +27,7 @@ import { readParallelismConfig } from "./agent-parallelism.mjs";
 import { MemoryBroker } from "./agent-shared-memory.mjs";
 import { createExperienceRuntime } from "./experience-wiring.mjs";
 import { isSystemLocalpart, parseMatrixId } from "./system-identity.mjs";
+import { agentBlockedPeer } from "./agent-dm.mjs";
 
 /**
  * Wrap an audit sink so every event persists a tenantId at write time. The
@@ -696,19 +697,37 @@ export async function createHost({
   const turnStore = new TurnStore(join(dataDir, "turns.json"), {
     maxTurns: Number(process.env.AGENT_IM_MAX_TURNS) || 5000,
   });
-  const roomMeta = new Map(
-    store.rooms.map((room) => [
-      room.id,
-      { leaderId: room.leaderId ?? null, speakingMode: room.speakingMode ?? "lead", kind: room.kind },
-    ]),
-  );
+  const dmMetaForRoom = (room) => {
+    if (!room || room.kind !== "dm") return null;
+    const states = {};
+    if (room.dmStates && typeof room.dmStates === "object") {
+      for (const [id, entry] of Object.entries(room.dmStates)) {
+        states[id] = entry?.state ?? "active";
+      }
+    }
+    let blocked = false;
+    const members = Array.isArray(room.memberIds) ? room.memberIds : [];
+    if (members.length === 2) {
+      const left = store.agent(members[0]);
+      const right = store.agent(members[1]);
+      blocked = Boolean(
+        (left && agentBlockedPeer(left, members[1])) || (right && agentBlockedPeer(right, members[0])),
+      );
+    }
+    return { states, closedAt: room.closedAt ?? null, blocked };
+  };
+  const metaForRoom = (room) => ({
+    leaderId: room.leaderId ?? null,
+    speakingMode: room.speakingMode ?? "lead",
+    kind: room.kind,
+    dm: dmMetaForRoom(room),
+  });
+  const roomMeta = new Map(store.rooms.map((room) => [room.id, metaForRoom(room)]));
   const roomMetaProvider = (roomId) => {
     const meta = roomMeta.get(roomId);
     if (meta) return meta;
     const room = store.room(roomId);
-    return room
-      ? { leaderId: room.leaderId ?? null, speakingMode: room.speakingMode ?? "lead", kind: room.kind }
-      : null;
+    return room ? metaForRoom(room) : null;
   };
   const sharedMemoryEnabled =
     process.env.AGENT_IM_SHARED_MEMORY === "1" ||
@@ -844,13 +863,7 @@ export async function createHost({
 
     syncRoomMeta(room) {
       if (!room?.id) return false;
-      roomMeta.set(room.id, {
-        leaderId: room.leaderId ?? null,
-        speakingMode: room.speakingMode ?? "lead",
-        // Keep kind: wake filtering treats DMs as direct channels even under
-        // mention-only speaking mode; dropping it would silence DM peers.
-        kind: room.kind,
-      });
+      roomMeta.set(room.id, metaForRoom(room));
       const engineRoom = engine.rooms.get(room.id);
       if (engineRoom) {
         engineRoom.leaderId = room.leaderId ?? null;

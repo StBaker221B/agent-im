@@ -10326,3 +10326,57 @@ button.reaction-chip {
   color: var(--muted);
   font-size: 12px;
 }
+
+/* ---------- DM supervision panel (agent settings) ---------- */
+.dm-supervision-panel {
+  margin-top: 18px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface, transparent);
+}
+.dm-supervision-panel h3,
+.dm-supervision-panel h4 {
+  margin: 0 0 8px;
+}
+.dm-supervision-block {
+  margin-top: 14px;
+}
+.dm-request-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dm-request-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  align-items: flex-start;
+}
+.dm-supervision-view {
+  max-width: 720px;
+  width: min(720px, calc(100vw - 32px));
+  max-height: min(80vh, 720px);
+  display: flex;
+  flex-direction: column;
+}
+.dm-supervision-messages {
+  overflow: auto;
+  padding: 10px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dm-supervision-message-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.dm-supervision-banner {
+  background: color-mix(in srgb, var(--accent, #4c7dff) 12%, transparent);
+}

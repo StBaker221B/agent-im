@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import KnowledgeManager from "./KnowledgeManager.jsx";
+import DmSupervisionPanel from "./DmSupervisionPanel.jsx";
 import Avatar from "./Avatar";
 import { api } from "../api";
 import { runtimeLabel } from "../runtime";
@@ -1071,6 +1072,10 @@ export default function AgentSettings({ agent, templates, peers = [], orgHosts =
           </div>
         </div>
       ) : null}
+
+      <div onChange={(e) => e.stopPropagation()}>
+        <DmSupervisionPanel agent={agent} />
+      </div>
 
       <KnowledgeManager agentId={agent.id} />
 

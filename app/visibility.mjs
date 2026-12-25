@@ -69,6 +69,15 @@ export function canManageAgent(user, agent) {
   return user.role === "admin" || agent.ownerId === user.id || hasAgentGrant(user, agent, "admin");
 }
 
+/** DM supervision (read transcript, pause/terminate own agent's DM) is owner-only.
+ * A tenant admin role alone does not grant content access to another owner's agent. */
+export function canSuperviseAgentDm(user, agent) {
+  if (!user || !agent) return false;
+  if ((agent.tenantId ?? "default") !== (user.tenantId ?? "default")) return false;
+  if (agent.ownerId === user.id || (user.matrixId && agent.ownerId === user.matrixId)) return true;
+  return hasAgentGrant(user, agent, "admin");
+}
+
 export function canAccessRoom(user, room) {
   if (!user || !room) return false;
   if ((room.tenantId ?? "default") !== (user.tenantId ?? "default")) return false;

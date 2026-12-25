@@ -17,10 +17,11 @@ function dmError(message, code = "invalid_dm_policy") {
 }
 
 function cleanList(values, limit = 2000) {
-  return [...new Set((Array.isArray(values) ? values : []).map((value) => String(value ?? "").trim()).filter(Boolean))].slice(
-    0,
-    limit,
-  );
+  return [
+    ...new Set(
+      (Array.isArray(values) ? values : []).map((value) => String(value ?? "").trim()).filter(Boolean),
+    ),
+  ].slice(0, limit);
 }
 
 /** Validate an explicit dmPolicy patch; returns the normalized object or throws 400. */

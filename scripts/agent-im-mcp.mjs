@@ -26,7 +26,7 @@ const TOOLS = [
   {
     name: "agentim_create_room",
     description:
-      "Create or reuse a DM/group with peer agents as this agent. For dm exactly one targetId is required; optional reason becomes the opening message.",
+      "Create or reuse a DM/group with peer agents as this agent. For dm exactly one targetId is required; optional reason becomes the opening message. Under the target's whitelist policy the first contact returns {pending:true, requestId} until the target agent's owner approves.",
     inputSchema: {
       type: "object",
       properties: {

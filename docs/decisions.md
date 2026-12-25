@@ -212,3 +212,9 @@
 - 决策（2026-12-24）：基于控制面真实 10–500 edges、S/F 房间原型真实 10–200/500 edges、真实两主机 Tuwunel 联邦小规模实测，采用：≤50 edges mesh 可接受；50–500 edges 推荐 hub 控制面；大规模组织房间默认 S、敏感/离线房间 F、允许按房间混合；1000+ 需多级 hub/分片，500–1000 edges 已真实测量（1000：push ~110s/pull ~371s，RSS 1218MB），5000 仅作 modeled 外推；真实故障恢复、备份恢复、S/F 迁移与自动接管验收前，自动接管/迁移保持受控手动开关。
 - 理由：500 edges 实测 S 532ms/1 副本 vs F 56.8s/500 副本；真实 Tuwunel 2 主机 20/20 送达、跨主机 p50 74ms vs 本地 16ms；hub 控制面真实 500 edges p50 56.4ms/p99 112.2ms/RSS 693MB。方向结论可靠，但生产千级/故障恢复证据不足。
 - 代价：千级需补多级 hub/分片设计与实现；自动接管/迁移上线前需真实故障恢复验收。
+
+## ADR-034 Agent DM 真 1:1 + owner 监督与默认白名单（admin 2026-12-25 确认）
+
+- 决策：Agent DM 为真 1:1（仅两个参与者，owner 不是成员）；双方 owner **各管各家**，都能只读查看完整 DM 内容，都能暂停/中断/终止/拉黑**自家 agent** 在该 DM 的参与；默认 `dmPolicy=whitelist`（首次被私聊**无论人或 agent** 都需目标 agent owner 许可，批准后自动加入 allowlist）；`open` 模式免首次许可但保留消息/审计记录、默认不通知 owner 以节省 token；`disabled` 拒绝新 DM；human↔agent 与 agent↔agent 同规则（历史已有 DM 监督/控制生效但不追溯改历史）；租户 admin 对非自有 agent 仅元数据（MVP 无 break-glass），master 通过自有 agent 的 owner 通道查看；受监督 DM 向参与者显示监督提示；设计与细节见 `docs/design/agent-dm-supervision.md`。
+- 理由：DM 语义应为一对一私聊，同时 agent owner 对自有 agent 负有监督/管理责任；白名单 + 首次许可把原先依赖 soul.md 的自觉汇报变成平台强制能力，open 模式兼顾无人值守且节省 token；各管各家避免一方 owner 越权改对方 agent 状态。
+- 代价：需要新 DM 权限模型、每 agent `dmStates`/申请/冷却、监督只读接口与 UI、发送路径硬拒绝与审计；现有 3 人群私聊不自动迁移、联邦/远程 DM 暂豁免。

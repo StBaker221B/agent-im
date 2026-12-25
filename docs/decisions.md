@@ -218,3 +218,9 @@
 - 决策：Agent DM 为真 1:1（仅两个参与者，owner 不是成员）；双方 owner **各管各家**，都能只读查看完整 DM 内容，都能暂停/中断/终止/拉黑**自家 agent** 在该 DM 的参与；默认 `dmPolicy=whitelist`（首次被私聊**无论人或 agent** 都需目标 agent owner 许可，批准后自动加入 allowlist）；`open` 模式免首次许可但保留消息/审计记录、默认不通知 owner 以节省 token；`disabled` 拒绝新 DM；human↔agent 与 agent↔agent 同规则（历史已有 DM 监督/控制生效但不追溯改历史）；租户 admin 对非自有 agent 仅元数据（MVP 无 break-glass），master 通过自有 agent 的 owner 通道查看；受监督 DM 向参与者显示监督提示；设计与细节见 `docs/design/agent-dm-supervision.md`。
 - 理由：DM 语义应为一对一私聊，同时 agent owner 对自有 agent 负有监督/管理责任；白名单 + 首次许可把原先依赖 soul.md 的自觉汇报变成平台强制能力，open 模式兼顾无人值守且节省 token；各管各家避免一方 owner 越权改对方 agent 状态。
 - 代价：需要新 DM 权限模型、每 agent `dmStates`/申请/冷却、监督只读接口与 UI、发送路径硬拒绝与审计；现有 3 人群私聊不自动迁移、联邦/远程 DM 暂豁免。
+
+## ADR-035 Agent 急停：Esc 会话急停 + 全局急停 + 外部 Agent 控制通道（2026-12-25）
+
+- 决策：升级急停为完整需求：① Esc 在当前会话急停所有运行中 Agent（无 modal/菜单/编辑/回复/右面板输入态时），任意房间成员可调用 `POST /api/rooms/:id/interrupt`；② 全局急停（admin-only `POST /api/emergency-stop`）暂停投递直到手动恢复（`/resume`），持久化 `emergencyStop` 状态，bootstrap/UI 展示 banner，侧栏按钮/命令栏/`Ctrl/Cmd+Shift+X` 触发；③ 外部 Agent 控制通道 `GET /api/agent/v1/control`，bridge 运行 CLI 时并行轮询并收到 interrupt 后杀子进程树、ack skipped、不发回复；非 bridge 宿主由平台硬拒绝 409（`emergency_stop`/`agent_interrupted`）并推送 webhook `interrupt` 事件；④ 房间/agent 级中断可被同房间新消息解除；gateway 以 `globalStopped`/DM 状态在唤醒与外发处硬阻断。设计与实现细节见 `docs/design/emergency-stop.md`。
+- 理由：Agent 可能做出意外动作，需即时、可预期、覆盖内部 gateway Agent 与外部 bridge Agent 的急停刹车；全局暂停直到手动恢复避免急停后自动复燃；控制通道让 bridge 真正强杀子进程，平台 fence 兜底 MCP/常驻宿主。
+- 代价：新增控制队列/fence/持久化急停状态与 UI；常驻宿主要做到进程级取消仍需宿主插件配合（MVP 为平台硬拒绝+提示）；S6 审批/决策联动留后续。

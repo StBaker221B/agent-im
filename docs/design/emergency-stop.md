@@ -142,17 +142,29 @@
 - **S5 常驻宿主集成**：webhook `interrupt` 事件 + MCP `agentim_control`/events 工具说明；Hermes/其他宿主插件可选接入取消回调；文档。
 - **S6 审批/决策联动**：急停时 invalidate 当前 turn 关联的 pending approvals/decisions 并通知托盘。
 
-## 9. 待确认（admin）
+## 9. 已确认决策（2026-12-25，实现定稿）
 
-1. L3 全局急停后是否保持“暂停投递直到手动恢复”（推荐，防失控）？还是停止当前 turn 后允许新消息自动继续？
-2. 全局快捷键选 `Ctrl/Cmd+Shift+X` 是否可接受？是否有偏好的键位（需避开 Windows Ctrl+Shift+Esc）？
-3. 对 MCP/常驻宿主（Hermes）是否接受“平台硬拒绝 + 提示”，还是要求必须接入宿主取消（工作量较大、依赖外部宿主配合）？
+1. L3 全局急停后保持「暂停投递直到管理员手动恢复」：持久化 `state.emergencyStop={active,by,reason,at,pausedRoomIds}`；停止时对所有未暂停房间 `setRoomPaused(true)`（`pausedReason="emergency_stop"`）并中断活跃 turn，给所有外部 agent 入队 `scope:"all"` interrupt 控制事件；`POST /api/emergency-stop/resume` 只恢复本次暂停的房间并清理全部急停 fence；bootstrap 暴露急停状态。
+2. 全局快捷键 `Ctrl/Cmd+Shift+X`；另有命令栏「急停全部 Agent」、侧栏底部「急停/恢复 Agent」按钮、顶部全局急停 banner「恢复 Agent 运行」。Esc 为当前会话急停（无 modal/菜单/编辑/回复/右面板输入态时）。
+3. 常驻宿主（MCP/Hermes）：平台层硬拒绝（全局 409 `emergency_stop` / 房间/agent 409 `agent_interrupted`）+ 向订阅者推送 webhook `interrupt` 事件；不要求宿主实现取消，只在 UI 提示宿主可能仍在执行。外部 bridge 通过 `/control` 轮询实现取消并杀子进程树。
 
-## 10. 相关文件
+## 10. 实现记录（2026-12-25）
+
+- **服务端（`app/server.mjs`）**：新增内存控制队列 `agentControlEvents` 与 `GET /api/agent/v1/control?after=<seq>`；`agentInterruptFences`（中断后阻断外部发送 10 分钟或直到同房间新消息/全局恢复）；`POST /api/rooms/:id/interrupt` 放宽为任何房间成员可调用，并对外部成员入队控制事件，返回 `{...result, interruptedAgents, externalInterrupted}`；DM owner 中断接口同样入队外部控制事件；`POST /api/emergency-stop`、`POST /api/emergency-stop/resume`（admin-only）、`GET /api/emergency-stop/status`；bootstrap 返回 `emergencyStop`（非 admin 隐藏 `pausedRoomIds`）；web 发送/上传、Agent API 文本/媒体经 `emergencySendBlock` 硬拒绝（409）；新 human / agent 消息成功发送后清理房间 fence。
+- **Gateway（`app/gateway-host.mjs`、`engine/src/gateway.mjs`、`engine/src/scheduler.mjs`）**：`roomMeta` 增加 `globalStopped` 与 DM 状态；`#dmRoomBlocked` 对 `globalStopped`/paused/closed/blocked 返回 true；`Engine.post` 支持 `suppressWake`（阻断唤醒/排队但保留历史消息）；gateway 外发前检查阻断并写 `dm_send_blocked`。
+- **Bridge（`scripts/agent-im-bridge.mjs`）**：启动时 drain `/control`；运行 CLI 期间每 200ms 轮询 `/control`，收到 `interrupt` 杀子进程树（Windows `taskkill /T /F`，其他 `SIGKILL`），ack `skipped`、不发送回复，并跳过同批剩余事件；`runCommand` 支持 `cancelRef`。
+- **Web UI**：`ChatView` Esc 会话急停（modal/菜单/emoji/编辑/回复/右面板输入优先；未命中时调用 `onInterruptRoom`）；`App` 急停通知（含外部桥接提示）、全局急停/恢复函数、命令栏命令、全局 banner；`Sidebar` 底部「急停/恢复 Agent」按钮 + `Ctrl/Cmd+Shift+X`（admin）。
+- **测试**：`app/test/emergency-stop.test.mjs`（agent-scope / room-scope / global stop-resume / 权限 / 控制事件 / fence / 审计）、`app/test/external-bridge.test.mjs` 新增 bridge 取消测试、`engine/test/gateway.test.mjs` 新增 DM paused 与 `globalStopped` 唤醒阻断测试；`npm --prefix web run build`、`npm run check`、相关回归测试通过。
+- **未做/后续**：S6 审批/决策联动（急停时 invalidate pending decisions 并通知托盘）与常驻宿主插件主动取消联动留后续；现有「暂停所有 agent」语义保持。
+
+## 11. 相关文件
 
 - `engine/src/gateway.mjs`（`interruptAgent`、`interruptTurn`、`setRoomPaused`、`externalSend`、`wakeExternal`）
+- `engine/src/scheduler.mjs`（`Engine.post` `suppressWake`）
 - `engine/src/cli-adapter.mjs`、`engine/src/claude-adapter.mjs`（`interrupt`/`#kill`）
-- `app/server.mjs`（`/api/rooms/:id/interrupt|pause`、`/api/admin/rooms/:id/pause`、Agent API 路由）
-- `web/src/components/ChatView.jsx`、`web/src/App.jsx`、`web/src/components/Sidebar.jsx`（停止/暂停/Esc）
-- `scripts/agent-im-bridge.mjs`（轮询/子进程执行）
+- `app/server.mjs`（`/api/rooms/:id/interrupt|pause`、`/api/admin/rooms/:id/pause`、Agent API `/control`、`/api/emergency-stop*`）
+- `app/gateway-host.mjs`（`roomMeta`/`syncRoomMeta` 含 `globalStopped`/DM 状态）
+- `app/agent-webhooks.mjs`（webhook `interrupt` 事件）
+- `web/src/components/ChatView.jsx`、`web/src/App.jsx`、`web/src/components/Sidebar.jsx`、`web/src/api.js`、`web/src/styles.css`
+- `scripts/agent-im-bridge.mjs`（轮询 `/wait` 与控制通道、子进程取消）
 - `docs/design/agent-dm-supervision.md`（DM 监督复用中断）
